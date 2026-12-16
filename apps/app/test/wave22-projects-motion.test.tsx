@@ -734,7 +734,7 @@ vi.mock('@ludy/ui/components/checkbox', () => ({
     <button
       type="button"
       role="checkbox"
-      aria-checked={indeterminate || checked === 'indeterminate' ? 'mixed' : String(Boolean(checked))}
+      aria-checked={indeterminate || checked === 'indeterminate' ? 'mixed' : Boolean(checked)}
       disabled={Boolean(disabled)}
       onClick={() => {
         if (!disabled) onCheckedChange?.(!checked);
@@ -775,12 +775,17 @@ const {
   applyOptimisticTaskCreate,
   applyOptimisticTaskFieldPatch,
   applyOptimisticTaskRemove,
+  beginProjectBoardWave,
+  endProjectBoardWave,
   finishOptimisticTaskCreate,
+  finishOptimisticTaskFieldPatch,
+  finishOptimisticTaskRemove,
   isOptimisticTaskPending,
+  readLatestTaskRevision,
   reconcileOptimisticTaskCreate,
-  rollbackOptimisticTaskCreate,
   rollbackOptimisticTaskFieldPatch,
   rollbackOptimisticTaskRemove,
+  updateOptimisticTaskRevision,
 } = await import('../src/lib/project-optimistic.ts');
 const { DEFAULT_PROJECT_DISPLAY_PREFS } = await import('../src/lib/project-display-prefs.ts');
 const {
@@ -933,6 +938,7 @@ function makeBoard(tasks: ProjectTaskCard[]): ProjectBoard {
         bodyTemplate: 'Các bước tái hiện:',
         defaultLabelIds: [],
         sortKey: 'a0',
+        createdBy: 'u-1',
         createdAt: '2026-12-01T00:00:00.000Z',
         updatedAt: '2026-12-01T00:00:00.000Z',
       },
@@ -1092,7 +1098,7 @@ describe('Wave 22 Slice 3 (#9216): runViewTransition progressive helper', () => 
       {
         doc: {
           documentElement: body,
-          startViewTransition: (cb) => {
+          startViewTransition: (cb: () => void) => {
             cb();
             return transitionMock;
           },
@@ -1586,6 +1592,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
                 bodyTemplate: null,
                 defaultLabelIds: [],
                 sortKey: 'a0',
+                createdBy: 'u-1',
                 createdAt: '2026-12-01T00:00:00.000Z',
                 updatedAt: '2026-12-01T00:00:00.000Z',
               },
@@ -1809,16 +1816,15 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
     rpcControls.queryClient.setQueryData(boardKey, makeBoard([saved, otherColSaved]));
 
-    // 1) Missing serverTaskId on finishOptimisticTaskCreate must keep tempId locked while cached.
+    // 1) In-flight create keeps tempId write-locked even if reconcile receives undefined serverTaskId.
     const createdCtx = applyOptimisticTaskCreate(rpcControls.queryClient, {
       projectId: PROJECT_ID,
       title: 'Việc đang tạo',
       assigneePositionId: null,
       status: 'todo',
       due: '2026-12-16T16:59:00.000Z',
+      beginWave: false,
     });
-    expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
-    finishOptimisticTaskCreate(rpcControls.queryClient, createdCtx);
     expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
     reconcileOptimisticTaskCreate(rpcControls.queryClient, createdCtx, undefined);
     expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
@@ -1980,9 +1986,12 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(pendingCalCard.getAttribute('draggable')).toBe('false');
     expect(pendingCalCard.querySelector(`[data-testid="calendar-reschedule-trigger-${createdCtx.tempId}"]`)!.disabled).toBe(true);
 
-    // Rollback cleans up pendingCreateIds cleanly.
-    rollbackOptimisticTaskCreate(rpcControls.queryClient, createdCtx);
+    // Settling without a server taskId rolls back the unreconciled ghost card & clears pendingCreateIds cleanly.
+    finishOptimisticTaskCreate(rpcControls.queryClient, createdCtx);
     expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(false);
+    expect(
+      rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks.some((t) => t.id === createdCtx.tempId),
+    ).toBe(false);
   });
 
   it('guards optimistic inline edits, queued writes, create/remove & calendar reschedule against enterOrg() org switches and cache clearing', async () => {
@@ -2177,12 +2186,223 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     const removedCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
       projectId: PROJECT_ID,
       taskId: orgBCleanTask.id,
+      beginWave: false,
       originOrg: 'org-b',
     });
     rpcControls.queryClient.clear();
     rollbackOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx);
+    finishOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx, () => undefined);
     rollbackOptimisticTaskRemove(rpcControls.queryClient, removedCtx);
     expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
     invalidateSpy.mockRestore();
+  });
+
+  it('scopes waveDepth per org so an in-flight Org A wave never blocks Org B cache invalidation on drain', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    rpcControls.currentOrg = 'org-a';
+    const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
+    const taskA = makeTask({ id: 'wave-a-1', title: 'Wave Org A', priority: 'none' });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([taskA]));
+
+    function WaveHarness() {
+      const board = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey);
+      const currentTask = board?.tasks[0] ?? taskA;
+      return <InlinePriorityEditor task={currentTask} projectId={PROJECT_ID} canEdit />;
+    }
+
+    await act(async () => {
+      root.render(wrap('vi', <WaveHarness />));
+    });
+
+    const orgADef = createDeferred<unknown>();
+    const orgBDef = createDeferred<unknown>();
+    rpcControls.setMetadataQueue.push(() => orgADef.promise, () => orgBDef.promise);
+
+    // Start in-flight Priority mutation in org-a.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-high"]')!);
+    });
+
+    // Switch via enterOrg('org-b'), seed org-b board, start and finish org-b Priority edit BEFORE org-a settles.
+    const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
+    invalidateSpy.mockClear();
+    await rpcControls.queryClient.cancelQueries();
+    rpcControls.queryClient.clear();
+    rpcControls.currentOrg = 'org-b';
+    const taskB = makeTask({ id: 'wave-b-1', title: 'Wave Org B', priority: 'none' });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([taskB]));
+
+    await act(async () => {
+      root.render(wrap('vi', <WaveHarness key="org-b" />));
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-urgent"]')!);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      orgBDef.resolve({
+        projectId: PROJECT_ID,
+        taskId: taskB.id,
+        priority: 'urgent',
+        issueType: 'task',
+        milestoneId: null,
+        labels: [],
+      });
+      await flushAsync();
+    });
+
+    // Org B MUST drain & invalidate immediately while Org A is still in flight (refreshProjectQueries runs 4 invalidations).
+    expect(invalidateSpy).toHaveBeenCalledTimes(4);
+    invalidateSpy.mockClear();
+
+    // Settling Org A later must not trigger cross-org invalidation or error toasts in Org B.
+    await act(async () => {
+      orgADef.reject(new Error('late org-a failure'));
+      await flushAsync();
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(rpcControls.toastCalls).toHaveLength(0);
+
+    // Also test direct beginProjectBoardWave/endProjectBoardWave per-org isolation.
+    let drainedA = 0;
+    let drainedB = 0;
+    beginProjectBoardWave(rpcControls.queryClient, 'org-x');
+    beginProjectBoardWave(rpcControls.queryClient, 'org-y');
+    endProjectBoardWave(rpcControls.queryClient, () => { drainedB += 1; }, 'org-y');
+    expect(drainedB).toBe(1);
+    expect(drainedA).toBe(0);
+    endProjectBoardWave(rpcControls.queryClient, () => { drainedA += 1; }, 'org-x');
+    expect(drainedA).toBe(1);
+    invalidateSpy.mockRestore();
+  });
+
+  it('preserves latest revision and field rollbacks across optimistic remove while queued updates settle', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    rpcControls.currentOrg = 'demo-org';
+    const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
+    const targetTask = makeTask({
+      id: 'race-task-1',
+      title: 'Concurrent Remove & Queued Edits',
+      revision: 1,
+      assigneePositionId: SEAT_MINH.id,
+      due: null,
+      priority: 'low',
+    });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([targetTask]));
+
+    function ConcurrentHarness() {
+      const [, setTick] = useState(0);
+      useEffect(() => rpcControls.queryClient.getQueryCache().subscribe(() => setTick((n) => n + 1)), []);
+      const board = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey);
+      const currentTask = board?.tasks.find((item) => item.id === targetTask.id);
+      if (!currentTask) {
+        return <div data-testid="task-hidden" />;
+      }
+      return (
+        <div>
+          <InlinePriorityEditor task={currentTask} projectId={PROJECT_ID} canEdit />
+          <InlineAssigneeEditor task={currentTask} projectId={PROJECT_ID} seats={[SEAT_MINH, SEAT_ALT]} canEdit />
+          <InlineDueDateEditor task={currentTask} projectId={PROJECT_ID} canEdit />
+        </div>
+      );
+    }
+
+    await act(async () => {
+      root.render(wrap('vi', <ConcurrentHarness />));
+    });
+
+    const priDef = createDeferred<unknown>();
+    const assigneeDef = createDeferred<unknown>();
+    const dueDef = createDeferred<unknown>();
+    rpcControls.setMetadataQueue.push(() => priDef.promise);
+    rpcControls.tasksUpdateQueue.push(() => assigneeDef.promise, () => dueDef.promise);
+
+    // 1) Queue Priority failure candidate + Assignee (#1, rev 1 -> 2) + Due Date (#2).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-urgent"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-assignee-chip"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="inline-assignee-option-${SEAT_ALT.id}"]`)!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-due-badge"]')!);
+    });
+    const dueInput = container.querySelector('[data-testid="inline-due-input"]')!;
+    await act(async () => {
+      setInputValue(dueInput, '2027-10-15');
+    });
+    await act(async () => {
+      submitForm(dueInput.closest('form')!);
+    });
+
+    // 2) Optimistically remove task from cache BEFORE Assignee/Due settle.
+    const removeCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
+      projectId: PROJECT_ID,
+      taskId: targetTask.id,
+      beginWave: false,
+      originOrg: 'demo-org',
+    });
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks).toHaveLength(0);
+
+    // 3) Settle Assignee with revision=2 while task is hidden, plus Priority failure while task is hidden.
+    await act(async () => {
+      assigneeDef.resolve({ taskId: targetTask.id, revision: 2 });
+      priDef.reject(new Error('priority failed while removed'));
+      await flushAsync();
+    });
+
+    // Chained Due Date #2 MUST receive expectedRevision: 2 (not stale revision 1!).
+    expect(readLatestTaskRevision(rpcControls.queryClient, targetTask.id, 1, PROJECT_ID, 'demo-org')).toBe(2);
+    expect(rpcControls.tasksUpdateCalls[1]?.expectedRevision).toBe(2);
+
+    await act(async () => {
+      dueDef.resolve({ taskId: targetTask.id, revision: 3 });
+      await flushAsync();
+    });
+    expect(readLatestTaskRevision(rpcControls.queryClient, targetTask.id, 1, PROJECT_ID, 'demo-org')).toBe(3);
+
+    // 4) Remove fails & rolls back: restored task has revision=3, succeeded Assignee & Due, and rolled-back Priority!
+    rollbackOptimisticTaskRemove(rpcControls.queryClient, removeCtx);
+    const restoredBoard = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)!;
+    expect(restoredBoard.tasks).toHaveLength(1);
+    const restoredTask = restoredBoard.tasks[0]!;
+    expect(restoredTask.revision).toBe(3);
+    expect(restoredTask.assigneePositionId).toBe(SEAT_ALT.id);
+    expect(restoredTask.due).toContain('2027-10-15');
+    expect(restoredTask.priority).toBe('low');
+
+    // Committed remove clears tracked revision once no task queue is active.
+    updateOptimisticTaskRevision(rpcControls.queryClient, targetTask.id, 4, PROJECT_ID, 'demo-org');
+    finishOptimisticTaskRemove(rpcControls.queryClient, undefined, {
+      committed: true,
+      projectId: PROJECT_ID,
+      taskId: targetTask.id,
+      originOrg: 'demo-org',
+    });
+    rpcControls.queryClient.clear();
+    expect(readLatestTaskRevision(rpcControls.queryClient, targetTask.id, undefined, PROJECT_ID, 'demo-org')).toBeUndefined();
   });
 });

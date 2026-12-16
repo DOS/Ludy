@@ -509,6 +509,7 @@ export function InlineAssigneeEditor({
           vars.payload.id,
           vars.payload.expectedRevision,
           projectId,
+          vars.originOrg,
         );
         const rpcPayload =
           latestRev !== undefined ? { ...vars.payload, expectedRevision: latestRev } : vars.payload;
@@ -996,6 +997,7 @@ export function InlineDueDateEditor({
           vars.payload.id,
           vars.payload.expectedRevision,
           projectId,
+          vars.originOrg,
         );
         const rpcPayload =
           latestRev !== undefined ? { ...vars.payload, expectedRevision: latestRev } : vars.payload;

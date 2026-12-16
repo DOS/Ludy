@@ -217,6 +217,7 @@ import {
   captureCurrentOrg,
   endProjectBoardWave,
   finishOptimisticTaskCreate,
+  finishOptimisticTaskRemove,
   invalidateClientProjectQueries,
   isOptimisticTaskPending,
   isSameOrgContext,
@@ -1610,7 +1611,7 @@ export function ProjectDetailView({
       const originOrg = captureCurrentOrg();
       const originSlug = activeContextRef.current.slug;
       cancelProjectBoardQueries(activeQueryClient);
-      beginProjectBoardWave(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient, originOrg);
       const holder: CreateTaskMutateHolder = {
         value: undefined,
         cancelled: false,
@@ -1683,17 +1684,22 @@ export function ProjectDetailView({
       toast(errorMessage(err), 'error');
     },
     onSettled: (_data, _err, _vars, holder) => {
-      if (holder) holder.settled = true;
-      finishOptimisticTaskCreate(activeQueryClient, holder?.value);
-      endProjectBoardWave(activeQueryClient, () => {
-        if (
-          holder &&
-          isSameOrgContext(holder.originOrg) &&
-          activeContextRef.current.slug === holder.originSlug
-        ) {
-          invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
-        }
-      });
+      if (holder) {
+        holder.settled = true;
+        finishOptimisticTaskCreate(activeQueryClient, holder.value);
+        endProjectBoardWave(
+          activeQueryClient,
+          () => {
+            if (
+              isSameOrgContext(holder.originOrg) &&
+              activeContextRef.current.slug === holder.originSlug
+            ) {
+              invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
+            }
+          },
+          holder.originOrg,
+        );
+      }
     },
   });
 
@@ -1701,6 +1707,7 @@ export function ProjectDetailView({
     value: OptimisticRemoveTaskContext | undefined;
     cancelled: boolean;
     settled: boolean;
+    committed: boolean;
     originOrg: string | null;
     originSlug: string;
   };
@@ -1711,11 +1718,12 @@ export function ProjectDetailView({
       const originOrg = captureCurrentOrg();
       const originSlug = activeContextRef.current.slug;
       cancelProjectBoardQueries(activeQueryClient);
-      beginProjectBoardWave(activeQueryClient);
+      beginProjectBoardWave(activeQueryClient, originOrg);
       const holder: RemoveTaskMutateHolder = {
         value: undefined,
         cancelled: false,
         settled: false,
+        committed: false,
         originOrg,
         originSlug,
       };
@@ -1740,6 +1748,15 @@ export function ProjectDetailView({
       );
       return holder;
     },
+    onSuccess: (_data, vars, holder) => {
+      if (holder) holder.committed = true;
+      finishOptimisticTaskRemove(activeQueryClient, holder?.value, {
+        committed: true,
+        projectId: vars.projectId,
+        taskId: vars.taskId,
+        originOrg: holder?.originOrg,
+      });
+    },
     onError: (err, _vars, holder) => {
       if (holder) holder.cancelled = true;
       if (
@@ -1752,17 +1769,28 @@ export function ProjectDetailView({
       rollbackOptimisticTaskRemove(activeQueryClient, holder.value);
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _vars, holder) => {
-      if (holder) holder.settled = true;
-      endProjectBoardWave(activeQueryClient, () => {
-        if (
-          holder &&
-          isSameOrgContext(holder.originOrg) &&
-          activeContextRef.current.slug === holder.originSlug
-        ) {
-          invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
-        }
-      });
+    onSettled: (_data, _err, vars, holder) => {
+      if (holder) {
+        holder.settled = true;
+        finishOptimisticTaskRemove(activeQueryClient, holder.value, {
+          committed: holder.committed,
+          projectId: vars.projectId,
+          taskId: vars.taskId,
+          originOrg: holder.originOrg,
+        });
+        endProjectBoardWave(
+          activeQueryClient,
+          () => {
+            if (
+              isSameOrgContext(holder.originOrg) &&
+              activeContextRef.current.slug === holder.originSlug
+            ) {
+              invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, holder.originOrg);
+            }
+          },
+          holder.originOrg,
+        );
+      }
     },
   });
 
