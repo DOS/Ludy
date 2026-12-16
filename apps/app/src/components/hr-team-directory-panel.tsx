@@ -5,7 +5,7 @@
 // - RBAC-safe Internal Directory (no wages, CCCD, bank, tax ID, or DOB year)
 // - Deterministic Birthdays (day/month only) & 1+ year Work Anniversaries
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useMemo, useState } from 'react';
+import { startTransition, useDeferredValue, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -189,6 +189,9 @@ export function HrTeamDirectoryWorkspace({
   const [search, setSearch] = useState('');
   const [startOn, setStartOn] = useState(today);
   const [endOn, setEndOn] = useState(defaultEnd);
+  const deferredSearch = useDeferredValue(search);
+  const deferredStartOn = useDeferredValue(startOn);
+  const deferredEndOn = useDeferredValue(endOn);
   const [windowDays, setWindowDays] = useState<number>(30);
 
   const entityFilter = legalEntityId || undefined;
@@ -204,8 +207,8 @@ export function HrTeamDirectoryWorkspace({
   const absencesQ = useQuery({
     ...orpc.hr.team.absences.queryOptions({
       input: {
-        startOn,
-        endOn: endOn >= startOn ? endOn : startOn,
+        startOn: deferredStartOn,
+        endOn: deferredEndOn >= deferredStartOn ? deferredEndOn : deferredStartOn,
         ...(entityFilter ? { legalEntityId: entityFilter } : {}),
         ...(deptFilter ? { departmentId: deptFilter } : {}),
       },
@@ -219,7 +222,7 @@ export function HrTeamDirectoryWorkspace({
       input: {
         ...(entityFilter ? { legalEntityId: entityFilter } : {}),
         ...(deptFilter ? { departmentId: deptFilter } : {}),
-        ...(search.trim() ? { search: search.trim() } : {}),
+        ...(deferredSearch.trim() ? { search: deferredSearch.trim() } : {}),
       },
     }),
     enabled: tab === 'directory',
@@ -309,7 +312,7 @@ export function HrTeamDirectoryWorkspace({
                 aria-controls={active ? panelId(item.id) : undefined}
                 tabIndex={active ? 0 : -1}
                 data-testid={`hr-team-tab-${item.id}`}
-                className="min-h-11 flex-none px-3"
+                className="max-md:min-h-11 flex-none px-3"
               >
                 {item.label}
               </TabsTrigger>
@@ -335,10 +338,8 @@ export function HrTeamDirectoryWorkspace({
                     value={startOn}
                     onChange={(ev) => {
                       const next = ev.target.value || today;
-                      startTransition(() => {
-                        setStartOn(next);
-                        if (endOn < next) setEndOn(next);
-                      });
+                      setStartOn(next);
+                      if (endOn < next) setEndOn(next);
                     }}
                     className={PHONE_TARGET}
                     data-testid="hr-team-absence-start"
@@ -352,8 +353,7 @@ export function HrTeamDirectoryWorkspace({
                     min={startOn}
                     value={endOn}
                     onChange={(ev) => {
-                      const next = ev.target.value || startOn;
-                      startTransition(() => setEndOn(next));
+                      setEndOn(ev.target.value || startOn);
                     }}
                     className={PHONE_TARGET}
                     data-testid="hr-team-absence-end"
@@ -385,8 +385,8 @@ export function HrTeamDirectoryWorkspace({
                 <HrAbsenceCoverageCard
                   {...(entityFilter ? { legalEntityId: entityFilter } : {})}
                   {...(deptFilter ? { departmentId: deptFilter } : {})}
-                  startOn={startOn}
-                  endOn={endOn >= startOn ? endOn : startOn}
+                  startOn={deferredStartOn}
+                  endOn={deferredEndOn >= deferredStartOn ? deferredEndOn : deferredStartOn}
                   lang={lang}
                 />
               )}
@@ -534,10 +534,7 @@ export function HrTeamDirectoryWorkspace({
                       type="search"
                       value={search}
                       placeholder={t('filters.searchPlaceholder')}
-                      onChange={(ev) => {
-                        const nextSearch = ev.target.value;
-                        startTransition(() => setSearch(nextSearch));
-                      }}
+                      onChange={(ev) => setSearch(ev.target.value)}
                       className={`min-w-64 ${PHONE_TARGET}`}
                       data-testid="hr-team-directory-search"
                     />

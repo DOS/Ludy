@@ -155,8 +155,8 @@ export function HrOnboardingReviewQueue() {
   const activeRow = peek.activeItem;
 
   useEffect(() => {
-    approve.reset?.();
-    reject.reset?.();
+    if (!approve.isPending) approve.reset?.();
+    if (!reject.isPending) reject.reset?.();
   }, [activeRow?.id]);
 
   const describeOnboarding = (r: HrOnboardingSubmissionView) => {
@@ -562,9 +562,9 @@ export function HrOvertimeReviewQueue() {
   const activeRow = peek.activeItem;
 
   useEffect(() => {
-    approveL1.reset?.();
-    approveFinal.reset?.();
-    reject.reset?.();
+    if (!approveL1.isPending) approveL1.reset?.();
+    if (!approveFinal.isPending) approveFinal.reset?.();
+    if (!reject.isPending) reject.reset?.();
   }, [activeRow?.id]);
 
   return (

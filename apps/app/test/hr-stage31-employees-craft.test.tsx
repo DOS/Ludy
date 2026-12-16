@@ -500,7 +500,7 @@ function makeConversionHubData(): HrContractConversionHubResult {
         conversionDeadlineOn: '2027-01-26',
         art20AutoIndefiniteTriggered: false,
         mustConvertToIndefinite: false,
-        recommendedAction: 'renew_contract',
+        recommendedAction: 'renew_fixed_term',
         latestAddendumId: null,
         latestAddendumNumber: null,
         latestAddendumStatus: null,
@@ -637,6 +637,8 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
     const severanceHtml = renderSsr(<SeveranceCalculatorPanel employeeId={EMP_ID} employeeEndedOn="2026-12-31" />);
     expect(severanceHtml).toContain('data-slot="tabs"');
     expect(severanceHtml).toContain('data-variant="line"');
+    expect(severanceHtml).toContain(`allowance-tabpanel-art46-${EMP_ID}`);
+    expect(severanceHtml).toContain(`allowance-tabpanel-art47-${EMP_ID}`);
     expect(severanceHtml).toContain('data-testid="hr-severance-tab-art46"');
     expect(severanceHtml).toContain('data-testid="hr-severance-tab-art47"');
 

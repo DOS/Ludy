@@ -2,7 +2,7 @@
 // Stage 28A Step 2 (#8749): Unified Probation Extension & Art. 20/25 Contract Conversion Hub UI
 // with 1-click conversion confirmation sheet, statutory BLLD 2019 badges, and inline Ly audit banner.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_ART20_EXCEPTION_CODES,
@@ -318,6 +318,7 @@ export function HrContractConversionHubPanel({
     focus === 'probation' ? 'probation' : focus === 'expiring' ? 'expiring' : 'all',
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sheetState, setSheetState] = useState<OneClickSheetState | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -411,7 +412,7 @@ export function HrContractConversionHubPanel({
 
   const visibleItems = useMemo(() => {
     if (!data) return [];
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return data.items.filter((item) => {
       if (!matchesFilterGroup(item, filterGroup)) return false;
       if (!q) return true;
@@ -423,7 +424,7 @@ export function HrContractConversionHubPanel({
         (item.latestAddendumNumber ?? '').toLowerCase().includes(q)
       );
     });
-  }, [data, filterGroup, searchQuery]);
+  }, [data, filterGroup, deferredSearchQuery]);
 
   const batchEligibleIds = useMemo(
     () =>
@@ -561,10 +562,7 @@ export function HrContractConversionHubPanel({
           <Input
             id={`${uid}-search`}
             value={searchQuery}
-            onChange={(e) => {
-              const next = e.target.value;
-              startTransition(() => setSearchQuery(next));
-            }}
+            onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t('searchPlaceholder')}
             className={`${PHONE_TARGET} min-h-11`}
             data-testid="hr-contract-conversion-search"
@@ -579,10 +577,12 @@ export function HrContractConversionHubPanel({
               value={legalEntityId}
               onChange={(e) => {
                 const nextEntity = e.target.value;
-                startTransition(() => setLegalEntityId(nextEntity));
-                setAuditState(null);
-                setSelectedIds([]);
-                setSuccessNotice(null);
+                startTransition(() => {
+                  setLegalEntityId(nextEntity);
+                  setAuditState(null);
+                  setSelectedIds([]);
+                  setSuccessNotice(null);
+                });
               }}
               className={`max-w-full ${PHONE_SELECT}`}
               data-testid="hr-contract-conversion-entity"

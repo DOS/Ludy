@@ -702,14 +702,14 @@ export function HrEmployeeBulkModal({
       >
         <TabsTrigger
           value="import"
-          className="min-h-11 flex-none px-3"
+          className="max-md:min-h-11 flex-none px-3"
           data-testid="hr-bulk-tab-import"
         >
           {t('importTab')}
         </TabsTrigger>
         <TabsTrigger
           value="export"
-          className="min-h-11 flex-none px-3"
+          className="max-md:min-h-11 flex-none px-3"
           data-testid="hr-bulk-tab-export"
         >
           {t('exportTab')}

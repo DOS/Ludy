@@ -3,7 +3,7 @@
 // Displays monthly departing employees, blockers, final settlement totals, 03/TNCN & D02-LT status,
 // 1-click 4-sheet .xlsx download, and an explicit human-approved confirmation flow for settle_and_close.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -70,6 +70,8 @@ export function HrOffboardingPackCard({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const monthValid = MONTH_RE.test(month);
+  const deferredMonth = useDeferredValue(month);
+  const deferredMonthValid = MONTH_RE.test(deferredMonth);
   const activeEntityId = selectedEntityOverride ?? legalEntityId;
 
   const entitiesQuery = useQuery({
@@ -80,13 +82,13 @@ export function HrOffboardingPackCard({
   });
 
   const summaryQuery = useQuery({
-    queryKey: ['hr', 'payroll', 'offboardingPack', 'summary', orgSlug, month, activeEntityId],
+    queryKey: ['hr', 'payroll', 'offboardingPack', 'summary', orgSlug, deferredMonth, activeEntityId],
     queryFn: () =>
       api.hr.payroll.offboardingPack.summary({
-        month,
+        month: deferredMonth,
         ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
       }),
-    enabled: summaryOverride === undefined && errorOverride === undefined && monthValid,
+    enabled: summaryOverride === undefined && errorOverride === undefined && deferredMonthValid,
     retry: false,
   });
 
@@ -252,10 +254,7 @@ export function HrOffboardingPackCard({
             type="month"
             className={PHONE_INPUT_TARGET}
             value={month}
-            onChange={(e) => {
-              const nextMonth = e.target.value;
-              startTransition(() => setMonth(nextMonth));
-            }}
+            onChange={(e) => setMonth(e.target.value)}
             data-testid="hr-offboarding-pack-month"
           />
         </div>

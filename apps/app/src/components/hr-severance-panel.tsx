@@ -246,49 +246,51 @@ export function SeveranceCalculatorPanel({
 
   const switchMode = (nextMode: AllowanceCalculatorMode) => {
     if (nextMode === mode) return;
-    if (formValid) {
-      const activeSubmittedAsk = mode === 'severance' ? submittedSeveranceAsk : submittedJobLossAsk;
-      const carriedWorked =
-        sharedDraft.totalWorkedMonths ??
-        (activeSubmittedAsk.totalWorkedMonths !== undefined ? String(activeSubmittedAsk.totalWorkedMonths) : undefined);
-      const effectiveDraft: SharedTerminationDraft = {
-        ...sharedDraft,
-        endedOn,
-        unemploymentInsuredMonths: insuredText,
-        priorSettledMonths: settledText,
-        paidAmount: paidText,
-        ...(carriedWorked !== undefined ? { totalWorkedMonths: carriedWorked } : {}),
-      };
-      const nextData = nextMode === 'job_loss' ? jobLossQuery.data : severanceQuery.data;
-      const canReuseNextWages =
-        nextData !== undefined &&
-        endedOn === nextData.endedOn &&
-        (totalWorkedText === '' ||
-          Number(totalWorkedText) === nextData.totalWorkedMonths ||
-          (Number(totalWorkedText) >= 6 && nextData.sixMonthWages.length === 6));
-      if (canReuseNextWages) {
-        const matchesNextData =
+    startTransition(() => {
+      if (formValid) {
+        const activeSubmittedAsk = mode === 'severance' ? submittedSeveranceAsk : submittedJobLossAsk;
+        const carriedWorked =
+          sharedDraft.totalWorkedMonths ??
+          (activeSubmittedAsk.totalWorkedMonths !== undefined ? String(activeSubmittedAsk.totalWorkedMonths) : undefined);
+        const effectiveDraft: SharedTerminationDraft = {
+          ...sharedDraft,
+          endedOn,
+          unemploymentInsuredMonths: insuredText,
+          priorSettledMonths: settledText,
+          paidAmount: paidText,
+          ...(carriedWorked !== undefined ? { totalWorkedMonths: carriedWorked } : {}),
+        };
+        const nextData = nextMode === 'job_loss' ? jobLossQuery.data : severanceQuery.data;
+        const canReuseNextWages =
+          nextData !== undefined &&
           endedOn === nextData.endedOn &&
-          insuredText === String(nextData.unemploymentInsuredMonths) &&
-          settledText === String(nextData.priorSettledMonths) &&
-          paidText === (nextData.paidAmount ?? '') &&
-          (carriedWorked === undefined || Number(carriedWorked) === nextData.totalWorkedMonths);
-        setSharedDraft(matchesNextData ? {} : effectiveDraft);
-      } else {
-        const targetReason =
-          nextMode === 'job_loss'
-            ? (jobLossReasonDraft ?? jobLossQuery.data?.terminationReason)
-            : (severanceReasonDraft ?? severanceQuery.data?.terminationReason);
-        const nextAsk = buildSwitchedAllowanceAsk(nextMode, employeeId, effectiveDraft, targetReason, activeData, employeeEndedOn);
-        if (nextMode === 'job_loss') {
-          setSubmittedJobLossAsk(nextAsk as HrEmployeeJobLossAsk);
+          (totalWorkedText === '' ||
+            Number(totalWorkedText) === nextData.totalWorkedMonths ||
+            (Number(totalWorkedText) >= 6 && nextData.sixMonthWages.length === 6));
+        if (canReuseNextWages) {
+          const matchesNextData =
+            endedOn === nextData.endedOn &&
+            insuredText === String(nextData.unemploymentInsuredMonths) &&
+            settledText === String(nextData.priorSettledMonths) &&
+            paidText === (nextData.paidAmount ?? '') &&
+            (carriedWorked === undefined || Number(carriedWorked) === nextData.totalWorkedMonths);
+          setSharedDraft(matchesNextData ? {} : effectiveDraft);
         } else {
-          setSubmittedSeveranceAsk(nextAsk as HrEmployeeSeveranceAsk);
+          const targetReason =
+            nextMode === 'job_loss'
+              ? (jobLossReasonDraft ?? jobLossQuery.data?.terminationReason)
+              : (severanceReasonDraft ?? severanceQuery.data?.terminationReason);
+          const nextAsk = buildSwitchedAllowanceAsk(nextMode, employeeId, effectiveDraft, targetReason, activeData, employeeEndedOn);
+          if (nextMode === 'job_loss') {
+            setSubmittedJobLossAsk(nextAsk as HrEmployeeJobLossAsk);
+          } else {
+            setSubmittedSeveranceAsk(nextAsk as HrEmployeeSeveranceAsk);
+          }
+          setSharedDraft({});
         }
-        setSharedDraft({});
       }
-    }
-    startTransition(() => setMode(nextMode));
+      setMode(nextMode);
+    });
   };
 
   const submit = () => {
@@ -325,7 +327,8 @@ export function SeveranceCalculatorPanel({
 
   const tabArt46Id = `allowance-tab-art46-${employeeId}`;
   const tabArt47Id = `allowance-tab-art47-${employeeId}`;
-  const panelId = `allowance-tabpanel-${employeeId}`;
+  const panelArt46Id = `allowance-tabpanel-art46-${employeeId}`;
+  const panelArt47Id = `allowance-tabpanel-art47-${employeeId}`;
   const panelTitle = mode === 'severance' ? t('severance.title') : t('jobLoss.title');
 
   const excludedMonths = liveJobLossCalc
@@ -361,7 +364,6 @@ export function SeveranceCalculatorPanel({
     });
   })();
 
-  const activeTabId = mode === 'severance' ? tabArt46Id : tabArt47Id;
   const panelBody = (
     <>
       <h4 className="text-sm font-semibold text-foreground">{panelTitle}</h4>
@@ -636,9 +638,9 @@ export function SeveranceCalculatorPanel({
           <TabsTrigger
             id={tabArt46Id}
             value="severance"
-            aria-controls={mode === 'severance' ? panelId : undefined}
+            aria-controls={mode === 'severance' ? panelArt46Id : undefined}
             tabIndex={mode === 'severance' ? 0 : -1}
-            className="min-h-11 flex-none px-3"
+            className="max-md:min-h-11 flex-none px-3"
             data-testid="hr-severance-tab-art46"
           >
             {t('severance.tabArt46')}
@@ -646,19 +648,19 @@ export function SeveranceCalculatorPanel({
           <TabsTrigger
             id={tabArt47Id}
             value="job_loss"
-            aria-controls={mode === 'job_loss' ? panelId : undefined}
+            aria-controls={mode === 'job_loss' ? panelArt47Id : undefined}
             tabIndex={mode === 'job_loss' ? 0 : -1}
-            className="min-h-11 flex-none px-3"
+            className="max-md:min-h-11 flex-none px-3"
             data-testid="hr-severance-tab-art47"
           >
             {t('severance.tabArt47')}
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="severance" id={panelId} aria-labelledby={activeTabId}>
+        <TabsContent value="severance" id={panelArt46Id} aria-labelledby={tabArt46Id}>
           {mode === 'severance' ? panelBody : null}
         </TabsContent>
-        <TabsContent value="job_loss" id={panelId} aria-labelledby={activeTabId}>
+        <TabsContent value="job_loss" id={panelArt47Id} aria-labelledby={tabArt47Id}>
           {mode === 'job_loss' ? panelBody : null}
         </TabsContent>
       </Tabs>

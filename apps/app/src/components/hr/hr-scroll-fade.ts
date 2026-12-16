@@ -54,6 +54,9 @@ export function useHorizontalScrollFade(measureKey?: unknown) {
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateFade);
     ro.observe(el);
+    if (el.firstElementChild) {
+      ro.observe(el.firstElementChild);
+    }
     return () => ro.disconnect();
   }, [measureKey, updateFade]);
 
@@ -66,6 +69,6 @@ export function useHorizontalScrollFade(measureKey?: unknown) {
     hasMask,
     onScroll: updateFade,
     maskStyle,
-    unmaskedContainerClassName: hasMask ? 'focus-visible:outline-none focus-visible:ring-0' : undefined,
+    unmaskedContainerClassName: 'focus-visible:outline-none focus-visible:ring-0',
   };
 }

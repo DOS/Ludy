@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 27 (S27-1, #8650): 1-Click Offboarding Settlement Hub & Inline Metered Ly Blocker Explainer.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -122,6 +122,8 @@ export function HrOffboardingHubPanel({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const validMonth = MONTH_RE.test(month);
+  const deferredMonth = useDeferredValue(month);
+  const validDeferredMonth = MONTH_RE.test(deferredMonth);
   const scopeKey = `${activeSlug}:${month}:${legalEntityId}`;
   const scopeKeyRef = useRef(scopeKey);
   const explainReqRef = useRef(0);
@@ -144,11 +146,11 @@ export function HrOffboardingHubPanel({
   const hubQuery = useQuery({
     ...orpc.hr.offboarding.settlementHub.queryOptions({
       input: {
-        month: validMonth ? month : defaultMonth,
+        month: validDeferredMonth ? deferredMonth : defaultMonth,
         ...(legalEntityId ? { legalEntityId } : {}),
       },
     }),
-    enabled: dataOverride === undefined && errorOverride === undefined && validMonth,
+    enabled: dataOverride === undefined && errorOverride === undefined && validDeferredMonth,
     ...ONCE,
   });
 
@@ -281,8 +283,7 @@ export function HrOffboardingHubPanel({
             type="month"
             value={month}
             onChange={(e) => {
-              const nextMonth = e.target.value;
-              startTransition(() => setMonth(nextMonth));
+              setMonth(e.target.value);
               setExplainState(null);
               setActionNotice(null);
             }}
@@ -299,9 +300,11 @@ export function HrOffboardingHubPanel({
               value={legalEntityId}
               onChange={(e) => {
                 const nextEntity = e.target.value;
-                startTransition(() => setLegalEntityId(nextEntity));
-                setExplainState(null);
-                setActionNotice(null);
+                startTransition(() => {
+                  setLegalEntityId(nextEntity);
+                  setExplainState(null);
+                  setActionNotice(null);
+                });
               }}
               className={`max-w-full ${PHONE_SELECT}`}
               data-testid="hr-offboarding-hub-entity"

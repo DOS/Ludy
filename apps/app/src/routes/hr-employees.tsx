@@ -2909,9 +2909,9 @@ export function LeaveApprovalQueue() {
   const activeRow = peek.activeItem;
 
   useEffect(() => {
-    approveL1.reset?.();
-    approveFinal.reset?.();
-    reject.reset?.();
+    if (!approveL1.isPending) approveL1.reset?.();
+    if (!approveFinal.isPending) approveFinal.reset?.();
+    if (!reject.isPending) reject.reset?.();
   }, [activeRow?.id]);
 
   return (
