@@ -72,10 +72,6 @@ suite('finance.voucher.print_payload', () => {
     return { orgId, owner };
   };
 
-  it('verifies the query is registered', async () => {
-    expect(_runtime.getQuery('finance.voucher.print_payload')).toBeDefined();
-  });
-
   it('prints a cash voucher (02-TT)', async () => {
     const { orgId, owner } = await setupOrg();
     const v1 = randomUUID();
@@ -93,6 +89,7 @@ suite('finance.voucher.print_payload', () => {
     });
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: v1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
     expect(res.template).toBe('02-TT');
     expect(res.lines).toHaveLength(1);
     expect(res.lines[0].debitAccount).toBe('331');
@@ -116,6 +113,7 @@ suite('finance.voucher.print_payload', () => {
     });
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: v1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
     expect(res.draftWatermark).toBe(true);
     expect(res.watermarkKind).toBe('reversed');
   });
@@ -134,6 +132,7 @@ suite('finance.voucher.print_payload', () => {
     });
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
     expect(res.draftWatermark).toBe(true);
     expect(res.watermarkKind).toBe('voided');
   });
@@ -152,6 +151,7 @@ suite('finance.voucher.print_payload', () => {
     });
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: p1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
     expect(res.draftWatermark).toBe(true);
     expect(res.watermarkKind).toBe('draft');
   });
