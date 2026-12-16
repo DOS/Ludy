@@ -134,8 +134,8 @@ const {
   resolveCoworkerChatStatus,
   streamMessage,
 } = await import('../src/lib/coworker-chat.ts');
-const { CoworkerChatDrawer, CoworkerChatPanel } = await import('../src/components/coworker-chat-drawer.tsx');
-const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
+const { CoworkerChatPanel } = await import('../src/components/coworker-chat-drawer.tsx');
+const { VyDrawer, VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
 function VyDrawerBodyWrapper(props: any) {
   const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
@@ -544,7 +544,7 @@ describe('coworker-chat i18n & ADR-0018 source invariants (#5683)', () => {
   });
 });
 
-describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', () => {
+describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
   const domHarness = createScopedDomHarness();
   const originalFetch = globalThis.fetch;
   let activeRoot: ReturnType<typeof createRoot> | null = null;
@@ -781,7 +781,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(textContentOf(findByTestId(container, 'coworker-message-reply')!)).toContain('Dang tong hop...');
   });
 
-  it('closes CoworkerChatDrawer on Escape with dialog ARIA attributes and restores trigger focus', async () => {
+  it('closes VyDrawer on Escape with dialog ARIA attributes and restores trigger focus', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 })) as typeof fetch;
 
@@ -811,7 +811,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
             >
               Open
             </button>
-            <CoworkerChatDrawer
+            <VyDrawer
               orgId={ORG_ID}
               slug="acme"
               open={open}
@@ -874,7 +874,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     );
     expect(html).toContain('data-testid="coworker-chat-panel"');
     expect(html).toContain('data-chat-status="aiOff"');
-    expect(html).toContain('data-testid="vy-drawer-ai-off"');
+    expect(html).toContain('data-testid="coworker-chat-status"');
     expect(html).toContain('data-testid="vy-drawer-today-summary"');
     expect(html).toContain('href="/acme/inbox"');
     // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
@@ -1223,7 +1223,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
   });
 
   it('routes Finance contextual quick-prompt chips in VyDrawerBody into Vy composer and deterministic prompt card (#8434)', async () => {
-    apiState.pathname = '/acme/inbox';
+    apiState.pathname = '/acme/finance';
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
