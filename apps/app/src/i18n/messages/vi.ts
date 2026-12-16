@@ -509,6 +509,7 @@ export const vi = {
       when: 'Lúc {when}',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectItem: 'Xem nhanh {title}',
       kind: 'Loại việc',
@@ -2604,6 +2605,7 @@ export const vi = {
       adjustedBy: 'Được điều chỉnh bởi hóa đơn {invoice}',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh chứng từ {name}',
       fileSection: 'Tệp chứng từ gốc',
@@ -6668,6 +6670,7 @@ export const vi = {
       openEmployeeBtn: 'Mở',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh yêu cầu của {name}',
       employee: 'Nhân viên',
@@ -41184,6 +41187,7 @@ export const vi = {
       announceJumped: 'Đã chuyển sang mục {tab}.',
     },
     peek: {
+      printVoucher: 'In chứng từ',
       inspect: 'Xem nhanh',
       inspectOf: 'Xem nhanh hồ sơ {title}',
       metaSection: 'Thông tin hồ sơ',
