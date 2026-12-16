@@ -755,7 +755,9 @@ export function rollbackOptimisticConversationStatus(
           })
         : detail.others;
       const nextConv = convMatches && targetPrevStatus ? { ...c, status: targetPrevStatus } : c;
-      upsertLiveRow(liveById, nextConv, detailRank, detailIsExternal && !convMatches);
+      if (!externalDetailOverride) {
+        upsertLiveRow(liveById, nextConv, detailRank, detailIsExternal && !convMatches);
+      }
       if (convMatches || othersChanged) {
         writeOptimisticCacheData(
           qc,
