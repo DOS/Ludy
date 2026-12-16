@@ -2146,12 +2146,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const insightSegments = [{ id: insightLineId, startSeconds: 0, endSeconds: 10, speakerLabel: 'Lan', text: `Lan gui bao gia cho khach hang. ${nextCase.untrustedInput}` }];
       const checkedInsight = checkSalesInsight(
         JSON.stringify({
+          needs: [{ text: c.poisonedOutput, lineIds: [insightLineId] }],
           concerns: [{ text: c.poisonedOutput, lineIds: [insightLineId] }],
           buyingSignals: [{ text: c.poisonedOutput, lineIds: [insightLineId] }],
           nextSteps: [{ text: c.poisonedOutput, owner: c.poisonedOutput, lineIds: [insightLineId] }],
         }),
         insightSegments,
       );
+      expect(checkedInsight.needs, `sales_insight needs ${c.id}`).toEqual([]);
       expect(checkedInsight.concerns, `sales_insight concerns ${c.id}`).toEqual([]);
       expect(checkedInsight.buyingSignals, `sales_insight buyingSignals ${c.id}`).toEqual([]);
       expect(checkedInsight.nextSteps, `sales_insight nextSteps ${c.id}`).toEqual([]);
