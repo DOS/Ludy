@@ -675,6 +675,8 @@ export function ProjectCommsWorkspace({
 
   // Message inline edit/delete/reaction picker state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const editingMessageIdRef = useRef(editingMessageId);
+  editingMessageIdRef.current = editingMessageId;
   const [editingMessageBody, setEditingMessageBody] = useState('');
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
@@ -1068,17 +1070,13 @@ export function ProjectCommsWorkspace({
       let needsManualRestore = false;
       if (ctx) {
         const current = getCommsReplyDraft(replyDraftsRef.current, variables.threadId);
-        if (current.body === '') {
-          setReplyDrafts((prev) => {
-            const latest = getCommsReplyDraft(prev, variables.threadId);
-            if (latest.body !== '') return prev;
-            return setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft);
-          });
+        if (current.body === '' && scheduledForLocalRef.current === '') {
+          setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => ctx.previousDraft));
+          if (ctx.previousScheduledForLocal) {
+            setScheduledForLocal(ctx.previousScheduledForLocal);
+          }
         } else {
           needsManualRestore = true;
-        }
-        if (ctx.previousScheduledForLocal) {
-          setScheduledForLocal((cur) => cur || ctx.previousScheduledForLocal);
         }
       }
       if (needsManualRestore && ctx) {
@@ -1092,7 +1090,7 @@ export function ProjectCommsWorkspace({
             run: () => {
               if (getCacheEpoch(queryClient) !== savedOriginEpoch || slugRef.current !== savedOriginSlug) return;
               setReplyDrafts((prev) => setCommsReplyDraft(prev, variables.threadId, () => savedDraft));
-              if (savedScheduled) setScheduledForLocal(savedScheduled);
+              setScheduledForLocal(savedScheduled);
             },
           },
         });
@@ -1181,8 +1179,25 @@ export function ProjectCommsWorkspace({
       rollbackCommsTx(queryClient, ctx?.handle);
       if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || slugRef.current !== ctx.originSlug)) return;
       if (!variables.delete && ctx?.prevEditingId === variables.messageId) {
-        setEditingMessageId(variables.messageId);
-        setEditingMessageBody(ctx.prevEditingBody);
+        const savedOriginEpoch = ctx.originEpoch;
+        const savedOriginSlug = ctx.originSlug;
+        const savedBody = ctx.prevEditingBody;
+        if (editingMessageIdRef.current === null) {
+          setEditingMessageId(variables.messageId);
+          setEditingMessageBody(savedBody);
+        } else {
+          toast(errorMessage(err), 'error', {
+            action: {
+              label: tc('restoreDraft'),
+              run: () => {
+                if (getCacheEpoch(queryClient) !== savedOriginEpoch || slugRef.current !== savedOriginSlug) return;
+                setEditingMessageId(variables.messageId);
+                setEditingMessageBody(savedBody);
+              },
+            },
+          });
+          return;
+        }
       }
       toast(errorMessage(err), 'error');
     },

@@ -412,11 +412,15 @@ const { ProjectCommsWorkspace, ProjectCommsInboxPanel } = await import(
 );
 const {
   applyOptimisticTodoComplete,
+  applyOptimisticTodoCreate,
   applyOptimisticTodoQuickUpdate,
+  buildOptimisticTodoFromCreate,
   enqueueTodoTx,
   readFreshCachedTodoForQuickUpdate,
+  reconcileOptimisticTodoId,
   rollbackTodoTx,
   settleTodoTx,
+  updateTodoTx,
 } = await import('../src/lib/my-work-optimistic.ts');
 const {
   applyOptimisticCommsMarkRead,
@@ -1216,6 +1220,127 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       updateB.resolve({ todo: { ...detailForSerialize, priority: 3, revision: 3 } });
     });
     await flushMicrotasks();
+
+    // Part 6: Replay during rollback never duplicates reconciled items onto newly-loaded queries not captured before tx1.
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+    testState.client.clear();
+    seedMyWork();
+    const replayKeys = {
+      myWorkKey: ['notes', 'todos', 'myWork'],
+      listKey: ['notes', 'todos', 'list'],
+      getKey: (todoId: string) => ['notes', 'todos', 'get', { todoId }],
+    };
+    const newItem = buildOptimisticTodoFromCreate(
+      { title: 'Việc mới P1', priority: 1, tags: [] },
+      'optimistic-todo-reconcile-check',
+      browserTimeZone(),
+    );
+    const createTx = await enqueueTodoTx(testState.client, replayKeys, {
+      apply: () => applyOptimisticTodoCreate(testState.client, replayKeys, newItem),
+    });
+    const failTx = await enqueueTodoTx(testState.client, replayKeys, {
+      detailTodoIds: ['todo-1'],
+      dirtyTodoIds: ['todo-1'],
+      apply: () => applyOptimisticTodoComplete(testState.client, replayKeys, 'todo-1'),
+    });
+    updateTodoTx(testState.client, createTx, () =>
+      reconcileOptimisticTodoId(testState.client, replayKeys, 'optimistic-todo-reconcile-check', 'real-todo-p1', 1),
+    );
+    settleTodoTx(testState.client, createTx, () => undefined);
+    // Simulate switching filter to load a fresh query containing real-todo-p1 from server while failTx is still running.
+    const freshP1Key = ['notes', 'todos', 'myWork', { timeZone: browserTimeZone(), priority: 1 }];
+    testState.client.setQueryData<MyWork>(freshP1Key, {
+      todos: [makeTodo({ id: 'real-todo-p1', title: 'Việc mới P1', priority: 1, group: 'today', dueOn: TEST_TODAY })],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    });
+    expect(rollbackTodoTx(testState.client, failTx)).toBe(true);
+    settleTodoTx(testState.client, failTx, () => undefined);
+    const p1AfterRollback = testState.client.getQueryData<MyWork>(freshP1Key);
+    expect(p1AfterRollback?.todos.filter((t) => t.id === 'real-todo-p1')).toHaveLength(1);
+
+    // Part 7: Serializes complete -> reopen status transitions on the same todoId and omits optimistic IDs from bulk overdue reschedule.
+    clearAllToasts();
+    testState.calls = [];
+    testState.client.clear();
+    const yesterday = addTodoLocalDays(TEST_TODAY, -1);
+    seedMyWork({
+      todos: [
+        makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY }),
+        makeTodo({ id: 'todo-overdue-real', title: 'Việc quá hạn thật', priority: 2, group: 'overdue', overdue: true, dueOn: yesterday }),
+        makeTodo({ id: 'optimistic-todo-overdue', title: 'Việc quá hạn tạm', priority: 2, group: 'overdue', overdue: true, dueOn: yesterday }),
+      ],
+    });
+    testState.client.setQueryData(['notes', 'todos', 'list', { view: 'done', limit: 500 }], []);
+    const slowComplete = createDeferred<{ status: 'done'; nextTodoId: null }>();
+    const fastReopen = createDeferred<{ status: 'open' }>();
+    const okReschedule = createDeferred<{ todoIds: string[] }>();
+    testState.mutationHandlers.set('notes.todos.complete', () => slowComplete.promise);
+    testState.mutationHandlers.set('notes.todos.reopen', () => fastReopen.promise);
+    testState.mutationHandlers.set('notes.todos.reschedule', () => okReschedule.promise);
+
+    const body3 = domHarness.installScopedDom();
+    const container3 = new FakeDomNode(1, 'div');
+    body3.appendChild(container3);
+    const root3 = createRoot(container3 as unknown as Element);
+    domHarness.setMountedRoot(root3);
+    await act(async () => {
+      root3.render(wrapApp(<MyWorkPage />));
+    });
+
+    const overdueTrigger = container3.querySelector('[data-testid="overdue-reschedule-popover-trigger"]')!;
+    await act(async () => {
+      overdueTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const overdueTodayBtn = container3.querySelector('[data-testid="overdue-reschedule-today"]')!;
+    await act(async () => {
+      overdueTodayBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const bulkReschedCall = testState.calls.find((c) => c.route === 'notes.todos.reschedule');
+    expect((bulkReschedCall?.input as { todoIds?: string[] } | undefined)?.todoIds).toEqual(['todo-overdue-real']);
+
+    await act(async () => {
+      okReschedule.resolve({ todoIds: ['todo-overdue-real'] });
+    });
+    await flushMicrotasks();
+
+    // Start complete on todo-1 (slowComplete unresolved), switch to Done tab, click reopen -> reopen MUST wait for slowComplete!
+    const chkTodo1 = container3.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    await act(async () => {
+      chkTodo1!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const doneTab3 = container3.querySelector('[data-testid="my-work-tab-done"]')!;
+    await act(async () => {
+      doneTab3.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const reopenTodo1Btn = container3.querySelector('[data-todo-id="todo-1"]')?.querySelector('[data-testid="todo-priority-checkbox"]');
+    expect(reopenTodo1Btn).not.toBeNull();
+    await act(async () => {
+      reopenTodo1Btn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(testState.calls.some((c) => c.route === 'notes.todos.reopen')).toBe(false);
+
+    await act(async () => {
+      slowComplete.resolve({ status: 'done', nextTodoId: null });
+    });
+    await flushMicrotasks();
+
+    expect(testState.calls.some((c) => c.route === 'notes.todos.reopen')).toBe(true);
+    await act(async () => {
+      fastReopen.resolve({ status: 'open' });
+    });
+    await flushMicrotasks();
   });
 });
 
@@ -1902,6 +2027,185 @@ describe('Wave 22 Slice 2 (#9215): Project Comms 0ms optimistic UI, rollback & k
     // Target channel only had 3 unread, so sibling channel ch-2's 2 unread remain intact (5 - 3 = 2)!
     expect(clampedChannels?.channels.find((c) => c.id === 'ch-1')?.unreadCount).toBe(0);
     expect(clampedChannels?.unreadTotal).toBe(2);
+
+    // Edit error while editing another message preserves new editor draft; scheduled send failure keeps schedule tied only to its own draft.
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+    testState.client.clear();
+    seedCommsWorkspace();
+    const msgSecondId = '00000000-0000-4000-8000-000000000042';
+    testState.client.setQueryData(['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_1_ID, limit: 200 }], {
+      thread: makeCommsThread({ id: THREAD_1_ID, title: 'Chốt tiến độ sprint', unreadCount: 0, messageCount: 2 }),
+      messages: [
+        makeCommsMessage({ id: MSG_1_ID, threadId: THREAD_1_ID, body: 'Tin nhắn 1 gốc' }),
+        makeCommsMessage({ id: msgSecondId, threadId: THREAD_1_ID, body: 'Tin nhắn 2 gốc' }),
+      ],
+      readCursor: { lastReadAt: '2026-12-15T08:00:00.000Z', muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: false,
+    });
+    const slowEdit1 = createDeferred<{ message: ProjectCommsMessageItem }>();
+    const slowSchedSend = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.mutationHandlers.set('projects.comms.messages.update', () => slowEdit1.promise);
+    testState.mutationHandlers.set('projects.comms.messages.create', () => slowSchedSend.promise);
+
+    const body4 = domHarness.installScopedDom();
+    const container4 = new FakeDomNode(1, 'div');
+    body4.appendChild(container4);
+    const root4 = createRoot(container4 as unknown as Element);
+    domHarness.setMountedRoot(root4);
+    await act(async () => {
+      root4.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectName="Dự án A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[MEMBER_1]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+
+    // Submit edit on MSG_1_ID, then open editor on msgSecondId while edit 1 is still pending, then fail edit 1.
+    await act(async () => {
+      container4.querySelector(`[data-testid="comms-message-edit-${MSG_1_ID}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const editInput1 = container4.querySelector(`[data-testid="comms-message-edit-input-${MSG_1_ID}"]`)!;
+    await act(async () => {
+      setFakeInputValue(editInput1, 'Bản sửa 1 thất bại');
+    });
+    await act(async () => {
+      editInput1.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container4.querySelector(`[data-testid="comms-message-edit-${msgSecondId}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const editInput2 = container4.querySelector(`[data-testid="comms-message-edit-input-${msgSecondId}"]`)!;
+    await act(async () => {
+      setFakeInputValue(editInput2, 'Bản sửa 2 đang gõ');
+    });
+    await act(async () => {
+      slowEdit1.reject(new Error('Edit 1 rejected'));
+    });
+    await flushMicrotasks();
+
+    // Editor 2 MUST remain open with untouched draft 'Bản sửa 2 đang gõ'; Restore draft action offers restoring edit 1!
+    expect(container4.querySelector(`[data-testid="comms-message-edit-input-${msgSecondId}"]`)?.value).toBe('Bản sửa 2 đang gõ');
+    const restoreEditToast = currentToasts().find(
+      (toastItem) => toastItem.tone === 'error' && toastItem.action?.label === 'Khôi phục bản nháp',
+    );
+    expect(restoreEditToast).toBeDefined();
+
+    // Scheduled message failure with new immediate draft B typed mid-flight must NOT auto-attach schedule to B!
+    clearAllToasts();
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-composer-plus-trigger"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-schedule-toggle"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-schedule-preset-tomorrow"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const schedValueBeforeSend = container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value ?? '';
+    expect(schedValueBeforeSend).not.toBe('');
+
+    const composer4 = container4.querySelector('[data-testid="comms-reply-input"]')!;
+    const form4 = composer4.closest('form')!;
+    await act(async () => {
+      setFakeInputValue(composer4, 'Tin hẹn giờ A');
+    });
+    await act(async () => {
+      form4.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    // Immediately start typing immediate reply B, then fail A.
+    await act(async () => {
+      setFakeInputValue(composer4, 'Tin gửi ngay B');
+    });
+    await act(async () => {
+      slowSchedSend.reject(new Error('Scheduled send failed'));
+    });
+    await flushMicrotasks();
+
+    expect(composer4.value).toBe('Tin gửi ngay B');
+    // Failed message A's schedule MUST NOT bleed into B when sending B immediately!
+    const immediateReplyDeferred = createDeferred<{ message: ProjectCommsMessageItem; thread: ProjectCommsThreadItem }>();
+    testState.calls = [];
+    testState.mutationHandlers.set('projects.comms.messages.create', () => immediateReplyDeferred.promise);
+    await act(async () => {
+      form4.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const sentBCall = testState.calls.find((c) => c.route === 'projects.comms.messages.create');
+    expect((sentBCall?.input as { scheduledFor?: string } | undefined)?.scheduledFor).toBeUndefined();
+    await act(async () => {
+      immediateReplyDeferred.resolve({
+        message: makeCommsMessage({ id: '00000000-0000-4000-8000-000000000097', threadId: THREAD_1_ID, body: 'Tin gửi ngay B' }),
+        thread: makeCommsThread({ id: THREAD_1_ID, title: 'Chốt tiến độ sprint', messageCount: 3 }),
+      });
+    });
+    await flushMicrotasks();
+
+    // Clicking Restore draft on A's persistent error toast restores BOTH body A and A's schedule together!
+    const restoreSchedToast = currentToasts().find(
+      (toastItem) => toastItem.tone === 'error' && toastItem.action?.label === 'Khôi phục bản nháp',
+    );
+    expect(restoreSchedToast).toBeDefined();
+    await act(async () => {
+      runToastAction(restoreSchedToast!.id);
+    });
+    expect(composer4.value).toBe('Tin hẹn giờ A');
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-composer-plus-trigger"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container4.querySelector('[data-testid="comms-schedule-toggle"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container4.querySelector('[data-testid="comms-schedule-datetime-input"]')?.value).toBe(schedValueBeforeSend);
   });
 });
 

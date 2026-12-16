@@ -206,6 +206,21 @@ function toastWithUndo(
 function isTodoRevisionConflict(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'TODO_REVISION_CONFLICT';
 }
+
+async function runSerializedTodoRpc<T>(
+  chains: Map<string, Promise<unknown>>,
+  todoId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = chains.get(todoId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  chains.set(todoId, next);
+  try {
+    return await next;
+  } finally {
+    if (chains.get(todoId) === next) chains.delete(todoId);
+  }
+}
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
 // The most to-dos one list shows; a longer list says so.
 const LIST_LIMIT = 500;
@@ -1661,6 +1676,7 @@ export function MyWorkPage() {
   activeSlugRef.current = slug;
   const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
   const quickUpdateChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const actChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const todoCacheKeys = useMemo(
     () => ({
       myWorkKey: orpc.notes.todos.myWork.key(),
@@ -1678,16 +1694,19 @@ export function MyWorkPage() {
         | { what: 'reopen' | 'restore'; todoId: string }
         | { what: 'reorder'; todoId: string; place: 'before' | 'after'; anchorId: string },
     ) => {
-      switch (v.what) {
-        case 'reorder':
-          return client.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId });
-        case 'complete':
-          return client.notes.todos.complete({ todoId: v.todoId });
-        case 'reopen':
-          return client.notes.todos.reopen({ todoId: v.todoId });
-        case 'restore':
-          return client.notes.todos.restore({ todoId: v.todoId });
+      if (v.what === 'reorder') {
+        return client.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId });
       }
+      return runSerializedTodoRpc(actChainRef.current, v.todoId, () => {
+        switch (v.what) {
+          case 'complete':
+            return client.notes.todos.complete({ todoId: v.todoId });
+          case 'reopen':
+            return client.notes.todos.reopen({ todoId: v.todoId });
+          case 'restore':
+            return client.notes.todos.restore({ todoId: v.todoId });
+        }
+      });
     },
     onMutate: async (v) => {
       const originSlug = slug;
@@ -1745,10 +1764,16 @@ export function MyWorkPage() {
                 if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
                 return false;
               }
-              await clientForOrg(undoSlug).notes.todos.reopen({
-                todoId: v.todoId,
-                ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
-              });
+              const runUndoReopen = () =>
+                clientForOrg(undoSlug).notes.todos.reopen({
+                  todoId: v.todoId,
+                  ...(completed.nextTodoId ? { undoNextTodoId: completed.nextTodoId } : {}),
+                });
+              if (activeSlugRef.current === undoSlug) {
+                await runSerializedTodoRpc(actChainRef.current, v.todoId, runUndoReopen);
+              } else {
+                await runUndoReopen();
+              }
               return true;
             } catch (undoError) {
               if (activeSlugRef.current === undoSlug) rollbackTodoTx(queryClient, undoHandle);
@@ -1786,27 +1811,31 @@ export function MyWorkPage() {
 
   const reschedule = useMutation({
     mutationFn: async (v: { todoIds: string[]; dueOn: string; bulk?: boolean }) => {
+      const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
+      if (persistedIds.length === 0) return [];
       const updatedIds: string[] = [];
-      for (const batch of chunkTodoIds(v.todoIds)) {
+      for (const batch of chunkTodoIds(persistedIds)) {
         const res = await client.notes.todos.reschedule({ todoIds: batch, dueOn: v.dueOn });
         updatedIds.push(...res.todoIds);
       }
       return updatedIds;
     },
     onMutate: async (v) => {
+      const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
+      if (persistedIds.length === 0) return undefined;
       const originSlug = slug;
       const originEpoch = getCacheEpoch(queryClient);
       setReschedulePrompt(null);
       const now = new Date();
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: v.todoIds,
-        dirtyTodoIds: v.todoIds,
-        apply: () => applyOptimisticTodoReschedule(queryClient, todoCacheKeys, v.todoIds, v.dueOn, now),
+        detailTodoIds: persistedIds,
+        dirtyTodoIds: persistedIds,
+        apply: () => applyOptimisticTodoReschedule(queryClient, todoCacheKeys, persistedIds, v.dueOn, now),
       });
       return { originEpoch, originSlug, handle };
     },
     onSuccess: (updatedIds, v, ctx) => {
-      if (ctx && (getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug)) return;
+      if (!ctx || getCacheEpoch(queryClient) !== ctx.originEpoch || activeSlugRef.current !== ctx.originSlug) return;
       const due = f.date(v.dueOn);
       toast(v.bulk ? t('reschedule.bulkMovedToast', { count: updatedIds.length, due }) : t('reschedule.movedToast', { due }), 'success');
     },
@@ -1930,7 +1959,7 @@ export function MyWorkPage() {
   };
 
   const quickUpdate = useMutation({
-    mutationFn: async (v: {
+    mutationFn: (v: {
       todoId: string;
       priority?: TodoPriority;
       dueOn?: string | null;
@@ -1958,31 +1987,20 @@ export function MyWorkPage() {
         });
       };
 
-      const prevChain = quickUpdateChainRef.current.get(v.todoId) ?? Promise.resolve();
-      const run = prevChain
-        .catch(() => undefined)
-        .then(async () => {
-          const preCached = quickUpdatePreFullRef.current.get(v);
-          quickUpdatePreFullRef.current.delete(v);
-          if (preCached) {
-            try {
-              return await sendUpdate(preCached);
-            } catch (err) {
-              if (!isTodoRevisionConflict(err)) throw err;
-            }
+      return runSerializedTodoRpc(quickUpdateChainRef.current, v.todoId, async () => {
+        const preCached = quickUpdatePreFullRef.current.get(v);
+        quickUpdatePreFullRef.current.delete(v);
+        if (preCached) {
+          try {
+            return await sendUpdate(preCached);
+          } catch (err) {
+            if (!isTodoRevisionConflict(err)) throw err;
           }
-
-          const fresh = await client.notes.todos.get({ todoId: v.todoId });
-          return sendUpdate(fresh);
-        });
-      quickUpdateChainRef.current.set(v.todoId, run);
-      try {
-        return await run;
-      } finally {
-        if (quickUpdateChainRef.current.get(v.todoId) === run) {
-          quickUpdateChainRef.current.delete(v.todoId);
         }
-      }
+
+        const fresh = await client.notes.todos.get({ todoId: v.todoId });
+        return sendUpdate(fresh);
+      });
     },
     onMutate: async (v) => {
       const originSlug = slug;
@@ -2012,6 +2030,18 @@ export function MyWorkPage() {
       settleTodoTx(queryClient, ctx?.handle, refresh);
     },
   });
+
+  const startBulkReschedule = (items: readonly TodoSummary[], dueOn: string) => {
+    const todoIds = items.map((item) => item.id).filter((id) => !isOptimisticTodoId(id));
+    if (todoIds.length === 0) return;
+    reschedule.mutate({ todoIds, dueOn, bulk: true });
+  };
+  const openBulkReschedulePrompt = (items: readonly TodoSummary[]) => {
+    const todoIds = items.map((item) => item.id).filter((id) => !isOptimisticTodoId(id));
+    if (todoIds.length === 0) return;
+    setReschedulePrompt({ todoIds, bulk: true, dueOn: freshTomorrow() });
+  };
+  const hasPersistedTodo = (items: readonly TodoSummary[]) => items.some((item) => !isOptimisticTodoId(item.id));
 
   const handleInlineDueChange = (todoId: string, nextDueOn: string | null) => {
     if (nextDueOn !== null) {
@@ -3894,17 +3924,9 @@ export function MyWorkPage() {
                                 thisWeekend={thisWeekend}
                                 nextMonday={nextMon}
                                 locale={locale}
-                                pending={reschedule.isPending}
-                                onRescheduleTo={(dueOn) =>
-                                  reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
-                                }
-                                onPickDate={() =>
-                                  setReschedulePrompt({
-                                    todoIds: upcoming.overdueTodos.map((item) => item.id),
-                                    bulk: true,
-                                    dueOn: freshTomorrow(),
-                                  })
-                                }
+                                pending={reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
+                                onRescheduleTo={(dueOn) => startBulkReschedule(upcoming.overdueTodos, dueOn)}
+                                onPickDate={() => openBulkReschedulePrompt(upcoming.overdueTodos)}
                               />
                             </div>
                           )}
@@ -4040,17 +4062,9 @@ export function MyWorkPage() {
                             thisWeekend={thisWeekend}
                             nextMonday={nextMon}
                             locale={locale}
-                            pending={reschedule.isPending}
-                            onRescheduleTo={(dueOn) =>
-                              reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
-                            }
-                            onPickDate={() =>
-                              setReschedulePrompt({
-                                todoIds: upcoming.overdueTodos.map((item) => item.id),
-                                bulk: true,
-                                dueOn: freshTomorrow(),
-                              })
-                            }
+                            pending={reschedule.isPending || !hasPersistedTodo(upcoming.overdueTodos)}
+                            onRescheduleTo={(dueOn) => startBulkReschedule(upcoming.overdueTodos, dueOn)}
+                            onPickDate={() => openBulkReschedulePrompt(upcoming.overdueTodos)}
                           />
                         )}
                       </div>
@@ -4359,17 +4373,9 @@ export function MyWorkPage() {
                               thisWeekend={thisWeekend}
                               nextMonday={nextMon}
                               locale={locale}
-                              pending={reschedule.isPending}
-                              onRescheduleTo={(dueOn) =>
-                                reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
-                              }
-                              onPickDate={() =>
-                                setReschedulePrompt({
-                                  todoIds: g.items.map((item) => item.id),
-                                  bulk: true,
-                                  dueOn: freshTomorrow(),
-                                })
-                              }
+                              pending={reschedule.isPending || !hasPersistedTodo(g.items)}
+                              onRescheduleTo={(dueOn) => startBulkReschedule(g.items, dueOn)}
+                              onPickDate={() => openBulkReschedulePrompt(g.items)}
                             />
                           </div>
                         )}
@@ -4459,17 +4465,9 @@ export function MyWorkPage() {
                             thisWeekend={thisWeekend}
                             nextMonday={nextMon}
                             locale={locale}
-                            pending={reschedule.isPending}
-                            onRescheduleTo={(dueOn) =>
-                              reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
-                            }
-                            onPickDate={() =>
-                              setReschedulePrompt({
-                                todoIds: g.items.map((item) => item.id),
-                                bulk: true,
-                                dueOn: freshTomorrow(),
-                              })
-                            }
+                            pending={reschedule.isPending || !hasPersistedTodo(g.items)}
+                            onRescheduleTo={(dueOn) => startBulkReschedule(g.items, dueOn)}
+                            onPickDate={() => openBulkReschedulePrompt(g.items)}
                           />
                         )}
                       </div>

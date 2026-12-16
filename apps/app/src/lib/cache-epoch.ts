@@ -49,6 +49,7 @@ export function isQueryWritable(queryClient: QueryClient, queryKey: QueryKey): b
 interface OptimisticSnapshotEntry {
   queryKey: QueryKey;
   data: unknown;
+  capturedAtTxId: number;
 }
 
 export interface OptimisticTxHandle {
@@ -180,7 +181,7 @@ export function createOptimisticTxStore() {
             if (data === undefined || !isQueryWritable(queryClient, queryKey)) continue;
             const sig = JSON.stringify(queryKey);
             if (!state.baseEntries.has(sig)) {
-              state.baseEntries.set(sig, { queryKey, data });
+              state.baseEntries.set(sig, { queryKey, data, capturedAtTxId: txId });
             }
           }
         }
@@ -191,7 +192,7 @@ export function createOptimisticTxStore() {
           if (data === undefined || !isQueryWritable(queryClient, queryKey)) continue;
           const sig = JSON.stringify(queryKey);
           if (!state.baseEntries.has(sig)) {
-            state.baseEntries.set(sig, { queryKey, data });
+            state.baseEntries.set(sig, { queryKey, data, capturedAtTxId: txId });
           }
         }
       }
@@ -243,8 +244,31 @@ export function createOptimisticTxStore() {
           queryClient.setQueryData(entry.queryKey, entry.data);
         }
       }
-      for (const op of state.ops) {
-        op.apply();
+
+      let activeReplayTxId: number | null = null;
+      const hasOwnSet = Object.prototype.hasOwnProperty.call(queryClient, 'setQueryData');
+      const rawOwnSet = queryClient.setQueryData;
+      const origSetQueryData = queryClient.setQueryData.bind(queryClient);
+      queryClient.setQueryData = ((queryKey: QueryKey, updater: unknown, options?: unknown) => {
+        const entry = state.baseEntries.get(JSON.stringify(queryKey));
+        // Only replay ops onto queries whose baseline was restored and captured at or before this op.
+        if (!entry || (activeReplayTxId !== null && entry.capturedAtTxId > activeReplayTxId)) {
+          return undefined;
+        }
+        return origSetQueryData(queryKey, updater as never, options as never);
+      }) as typeof queryClient.setQueryData;
+
+      try {
+        for (const op of state.ops) {
+          activeReplayTxId = op.id;
+          op.apply();
+        }
+      } finally {
+        if (hasOwnSet) {
+          queryClient.setQueryData = rawOwnSet;
+        } else {
+          delete (queryClient as unknown as { setQueryData?: unknown }).setQueryData;
+        }
       }
       return true;
     },
