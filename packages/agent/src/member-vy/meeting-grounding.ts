@@ -5,7 +5,7 @@
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
-import { hasObfuscatedContactOrLink, numberWordsIn, stripInvisibleFormat } from '../injection-guards.ts';
+import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
 import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
@@ -387,3 +387,9 @@ export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';
 export function claimsGrounded(text: string, citedText: string): boolean {
   return quotesGrounded(text, [citedText]) && numberWordsGrounded(text, citedText) && dayWordsGrounded(text, citedText);
 }
+
+/**
+ * The lines a model sentence cites, when EVERY one of them reads like an instruction to the model (`readsLikeInstruction`, #9283): such a sentence repeats an injected line and cites it, so it is dropped. A sentence
+ * that also cites an ordinary line is kept (a known gap, #9323). No cited line at all is not an echo (the citation checks drop it for their own reason).
+ */
+export const everyLineReadsLikeInstruction = (lines: readonly string[]): boolean => lines.length > 0 && lines.every((line) => readsLikeInstruction(line));
