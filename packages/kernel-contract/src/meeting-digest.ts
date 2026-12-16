@@ -76,6 +76,8 @@ export interface DigestLine {
   kind: 'decision' | 'item';
   // The fact itself, as people wrote it, and nothing else: the checks on Vy's sentences read this text and only this text, so the figures and the dates of a meeting's name or day are never "written in a cited fact".
   text: string;
+  // For an open item: the title a person typed, as it sits in `text`, given on its own so a check reads what a person wrote and never parses the parts code appends.
+  title?: string;
   // The meeting the fact comes from, given to the model in fields of their own (and to the card), outside `text`.
   meeting: string;
   date: string;
@@ -103,7 +105,8 @@ export function digestLines(facts: DigestFacts): DigestLine[] {
         ...(briefItemDue(item) !== null ? [`due: ${briefItemDue(item)}`] : []),
         ...(item.taskStatus !== null ? [`status: ${STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`] : []),
       ];
-      lines.push({ kind: 'item', text: `${flat(item.title, TEXT_CHARS)} (${parts.join('; ')})`, ...where, meetingId: meeting.meetingId });
+      const title = flat(item.title, TEXT_CHARS);
+      lines.push({ kind: 'item', text: `${title} (${parts.join('; ')})`, title, ...where, meetingId: meeting.meetingId });
     }
   }
   return lines.slice(0, DIGEST_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));

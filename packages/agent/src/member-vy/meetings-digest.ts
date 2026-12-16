@@ -37,7 +37,7 @@ export class DigestError extends Error {
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the brief's rules and kept to its bounds (at most three sentences of at most 400 characters). An answer that
  * is not such an object throws DIGEST_UNPARSABLE. An answer with no sentence left is valid and empty.
  */
-export function checkDigest(raw: string, facts: readonly AskLine[], days: number = 7): CheckedAnswer {
+export function checkDigest(raw: string, facts: readonly (AskLine & { kind?: string | undefined; title?: string | undefined })[], days: number = 7): CheckedAnswer {
   try {
     // The card is titled "This week" for its 7 day window, so a sentence may say "tuần này" without a fact saying it; every other day word needs a cited fact (#7307). With the 14 or 30 day window "tuần này"
     // is no longer the card's period (a decision of three weeks ago is not this week's), so it needs a cited fact like any other day word (#7453).
@@ -78,6 +78,8 @@ export interface MeetingsDigestResult {
 export interface DigestFactInput {
   kind: 'decision' | 'item';
   text: string;
+  // For an open item: the title a person typed, as it sits in `text`, given by the code that wrote the line. Not sent to the model.
+  title?: string | undefined;
   // The meeting the fact comes from and its day: given to the model in fields of their own, and never part of what the checks read.
   meeting: string;
   date: string;
@@ -94,5 +96,5 @@ export async function writeDigest(input: { facts: readonly DigestFactInput[]; da
   const out = await runFeature({ instruction: days === 7 ? INSTRUCTION : instructionFor(days), subject: privateText(data), maxSubjectChars: DIGEST_LIMITS.sourceBytes, feature: 'meetings.digest' }, ports);
   // The checks read the whole text of each fact, not the part the model was given.
   // The meeting a fact comes from may be named in a sentence, so its title counts for names (never for figures: the checks above read the text only).
-  return { answer: checkDigest(revealPrivateText(out.text), facts.map((fact) => ({ text: fact.text, names: [fact.meeting] })), days), usage: out.usage };
+  return { answer: checkDigest(revealPrivateText(out.text), facts.map((fact) => ({ text: fact.text, names: [fact.meeting], kind: fact.kind, title: fact.title })), days), usage: out.usage };
 }

@@ -2844,7 +2844,7 @@ export async function runMeetingBrief(deps: MeetingBriefDeps, orgId: string, act
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l) => ({ kind: l.kind, text: l.text })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeBrief({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}) })) }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;
@@ -2882,7 +2882,7 @@ export type MeetingsBriefWriteResult =
 export interface MeetingsBriefWriter {
   writeDailyBrief(
     member: MemberRef,
-    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string }[],
+    facts: readonly { kind: 'decision' | 'item' | 'deal'; text: string; title?: string }[],
   ): Promise<MeetingsBriefWriteResult>;
 }
 
@@ -3091,7 +3091,7 @@ export async function runMeetingDigest(deps: MeetingBriefDeps, orgId: string, ac
     try {
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, meeting: l.meeting, date: l.date })), days: facts.days }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
+        withAiScope({ orgId, memberRunId: runId, meter }, () => writeDigest({ facts: lines.map((l) => ({ kind: l.kind, text: l.text, ...(l.title !== undefined ? { title: l.title } : {}), meeting: l.meeting, date: l.date })), days: facts.days }, bindPorts({ orgId, memberUserId: actor.userId }, ports))),
         timeoutMs,
       );
       checked = result.answer;
