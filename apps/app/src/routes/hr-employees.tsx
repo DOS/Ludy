@@ -4,7 +4,7 @@
 // only: the server, the database's policies and the menu all say so. Every read of this data is a sensitive query that leaves an audit row first, so the screen asks once and
 // never refetches by itself (no refetch on focus, no polling).
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { startTransition, useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
+import { startTransition, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
@@ -2068,7 +2068,7 @@ export function Detail({
       await invalidation;
       after?.();
     },
-    onError: (err: unknown) => {
+    onError: (err: Error) => {
       if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
     },
   });
@@ -3178,7 +3178,7 @@ export function LeaveApprovalQueue() {
 type HrEmployeesFocus = '' | 'probation' | 'expiring';
 
 function readInitialFocus(): HrEmployeesFocus {
-  if (typeof window === 'undefined') return '';
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') return '';
   const focus = new URLSearchParams(window.location.search).get('focus');
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
@@ -3189,7 +3189,7 @@ function readInitialEmployeeTarget(): {
   openOffboarding: boolean;
   openContracts: boolean;
 } {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof window.location?.search !== 'string') {
     return { employeeId: null, openProbation: false, openOffboarding: false, openContracts: false };
   }
   const params = new URLSearchParams(window.location.search);
@@ -3237,6 +3237,24 @@ function matchesFocusFilter(row: HrEmployeeSummary, focus: HrEmployeesFocus): bo
         a.daysRemaining >= 0 &&
         a.daysRemaining <= 30) ||
       a.code === 'contract_expired',
+  );
+}
+
+// Isolate offscreen layout/paint while clamping skipped intrinsic height so adjacent panels never overlap (#9371).
+function BelowFoldSection({
+  minHeightPx,
+  children,
+}: {
+  minHeightPx: number;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="ludy-cv-auto overflow-hidden [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full"
+      style={{ containIntrinsicSize: `auto ${minHeightPx}px` }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -3524,7 +3542,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                     <Checkbox
                       checked={showEnded}
-                      onCheckedChange={(checked) => startTransition(() => setShowEnded(Boolean(checked)))}
+                      onCheckedChange={(checked) => setShowEnded(Boolean(checked))}
                     />
                     {t('showEnded')}
                   </label>
@@ -3532,10 +3550,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               }
               hasActiveFilters={visibleDepartmentFilter !== '' || focusFilter !== '' || showEnded}
               onClearAll={() => {
+                setShowEnded(false);
                 startTransition(() => {
                   setDepartmentFilter('');
                   setFocusFilter('');
-                  setShowEnded(false);
                 });
               }}
               clearLabel={t('renewal.filterClearBtn')}
@@ -3614,15 +3632,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             )}
           </Card>
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={560}>
               <HrActionFeedPanel
                 entities={entities}
                 onFocusSelect={(focus) => startTransition(() => setFocusFilter(focus))}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={480}>
               <HrProbationQueuePanel
                 entities={entities}
                 onReviewEmployee={(empId) => {
@@ -3630,10 +3648,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   setProbationOpenEmployeeId(empId);
                 }}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={480}>
               <HrContractLifecyclePanel
                 entities={entities}
                 onHandleEmployee={(empId) => {
@@ -3641,10 +3659,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   setContractsOpenEmployeeId(empId);
                 }}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={760}>
               <HrContractConversionHubPanel
                 entities={entities}
                 focus={focusFilter}
@@ -3653,18 +3671,18 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   setContractsOpenEmployeeId(empId);
                 }}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={680}>
               <HrOffboardingPackCard
                 orgSlug={org.data?.slug ?? ''}
                 onSettled={() => refresh()}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={760}>
               <HrOffboardingHubPanel
                 entities={entities}
                 onInspectEmployee={(empId) => {
@@ -3672,12 +3690,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                   setOffboardingOpenEmployeeId(empId);
                 }}
               />
-            </div>
+            </BelowFoldSection>
           )}
           {manager && (
-            <div className="ludy-cv-auto [&>[data-slot=card]]:my-0">
+            <BelowFoldSection minHeightPx={520}>
               <HrTeamDirectoryWorkspace mode="manager" entities={entities} />
-            </div>
+            </BelowFoldSection>
           )}
         </TabsContent>
 

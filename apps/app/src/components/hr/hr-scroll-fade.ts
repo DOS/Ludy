@@ -54,10 +54,32 @@ export function useHorizontalScrollFade(measureKey?: unknown) {
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateFade);
     ro.observe(el);
-    if (el.firstElementChild) {
-      ro.observe(el.firstElementChild);
-    }
-    return () => ro.disconnect();
+
+    let observedChild: Element | null = null;
+    const observeChild = () => {
+      if (observedChild) {
+        ro.unobserve(observedChild);
+      }
+      observedChild = el.firstElementChild;
+      if (observedChild) {
+        ro.observe(observedChild);
+      }
+    };
+    observeChild();
+
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            updateFade();
+            observeChild();
+          })
+        : null;
+    mo?.observe(el, { childList: true });
+
+    return () => {
+      ro.disconnect();
+      mo?.disconnect();
+    };
   }, [measureKey, updateFade]);
 
   const maskStyle = useMemo(() => buildHorizontalScrollMask(fade), [fade]);

@@ -637,10 +637,16 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
     const severanceHtml = renderSsr(<SeveranceCalculatorPanel employeeId={EMP_ID} employeeEndedOn="2026-12-31" />);
     expect(severanceHtml).toContain('data-slot="tabs"');
     expect(severanceHtml).toContain('data-variant="line"');
+    expect(severanceHtml).toContain(`allowance-tab-art46-${EMP_ID}`);
+    expect(severanceHtml).toContain(`allowance-tab-art47-${EMP_ID}`);
     expect(severanceHtml).toContain(`allowance-tabpanel-art46-${EMP_ID}`);
-    expect(severanceHtml).toContain(`allowance-tabpanel-art47-${EMP_ID}`);
     expect(severanceHtml).toContain('data-testid="hr-severance-tab-art46"');
     expect(severanceHtml).toContain('data-testid="hr-severance-tab-art47"');
+
+    const jobLossHtml = renderSsr(
+      <SeveranceCalculatorPanel employeeId={EMP_ID} employeeEndedOn="2026-12-31" initialMode="job_loss" />,
+    );
+    expect(jobLossHtml).toContain(`allowance-tabpanel-art47-${EMP_ID}`);
 
     const bulkHtml = renderSsr(
       <HrEmployeeBulkModal entities={ENTITIES} onClose={() => {}} onImported={() => {}} />,
@@ -777,7 +783,7 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
     });
     expect(buildHorizontalScrollMask({ start: false, end: false })).toBeUndefined();
     expect(buildHorizontalScrollMask({ start: true, end: true })?.maskImage).toContain('var(--foreground)');
-    expect(SCROLL_FRAME_FOCUS_CLASS).toContain('table-scroll-frame');
+    expect(SCROLL_FRAME_FOCUS_CLASS).toContain('has-[[data-slot=table-container]:focus-visible]');
     expect(SCROLL_FRAME_FOCUS_CLASS).not.toContain('scroll-fade-x');
 
     const preview: HrProbationPreviewResult = {
@@ -997,28 +1003,28 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
       );
     });
     await waitUntil(
-      () => container.querySelector('[data-testid="hr-onboarding-approve"]') !== null,
+      () => container.querySelector('[data-testid="hr-onboarding-queue-approve"]') !== null,
       'onboarding row ready',
     );
 
     await act(async () => {
-      setInputValue(container.querySelector('[data-testid="hr-onboarding-note"]')!, 'Đã đối chiếu CCCD');
+      setInputValue(container.querySelector('[data-testid="hr-onboarding-queue-note"]')!, 'Đã đối chiếu CCCD');
     });
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="hr-onboarding-approve"]')!);
+      clickNode(container.querySelector('[data-testid="hr-onboarding-queue-approve"]')!);
     });
     // Optimistically transitions to approved while pending (hiding action button)
-    expect(container.querySelector('[data-testid="hr-onboarding-approve"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hr-onboarding-queue-approve"]')).toBeNull();
     expect(container.textContent).toContain(viMessages.hrEmployees.onboardingQueue.statuses.approved);
 
     await act(async () => {
       rejectOb(new Error('Onboarding error'));
     });
     await waitUntil(
-      () => container.querySelector('[data-testid="hr-onboarding-approve"]') !== null,
+      () => container.querySelector('[data-testid="hr-onboarding-queue-approve"]') !== null,
       'onboarding rolled back',
     );
-    expect((container.querySelector('[data-testid="hr-onboarding-note"]') as FakeDomNode).value).toBe('Đã đối chiếu CCCD');
+    expect((container.querySelector('[data-testid="hr-onboarding-queue-note"]') as FakeDomNode).value).toBe('Đã đối chiếu CCCD');
     expect(testState.toastSpy).toHaveBeenLastCalledWith(
       viMessages.hrEmployees.toast.rollbackFailed.replace('{message}', 'Onboarding error'),
       'error',
@@ -1032,9 +1038,9 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
         rejectObA = reject;
       });
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="hr-onboarding-reject"]')!);
+      clickNode(container.querySelector('[data-testid="hr-onboarding-queue-reject"]')!);
     });
-    expect(container.querySelector('[data-testid="hr-onboarding-reject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hr-onboarding-queue-reject"]')).toBeNull();
     setCurrentOrg('org-b');
     testState.onboardingListImpl = async () => [obRowB];
     testState.queryClient.clear();
@@ -1081,14 +1087,14 @@ describe('Stage 31 S31-1 /hr/employees UI/UX craft and optimistic approvals (#93
       );
     });
     await waitUntil(
-      () => container.querySelector('[data-testid="hr-overtime-reject"]') !== null,
+      () => container.querySelector('[data-testid="hr-overtime-queue-reject"]') !== null,
       'overtime row ready',
     );
 
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="hr-overtime-reject"]')!);
+      clickNode(container.querySelector('[data-testid="hr-overtime-queue-reject"]')!);
     });
-    expect(container.querySelector('[data-testid="hr-overtime-reject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="hr-overtime-queue-reject"]')).toBeNull();
 
     setCurrentOrg('org-b');
     testState.overtimeListImpl = async () => [otRowB];
