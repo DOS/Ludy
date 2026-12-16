@@ -11307,6 +11307,7 @@ export const vi = {
       noMilestoneOption: 'Không gắn cột mốc',
       taskPriorityAria: 'Mức ưu tiên của việc {n}',
       noPriorityOption: 'Mức ưu tiên: Mặc định',
+      taskDueOnAria: 'Hạn hoàn thành của việc {n}',
       linkSourceNoteLabel: 'Liên kết ghi chú này vào dự án mới',
       linkSourceNoteAuthorOnlyHint: 'Chỉ tác giả ghi chú mới có thể gắn liên kết bản ghi trực tiếp vào dự án.',
       embedInNoteLabel: 'Nhúng thẻ dự án trực tiếp ở đầu ghi chú này',

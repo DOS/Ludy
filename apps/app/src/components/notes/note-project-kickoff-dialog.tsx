@@ -83,7 +83,7 @@ export interface NoteProjectKickoffDialogProps {
   note: Pick<Note, 'id' | 'title' | 'body' | 'visibility' | 'mine' | 'deletedAt' | 'revision'>;
   editable: boolean;
   beforeAction?: (() => Promise<boolean>) | undefined;
-  getCurrentRevision?: (() => number) | undefined;
+  getNoteSnapshot?: (() => { body: string; revision: number }) | undefined;
   onEmbedApplied?: ((nextBody: string, nextRevision: number) => void) | undefined;
   onCreated?: ((result: ProjectKickoffConfirmResult) => void) | undefined;
 }
@@ -164,7 +164,7 @@ export function NoteProjectKickoffDialog({
   note,
   editable,
   beforeAction,
-  getCurrentRevision,
+  getNoteSnapshot,
   onEmbedApplied,
   onCreated,
 }: NoteProjectKickoffDialogProps) {
@@ -189,10 +189,13 @@ export function NoteProjectKickoffDialog({
   const canLinkSourceNote = note.mine && note.deletedAt === null;
   const seqRef = useRef(1);
   const activeSessionRef = useRef(0);
+  const draftVersionRef = useRef(0);
   const confirmKeyRef = useRef<KickoffIdempotencyState | null>(null);
   const submittingRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
+  const latestNoteSnapshotRef = useRef({ body: note.body, revision: note.revision });
+  latestNoteSnapshotRef.current = { body: note.body, revision: note.revision };
 
   const initialDraft = useMemo(
     () => buildClientNoteKickoffPreview(note.title, note.body, { language }),
@@ -219,15 +222,28 @@ export function NoteProjectKickoffDialog({
   const [submitAttempted, setSubmitAttempted] = useState(false);
 
   const proposeMutation = useMutation({
-    mutationFn: async (vars: { sessionId: number; targetSlug: string; targetNoteId: string }) => {
+    mutationFn: async (vars: {
+      sessionId: number;
+      draftVersion: number;
+      targetSlug: string;
+      targetNoteId: string;
+    }) => {
       const res = await clientForOrg(vars.targetSlug).projects.proposeKickoffFromNote({
         noteId: vars.targetNoteId,
         language,
       });
-      return { res, sessionId: vars.sessionId };
+      return { res, sessionId: vars.sessionId, draftVersion: vars.draftVersion };
     },
-    onSuccess: ({ res, sessionId }: { res: ProjectKickoffProposeResult; sessionId: number }) => {
-      if (sessionId !== activeSessionRef.current) return;
+    onSuccess: ({
+      res,
+      sessionId,
+      draftVersion,
+    }: {
+      res: ProjectKickoffProposeResult;
+      sessionId: number;
+      draftVersion: number;
+    }) => {
+      if (sessionId !== activeSessionRef.current || draftVersion !== draftVersionRef.current) return;
       const mapped = draftToEditableState(res.proposal, seqRef);
       setName(mapped.name);
       setDescription(mapped.description);
@@ -251,7 +267,7 @@ export function NoteProjectKickoffDialog({
       sessionId: number;
       payload: ProjectKickoffConfirmInput;
       idempotencyKey: string;
-      embedSnapshot: { enabled: boolean; body: string };
+      embedEnabled: boolean;
     }) => {
       const settled = editable && beforeAction ? await beforeAction() : true;
       const created = await clientForOrg(slug).projects.confirmKickoffFromNote({
@@ -259,15 +275,15 @@ export function NoteProjectKickoffDialog({
         idempotencyKey: vars.idempotencyKey,
       });
 
-      if (vars.embedSnapshot.enabled && editable) {
-        const nextBody = prependProjectEmbedToNoteBody(vars.embedSnapshot.body, created.projectId);
-        if (nextBody !== vars.embedSnapshot.body) {
+      if (vars.embedEnabled && editable) {
+        const snapshot = getNoteSnapshot ? getNoteSnapshot() : latestNoteSnapshotRef.current;
+        const nextBody = prependProjectEmbedToNoteBody(snapshot.body, created.projectId);
+        if (nextBody !== snapshot.body) {
           if (settled) {
-            const latestRevision = getCurrentRevision ? getCurrentRevision() : note.revision;
             try {
               const updated = await clientForOrg(slug).notes.update({
                 noteId: note.id,
-                revision: latestRevision,
+                revision: snapshot.revision,
                 body: nextBody,
               });
               onEmbedApplied?.(nextBody, updated.revision);
@@ -277,7 +293,7 @@ export function NoteProjectKickoffDialog({
           } else {
             toast(t('embedUnsavedToast'), 'error');
           }
-        } else if (!extractNoteEmbedIds(vars.embedSnapshot.body).projectIds.includes(created.projectId.toLowerCase())) {
+        } else if (!extractNoteEmbedIds(snapshot.body).projectIds.includes(created.projectId.toLowerCase())) {
           toast(tNotes('embeds.bodyTooLong'), 'error');
         }
       }
@@ -319,6 +335,7 @@ export function NoteProjectKickoffDialog({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       activeSessionRef.current += 1;
+      draftVersionRef.current = 0;
       const preview = buildClientNoteKickoffPreview(note.title, note.body, { language });
       const mapped = draftToEditableState(preview, seqRef);
       setSource('deterministic');
@@ -387,17 +404,20 @@ export function NoteProjectKickoffDialog({
   const duplicateMilestoneIds = useMemo(() => findDuplicateMilestoneIds(milestones), [milestones]);
   const selectedTasks = useMemo(() => tasks.filter((task) => task.selected), [tasks]);
   const showPrivacyWarning = note.visibility === 'private' && visibility === 'org';
+  const isRefining = proposeMutation.isPending || settlingRefine;
+  const isBusy = isRefining || confirmMutation.isPending;
 
   const handleRefineWithVy = async () => {
-    if (proposeMutation.isPending || settlingRefine || confirmMutation.isPending) return;
+    if (isBusy) return;
     const sessionId = activeSessionRef.current;
+    const draftVersion = draftVersionRef.current;
     setRefineError(null);
     setValidationError(null);
     if (editable && beforeAction) {
       setSettlingRefine(true);
       try {
         const savedOk = await beforeAction();
-        if (sessionId !== activeSessionRef.current) return;
+        if (sessionId !== activeSessionRef.current || draftVersion !== draftVersionRef.current) return;
         if (!savedOk) {
           setRefineError(t('errors.UNSAVED_NOTE'));
           return;
@@ -408,16 +428,18 @@ export function NoteProjectKickoffDialog({
         }
       }
     }
-    if (sessionId !== activeSessionRef.current) return;
+    if (sessionId !== activeSessionRef.current || draftVersion !== draftVersionRef.current) return;
     proposeMutation.mutate({
       sessionId,
+      draftVersion,
       targetSlug: slug,
       targetNoteId: note.id,
     });
   };
 
   const addMilestone = () => {
-    if (milestones.length >= NOTE_KICKOFF_LIMITS.maxMilestonesConfirm) return;
+    if (isBusy || milestones.length >= NOTE_KICKOFF_LIMITS.maxMilestonesConfirm) return;
+    draftVersionRef.current += 1;
     const seq = seqRef.current;
     seqRef.current += 1;
     setValidationError(null);
@@ -428,11 +450,15 @@ export function NoteProjectKickoffDialog({
   };
 
   const updateMilestone = (tempId: string, patch: Partial<EditableKickoffMilestone>) => {
+    if (isBusy) return;
+    draftVersionRef.current += 1;
     setValidationError(null);
     setMilestones((prev) => prev.map((ms) => (ms.tempId === tempId ? { ...ms, ...patch } : ms)));
   };
 
   const removeMilestone = (tempId: string) => {
+    if (isBusy) return;
+    draftVersionRef.current += 1;
     setValidationError(null);
     setMilestones((prev) => prev.filter((ms) => ms.tempId !== tempId));
     setTasks((prev) =>
@@ -441,7 +467,8 @@ export function NoteProjectKickoffDialog({
   };
 
   const addTask = () => {
-    if (tasks.length >= NOTE_KICKOFF_LIMITS.maxTasks) return;
+    if (isBusy || tasks.length >= NOTE_KICKOFF_LIMITS.maxTasks) return;
+    draftVersionRef.current += 1;
     const seq = seqRef.current;
     seqRef.current += 1;
     setValidationError(null);
@@ -459,13 +486,15 @@ export function NoteProjectKickoffDialog({
   };
 
   const updateTask = (localId: string, patch: Partial<EditableKickoffTask>) => {
+    if (isBusy) return;
+    draftVersionRef.current += 1;
     setValidationError(null);
     setTasks((prev) => prev.map((task) => (task.localId === localId ? { ...task, ...patch } : task)));
   };
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submittingRef.current || confirmMutation.isPending) return;
+    if (submittingRef.current || isBusy) return;
     setSubmitAttempted(true);
     setValidationError(null);
 
@@ -509,6 +538,10 @@ export function NoteProjectKickoffDialog({
         setValidationError(t('errors.emptyTaskTitle'));
         return;
       }
+      if (task.dueOn && !isRealCalendarDate(task.dueOn.trim())) {
+        setValidationError(t('errors.invalidDate'));
+        return;
+      }
     }
 
     const validMilestoneIds = new Set(milestones.map((ms) => ms.tempId));
@@ -530,7 +563,7 @@ export function NoteProjectKickoffDialog({
         title: task.title.trim().slice(0, PROJECT_TASK_TITLE_MAX),
         milestoneTempId: task.milestoneTempId && validMilestoneIds.has(task.milestoneTempId) ? task.milestoneTempId : null,
         priority: task.priority,
-        due: task.dueOn ? taskDueFromDay(task.dueOn, tz) : null,
+        due: task.dueOn ? taskDueFromDay(task.dueOn.trim(), tz) : null,
       })),
       linkSourceNote: canLinkSourceNote ? linkSourceNote : false,
     };
@@ -542,10 +575,7 @@ export function NoteProjectKickoffDialog({
       sessionId: activeSessionRef.current,
       payload,
       idempotencyKey: keyState.key,
-      embedSnapshot: {
-        enabled: editable && embedInNote,
-        body: note.body,
-      },
+      embedEnabled: editable && embedInNote,
     });
   };
 
@@ -629,9 +659,11 @@ export function NoteProjectKickoffDialog({
                   value={name}
                   maxLength={PROJECT_NAME_MAX}
                   required
+                  disabled={isBusy}
                   placeholder={t('namePlaceholder')}
                   aria-invalid={(submitAttempted && name.trim().length === 0) || undefined}
                   onChange={(e) => {
+                    draftVersionRef.current += 1;
                     setName(e.target.value);
                     setValidationError(null);
                   }}
@@ -649,8 +681,10 @@ export function NoteProjectKickoffDialog({
                   value={description}
                   maxLength={PROJECT_DESCRIPTION_MAX}
                   rows={2}
+                  disabled={isBusy}
                   placeholder={t('descriptionPlaceholder')}
                   onChange={(e) => {
+                    draftVersionRef.current += 1;
                     setDescription(e.target.value);
                     setValidationError(null);
                   }}
@@ -666,7 +700,9 @@ export function NoteProjectKickoffDialog({
                   <NativeSelect
                     id={`${idPrefix}-visibility`}
                     value={visibility}
+                    disabled={isBusy}
                     onChange={(e) => {
+                      draftVersionRef.current += 1;
                       setVisibility(e.target.value === 'private' ? 'private' : 'org');
                       setValidationError(null);
                     }}
@@ -685,7 +721,9 @@ export function NoteProjectKickoffDialog({
                   <DateInput
                     id={`${idPrefix}-target-on`}
                     value={targetOn}
+                    disabled={isBusy}
                     onChange={(next) => {
+                      draftVersionRef.current += 1;
                       setTargetOn(next);
                       setValidationError(null);
                     }}
@@ -718,7 +756,7 @@ export function NoteProjectKickoffDialog({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={milestones.length >= NOTE_KICKOFF_LIMITS.maxMilestonesConfirm || confirmMutation.isPending}
+                  disabled={milestones.length >= NOTE_KICKOFF_LIMITS.maxMilestonesConfirm || isBusy}
                   onClick={addMilestone}
                   className="gap-1 max-md:min-h-11"
                   data-testid="note-kickoff-add-milestone-btn"
@@ -746,6 +784,7 @@ export function NoteProjectKickoffDialog({
                         <Input
                           value={ms.name}
                           maxLength={PROJECT_MILESTONE_NAME_MAX}
+                          disabled={isBusy}
                           placeholder={t('milestoneNamePlaceholder')}
                           aria-label={t('milestoneNameLabel', { n: String(idx + 1) })}
                           aria-invalid={isDup || isEmpty || undefined}
@@ -756,6 +795,7 @@ export function NoteProjectKickoffDialog({
                         <div className="flex items-center gap-2">
                           <DateInput
                             value={ms.targetOn}
+                            disabled={isBusy}
                             aria-label={t('milestoneDateLabel', { n: String(idx + 1) })}
                             onChange={(next) => updateMilestone(ms.tempId, { targetOn: next })}
                             className="min-w-0 flex-1 sm:w-40 sm:flex-none"
@@ -766,6 +806,7 @@ export function NoteProjectKickoffDialog({
                             type="button"
                             size="icon"
                             variant="ghost"
+                            disabled={isBusy}
                             aria-label={t('removeMilestoneAria', { n: String(idx + 1) })}
                             onClick={() => removeMilestone(ms.tempId)}
                             className="shrink-0 max-md:min-h-11 max-md:min-w-11"
@@ -790,7 +831,7 @@ export function NoteProjectKickoffDialog({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={tasks.length >= NOTE_KICKOFF_LIMITS.maxTasks || confirmMutation.isPending}
+                  disabled={tasks.length >= NOTE_KICKOFF_LIMITS.maxTasks || isBusy}
                   onClick={addTask}
                   className="gap-1 max-md:min-h-11"
                   data-testid="note-kickoff-add-task-btn"
@@ -818,6 +859,7 @@ export function NoteProjectKickoffDialog({
                           <div className="flex shrink-0 items-center justify-center max-md:min-h-11 max-md:min-w-11">
                             <Checkbox
                               checked={task.selected}
+                              disabled={isBusy}
                               onCheckedChange={(checked) => updateTask(task.localId, { selected: Boolean(checked) })}
                               aria-label={t('taskIncludeAria', { n: String(idx + 1) })}
                               data-testid={`note-kickoff-task-toggle-${idx}`}
@@ -826,6 +868,7 @@ export function NoteProjectKickoffDialog({
                           <Input
                             value={task.title}
                             maxLength={PROJECT_TASK_TITLE_MAX}
+                            disabled={isBusy}
                             placeholder={t('taskTitlePlaceholder')}
                             aria-label={t('taskTitleAria', { n: String(idx + 1) })}
                             aria-invalid={isEmptyTitle || undefined}
@@ -835,9 +878,10 @@ export function NoteProjectKickoffDialog({
                           />
                         </div>
 
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:pl-6">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:pl-6">
                           <NativeSelect
                             value={task.milestoneTempId ?? ''}
+                            disabled={isBusy}
                             aria-label={t('taskMilestoneAria', { n: String(idx + 1) })}
                             onChange={(e) =>
                               updateTask(task.localId, { milestoneTempId: e.target.value || null })
@@ -855,6 +899,7 @@ export function NoteProjectKickoffDialog({
 
                           <NativeSelect
                             value={task.priority ?? ''}
+                            disabled={isBusy}
                             aria-label={t('taskPriorityAria', { n: String(idx + 1) })}
                             onChange={(e) => {
                               const val = e.target.value;
@@ -874,6 +919,16 @@ export function NoteProjectKickoffDialog({
                               </NativeSelectOption>
                             ))}
                           </NativeSelect>
+
+                          <DateInput
+                            value={task.dueOn ?? ''}
+                            disabled={isBusy}
+                            aria-label={t('taskDueOnAria', { n: String(idx + 1) })}
+                            onChange={(next) => updateTask(task.localId, { dueOn: next || null })}
+                            className="w-full min-w-0"
+                            inputClassName="max-md:min-h-11"
+                            data-testid={`note-kickoff-task-due-${idx}`}
+                          />
                         </div>
                       </li>
                     );
@@ -890,8 +945,12 @@ export function NoteProjectKickoffDialog({
             >
               <Checkbox
                 checked={canLinkSourceNote ? linkSourceNote : false}
-                disabled={!canLinkSourceNote || confirmMutation.isPending}
-                onCheckedChange={(checked) => setLinkSourceNote(Boolean(checked))}
+                disabled={!canLinkSourceNote || isBusy}
+                onCheckedChange={(checked) => {
+                  if (isBusy) return;
+                  draftVersionRef.current += 1;
+                  setLinkSourceNote(Boolean(checked));
+                }}
                 data-testid="note-kickoff-link-note-checkbox"
               />
               <span className="font-medium text-foreground">{t('linkSourceNoteLabel')}</span>
@@ -909,8 +968,12 @@ export function NoteProjectKickoffDialog({
               >
                 <Checkbox
                   checked={embedInNote}
-                  disabled={confirmMutation.isPending}
-                  onCheckedChange={(checked) => setEmbedInNote(Boolean(checked))}
+                  disabled={isBusy}
+                  onCheckedChange={(checked) => {
+                    if (isBusy) return;
+                    draftVersionRef.current += 1;
+                    setEmbedInNote(Boolean(checked));
+                  }}
                   data-testid="note-kickoff-embed-checkbox"
                 />
                 <span className="font-medium text-foreground">{t('embedInNoteLabel')}</span>
@@ -943,7 +1006,7 @@ export function NoteProjectKickoffDialog({
             <Button
               type="submit"
               loading={confirmMutation.isPending}
-              disabled={confirmMutation.isPending}
+              disabled={isBusy}
               className="max-md:min-h-11"
               data-testid="note-kickoff-confirm-btn"
             >

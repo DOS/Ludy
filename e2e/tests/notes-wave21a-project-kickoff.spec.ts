@@ -153,9 +153,10 @@ test('Wave 21A Slice 4: 1-click project kickoff from notes (AI-off), ADR-0037 wa
     await visibilitySelect.selectOption('org');
     await expect(dialog.getByTestId('note-kickoff-privacy-warning')).toBeVisible();
 
-    // Edit project name and priority before confirming.
+    // Edit project name, task priority, and task due date before confirming.
     await dialog.getByTestId('note-kickoff-name-input').fill(editedProjectName);
     await dialog.getByTestId('note-kickoff-task-priority-0').selectOption('high');
+    await dialog.getByTestId('note-kickoff-task-due-0').fill('18/11/2026');
     await expect(dialog.getByTestId('note-kickoff-link-note-checkbox')).toHaveAttribute('aria-checked', 'true');
     await expect(dialog.getByTestId('note-kickoff-embed-checkbox')).toHaveAttribute('aria-checked', 'true');
 
@@ -254,6 +255,7 @@ test('Wave 21A Slice 4: 1-click project kickoff from notes (AI-off), ADR-0037 wa
           'note-kickoff-visibility-select',
           'note-kickoff-add-milestone-btn',
           'note-kickoff-add-task-btn',
+          'note-kickoff-task-due-0',
           'note-kickoff-confirm-btn',
           'note-kickoff-cancel-btn',
         ]) {

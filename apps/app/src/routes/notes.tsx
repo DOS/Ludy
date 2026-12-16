@@ -456,8 +456,10 @@ function Editor({
   // A change made elsewhere (another tab, the stream's refetch) replaces the text while nothing waits to save.
   useEffect(() => {
     if (saver.dirty() || saver.busy() || note.revision === saver.revision()) return;
+    const nextValues = valuesOf(note);
     saver.reset(note.revision);
-    setValues(valuesOf(note));
+    latestBodyRef.current = nextValues.body;
+    setValues(nextValues);
     setSummarySyncError(false);
   }, [note, saver]);
   // Leaving the note (another note, the list, another screen) or the page saves what waits.
@@ -491,6 +493,9 @@ function Editor({
       invalidateSelectionVy();
     }
     const next = { ...values, ...patch };
+    if (patch.body !== undefined) {
+      latestBodyRef.current = next.body;
+    }
     setValues(next);
     saver.edit(next);
   };
@@ -522,8 +527,10 @@ function Editor({
     setReloadingLatest(true);
     try {
       const fresh = await queryClient.fetchQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: note.id } }), staleTime: 0 });
+      const nextValues = valuesOf(fresh);
       saver.reset(fresh.revision);
-      setValues(valuesOf(fresh));
+      latestBodyRef.current = nextValues.body;
+      setValues(nextValues);
       setSummarySyncError(false);
       invalidateSelectionVy();
       setVyUndoBody(null);
@@ -815,6 +822,7 @@ function Editor({
     const next = { ...values, body: nextBody };
     invalidateSelectionVy();
     setVyUndoBody(null);
+    latestBodyRef.current = next.body;
     setValues(next);
     saver.edit(next);
     void saver.flush();
@@ -1032,6 +1040,7 @@ function Editor({
   });
   const beforeOpenHistory = editable ? () => saver.settle() : undefined;
   const currentRevision = editable ? () => saver.revision() : undefined;
+  const currentNoteSnapshot = editable ? () => ({ body: latestBodyRef.current, revision: saver.revision() }) : undefined;
   const openVersionHistory = async () => {
     await beforeOpenHistory?.();
     setHistoryOpen(true);
@@ -2279,9 +2288,10 @@ function Editor({
             note={editable ? { ...note, title: liveTitle, body: liveBody } : note}
             editable={editable}
             beforeAction={beforeAction}
-            getCurrentRevision={currentRevision}
+            getNoteSnapshot={currentNoteSnapshot}
             onEmbedApplied={(nextBody, nextRevision) => {
               saver.reset(nextRevision);
+              latestBodyRef.current = nextBody;
               setValues((prev) => ({ ...prev, body: nextBody }));
               invalidateSelectionVy();
               setVyUndoBody(null);

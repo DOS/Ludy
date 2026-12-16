@@ -11306,6 +11306,7 @@ export const en = {
       noMilestoneOption: 'No milestone',
       taskPriorityAria: 'Priority for task {n}',
       noPriorityOption: 'Priority: None',
+      taskDueOnAria: 'Due date for task {n}',
       linkSourceNoteLabel: 'Link this note to the new project',
       linkSourceNoteAuthorOnlyHint: 'Only the note author can attach a direct record link to the project.',
       embedInNoteLabel: 'Embed live project card at top of this note',

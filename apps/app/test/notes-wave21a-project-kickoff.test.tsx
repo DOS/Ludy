@@ -20,6 +20,8 @@ import {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { taskDueFromDay } from '../src/lib/agents.ts';
+import { browserTimeZone } from '../src/lib/my-work.ts';
 import {
   NOTE_KICKOFF_LIMITS,
   buildClientNoteKickoffPreview,
@@ -679,21 +681,6 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
       status: { available: true, reason: null, resetOn: null },
       aiOn: true,
     });
-    testState.proposeSpy.mockResolvedValueOnce({
-      source: 'ai',
-      fallbackReason: null,
-      proposal: {
-        name: 'Dự án Ra mắt Gói SME Q4 (Vy)',
-        description: 'Tối ưu quy trình bàn giao cho khách SME.',
-        targetOn: '2026-12-20',
-        milestones: [
-          { tempId: 'ai-m1', name: 'Mốc Chuẩn bị', targetOn: '2026-11-20' },
-        ],
-        tasks: [
-          { title: 'Hoàn thiện bảng giá gói SME', milestoneTempId: 'ai-m1', priority: 'high', dueOn: '2026-11-18' },
-        ],
-      },
-    });
 
     const beforeAction = vi.fn(async () => true);
     const container = await mountNode(
@@ -713,9 +700,40 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     expect(surface.className).toContain('border-border');
     expect(container.querySelector('[data-testid="proposal-source-tag"]')).toBeNull();
 
-    // Click "Refine with @Vy" -> switches to AI ProposalSurface + AI tag.
+    // Deferred AI refine locks editing controls while in flight; resolving reveals task dueOn for human review.
+    let resolvePropose!: (value: ProjectKickoffProposeResult) => void;
+    testState.proposeSpy.mockImplementationOnce(
+      () =>
+        new Promise<ProjectKickoffProposeResult>((resolve) => {
+          resolvePropose = resolve;
+        }),
+    );
+
     await act(async () => {
       clickNode(container.querySelector('[data-testid="note-kickoff-refine-btn"]'));
+      await flushMicrotasks();
+    });
+
+    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-description-input"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-task-title-0"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-task-due-0"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-add-task-btn"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-confirm-btn"]') as FakeDomNode).disabled).toBe(true);
+    expect((container.querySelector('[data-testid="note-kickoff-cancel-btn"]') as FakeDomNode).disabled).toBe(false);
+
+    await act(async () => {
+      resolvePropose({
+        source: 'ai',
+        fallbackReason: null,
+        proposal: {
+          name: 'Dự án Ra mắt Gói SME Q4 (Vy)',
+          description: 'Tối ưu quy trình bàn giao cho khách SME.',
+          targetOn: '2026-12-20',
+          milestones: [{ tempId: 'ai-m1', name: 'Mốc Chuẩn bị', targetOn: '2026-11-20' }],
+          tasks: [{ title: 'Hoàn thiện bảng giá gói SME', milestoneTempId: 'ai-m1', priority: 'high', dueOn: '2026-11-18' }],
+        },
+      });
       await flushMicrotasks();
     });
 
@@ -725,9 +743,61 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     expect(surface.className).toContain('border-dashed');
     expect(surface.className).toContain('border-proposal/60');
     expect(container.querySelector('[data-testid="proposal-source-tag"]')?.getAttribute('data-source-tag')).toBe('ai');
-    expect((container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode).value).toBe(
-      'Dự án Ra mắt Gói SME Q4 (Vy)',
-    );
+    const nameInput = container.querySelector('[data-testid="note-kickoff-name-input"]') as FakeDomNode;
+    expect(nameInput.disabled).toBe(false);
+    expect(nameInput.value).toBe('Dự án Ra mắt Gói SME Q4 (Vy)');
+    const taskDueInput = container.querySelector('[data-testid="note-kickoff-task-due-0"]') as FakeDomNode;
+    expect(taskDueInput.disabled).toBe(false);
+    expect(taskDueInput.value).toBe('18/11/2026');
+
+    // User can review & edit or clear AI-suggested task due date before confirming.
+    testState.noteUpdateSpy.mockResolvedValue({ noteId: NOTE_ID, revision: 2 });
+    testState.confirmSpy.mockResolvedValueOnce({
+      projectId: PROJECT_ID,
+      projectName: 'Dự án Ra mắt Gói SME Q4 (Vy)',
+      milestoneCount: 1,
+      taskCount: 1,
+      linkedNote: true,
+    });
+    await act(async () => {
+      setInputValue(taskDueInput, '25/11/2026');
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.confirmSpy).toHaveBeenCalledTimes(1);
+    expect(testState.confirmSpy.mock.calls[0]![0]).toMatchObject({
+      source: 'ai',
+      tasks: [
+        {
+          title: 'Hoàn thiện bảng giá gói SME',
+          priority: 'high',
+          due: taskDueFromDay('2026-11-25', browserTimeZone()),
+        },
+      ],
+    });
+
+    // Clearing the task due date sends due: null.
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="note-kickoff-task-due-0"]')!, '');
+    });
+    testState.noteUpdateSpy.mockResolvedValue({ noteId: NOTE_ID, revision: 2 });
+    testState.confirmSpy.mockResolvedValueOnce({
+      projectId: PROJECT_ID,
+      projectName: 'Dự án Ra mắt Gói SME Q4 (Vy)',
+      milestoneCount: 1,
+      taskCount: 1,
+      linkedNote: true,
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(testState.confirmSpy).toHaveBeenCalledTimes(2);
+    expect(testState.confirmSpy.mock.calls[1]![0]).toMatchObject({
+      tasks: [{ title: 'Hoàn thiện bảng giá gói SME', due: null }],
+    });
 
     // If server gracefully falls back to deterministic (e.g. kill switch paused mid-call), returns to deterministic surface + banner.
     testState.proposeSpy.mockResolvedValueOnce({
@@ -771,7 +841,7 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
         note={note}
         editable
         beforeAction={beforeAction}
-        getCurrentRevision={() => 7}
+        getNoteSnapshot={() => ({ body: note.body, revision: 7 })}
         onEmbedApplied={onEmbedApplied}
         onCreated={onCreated}
       />,
@@ -903,6 +973,53 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     );
     expect(testState.confirmSpy.mock.calls[1]![0].linkSourceNote).toBe(false);
     expect(testState.noteUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps note body and revision in the same snapshot when a concurrent edit advances revision mid-confirm', async () => {
+    seedDialogQueries();
+    const note = makeNote({ revision: 7 });
+    const remoteBody = 'Nội dung mới từ tab khác\n\n## Giai đoạn 1: Chuẩn bị 2026-11-15\n- [ ] Chốt bảng giá';
+    let liveSnapshot = { body: note.body, revision: 7 };
+    const onEmbedApplied = vi.fn();
+
+    testState.confirmSpy.mockImplementationOnce(async () => {
+      // Simulate another tab/refetch advancing both body and revision while confirm is in flight.
+      liveSnapshot = { body: remoteBody, revision: 8 };
+      return {
+        projectId: PROJECT_ID,
+        projectName: note.title,
+        milestoneCount: 2,
+        taskCount: 2,
+        linkedNote: true,
+      };
+    });
+    testState.noteUpdateSpy.mockResolvedValueOnce({ noteId: NOTE_ID, revision: 9 });
+
+    const container = await mountNode(
+      'vi',
+      <NoteProjectKickoffDialog
+        open
+        onOpenChange={() => undefined}
+        slug="demo"
+        note={note}
+        editable
+        beforeAction={async () => true}
+        getNoteSnapshot={() => liveSnapshot}
+        onEmbedApplied={onEmbedApplied}
+      />,
+    );
+
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+
+    expect(testState.noteUpdateSpy).toHaveBeenCalledWith({
+      noteId: NOTE_ID,
+      revision: 8,
+      body: `{{project:${PROJECT_ID}}}\n\n${remoteBody}`,
+    });
+    expect(onEmbedApplied).toHaveBeenCalledWith(`{{project:${PROJECT_ID}}}\n\n${remoteBody}`, 9);
   });
 
   it('wires calm entry triggers in ... document menu and Inspector @Vy tab, gated by projectsInstalled() and writer', async () => {
