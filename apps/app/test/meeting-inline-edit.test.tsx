@@ -137,6 +137,7 @@ await bootstrapDom.teardownScopedDom();
 const {
   MeetingResults,
   attendeeOptionIds,
+  buildActionItemEditPayload,
   canEditActionItem,
   isActionItemConflictError,
 } = await import('../src/components/meeting-results.tsx');
@@ -162,8 +163,12 @@ function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
+function submitForm(form: FakeDomNode): void {
+  form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+}
+
 function keyDownNode(node: FakeDomNode, key: string, isComposing = false): void {
-  node.dispatchEvent({ type: 'keydown', key, bubbles: true, cancelable: true, nativeEvent: { isComposing } });
+  node.dispatchEvent({ type: 'keydown', key, isComposing, bubbles: true, cancelable: true });
 }
 
 async function flushAsync(): Promise<void> {
@@ -212,7 +217,7 @@ const makeMeetingDetail = (over: Partial<MeetingDetail> = {}): MeetingDetail => 
   hasAudio: false,
   hasVideo: false,
   hasTranscript: false,
-  platform: 'web',
+  platform: null,
   readersCount: 2,
   createdAt: '2026-12-16T02:00:00.000Z',
   updatedAt: '2026-12-16T02:30:00.000Z',
@@ -294,7 +299,7 @@ function seedDetailPageQueries(meeting: MeetingDetail, role: 'owner' | 'admin' |
   state.client.setQueryData(['meetings', 'title', 'status', { meetingId: meeting.id }], { meetingId: meeting.id, enabled: false, reason: 'off' });
 }
 
-describe('inline action-item edit and manual rename helpers (#9460)', () => {
+describe('inline action-item edit and manual rename helpers (issue 9460)', () => {
   it('enforces exact role, recorder, stage, and status rules for inline action-item edit', () => {
     expect(canEditActionItem({ isRecorder: true, orgRole: 'member', stage: 'draft', status: 'suggested' })).toBe(true);
     expect(canEditActionItem({ isRecorder: true, orgRole: 'admin', stage: 'draft', status: 'suggested' })).toBe(true);
@@ -332,10 +337,84 @@ describe('inline action-item edit and manual rename helpers (#9460)', () => {
     expect(canRenameMeeting(true, undefined)).toBe(false);
     expect(canRenameMeeting(false, 'owner')).toBe(false);
   });
+
+  it('builds partial action-item edit payloads and omits unchanged whoUserId', () => {
+    const baseline = {
+      title: 'Gửi báo giá',
+      who: 'Lan',
+      whoUserId: READER_LAN,
+      when: 'Thứ sáu',
+      whenDate: '2026-12-18',
+      basedOn: '2026-12-16T08:00:00.000Z',
+    };
+    expect(
+      buildActionItemEditPayload({
+        itemId: ITEM_ID,
+        baseline,
+        draft: { title: '  Gửi báo giá  ', who: ' Lan ', whoUserId: READER_LAN, when: 'Thứ sáu', whenDate: '2026-12-18' },
+      }),
+    ).toBeNull();
+
+    const titleOnly = buildActionItemEditPayload({
+      itemId: ITEM_ID,
+      baseline,
+      draft: { title: '  Gửi báo giá mới  ', who: 'Lan', whoUserId: READER_LAN, when: 'Thứ sáu', whenDate: '2026-12-18' },
+    });
+    expect(titleOnly).toEqual({
+      itemId: ITEM_ID,
+      title: 'Gửi báo giá mới',
+      basedOn: '2026-12-16T08:00:00.000Z',
+    });
+    expect(titleOnly).not.toHaveProperty('whoUserId');
+
+    expect(
+      buildActionItemEditPayload({
+        itemId: ITEM_ID,
+        baseline,
+        draft: { title: 'Gửi báo giá', who: ' ', whoUserId: '', when: '', whenDate: '' },
+      }),
+    ).toEqual({
+      itemId: ITEM_ID,
+      who: '',
+      whoUserId: null,
+      when: '',
+      whenDate: null,
+      basedOn: '2026-12-16T08:00:00.000Z',
+    });
+  });
 });
 
-describe('MeetingResults inline action-item edit (#9460)', () => {
-  const domHarness = createScopedDomHarness();
+function createMeetingDomHarness(getPathname: () => string) {
+  let savedLocation: { had: boolean; value: unknown } | null = null;
+  const domHarness = createScopedDomHarness(() => {
+    if (savedLocation) {
+      if (savedLocation.had) (globalThis as Record<string, unknown>).location = savedLocation.value;
+      else delete (globalThis as Record<string, unknown>).location;
+      savedLocation = null;
+    }
+  });
+  return {
+    domHarness,
+    install: () => {
+      const body = domHarness.installScopedDom();
+      if (!savedLocation) {
+        savedLocation = {
+          had: 'location' in globalThis,
+          value: (globalThis as Record<string, unknown>).location,
+        };
+      }
+      (globalThis as unknown as { location: { pathname: string; search: string; hash: string } }).location = {
+        pathname: getPathname(),
+        search: '',
+        hash: '',
+      };
+      return body;
+    },
+  };
+}
+
+describe('MeetingResults inline action-item edit (issue 9460)', () => {
+  const { domHarness, install } = createMeetingDomHarness(() => `/acme/meetings/${MEETING_ID}`);
 
   beforeEach(() => {
     state.client.clear();
@@ -351,7 +430,7 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
   });
 
   function mountResults(locale: 'en' | 'vi' = 'en') {
-    const body = domHarness.installScopedDom();
+    const body = install();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -431,9 +510,9 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
       setInputValue(dateInput, '21/12/2026');
     });
 
-    const saveBtn = view.container.querySelector('[data-testid="action-item-edit-save"]')!;
+    const form = view.container.querySelector('[data-testid="action-item-edit-form"]')!;
     await act(async () => {
-      clickNode(saveBtn);
+      submitForm(form);
     });
     await flushAsync();
 
@@ -461,15 +540,48 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(reopenedTrigger);
   });
 
-  it('supports clearing nullable fields back to null and empty strings', async () => {
-    seedResultsQueries([makeItem()], 'member', true);
+  it('omits unchanged whoUserId when a previously assigned attendee is no longer a meeting reader and supports clearing nullable fields', async () => {
+    const REMOVED_ATTENDEE = '44444444-4444-4444-8444-444444444444';
+    seedResultsQueries([makeItem({ whoUserId: REMOVED_ATTENDEE })], 'member', true);
     const view = mountResults('en');
     await view.render();
 
     await act(async () => {
       clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
     });
+    expect(view.container.querySelector('[data-testid="action-item-edit-attendee"]')?.value).toBe(REMOVED_ATTENDEE);
 
+    // Editing title only omits unchanged whoUserId so removed attendees do not fail checkAttendee.
+    await act(async () => {
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Chỉ sửa tiêu đề');
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    await flushAsync();
+
+    expect(state.editCalls).toEqual([
+      {
+        itemId: ITEM_ID,
+        title: 'Chỉ sửa tiêu đề',
+        basedOn: '2026-12-16T08:00:00.000Z',
+      },
+    ]);
+    expect(state.editCalls[0]).not.toHaveProperty('whoUserId');
+
+    // Re-opening without edits closes cleanly with zero RPC calls; clearing nullable fields sends explicit empty/null patches only.
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    expect(state.editCalls).toHaveLength(1);
+    expect(view.container.querySelector('[data-testid="action-item-edit-form"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
     await act(async () => {
       setInputValue(view.container.querySelector('[data-testid="action-item-edit-who"]')!, '  ');
       setSelectValue(view.container.querySelector('[data-testid="action-item-edit-attendee"]')!, '');
@@ -478,21 +590,18 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
     });
 
     await act(async () => {
-      clickNode(view.container.querySelector('[data-testid="action-item-edit-save"]')!);
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
     });
     await flushAsync();
 
-    expect(state.editCalls).toEqual([
-      {
-        itemId: ITEM_ID,
-        title: 'Gửi báo giá cho khách A',
-        who: '',
-        whoUserId: null,
-        when: '',
-        whenDate: null,
-        basedOn: '2026-12-16T08:00:00.000Z',
-      },
-    ]);
+    expect(state.editCalls[1]).toEqual({
+      itemId: ITEM_ID,
+      who: '',
+      whoUserId: null,
+      when: '',
+      whenDate: null,
+      basedOn: '2026-12-16T08:00:00.000Z',
+    });
   });
 
   it('supports Enter-to-save, Escape-to-cancel, IME composition guard, aria-invalid wiring, pending state, and error refocus', async () => {
@@ -569,7 +678,10 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
       clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
     });
     await act(async () => {
-      clickNode(view.container.querySelector('[data-testid="action-item-edit-save"]')!);
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Sửa gây lỗi server');
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
     });
     await flushAsync();
     expect(view.container.querySelector('[data-testid="action-item-edit-form"]')).not.toBeNull();
@@ -595,7 +707,7 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
       setInputValue(titleInput, 'Sửa của tôi chưa kịp lưu');
     });
     await act(async () => {
-      clickNode(view.container.querySelector('[data-testid="action-item-edit-save"]')!);
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
     });
     await flushAsync();
 
@@ -629,7 +741,7 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
       setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Gửi báo giá bản đã che');
     });
     await act(async () => {
-      clickNode(view.container.querySelector('[data-testid="action-item-edit-save"]')!);
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
     });
     await flushAsync();
 
@@ -653,7 +765,9 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
     });
     await act(async () => {
       setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Bản nháp chưa kịp lưu');
-      clickNode(view.container.querySelector('[data-testid="action-item-edit-save"]')!);
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
     });
     await flushAsync();
 
@@ -678,8 +792,8 @@ describe('MeetingResults inline action-item edit (#9460)', () => {
   });
 });
 
-describe('MeetingDetailPage manual meeting title rename (#9460)', () => {
-  const domHarness = createScopedDomHarness();
+describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
+  const { domHarness, install } = createMeetingDomHarness(() => `/acme/meetings/${state.meetingId}`);
 
   beforeEach(() => {
     state.client.clear();
@@ -694,7 +808,7 @@ describe('MeetingDetailPage manual meeting title rename (#9460)', () => {
   });
 
   async function mountDetailPage(locale: 'en' | 'vi' = 'en') {
-    const body = domHarness.installScopedDom();
+    const body = install();
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -837,7 +951,9 @@ describe('MeetingDetailPage manual meeting title rename (#9460)', () => {
     });
     await act(async () => {
       setInputValue(container.querySelector('[data-testid="meeting-rename-input"]')!, 'Tên bị từ chối');
-      clickNode(container.querySelector('[data-testid="meeting-rename-save"]')!);
+    });
+    await act(async () => {
+      submitForm(container.querySelector('[data-testid="meeting-rename-form"]')!);
     });
     await flushAsync();
     expect(container.querySelector('[data-testid="meeting-rename-input"]')?.value).toBe('Tên bị từ chối');
@@ -889,7 +1005,7 @@ describe('MeetingDetailPage manual meeting title rename (#9460)', () => {
   });
 });
 
-describe('inline edit & rename vi/en i18n parity (#9460)', () => {
+describe('inline edit & rename vi/en i18n parity (issue 9460)', () => {
   it('provides paired non-empty strings <= 140 chars without em/en dashes', () => {
     const resultKeys = [
       'edit',

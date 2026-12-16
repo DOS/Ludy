@@ -63,6 +63,7 @@ import { RecordingStoppedNote } from '../components/recording-stopped.tsx';
 import { Empty, ErrorText, PageCanvas, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, fetchVideoTicket, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { isMeetingDetailTab, parseMeetingDetailTab, syncMeetingDetailTabUrl, type MeetingDetailTab } from '../lib/meeting-detail-tab.ts';
 import { useMediaQuery } from '../lib/media.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -104,11 +105,15 @@ export function MeetingTitleRename({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wasRenamingRef = useRef(false);
   const wasRenamePendingRef = useRef(false);
+  const renameInFlightRef = useRef(false);
   const prevRef = useRef({ meetingId, title });
   const errorId = useId();
 
   const renameMutation = useMutation({
     mutationFn: (nextTitle: string) => orpc.meetings.rename.call({ meetingId, title: nextTitle }),
+    onSettled: () => {
+      renameInFlightRef.current = false;
+    },
     onSuccess: (res) => {
       const savedTitle = typeof res?.title === 'string' ? res.title : cleanTemplateText(titleDraft);
       prevRef.current = { meetingId, title: savedTitle };
@@ -188,7 +193,7 @@ export function MeetingTitleRename({
   };
 
   const submitRename = () => {
-    if (renameMutation.isPending) return;
+    if (renameMutation.isPending || renameInFlightRef.current) return;
     if (isEmpty) {
       setValidationError(t('renameEmpty'));
       inputRef.current?.focus();
@@ -204,6 +209,7 @@ export function MeetingTitleRename({
       setRenaming(false);
       return;
     }
+    renameInFlightRef.current = true;
     renameMutation.mutate(cleaned);
   };
 
@@ -234,7 +240,7 @@ export function MeetingTitleRename({
         submitRename();
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing && !renameMutation.isPending) {
+        if (e.key === 'Escape' && !isImeComposing(e) && !renameMutation.isPending) {
           e.preventDefault();
           e.stopPropagation();
           cancelRename();
@@ -255,7 +261,7 @@ export function MeetingTitleRename({
           if (renameMutation.error) renameMutation.reset();
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          if (e.key === 'Enter' && !isImeComposing(e)) {
             e.preventDefault();
             submitRename();
           }

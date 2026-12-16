@@ -38,6 +38,7 @@ import { MeetingChatRecap } from './meeting-chat-recap.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -417,6 +418,67 @@ export function isActionItemConflictError(error: unknown): boolean {
   return false;
 }
 
+export interface ActionItemEditBaseline {
+  title: string;
+  who: string;
+  whoUserId: string;
+  when: string;
+  whenDate: string;
+  basedOn: string | undefined;
+}
+
+export interface ActionItemEditDraft {
+  title: string;
+  who: string;
+  whoUserId: string;
+  when: string;
+  whenDate: string;
+}
+
+export interface ActionItemEditPayload {
+  itemId: string;
+  title?: string;
+  who?: string;
+  whoUserId?: string | null;
+  when?: string;
+  whenDate?: string | null;
+  basedOn?: string;
+}
+
+export function buildActionItemEditPayload({
+  itemId,
+  baseline,
+  draft,
+}: {
+  itemId: string;
+  baseline: ActionItemEditBaseline;
+  draft: ActionItemEditDraft;
+}): ActionItemEditPayload | null {
+  const nextTitle = draft.title.trim();
+  const nextWho = draft.who.trim();
+  const nextWhoUserId = draft.whoUserId || null;
+  const baselineWhoUserId = baseline.whoUserId || null;
+  const nextWhen = draft.when.trim();
+  const nextWhenDate = draft.whenDate || null;
+  const baselineWhenDate = baseline.whenDate || null;
+  const changed =
+    nextTitle !== baseline.title ||
+    nextWho !== baseline.who ||
+    nextWhoUserId !== baselineWhoUserId ||
+    nextWhen !== baseline.when ||
+    nextWhenDate !== baselineWhenDate;
+  if (!changed) return null;
+  return {
+    itemId,
+    ...(nextTitle !== baseline.title ? { title: nextTitle } : {}),
+    ...(nextWho !== baseline.who ? { who: nextWho } : {}),
+    ...(nextWhoUserId !== baselineWhoUserId ? { whoUserId: nextWhoUserId } : {}),
+    ...(nextWhen !== baseline.when ? { when: nextWhen } : {}),
+    ...(nextWhenDate !== baselineWhenDate ? { whenDate: nextWhenDate } : {}),
+    ...(baseline.basedOn === undefined ? {} : { basedOn: baseline.basedOn }),
+  };
+}
+
 export function attendeeOptionIds(
   readers: readonly string[],
   currentUserId: string | null,
@@ -497,7 +559,7 @@ function ActionItemEditForm({
         onSubmit(e.currentTarget);
       }}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
+        if (isImeComposing(e)) return;
         if (e.key === 'Escape' && !lockedBusy) {
           e.preventDefault();
           e.stopPropagation();
@@ -654,7 +716,14 @@ function Item({
   const [editWhoUserId, setEditWhoUserId] = useState(item.whoUserId ?? '');
   const [editWhen, setEditWhen] = useState(item.when);
   const [editWhenDate, setEditWhenDate] = useState(item.whenDate ?? '');
-  const [editBasedOn, setEditBasedOn] = useState<string | undefined>(item.updatedAt);
+  const [editBaseline, setEditBaseline] = useState<ActionItemEditBaseline>(() => ({
+    title: item.title,
+    who: item.who,
+    whoUserId: item.whoUserId ?? '',
+    when: item.when,
+    whenDate: item.whenDate ?? '',
+    basedOn: item.updatedAt,
+  }));
   const [editConflict, setEditConflict] = useState(false);
   const [editValidationError, setEditValidationError] = useState<string | null>(null);
   const [reloadingEdit, setReloadingEdit] = useState(false);
@@ -663,6 +732,7 @@ function Item({
   const editTitleInputRef = useRef<HTMLInputElement | null>(null);
   const hadEditOpenRef = useRef(false);
   const wasEditPendingRef = useRef(false);
+  const editInFlightRef = useRef(false);
   const editIdBase = useId();
   const editErrorId = `${editIdBase}-error`;
   const lastEpochRef = useRef(redactedEpoch);
@@ -732,16 +802,10 @@ function Item({
   }, [item.id, item.title, item.whenDate, item.whoUserId, item.positions, item.suggestion]);
   const resultsGetKey = orpc.meetings.results.get.queryOptions({ input: { meetingId } }).queryKey;
   const editMutation = useMutation({
-    mutationFn: () =>
-      orpc.meetings.actionItems.edit.call({
-        itemId: item.id,
-        title: editTitle.trim(),
-        who: editWho.trim(),
-        whoUserId: editWhoUserId || null,
-        when: editWhen.trim(),
-        whenDate: editWhenDate || null,
-        ...(editBasedOn === undefined ? {} : { basedOn: editBasedOn }),
-      }),
+    mutationFn: (payload: ActionItemEditPayload) => orpc.meetings.actionItems.edit.call(payload),
+    onSettled: () => {
+      editInFlightRef.current = false;
+    },
     onSuccess: () => {
       setEditConflict(false);
       setEditValidationError(null);
@@ -807,7 +871,14 @@ function Item({
     setEditWhoUserId(item.whoUserId ?? '');
     setEditWhen(item.when);
     setEditWhenDate(item.whenDate ?? '');
-    setEditBasedOn(item.updatedAt);
+    setEditBaseline({
+      title: item.title,
+      who: item.who,
+      whoUserId: item.whoUserId ?? '',
+      when: item.when,
+      whenDate: item.whenDate ?? '',
+      basedOn: item.updatedAt,
+    });
     setEditConflict(false);
     setEditValidationError(null);
     editMutation.reset();
@@ -861,14 +932,21 @@ function Item({
     setEditWhoUserId(latestItem.whoUserId ?? '');
     setEditWhen(latestItem.when);
     setEditWhenDate(latestItem.whenDate ?? '');
-    setEditBasedOn(latestItem.updatedAt);
+    setEditBaseline({
+      title: latestItem.title,
+      who: latestItem.who,
+      whoUserId: latestItem.whoUserId ?? '',
+      when: latestItem.when,
+      whenDate: latestItem.whenDate ?? '',
+      basedOn: latestItem.updatedAt,
+    });
     setEditConflict(false);
     setEditValidationError(null);
     editMutation.reset();
     editTitleInputRef.current?.focus();
   };
   const submitEdit = (formEl?: HTMLFormElement | null) => {
-    if (editMutation.isPending || reloadingEdit || !editable) return;
+    if (editMutation.isPending || editInFlightRef.current || reloadingEdit || !editable) return;
     if (formEl && hasInvalidDate(formEl)) {
       formEl.reportValidity();
       const invalidField = formEl.querySelector('input[aria-invalid="true"]');
@@ -886,11 +964,35 @@ function Item({
       editTitleInputRef.current?.focus();
       return;
     }
+    const payload = buildActionItemEditPayload({
+      itemId: item.id,
+      baseline: editBaseline,
+      draft: {
+        title: editTitle,
+        who: editWho,
+        whoUserId: editWhoUserId,
+        when: editWhen,
+        whenDate: editWhenDate,
+      },
+    });
+    if (!payload) {
+      if (!editConflict) {
+        setEditValidationError(null);
+        editMutation.reset();
+        setEditing(false);
+      }
+      return;
+    }
     setEditValidationError(null);
-    editMutation.mutate();
+    editInFlightRef.current = true;
+    editMutation.mutate(payload);
   };
   const open = item.status === 'suggested';
   const attendeeOptions = attendeeOptionIds(readers, isRecorder ? currentUserId : null, item.whoUserId);
+  const editAttendeeOptions =
+    editing && editBaseline.whoUserId && !attendeeOptions.includes(editBaseline.whoUserId)
+      ? [...attendeeOptions, editBaseline.whoUserId]
+      : attendeeOptions;
   const editLockedOut = !editable;
   const editErrorText =
     editValidationError ??
@@ -985,7 +1087,7 @@ function Item({
           isPending={editMutation.isPending}
           isReloading={reloadingEdit}
           canSubmit={!editMutation.isPending && !reloadingEdit && editable && editTitle.trim() !== '' && editTitle.trim().length <= ITEM_TITLE_MAX}
-          attendeeOptions={attendeeOptions}
+          attendeeOptions={editAttendeeOptions}
           orgMembers={orgMembers}
           titleInputRef={editTitleInputRef}
           onTitleChange={(value) => {
