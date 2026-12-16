@@ -164,7 +164,7 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
   return (
     <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="meeting-decisions-ask">
       <form className="space-y-2" onSubmit={submit}>
-        <div className="max-w-2xl space-y-1">
+        <div className="space-y-1">
           <Label id="decision-ask-label" htmlFor="decision-ask-input">
             {t('label')}
           </Label>
@@ -182,6 +182,7 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
           <AiActionButton
             aiModule="meetings"
             type="submit"
+            variant="secondary"
             className="max-md:min-h-11"
             loading={ask.isPending}
             disabled={ask.isPending}

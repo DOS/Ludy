@@ -169,7 +169,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
   return (
     <section className="space-y-3" aria-labelledby="meeting-ask-label" data-testid="meeting-ask">
       <form className="space-y-2" onSubmit={submit}>
-        <div className="max-w-2xl space-y-1">
+        <div className="space-y-1">
           <Label id="meeting-ask-label" htmlFor="meeting-ask-input">
             {t('label')}
           </Label>
