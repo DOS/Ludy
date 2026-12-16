@@ -88,6 +88,7 @@ export interface LudyEmailSchema {
 
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
+  'ludy_finance.ad_invoice_posting': FinanceAdInvoicePostingTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
   'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
@@ -1343,6 +1344,7 @@ export interface CrmQuoteTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
+  sent_pdf_sha256: string | null;
 }
 
 /** ludy_crm.sales_order_delivery */
@@ -1794,6 +1796,17 @@ export interface FinanceAccountTable {
   name: ColumnType<string, NotGranted, NotGranted>;
   parent_code: ColumnType<string | null, NotGranted, NotGranted>;
   standard: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.ad_invoice_posting */
+export interface FinanceAdInvoicePostingTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  ad_invoice_id: ColumnType<string, string, NotGranted>;
+  journal_voucher_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.bank_account_number */
@@ -7334,6 +7347,7 @@ export interface ProjectsProjectAutomationRuleTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  trigger_config: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_projects.project_automation_run */
@@ -8050,6 +8064,8 @@ export interface SignEnvelopeAnchorReceiptTable {
   error_message: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  batch_id: string | null;
+  attempt_count: Generated<number>;
 }
 
 /** ludy_sign.envelope_approval_step */

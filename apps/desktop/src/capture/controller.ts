@@ -28,9 +28,13 @@ import {
   consentBlocker,
   DEFAULT_SUMMARY_TEMPLATE,
   formatCaptureAlreadyRunning,
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
   normalizeSummaryTemplate,
   RECORDING_NOTICE,
   type BuiltInSummaryTemplate,
+  type MeetingLanguage,
+  type MeetingVisibility,
   type RecordingNoticeLanguage,
 } from './consent.ts';
 import {
@@ -52,6 +56,8 @@ export const DESKTOP_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export interface CaptureDraft {
   title: string;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
   consentMethod: string;
   consentAgreed: boolean;
   noticeLanguage: RecordingNoticeLanguage;
@@ -655,6 +661,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       // Step 2: Create the server meeting with the confirmed consent record BEFORE capturing or storing any audio.
       const projectId = optionalUuid(draft.projectId);
       const partyId = optionalUuid(draft.partyId);
+      const language = normalizeMeetingLanguage(draft.language);
+      const visibility = normalizeMeetingVisibility(draft.visibility);
       const summaryTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
       const createPromise = createDesktopMeeting(
         deps.fetch,
@@ -662,6 +670,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         session.token,
         {
           title: draft.title.trim(),
+          language,
+          visibility,
           consentMethod: draft.consentMethod as ConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: draft.liveNotes,

@@ -3,6 +3,10 @@ import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-b
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zFinanceAdInvoicePostingStatusRequest,
+  zFinanceAdInvoicePostingStatusResult,
+} from './journal-voucher.ts';
+import {
   zAccount,
   zBankAccountRule,
   zBankPartyRule,
@@ -596,6 +600,9 @@ import {
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
 export const financeContractParts = {
+  adInvoicePosting: {
+    postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
+  },
   journal: {
     // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
     list: oc

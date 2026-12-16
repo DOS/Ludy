@@ -1,3 +1,5 @@
+import { isSimulatedSandboxAnchorReceipt } from './anchor.ts';
+import { buildAuditCertificateAnchorLines } from './sealing.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read queries and cryptographic envelope verification for eSign Slice 1a (#3323).
 // All reads execute inside QueryContext with org_id isolation and never expose signing_token or signing_otp secrets.
@@ -523,6 +525,8 @@ export const envelopeBySource = defineQuery({
         'created_at',
         'updated_at',
         'source_revision',
+        // Effective Doc 1 source PDF SHA-256: prefer packet Doc 1 so document swaps/reorders and revisions are reflected (#9292).
+        sql<string | null>`COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = ludy_sign.envelope.org_id AND ed.envelope_id = ludy_sign.envelope.id ORDER BY ed.doc_index ASC, ed.id ASC LIMIT 1), ludy_sign.envelope.source_sha256)`.as('source_sha256'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('source_kind', '=', input.sourceKind)
@@ -597,6 +601,7 @@ export const envelopeBySource = defineQuery({
           signedCount: counts?.signed ?? 0,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          ...(r.source_sha256 !== undefined ? { sourceSha256: r.source_sha256 } : {}),
           // Made for other minutes than the published ones: decided here from the revision the database stored, never from the title.
           ...(input.sourceKind === 'meeting_minutes'
             ? { stale: envelopeStale(r, currentRevisions.get(r.source_id as string) ?? null) }
@@ -1170,20 +1175,34 @@ export const envelopeVerify = defineQuery({
     const anchorProofOk =
       anchorRow !== undefined &&
       env.sealed_sha256 !== null &&
-      (anchorRow.status !== 'anchored' ||
-        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root));
+      (
+        (anchorRow.status !== 'anchored' && anchorRow.status !== 'pending') ||
+        verifyAnchorMerkleProof(env.sealed_sha256, anchorRow.merkle_proof_json, anchorRow.merkle_root)
+      );
+
+    const isSimulated = anchorRow ? isSimulatedSandboxAnchorReceipt({ providerId: anchorRow.provider_id, txId: anchorRow.tx_id }) : false;
 
     const anchorReceipt =
-      anchorRow && anchorProofOk
+      anchorRow && anchorProofOk && !isSimulated
         ? {
             providerId: anchorRow.provider_id,
-            providerKind: anchorRow.provider_kind,
+            providerKind: anchorRow.provider_kind as any,
             status: anchorRow.status,
             txId: anchorRow.tx_id,
             blockRef: anchorRow.block_ref,
             merkleRoot: anchorRow.merkle_root,
             anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
             explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
+            anchorLines: anchorRow.status === 'anchored' && anchorRow.provider_kind !== 'none' ? buildAuditCertificateAnchorLines({
+              status: anchorRow.status,
+              providerId: anchorRow.provider_id,
+              providerKind: anchorRow.provider_kind as any,
+              txId: anchorRow.tx_id,
+              blockRef: anchorRow.block_ref,
+              merkleRoot: anchorRow.merkle_root,
+              anchoredAtIso: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
+              explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id)
+            }) : undefined,
           }
         : undefined;
 

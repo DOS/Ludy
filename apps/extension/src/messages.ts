@@ -4,7 +4,16 @@
 // the worker hands it the token of the one org and the address for the one recording. Every receiver checks who sent a
 // message and the shape of what it carries (`parseStartRequest`, `parseCaptureStart`) before acting on it.
 import { isRecordingStopReason, type RecordingStopReason } from '@ludy/meeting-recorder';
-import { CONSENT_METHODS, isBuiltInSummaryTemplate, type BuiltInSummaryTemplate, type ConsentMethod } from './consent.ts';
+import {
+  CONSENT_METHODS,
+  isBuiltInSummaryTemplate,
+  isMeetingLanguage,
+  isMeetingVisibility,
+  type BuiltInSummaryTemplate,
+  type ConsentMethod,
+  type MeetingLanguage,
+  type MeetingVisibility,
+} from './consent.ts';
 
 export interface StartRequest {
   title: string;
@@ -15,6 +24,8 @@ export interface StartRequest {
   liveNotes: boolean;
   // Built-in Vietnamese minutes template code (#8979); only the 5 built-in codes are accepted.
   summaryTemplate?: BuiltInSummaryTemplate;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
   // From chrome.tabCapture.getMediaStreamId in the popup, after the member's click on the tab.
   streamId: string;
   // The address of that tab when the browser gave it (ADR-0055 slice 1, #4123): the server reads which call it names and stores nothing of the address.
@@ -59,6 +70,8 @@ export interface CaptureStart {
   keepVideo: boolean;
   liveNotes: boolean;
   summaryTemplate?: BuiltInSummaryTemplate;
+  language?: MeetingLanguage;
+  visibility?: MeetingVisibility;
   streamId: string;
   joinUrl?: string;
   projectId?: string;
@@ -177,17 +190,23 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const optionalUuid = (value: unknown): string | undefined => (typeof value === 'string' && UUID_RE.test(value) ? value : undefined);
 const optionalSummaryTemplate = (value: unknown): BuiltInSummaryTemplate | undefined =>
   isBuiltInSummaryTemplate(value) ? value : undefined;
+const optionalMeetingLanguage = (value: unknown): MeetingLanguage | undefined =>
+  isMeetingLanguage(value) ? value : undefined;
+const optionalMeetingVisibility = (value: unknown): MeetingVisibility | undefined =>
+  isMeetingVisibility(value) ? value : undefined;
 
 // The start request of the popup, or null when any field is not what it must be. The flags are booleans, not truthy
 // values: a string "false" must not count as consent, nor as a video or live notes that were not asked for.
 export function parseStartRequest(raw: unknown): StartRequest | null {
   if (!isObject(raw)) return null;
-  const { title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId } = raw;
+  const { title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId } = raw;
   if (typeof title !== 'string' || typeof consentMethod !== 'string' || typeof streamId !== 'string' || streamId === '') return null;
   if (typeof consentAgreed !== 'boolean' || typeof keepVideo !== 'boolean' || typeof liveNotes !== 'boolean') return null;
   // The tab's address is a hint: anything that is not an https address is left out, never a reason to refuse the start, and only its host and path are kept.
   const address = tabAddress(joinUrl);
   const validTemplate = optionalSummaryTemplate(summaryTemplate);
+  const validLanguage = optionalMeetingLanguage(language);
+  const validVisibility = optionalMeetingVisibility(visibility);
   const validProjectId = optionalUuid(projectId);
   const validPartyId = optionalUuid(partyId);
   return {
@@ -198,6 +217,8 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
     liveNotes,
     streamId,
     ...(validTemplate ? { summaryTemplate: validTemplate } : {}),
+    ...(validLanguage ? { language: validLanguage } : {}),
+    ...(validVisibility ? { visibility: validVisibility } : {}),
     ...(address ? { joinUrl: address } : {}),
     ...(validProjectId ? { projectId: validProjectId } : {}),
     ...(validPartyId ? { partyId: validPartyId } : {}),
@@ -218,8 +239,8 @@ export function readPendingScope(raw: unknown): RecordingScope | null {
 // The worker's capture command for the offscreen document, or null when it is malformed.
 export function parseCaptureStart(raw: unknown): CaptureStart | null {
   if (!isObject(raw) || raw.target !== 'offscreen' || raw.type !== 'capture-start') return null;
-  const { address, token, orgId, uploads, title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId } = raw;
-  const request = parseStartRequest({ title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, streamId, joinUrl, projectId, partyId });
+  const { address, token, orgId, uploads, title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId } = raw;
+  const request = parseStartRequest({ title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId });
   if (!request || typeof address !== 'string' || typeof token !== 'string' || typeof orgId !== 'string') return null;
   if (uploads !== 'presigned' && uploads !== 'direct') return null;
   if (!(CONSENT_METHODS as readonly string[]).includes(request.consentMethod)) return null;

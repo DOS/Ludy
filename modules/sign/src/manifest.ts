@@ -90,6 +90,8 @@ export const SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE = columns([
   'explorer_url_template',
   'anchored_at',
   'error_message',
+  'batch_id',
+  'attempt_count',
   'created_at',
   'updated_at',
 ]);

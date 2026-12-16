@@ -9,6 +9,7 @@ import { createVault } from './auth/vault.ts';
 import { serverAllowed, serverPolicy } from './config.ts';
 import { revokeCurrentSession } from './auth/revoke.ts';
 import { createTranslator, deviceLocale } from './i18n.ts';
+import { createMeetingAudioPlayerPort, type MeetingAudioPlayerPort } from './platform/audio-player.ts';
 import { deviceAudioFilePort, deviceAudioRecorder } from './platform/audio-recorder.ts';
 import { systemBrowser } from './platform/browser.ts';
 import { deviceCrypto } from './platform/crypto.ts';
@@ -45,6 +46,27 @@ export const conversationsCache: ConversationsCache = createConversationsCache(s
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
+export const deviceAudioPlayer: MeetingAudioPlayerPort = createMeetingAudioPlayerPort({
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  isOffline: () => {
+    const cur = session.state();
+    return cur.status !== 'active' || Boolean(cur.readOnly);
+  },
+  isRecordingActive: () => activeRecordingStore.get() !== null,
+  isActive: (scope) => {
+    const cur = session.state();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === scope.serverUrl &&
+      cur.orgSlug === scope.orgSlug
+    );
+  },
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+});
 export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secureKeyValue);
 // An uploaded entry the queue drops to make room takes its audio file with it, unless an entry of any account still names that file or the queue cannot be read to tell.
 const droppedFiles = createDroppedFileCleaner({

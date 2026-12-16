@@ -852,5 +852,117 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(instrVi).toContain('overdue_days');
     expect(instrVi).toContain('task.subtasks_all_done');
     expect(instrVi).toContain('milestone.completed');
+    expect(instrVi).toContain('task.due_soon');
+    expect(instrVi).toContain('custom_field.changed');
+  });
+
+  it('validates task.due_soon triggerDaysBefore & custom_field.changed triggerFieldId and supports deterministic fallback (#9408)', () => {
+    const customFieldId = '01900000-0000-7000-8000-000000000088';
+    const richWithCustomFields: ProjectAutomationRuleDraftFacts = {
+      ...baseRuleFacts,
+      promptText: 'Nhắc người thực hiện trước hạn 3 ngày hoặc báo khi đổi trường Hợp đồng khách hàng',
+      customFields: [
+        {
+          id: customFieldId,
+          key: 'approval_stage',
+          name: 'Hợp đồng khách hàng',
+          fieldType: 'text',
+          optionKeys: [],
+        },
+      ],
+    };
+
+    // AI validation accepts valid triggerDaysBefore (1..7) and triggerFieldId from allowlist
+    const validDueSoon = checkProjectAutomationRuleDraft(richWithCustomFields, {
+      name: 'Nhắc trước hạn 3 ngày',
+      description: null,
+      triggerEvent: 'task.due_soon',
+      triggerDaysBefore: 3,
+      triggerFieldId: null,
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'assignee' })],
+      reason: null,
+    });
+    expect(validDueSoon.kind).toBe('draft');
+    if (validDueSoon.kind === 'draft') {
+      expect(validDueSoon.draft.triggerConfig).toEqual({ daysBefore: 3 });
+    }
+
+    const validCf = checkProjectAutomationRuleDraft(richWithCustomFields, {
+      name: 'Báo khi đổi trường',
+      description: null,
+      triggerEvent: 'custom_field.changed',
+      triggerDaysBefore: null,
+      triggerFieldId: customFieldId,
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+      reason: null,
+    });
+    expect(validCf.kind).toBe('draft');
+    if (validCf.kind === 'draft') {
+      expect(validCf.draft.triggerConfig).toEqual({ fieldId: customFieldId });
+    }
+
+    // Rejects unknown triggerFieldId and cross-trigger config mismatches
+    const unknownCf = checkProjectAutomationRuleDraft(richWithCustomFields, {
+      name: 'Trường lạ',
+      description: null,
+      triggerEvent: 'custom_field.changed',
+      triggerDaysBefore: null,
+      triggerFieldId: FOREIGN_ID,
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+      reason: null,
+    });
+    expect(unknownCf).toEqual({ kind: 'none', code: 'UNKNOWN_ID' });
+
+    const mismatchedConfig = checkProjectAutomationRuleDraft(richWithCustomFields, {
+      name: 'Sai loại cấu hình',
+      description: null,
+      triggerEvent: 'task.overdue',
+      triggerDaysBefore: 2,
+      triggerFieldId: null,
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+      reason: null,
+    });
+    expect(mismatchedConfig).toEqual({ kind: 'none', code: 'FORMAT' });
+
+    // Deterministic VI task.due_soon with unsplit "cho việc ưu tiên cao" does not fabricate set_priority
+    const detDueSoonVi = draftAutomationRuleDeterministic({
+      ...richWithCustomFields,
+      promptText: 'Nhắc trước hạn 2 ngày cho việc ưu tiên cao thì báo người thực hiện',
+    });
+    expect(detDueSoonVi?.triggerEvent).toBe('task.due_soon');
+    expect(detDueSoonVi?.triggerConfig).toEqual({ daysBefore: 2 });
+    expect(detDueSoonVi?.conditions).toEqual([{ field: 'priority', op: 'eq', value: 'high' }]);
+    expect(detDueSoonVi?.actions).toEqual([{ type: 'notify_member', target: 'assignee' }]);
+
+    const detDueSoonEn = draftAutomationRuleDeterministic({
+      ...richWithCustomFields,
+      language: 'en',
+      promptText: 'When a task is due soon in 5 days, notify assignee',
+    });
+    expect(detDueSoonEn?.triggerEvent).toBe('task.due_soon');
+    expect(detDueSoonEn?.triggerConfig).toEqual({ daysBefore: 5 });
+    expect(detDueSoonEn?.actions).toEqual([{ type: 'notify_member', target: 'assignee' }]);
+
+    // Deterministic custom_field.changed resolves project custom field by name or generic fallback
+    const detCfNamedVi = draftAutomationRuleDeterministic({
+      ...richWithCustomFields,
+      promptText: 'Khi trường Hợp đồng khách hàng thay đổi thì báo chủ dự án',
+    });
+    expect(detCfNamedVi?.triggerEvent).toBe('custom_field.changed');
+    expect(detCfNamedVi?.triggerConfig).toEqual({ fieldId: customFieldId });
+    expect(detCfNamedVi?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    const detCfGenericEn = draftAutomationRuleDeterministic({
+      ...richWithCustomFields,
+      language: 'en',
+      promptText: 'When a custom field changes, notify project owner',
+    });
+    expect(detCfGenericEn?.triggerEvent).toBe('custom_field.changed');
+    expect(detCfGenericEn?.triggerConfig).toBeUndefined();
+    expect(detCfGenericEn?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
   });
 });

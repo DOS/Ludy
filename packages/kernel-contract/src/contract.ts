@@ -44,6 +44,7 @@ export type ContractRouter = {
   savedViews: typeof inboxContractParts.savedViews;
   conversations: typeof inboxContractParts.conversations;
   search: typeof inboxContractParts.search;
+  adInvoicePosting: typeof financeContractParts.adInvoicePosting;
   journal: typeof financeContractParts.journal;
   vouchers: typeof financeContractParts.vouchers;
   openingBalance: typeof financeContractParts.openingBalance;
@@ -147,6 +148,7 @@ export const contract: ContractRouter = {
   savedViews: inboxContractParts.savedViews,
   conversations: inboxContractParts.conversations,
   search: inboxContractParts.search,
+  adInvoicePosting: financeContractParts.adInvoicePosting,
   journal: financeContractParts.journal,
   vouchers: financeContractParts.vouchers,
   openingBalance: financeContractParts.openingBalance,

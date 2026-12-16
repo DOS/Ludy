@@ -584,6 +584,7 @@ export function ProjectPortalPanelView({
         onOpenChange={setIntakeDialogOpen}
         projectId={projectId}
         canWrite={canWrite}
+        orgSlug={slug}
       />
 
       {Boolean(error) && <ErrorText>{errorMessage(error)}</ErrorText>}

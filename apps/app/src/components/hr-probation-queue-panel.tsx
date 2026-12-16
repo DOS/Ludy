@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 21 (S21-1, #8267): Probation 30/60-day milestone due queue & 1-click Zalo OA / Telegram PDPL reminders.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_PROBATION_MILESTONES,
@@ -17,9 +17,11 @@ import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
+import { HrDataTableSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, Empty, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'min-h-11';
@@ -65,6 +67,7 @@ export function HrProbationQueuePanel({
   onReviewEmployee?: ((employeeId: string) => void) | undefined;
 }) {
   const t = useTranslations('hrEmployees.probationQueue');
+  const tt = useTranslations('hrEmployees.toast');
   const f = useFormat();
   const [legalEntityId, setLegalEntityId] = useState(selectedEntityOverride ?? '');
   const [milestoneFilter, setMilestoneFilter] = useState<HrProbationMilestone | ''>('');
@@ -98,7 +101,18 @@ export function HrProbationQueuePanel({
       }),
     onSuccess: async (res) => {
       setLastDispatch(res);
+      toast(
+        t('dispatchSummary', {
+          queued: f.number(res.queuedCount),
+          deduplicated: f.number(res.deduplicatedCount),
+          skipped: f.number(res.skippedNoChannelCount),
+        }),
+        'success',
+      );
       await queryClient.invalidateQueries({ queryKey: orpc.hr.probation.key() });
+    },
+    onError: (err) => {
+      toast(tt('actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -141,13 +155,13 @@ export function HrProbationQueuePanel({
               </Badge>
             )}
           </div>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {entityOptions.length > 1 && (
             <div className="flex items-center gap-2">
-              <Label htmlFor="hr-prob-queue-entity" className="text-xs text-subtle-foreground">
+              <Label htmlFor="hr-prob-queue-entity" className="text-xs text-muted-foreground">
                 {t('legalEntityLabel')}
               </Label>
               <NativeSelect
@@ -155,8 +169,11 @@ export function HrProbationQueuePanel({
                 className={PHONE_SELECT}
                 value={activeLegalEntityId}
                 onChange={(e) => {
-                  setLegalEntityId(e.target.value);
-                  setLastDispatch(null);
+                  const nextEntity = e.target.value;
+                  startTransition(() => {
+                    setLegalEntityId(nextEntity);
+                    setLastDispatch(null);
+                  });
                 }}
                 data-testid="hr-probation-queue-entity"
               >
@@ -204,7 +221,7 @@ export function HrProbationQueuePanel({
       )}
 
       {queueOverride === undefined && errorOverride === undefined && queueQuery.isPending ? (
-        <TableSkeleton columns={6} rows={2} />
+        <HrDataTableSkeleton columns={6} rows={3} showFilterBar testId="hr-probation-queue-skeleton" />
       ) : queryError ? (
         <div role="alert" data-testid="hr-probation-queue-error">
           <ErrorText>{errorMessage(queryError)}</ErrorText>
@@ -216,8 +233,9 @@ export function HrProbationQueuePanel({
               type="button"
               size="sm"
               variant={milestoneFilter === '' ? 'default' : 'outline'}
+              aria-pressed={milestoneFilter === ''}
               className={PHONE_TARGET}
-              onClick={() => setMilestoneFilter('')}
+              onClick={() => startTransition(() => setMilestoneFilter(''))}
               data-testid="hr-probation-filter-all"
             >
               {t('filterAll', { count: f.number(filterButtonCount('')) })}
@@ -228,8 +246,9 @@ export function HrProbationQueuePanel({
                 type="button"
                 size="sm"
                 variant={milestoneFilter === m ? 'default' : 'outline'}
+                aria-pressed={milestoneFilter === m}
                 className={PHONE_TARGET}
-                onClick={() => setMilestoneFilter(m)}
+                onClick={() => startTransition(() => setMilestoneFilter(m))}
                 data-testid={`hr-probation-filter-${m}`}
               >
                 {t(`filterMilestone.${m}`, { count: f.number(filterButtonCount(m)) })}
@@ -256,7 +275,7 @@ export function HrProbationQueuePanel({
                   <TableCell data-label={t('colEmployee')}>
                     <div className="space-y-0.5">
                       <span className="font-medium text-foreground">{item.displayName}</span>
-                      <p className="text-xs text-subtle-foreground">{item.employeeCode}</p>
+                      <p className="text-xs text-muted-foreground">{item.employeeCode}</p>
                     </div>
                   </TableCell>
                   <TableCell data-label={t('colDepartment')}>{item.departmentName ?? '-'}</TableCell>
@@ -268,7 +287,7 @@ export function HrProbationQueuePanel({
                   <TableCell data-label={t('colDueDate')}>
                     <div className="space-y-0.5 tabular-nums">
                       <span>{f.date(item.milestoneDate)}</span>
-                      <p className="text-xs text-subtle-foreground">{probationDaysHint(item.daysRemaining, t, f)}</p>
+                      <p className="text-xs text-muted-foreground">{probationDaysHint(item.daysRemaining, t, f)}</p>
                     </div>
                   </TableCell>
                   <TableCell data-label={t('colChatStatus')}>

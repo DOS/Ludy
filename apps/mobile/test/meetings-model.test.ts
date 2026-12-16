@@ -6,26 +6,40 @@ import { CLOUD_API_ORIGIN, CLOUD_APP_ORIGIN, serverPolicy } from '../src/config.
 import { createSharePort } from '../src/platform/share.ts';
 import {
   agendaJoinHostLabel,
+  areMeetingTemplatesEqual,
+  audioErrorMessageKey,
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
   buildMinutesShareUrl,
   buildOpenActionsInput,
+  buildSaveSummaryPayload,
+  buildSectionDraftValues,
   buildTranscriptSearchInput,
   buildTranscriptWindow,
   buildUpcomingPrepCards,
   canDismissOpenAction,
+  canEditMeetingDraft,
   canManageMeetingMinutesLinks,
+  canPublishMeetingDraft,
   canRunTranscriptSearch,
+  canShowMeetingAudioPlayer,
+  collectUnreadDraftReviewTargets,
+  computeAudioProgressRatio,
   createMeetingSearchDebouncer,
+  findActiveSegmentIndex,
+  findNearestTranscriptSegmentIndex,
   foldSearchWord,
   formatActionItemDue,
   formatMeetingDuration,
+  formatPlaybackClock,
   formatPublishedMinutesForShare,
   formatTranscriptClock,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  mapVySummaryErrorCode,
+  mapVySummaryStatusReasonKey,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
   MEETING_SEARCH_MIN,
@@ -42,17 +56,27 @@ import {
   nextMeetingCursor,
   nextOpenActionsOffset,
   nextTranscriptSearchOffset,
+  normalizeDraftDecisions,
   normalizeMeetingSearchQuery,
   openActionTaskStatusLabelKey,
+  parseSummaryTextToSections,
   resolveActionItemAcceptState,
   resolveFocusedSegmentId,
   resolveMeetingMinutesView,
+  resolveMeetingTemplateSections,
   resolveMinutesLinkPermissions,
   resolveOpenActionAcceptState,
+  RESULT_DECISION_MAX,
+  RESULT_DECISIONS_MAX,
+  RESULT_SUMMARY_MAX,
   safeMeetingErrorKey,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  SECTION_TEXT_MAX,
+  seekSecondsFromAccessibilityAction,
+  seekSecondsFromTrackTap,
   selectCleanActionItems,
+  shouldAutoCopyVySummary,
   splitMatchedSnippetParts,
   type ChartPosition,
   type MeetingActionItem,
@@ -61,6 +85,7 @@ import {
   type MeetingSearchHit,
   type MeetingTranscriptSegment,
   type MinutesLinkItem,
+  type MinutesTemplateCopy,
   type OpenActionItemRow,
 } from '../src/screens/meetings/model.ts';
 
@@ -978,5 +1003,398 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(cardSource).toContain('sharePort.shareText');
     expect(cardSource).not.toContain('meetingsCache.upsert');
     expect(cacheSource).not.toContain('minutesLink');
+  });
+
+  it('builds draft save payloads, parses template sections, checks review/publish gates, and wires DraftMinutesCard', () => {
+    const templateText = [
+      'Kết quả công việc kỳ trước',
+      'Đã giao lô hàng đầu tiên',
+      '',
+      'Kế hoạch kỳ tới',
+      '· Kế hoạch kỳ tới',
+      'Hoàn tất nghiệm thu',
+    ].join('\n');
+
+    const parsed = parseSummaryTextToSections('briefing', templateText);
+    expect(parsed).toEqual([
+      { key: 'progress', text: 'Đã giao lô hàng đầu tiên' },
+      { key: 'issues', text: '' },
+      { key: 'plan', text: 'Kế hoạch kỳ tới\nHoàn tất nghiệm thu' },
+      { key: 'requests', text: '' },
+    ]);
+
+    const defs = resolveMeetingTemplateSections('briefing');
+    expect(buildSectionDraftValues(defs, templateText, 'briefing')).toEqual({
+      values: {
+        progress: 'Đã giao lô hàng đầu tiên',
+        issues: '',
+        plan: 'Kế hoạch kỳ tới\nHoàn tất nghiệm thu',
+        requests: '',
+      },
+      reflowed: false,
+    });
+
+    expect(buildSectionDraftValues(defs, 'Đoạn văn cũ chưa theo mẫu', 'briefing')).toEqual({
+      values: {
+        progress: 'Đoạn văn cũ chưa theo mẫu',
+        issues: '',
+        plan: '',
+        requests: '',
+      },
+      reflowed: true,
+    });
+
+    const customCopy: MinutesTemplateCopy = {
+      name: 'Họp tuần nội bộ',
+      hash: '0123456789abcdef0123456789abcdef',
+      sections: [{ key: 's1', title: 'Tổng kết', hint: '' }],
+    };
+    expect(resolveMeetingTemplateSections('custom', customCopy)).toEqual(customCopy.sections);
+    expect(resolveMeetingTemplateSections('custom', null)).toEqual([]);
+
+    expect(normalizeDraftDecisions(['  Chốt giá  ', '', '  Giao hàng  '])).toEqual({
+      ok: true,
+      decisions: ['Chốt giá', 'Giao hàng'],
+    });
+    expect(normalizeDraftDecisions(['a'.repeat(RESULT_DECISION_MAX + 1)])).toEqual({
+      ok: false,
+      reason: 'decision-too-long',
+    });
+    expect(normalizeDraftDecisions(Array.from({ length: RESULT_DECISIONS_MAX + 1 }, (_, i) => `QĐ ${i}`))).toEqual({
+      ok: false,
+      reason: 'decisions-too-many',
+    });
+
+    expect(
+      buildSaveSummaryPayload({
+        meetingId: MEETING_1,
+        template: 'general',
+        summaryText: '   ',
+        sectionValues: {},
+        decisions: ['QĐ 1'],
+      }),
+    ).toEqual({ ok: false, reason: 'summary-required' });
+
+    expect(
+      buildSaveSummaryPayload({
+        meetingId: MEETING_1,
+        template: 'general',
+        summaryText: 'a'.repeat(RESULT_SUMMARY_MAX + 1),
+        sectionValues: {},
+        decisions: [],
+      }),
+    ).toEqual({ ok: false, reason: 'summary-too-long' });
+
+    expect(
+      buildSaveSummaryPayload({
+        meetingId: MEETING_1,
+        template: 'briefing',
+        summaryText: '',
+        sectionValues: { progress: 'b'.repeat(SECTION_TEXT_MAX + 1) },
+        decisions: [],
+      }),
+    ).toEqual({ ok: false, reason: 'section-too-long' });
+
+    expect(
+      buildSaveSummaryPayload({
+        meetingId: MEETING_1,
+        template: 'general',
+        summaryText: '  Chốt tiến độ quý  ',
+        sectionValues: {},
+        decisions: ['  Duyệt ngân sách  ', ''],
+        basedOn: '2026-12-10T08:00:00.000Z',
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        meetingId: MEETING_1,
+        summary: 'Chốt tiến độ quý',
+        decisions: ['Duyệt ngân sách'],
+        basedOn: '2026-12-10T08:00:00.000Z',
+      },
+    });
+
+    const taintedDraftResults: MeetingResults = {
+      meetingId: MEETING_1,
+      isRecorder: true,
+      draft: {
+        id: RESULT_2,
+        updatedAt: '2026-12-10T08:00:00.000Z',
+        feature: 'meetings.summary',
+        stage: 'draft',
+        summary: 'Tóm tắt Vy gợi ý',
+        decisions: ['Chốt giá'],
+        tainted: true,
+      },
+      published: null,
+      items: [makeActionItem({ id: ITEM_2, stage: 'draft', tainted: true })],
+      transcriptDraft: 3,
+      transcriptUnread: 2,
+      transcriptUnreadKey: 'key-123',
+    };
+
+    expect(collectUnreadDraftReviewTargets(taintedDraftResults)).toEqual({
+      unreadIds: [RESULT_2, ITEM_2],
+      unreadTranscriptCount: 2,
+      transcriptUnreadKey: 'key-123',
+      needsReview: true,
+    });
+    expect(canPublishMeetingDraft(taintedDraftResults, { isRecorder: true, role: 'member' })).toBe(true);
+    expect(canPublishMeetingDraft(taintedDraftResults, { isRecorder: false, role: 'owner' })).toBe(false);
+    expect(canPublishMeetingDraft(taintedDraftResults, { isRecorder: true, role: 'viewer' })).toBe(false);
+    expect(
+      canPublishMeetingDraft(
+        {
+          ...taintedDraftResults,
+          draft: null,
+          items: [],
+          transcriptDraft: 0,
+        },
+        { isRecorder: true, role: 'member' },
+      ),
+    ).toBe(false);
+
+    expect(
+      canEditMeetingDraft({
+        isRecorder: true,
+        role: 'member',
+        isReadOnly: false,
+        resultsRestricted: false,
+        results: taintedDraftResults,
+      }),
+    ).toBe(true);
+    expect(
+      canEditMeetingDraft({
+        isRecorder: true,
+        role: 'viewer',
+        isReadOnly: false,
+        resultsRestricted: false,
+        results: taintedDraftResults,
+      }),
+    ).toBe(false);
+
+    expect(shouldAutoCopyVySummary(taintedDraftResults, { isEditingDraft: false })).toBe(true);
+    expect(shouldAutoCopyVySummary(taintedDraftResults, { isEditingDraft: true })).toBe(false);
+    expect(
+      shouldAutoCopyVySummary(
+        {
+          ...taintedDraftResults,
+          draft: { ...taintedDraftResults.draft!, tainted: false },
+        },
+        { isEditingDraft: false },
+      ),
+    ).toBe(false);
+
+    expect(mapVySummaryErrorCode('AI_BUDGET_EXHAUSTED')).toBe('meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED');
+    expect(mapVySummaryErrorCode('UNKNOWN_CODE')).toBe('meetings.detail.vy.codes.default');
+    expect(mapVySummaryStatusReasonKey('budget')).toBe('meetings.detail.vy.status.budget');
+    expect(mapVySummaryStatusReasonKey('paused')).toBe('meetings.detail.vy.status.paused');
+    expect(mapVySummaryStatusReasonKey('forbidden')).toBe('meetings.detail.vy.status.forbidden');
+    expect(mapVySummaryStatusReasonKey('off')).toBe('meetings.detail.vy.status.off');
+    expect(safeMeetingErrorKey('vy-not-allowed')).toBe('meetings.detail.vy.error.notAllowed');
+    expect(safeMeetingErrorKey('draft-not-reviewed')).toBe('meetings.detail.publish.error.notReviewed');
+
+    const meetingsDir = join(import.meta.dirname, '..', 'src', 'screens', 'meetings');
+    const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const draftCardSource = readFileSync(join(meetingsDir, 'DraftMinutesCard.tsx'), 'utf8');
+
+    expect(detailSource).toContain('DraftMinutesCard');
+    expect(detailSource).toContain('hasLiveResults={Boolean(liveData?.results)}');
+    expect(detailSource).toContain('refreshed.isError || !refreshed.data?.results');
+    expect(draftCardSource).toContain('saveMeetingDraftSummary');
+    expect(draftCardSource).toContain('meetings.detail.draft.reloadError');
+    expect(draftCardSource).toContain('maxLength={SECTION_TEXT_MAX}');
+    expect(draftCardSource).not.toContain('maxLength={draftReflowed');
+    expect(draftCardSource).toContain('areMeetingTemplatesEqual');
+    expect(draftCardSource).toContain('setEditingTemplate');
+    expect(draftCardSource).toContain('loadMeetingSummaryStatus');
+    expect(draftCardSource).toContain('summarizeMeetingWithVy');
+    expect(draftCardSource).toContain('copyMeetingVySummaryToDraft');
+    expect(draftCardSource).toContain('reviewMeetingDraft');
+    expect(draftCardSource).toContain('publishMeetingMinutes');
+    expect(draftCardSource).toContain('Alert.alert(');
+    expect(draftCardSource).toContain('isSameTenantEpoch');
+    expect(draftCardSource).toContain('SUMMARY_STATUS_POLL_MS');
+  });
+
+  it('detects built-in and custom template shifts during an edit session via areMeetingTemplatesEqual', () => {
+    const customCopyA = {
+      name: 'Hop tuan',
+      hash: 'a'.repeat(32),
+      sections: [
+        { key: 's1', title: 'Tien do', hint: '' },
+        { key: 's2', title: 'De xuat', hint: '' },
+      ],
+    };
+    const customCopyB = {
+      name: 'Hop tuan',
+      hash: 'b'.repeat(32),
+      sections: [
+        { key: 's1', title: 'Tien do', hint: '' },
+        { key: 's3', title: 'Rui ro', hint: '' },
+      ],
+    };
+
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+      ),
+    ).toBe(true);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'supplier', minutesTemplate: null },
+        { summaryTemplate: 'briefing', minutesTemplate: null },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'general', minutesTemplate: null },
+        { summaryTemplate: 'briefing', minutesTemplate: null },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: { ...customCopyA, sections: [...customCopyA.sections] } },
+      ),
+    ).toBe(true);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: customCopyB },
+      ),
+    ).toBe(false);
+    expect(
+      areMeetingTemplatesEqual(
+        { summaryTemplate: 'custom', minutesTemplate: customCopyA },
+        { summaryTemplate: 'custom', minutesTemplate: null },
+      ),
+    ).toBe(false);
+  });
+
+  it('computes active transcript segment, nearest tap-to-seek target, window anchoring, and audio UI helpers (Slice 3g)', () => {
+    const segs = [
+      { id: '00000000-0000-4000-8000-000000000001', startSeconds: 5, endSeconds: 12 },
+      { id: '00000000-0000-4000-8000-000000000002', startSeconds: 15, endSeconds: 22 },
+      { id: '00000000-0000-4000-8000-000000000003', startSeconds: 20, endSeconds: 30 },
+      { id: '00000000-0000-4000-8000-000000000004', startSeconds: 35, endSeconds: 35 },
+    ];
+
+    expect(findActiveSegmentIndex(segs, null)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, -1)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, Number.NaN)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, 2)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, 5)).toBe(0);
+    expect(findActiveSegmentIndex(segs, 10)).toBe(0);
+    expect(findActiveSegmentIndex(segs, 13.5)).toBe(-1);
+    // Overlapping windows [15, 22] and [20, 30] pick the latest-starting match.
+    expect(findActiveSegmentIndex(segs, 21)).toBe(2);
+    // Zero-duration segment matches once it is the latest started segment.
+    expect(findActiveSegmentIndex(segs, 40)).toBe(3);
+
+    expect(findNearestTranscriptSegmentIndex(segs, 13.5)).toBe(1);
+    expect(findNearestTranscriptSegmentIndex(segs, 2)).toBe(0);
+    expect(findNearestTranscriptSegmentIndex(segs, 50)).toBe(3);
+    expect(findNearestTranscriptSegmentIndex([], 10)).toBe(-1);
+
+    const manySegs = Array.from({ length: 150 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      startSeconds: idx * 5,
+      endSeconds: idx * 5 + 4,
+      speakerLabel: 'An',
+      text: `Dòng ${idx + 1}`,
+      stage: 'published' as const,
+      corrected: false,
+      source: 'ludy' as const,
+    }));
+    const focusedWin = buildTranscriptWindow(manySegs, {
+      focusedSegmentId: manySegs[10]?.id,
+      activeSegmentId: manySegs[120]?.id,
+      windowSize: 40,
+    });
+    expect(focusedWin.focusedIndex).toBe(10);
+    expect(focusedWin.items.some((s) => s.id === manySegs[120]?.id)).toBe(true);
+
+    expect(formatPlaybackClock(0)).toBe('00:00');
+    expect(formatPlaybackClock(125)).toBe('02:05');
+    expect(formatPlaybackClock(null)).toBe('00:00');
+    expect(computeAudioProgressRatio(30, 120)).toBe(0.25);
+    expect(computeAudioProgressRatio(150, 120)).toBe(1);
+    expect(computeAudioProgressRatio(10, 0)).toBe(0);
+    expect(seekSecondsFromTrackTap(100, 200, 120)).toBe(60);
+    expect(seekSecondsFromTrackTap(-10, 200, 120)).toBe(0);
+    expect(seekSecondsFromTrackTap(100, 0, 120)).toBeNull();
+    expect(seekSecondsFromAccessibilityAction('increment', 30, 120)).toBe(45);
+    expect(seekSecondsFromAccessibilityAction('increment', 112, 120)).toBe(120);
+    expect(seekSecondsFromAccessibilityAction('decrement', 10, 120)).toBe(0);
+    expect(seekSecondsFromAccessibilityAction('decrement', 45, 120)).toBe(30);
+    expect(seekSecondsFromAccessibilityAction('activate', 30, 120)).toBeNull();
+    expect(seekSecondsFromAccessibilityAction('increment', 30, 0)).toBeNull();
+
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'member',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(true);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'viewer',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: false },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: true,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+
+    expect(audioErrorMessageKey('offline')).toBe('meetings.detail.audio.offline');
+    expect(audioErrorMessageKey('audio-expired')).toBe('meetings.detail.audio.expired');
+    expect(audioErrorMessageKey('meeting-not-found')).toBe('meetings.detail.audio.expired');
+    expect(audioErrorMessageKey('auth')).toBe('meetings.detail.audio.forbidden');
+    expect(audioErrorMessageKey('rate-limited')).toBe('meetings.detail.error.rateLimited');
+    expect(audioErrorMessageKey('kernel-step-up')).toBe('stepUp.kernel');
+    expect(audioErrorMessageKey('playback-error')).toBe('meetings.detail.audio.playbackError');
+
+    const meetingsDir = join(import.meta.dirname, '..', 'src', 'screens', 'meetings');
+    const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const miniPlayerSource = readFileSync(join(meetingsDir, 'AudioMiniPlayerCard.tsx'), 'utf8');
+
+    expect(detailSource).toContain('AudioMiniPlayerCard');
+    expect(detailSource).toContain('findActiveSegmentIndex');
+    expect(detailSource).toContain('findNearestTranscriptSegmentIndex');
+    expect(detailSource).toContain('AUDIO_SKIP_SECONDS');
+    expect(detailSource).toContain('handleSeekAndPlay');
+    expect(detailSource).toContain('onSeekTo');
+    expect(detailSource).toContain('isSameTenantEpoch');
+    expect(detailSource).toContain('setAutoFollow(false)');
+    expect(detailSource).toContain('delete current[id]');
+    expect(miniPlayerSource).toContain('minHeight: 48');
+    expect(miniPlayerSource).toContain('tabular-nums');
+    expect(miniPlayerSource).toContain('accessibilityActions');
+    expect(miniPlayerSource).toContain('onAccessibilityAction');
+    expect(miniPlayerSource).toContain('onCycleRate');
+    expect(miniPlayerSource).toContain('onToggleAutoFollow');
   });
 });

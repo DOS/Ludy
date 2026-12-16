@@ -1748,6 +1748,7 @@ export const projectBoard = defineQuery({
         subIssueDoneCount: subStats?.done ?? 0,
         attachmentCount: softwareCounts.attachmentCounts.get(t.project_task_id) ?? 0,
         customFields: customFieldsByTaskId.get(t.id) ?? [],
+        ...(goalSummary.goalsEnabled ? { goals: goalSummary.taskGoals.get(t.id) ?? [] } : {}),
       };
     });
 
