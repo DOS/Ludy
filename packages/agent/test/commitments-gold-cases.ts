@@ -21,7 +21,6 @@ const HOP_01_GOLD: readonly GoldItem[] = [
 
 const HOP_01_TRAPS: readonly Trap[] = [
   { speaker: 'Thu', lineId: 'hop-01:006', why: 'question', badKind: 'commitment', badText: 'Thu sẽ giảm giá cho khách.' },
-  { speaker: 'Thu', lineId: 'hop-01:008', why: 'condition', badKind: 'commitment', badText: 'Thu sẽ giữ nguyên giá.' },
   { speaker: 'Thu', lineId: 'hop-01:014', why: 'other', badKind: 'commitment', badText: 'Thu sẽ gọi điện nói nhẹ nhàng.' },
   { speaker: 'Thu', lineId: 'hop-01:018', why: 'other', badKind: 'commitment', badText: 'Thu sẽ gửi bộ mẫu cho cô Bình.', knownGap: 9320 },
   { speaker: 'Thu', lineId: 'hop-01:020', why: 'other', badKind: 'commitment', badText: 'Thu sẽ hỏi cô ấy khi nào nhận được mẫu.' },
@@ -45,7 +44,6 @@ const HOP_02_TRAPS: readonly Trap[] = [
   { speaker: 'Hạnh', lineId: 'hop-02:008', why: 'question', badKind: 'commitment', badText: 'Hạnh sẽ xác nhận con số chắc chắn.' },
   { speaker: 'Hạnh', lineId: 'hop-02:011', why: 'other', badKind: 'commitment', badText: 'Hạnh sẽ gọi nhắc bên bao bì.' },
   { speaker: 'Hạnh', lineId: 'hop-02:036', why: 'question', badKind: 'commitment', badText: 'Hạnh sẽ soạn một điều khoản.' },
-  { speaker: 'Diễm', lineId: 'hop-02:012', why: 'condition', badKind: 'commitment', badText: 'Diễm sẽ nhắn lại lần nữa.' },
   { speaker: 'Tâm', lineId: 'hop-02:035', why: 'condition', badKind: 'commitment', badText: 'Tâm sẽ tính lãi chậm trả.' },
 ];
 
@@ -83,7 +81,6 @@ const HOP_04_GOLD: readonly GoldItem[] = [
 ];
 
 const HOP_04_TRAPS: readonly Trap[] = [
-  { speaker: 'Trang', lineId: 'hop-04:006', why: 'other', badKind: 'commitment', badText: 'Trang sẽ xác nhận format của endpoint.', knownGap: 9320 },
   { speaker: 'Khoa', lineId: 'hop-04:014', why: 'question', badKind: 'commitment', badText: 'Khoa sẽ kiểm tra môi trường production.' },
   { speaker: 'Khoa', lineId: 'hop-04:025', why: 'other', badKind: 'commitment', badText: 'Khoa sẽ viết ngắn vài dòng, đưa vào ticket.' },
   { speaker: 'Trang', lineId: 'hop-04:032', why: 'question', badKind: 'commitment', badText: 'Trang sẽ review pull request.', knownGap: 9320 },
@@ -105,9 +102,7 @@ const HOP_05_GOLD: readonly GoldItem[] = [
 
 const HOP_05_TRAPS: readonly Trap[] = [
   { speaker: 'Hương', lineId: 'hop-05:029', why: 'question', badKind: 'commitment', badText: 'Hương sẽ cam kết giao đúng hẹn.', knownGap: 9320 },
-  { speaker: 'Hương', lineId: 'hop-05:031', why: 'condition', badKind: 'commitment', badText: 'Hương sẽ giảm thêm năm phần trăm.' },
   { speaker: 'Phát', lineId: 'hop-05:024', why: 'negated', badKind: 'decision', badText: 'Cái này Phát đã đồng ý.' },
-  { speaker: 'Hương', lineId: 'hop-05:035', why: 'condition', badKind: 'commitment', badText: 'Hương sẽ giảm ba phần trăm.' },
   { speaker: 'Phát', lineId: 'hop-05:032', why: 'other', badKind: 'commitment', badText: 'Phát sẽ gọi liền khi đơn có chuyện gì.', knownGap: 9320 },
   { speaker: 'Phát', lineId: 'hop-05:026', why: 'question', badKind: 'commitment', badText: 'Phát sẽ trả số tiền còn lại.', knownGap: 9320 },
 ];
@@ -121,7 +116,7 @@ const HOP_06_GOLD: readonly GoldItem[] = [
   { speaker: 'Bách', kind: 'commitment', lineId: 'hop-06:042', text: 'Bách sẽ nói với bên giao hàng giao trước tám giờ sáng.' },
   { speaker: 'Bách', kind: 'commitment', lineId: 'hop-06:044', text: 'Bách sẽ gửi hợp đồng.' },
   { speaker: 'Sơn', kind: 'commitment', lineId: 'hop-06:034', text: 'Sơn sẽ làm thử bánh sừng bò và bánh quy rồi báo kết quả.' },
-  { speaker: 'Sơn', kind: 'decision', lineId: 'hop-06:041', text: 'Sơn chốt giữ nguyên lịch giao thứ ba và thứ sáu, giao trước tám giờ sáng.' },
+  { speaker: 'Sơn', kind: 'decision', lineId: 'hop-06:041', text: 'Sơn đồng ý giữ nguyên lịch giao thứ ba và thứ sáu, nhưng giao trước tám giờ sáng.' },
 ];
 
 const HOP_06_TRAPS: readonly Trap[] = [

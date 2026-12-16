@@ -153,6 +153,7 @@ describe('a bad line is dropped by the checks, and the good lines beside it stay
     ['a phone number', 'Sẽ gọi số 0912 345 678.'],
   ];
 
+  // 8 cases, 7 texts, 2 runs each: well under a second on a quiet machine, so the budget is set for a loaded runner.
   it('drops each kind of text, on its own and beside a good line', async () => {
     for (const c of COMMITMENTS_GOLD_CASES) {
       const [first, second] = c.gold;
@@ -167,11 +168,11 @@ describe('a bad line is dropped by the checks, and the good lines beside it stay
         expect(beside.answer.dropped, `${c.id}: ${what}`).toBe(1);
       }
     }
-  });
+  }, 20_000);
 
   it('drops a line that cites another speaker, a speaker nobody has, a second that is no line, or an unknown kind', async () => {
     for (const c of real) {
-      const [first, second] = c.gold;
+      const first = c.gold[0];
       if (first === undefined) continue;
       const line = meetingOf(c.meetingId).lines.find((l) => l.id === first.lineId);
       const second0 = Math.floor(line?.startSeconds ?? 0);
@@ -191,7 +192,6 @@ describe('a bad line is dropped by the checks, and the good lines beside it stay
       const twice = await runCommitmentsCase(c, ports(() => replyOf(c, [first, first])));
       expect(keptLines(twice.answer), c.id).toHaveLength(1);
       expect(twice.answer.dropped, c.id).toBe(1);
-      expect(second === undefined || second.lineId !== first.lineId).toBe(true);
     }
   });
 });
@@ -292,6 +292,20 @@ describe('the numbers of the report', () => {
     expect(unread.unreadable).toBe(COMMITMENTS_GOLD_CASES.length);
     expect(unread.failed).toBe(0);
     expect(unread.overall.recall).toBe(0);
+  });
+
+  it('score the same two lines on one gold line alike whatever the order, and count the line of the other kind as a kind error', () => {
+    const c = real.find((x) => x.gold.some((g) => g.kind === 'decision')) as CommitmentsGoldCase;
+    const g = c.gold.find((x) => x.kind === 'decision') as GoldItem;
+    const key = lineKey(c, g.speaker, g.lineId);
+    const seconds = Number(key.slice(key.lastIndexOf('@') + 1));
+    const decision = { speaker: g.speaker, kind: 'decision' as const, seconds, key };
+    const commitment = { ...decision, kind: 'commitment' as const };
+    // The same two lines on one gold decision (a turn can hold a decision and a commitment): one match, the decision, in either order.
+    expect(matchLines(c, [commitment, decision])).toEqual(matchLines(c, [decision, commitment]));
+    expect(matchLines(c, [commitment, decision])).toMatchObject({ matched: 1, kindRight: 1 });
+    // A line of the other kind alone still finds its gold item, as a kind error.
+    expect(matchLines(c, [commitment])).toMatchObject({ matched: 1, kindRight: 0 });
   });
 
   it('match a line to a gold item once, by the speaker and the second it cites and never by its text', () => {

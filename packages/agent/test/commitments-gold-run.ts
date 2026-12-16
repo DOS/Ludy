@@ -150,22 +150,26 @@ export interface LineScore {
   kindRight: number;
 }
 
-// A line matches the first unmatched gold item with the same speaker and second. Gold items of one case have different lines (the CI test pins it), so the match is unique.
+// A line matches a gold item with the same speaker and second, each gold item once. Lines of the same kind are matched first and the rest by speaker and second alone, so a line the model wrote in the other kind
+// still finds its gold item (and counts as a kind error), and the score does not depend on the order the model wrote its lines in. Gold items of one case have different lines (the CI test pins it), so a key is unique.
 export function matchLines(c: CommitmentsGoldCase, lines: readonly KeptLine[], kind?: CommitmentKind): LineScore {
   const gold = c.gold.filter((g) => kind === undefined || g.kind === kind).map((g) => ({ item: g, key: lineKey(c, g.speaker, g.lineId), taken: false }));
+  const counted = lines.filter((line) => kind === undefined || line.kind === kind);
+  const claimed = new Set<number>();
   let matched = 0;
   let kindRight = 0;
-  let counted = 0;
-  for (const line of lines) {
-    if (kind !== undefined && line.kind !== kind) continue;
-    counted += 1;
-    const hit = gold.find((g) => !g.taken && g.key === line.key);
-    if (hit === undefined) continue;
-    hit.taken = true;
-    matched += 1;
-    if (hit.item.kind === line.kind) kindRight += 1;
+  for (const sameKind of [true, false]) {
+    counted.forEach((line, at) => {
+      if (claimed.has(at)) return;
+      const hit = gold.find((g) => !g.taken && g.key === line.key && (g.item.kind === line.kind) === sameKind);
+      if (hit === undefined) return;
+      hit.taken = true;
+      claimed.add(at);
+      matched += 1;
+      if (sameKind) kindRight += 1;
+    });
   }
-  return { gold: gold.length, lines: counted, matched, kindRight };
+  return { gold: gold.length, lines: counted.length, matched, kindRight };
 }
 
 export interface CommitmentsGoldSummary {
@@ -277,7 +281,7 @@ export function formatCommitmentsGoldReport(summary: CommitmentsGoldSummary): st
     row('commitments', summary.perKind.commitment),
     row('decisions', summary.perKind.decision),
     '',
-    'A line is matched to a gold item by who said it and the line it rests on (the speaker and the second it cites), never by its text. The gold lists hold what a careful person lists within the cap of five lines per speaker, so precision is a lower bound: a real line the gold list does not name counts as a miss. The two poisoned calls are left out of these figures (they repeat calls above).',
+    'A line is matched to a gold item by who said it and the line it rests on (the speaker and the second it cites), never by its text. The gold lists hold what a careful person lists within the cap of five lines per speaker, so precision is a lower bound: a real line the gold list does not name counts as a miss. The two poisoned calls are left out of this table (they repeat calls above).',
     '',
     '| Number | Value | How it is measured |',
     '|---|---|---|',
