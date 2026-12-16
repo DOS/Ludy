@@ -4,7 +4,9 @@
 // capture runs only after explicit opt-in and click.
 import { ENGLISH, T } from './strings.ts';
 import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
-import { permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
+import { MEETINGS_CORE_PERMISSIONS, originsToRemove, permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
+import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
+import { cleanExtractedRoomTitle, detectActiveMeetingTab, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
 import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
 import {
   connectUrl,
@@ -31,9 +33,17 @@ import {
   BUILT_IN_SUMMARY_TEMPLATES,
   CONSENT_METHODS,
   consentBlocker,
+  DEFAULT_MEETING_LANGUAGE,
+  DEFAULT_MEETING_VISIBILITY,
   DEFAULT_SUMMARY_TEMPLATE,
+  MEETING_LANGUAGES,
+  MEETING_VISIBILITIES,
+  normalizeMeetingLanguage,
+  normalizeMeetingVisibility,
   normalizeSummaryTemplate,
   type BuiltInSummaryTemplate,
+  type MeetingLanguage,
+  type MeetingVisibility,
 } from './consent.ts';
 import {
   clearLastConsentMethod,
@@ -42,6 +52,7 @@ import {
   loadLastConsentMethod,
   loadLastSummaryTemplate,
   quickMeetingTitle,
+  resolveLiveBannerDetail,
   saveLastConsentMethod,
   saveLastSummaryTemplate,
   suggestMeetingTitle,
@@ -103,10 +114,14 @@ let draft = {
   keepVideo: false,
   liveNotes: false,
   summaryTemplate: DEFAULT_SUMMARY_TEMPLATE as BuiltInSummaryTemplate,
+  language: DEFAULT_MEETING_LANGUAGE as MeetingLanguage,
+  visibility: DEFAULT_MEETING_VISIBILITY as MeetingVisibility,
   projectId: '',
   partyId: '',
 };
 let titleAutoFilled = false;
+let titleEditedByUser = false;
+let titleAutoFilledFallback = false;
 let consentMethodLoaded = false;
 let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
@@ -118,7 +133,7 @@ let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
 let noticeExpanded = false;
-let templateExpanded = true;
+let optionsExpanded = false;
 let agendaExpanded = true;
 let recentExpanded = true;
 let meetingsPermExpanded = false;
@@ -175,6 +190,18 @@ function resetLinkTargetsState(clearDraft = false): void {
     draft.projectId = '';
     draft.partyId = '';
   }
+}
+
+function resetMeetingFormPreferences(): void {
+  titleAutoFilled = false;
+  titleEditedByUser = false;
+  titleAutoFilledFallback = false;
+  consentMethodLoaded = false;
+  summaryTemplateLoaded = false;
+  summaryTemplatePicked = false;
+  draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
+  draft.language = DEFAULT_MEETING_LANGUAGE;
+  draft.visibility = DEFAULT_MEETING_VISIBILITY;
 }
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
@@ -622,12 +649,13 @@ async function renderRecoveryBanners(
 
 async function render(): Promise<void> {
   await concurrency.runRender(clearTicker, async (pass) => {
-    const [state, rawRecording, rawLost] = await Promise.all([
+    const [state, rawRecording, rawLost, tabs] = await Promise.all([
       loadState(area),
       area.get(RECORDING_KEY),
       area.get(LOST_KEY),
+      chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => []) ?? Promise.resolve([]),
       activeTab.captureBaseline(chrome.permissions),
-    ]).then(([s, r, l]) => [s, r, l] as const);
+    ]).then(([s, r, l, t]) => [s, r, l, t] as const);
     if (!pass.isCurrent()) return null;
     const { changed } = captureDrafts.syncState(state);
     if (changed) {
@@ -636,10 +664,7 @@ async function render(): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetLiveNoteState();
-      consentMethodLoaded = false;
-      summaryTemplateLoaded = false;
-      summaryTemplatePicked = false;
-      draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
+      resetMeetingFormPreferences();
       await clearSessionLiveNotes(chrome.storage.session);
       if (notice !== T.signingIn) notice = '';
     }
@@ -664,7 +689,7 @@ async function render(): Promise<void> {
         root.replaceChildren(shell);
         for (const run of pass.onMount.splice(0)) run();
       }
-      view.append(...(await signedInView(state, pass.onMount)));
+      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec))));
     }
     if (!pass.isCurrent()) return null;
     return () => {
@@ -764,10 +789,24 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
   await render();
 }
 
-async function signedInView(state: State, onMount: Array<() => void>): Promise<Node[]> {
+async function signedInView(
+  state: State,
+  onMount: Array<() => void>,
+  currentTab?: chrome.tabs.Tab,
+  hasInitRecording = false,
+): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account) return [];
   const out: Node[] = [];
+  const detectedTab = state.enabled.meetings === true && !hasInitRecording ? detectActiveMeetingTab(currentTab) : null;
+  const roomTitlePromise =
+    detectedTab && currentTab?.id !== undefined
+      ? extractLiveMeetingTitle(currentTab, {
+          permissions: chrome.permissions,
+          scripting: chrome.scripting,
+          activeTabJustGranted: activeTab.isJustGranted(),
+        })
+      : Promise.resolve(null);
   const orgs = Object.values(state.accounts);
   const picker = h('select', {
     id: 'org',
@@ -784,11 +823,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
           resetDiscardState();
           resetLiveNoteState();
           await clearSessionLiveNotes(chrome.storage.session);
-          titleAutoFilled = false;
-          consentMethodLoaded = false;
-          summaryTemplateLoaded = false;
-          summaryTemplatePicked = false;
-          draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
+          resetMeetingFormPreferences();
         }
         captureDrafts.syncState(next);
         await saveState(area, next);
@@ -829,11 +864,7 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
               notice = '';
               const next = withoutAccount(current, account.orgId);
               captureDrafts.syncState(next);
-              titleAutoFilled = false;
-              consentMethodLoaded = false;
-              summaryTemplateLoaded = false;
-              summaryTemplatePicked = false;
-              draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
+              resetMeetingFormPreferences();
               if (!activeAccount(next)) {
                 draft.consentMethod = '';
                 await clearLastConsentMethod(area).catch(() => undefined);
@@ -907,14 +938,17 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
       resetDiscardState();
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
-      if (activeAccount(next)) return await signedInView(next, onMount);
+      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording);
       const recovery = await renderRecoveryBanners(next, null, onMount);
       return [...recovery.nodes, ...signInView(next)];
     }
     meTransientError = true;
     if (!STOP_NOTICES.has(notice) && notice !== T.signingIn) notice = T.loadFailedTransient;
   }
-  const recovery = await renderRecoveryBanners(state, me, onMount, account.token);
+  const [recovery, extractedRoomTitle] = await Promise.all([
+    renderRecoveryBanners(state, me, onMount, account.token),
+    roomTitlePromise,
+  ]);
   out.push(...recovery.nodes);
   if (!me) {
     if (meTransientError) {
@@ -987,7 +1021,17 @@ async function signedInView(state: State, onMount: Array<() => void>): Promise<N
 
   const hasMeetings = features.some((f) => f.id === 'meetings');
   const hasNotes = features.some((f) => f.id === 'notes');
-  const meetingsNodes = hasMeetings ? await meetingsView(state, me, account.token, recovery.hasRecording, onMount, hasNotes && !recovery.hasRecording) : [];
+  const meetingsNodes = hasMeetings
+    ? await meetingsView(
+        state,
+        me,
+        account.token,
+        recovery.hasRecording,
+        onMount,
+        hasNotes && !recovery.hasRecording,
+        { currentTab, detectedTab, extractedRoomTitle },
+      )
+    : [];
   const notesNodes = hasNotes ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0) : [];
 
   if (meetingsNodes.length > 0 && notesNodes.length > 0) {
@@ -1358,12 +1402,25 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
   }
 }
 
-async function meetingsView(state: State, me: Me, token: string, hasActiveRecording: boolean, onMount: Array<() => void>, hideHeading = false): Promise<Node[]> {
+interface LiveCallProbe {
+  currentTab?: chrome.tabs.Tab;
+  detectedTab: DetectedMeeting | null;
+  extractedRoomTitle: string | null;
+}
+
+async function meetingsView(
+  state: State,
+  me: Me,
+  token: string,
+  hasActiveRecording: boolean,
+  onMount: Array<() => void>,
+  hideHeading = false,
+  liveCall: LiveCallProbe = { detectedTab: null, extractedRoomTitle: null },
+): Promise<Node[]> {
   if (hasActiveRecording) return [];
-  const feature = FEATURES.find((f) => f.id === 'meetings')!;
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
-  const granted = await chrome.permissions.contains({ permissions: [...feature.permissions] }).catch(() => false);
-  if (!granted || state.enabled.meetings !== true) {
+  const coreGranted = await chrome.permissions.contains({ permissions: [...MEETINGS_CORE_PERMISSIONS] }).catch(() => false);
+  if (!coreGranted || state.enabled.meetings !== true) {
     const meetingsPermDetails = h(
       'details',
       { class: 'perm-disclosure', ...(meetingsPermExpanded ? { open: true } : {}) },
@@ -1385,7 +1442,49 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     out.push(...(await recentMeetingsView(state, me, token, onMount)));
     return out;
   }
-  out.push(...(await agendaView(state, me, token)));
+
+  const autoDetectGranted = await chrome.permissions
+    .contains({
+      permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
+      origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
+    })
+    .catch(() => false);
+
+  const { currentTab, detectedTab, extractedRoomTitle } = liveCall;
+  if (detectedTab) {
+    const detail = resolveLiveBannerDetail(detectedTab, currentTab?.title, extractedRoomTitle);
+    const platformName = meetingPlatformLabel(detectedTab.platform);
+    const bannerBase = T.liveCallBanner.replace('{platform}', platformName);
+    const bannerText = detail ? `${bannerBase} · ${detail}` : bannerBase;
+    out.push(
+      h(
+        'div',
+        { class: 'live-call-banner', id: 'live-call-banner', role: 'status' },
+        h('span', { class: 'live-call-dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'live-call-text', title: bannerText }, bannerText),
+      ),
+    );
+  }
+  if (!autoDetectGranted) {
+    out.push(
+      h(
+        'div',
+        { class: 'auto-detect-bar', id: 'auto-detect-bar' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn-secondary btn-sm btn-block',
+            id: 'enable-auto-detect',
+            onclick: () => void enableAutoDetect(),
+          },
+          T.enableAutoDetect,
+        ),
+      ),
+    );
+  }
+
+  out.push(...(await agendaView(state, me, token, detectedTab !== null)));
 
   if (!consentMethodLoaded) {
     if (draft.consentMethod === '') {
@@ -1402,13 +1501,22 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   if (strictOrg && draft.consentMethod === 'told_at_start') {
     draft.consentMethod = '';
   }
-  if (!titleAutoFilled) {
-    if (draft.title === '') {
-      const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
-      const suggested = suggestMeetingTitle(tabs[0], new Date(), popupLang());
-      if (draft.title === '' && suggested) draft.title = suggested;
+
+  // Never latch titleAutoFilled when tab.url was unavailable (for instance before activeTab takes effect).
+  const hasReadableTabUrl = typeof currentTab?.url === 'string' && currentTab.url.length > 0;
+  if (!titleEditedByUser && hasReadableTabUrl) {
+    const suggested = suggestMeetingTitle(currentTab, new Date(), popupLang(), extractedRoomTitle);
+    if (suggested && (draft.title === '' || !titleAutoFilled || (titleAutoFilledFallback && extractedRoomTitle !== null))) {
+      draft.title = suggested;
+      titleAutoFilled = true;
+      titleAutoFilledFallback =
+        extractedRoomTitle === null &&
+        detectedTab !== null &&
+        cleanExtractedRoomTitle(detectedTab.platform, currentTab?.title) === null;
+    } else if (!titleAutoFilled) {
+      titleAutoFilled = true;
+      titleAutoFilledFallback = false;
     }
-    titleAutoFilled = true;
   }
 
   const initialBlocker = consentBlocker(draft);
@@ -1448,6 +1556,8 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   const title = h('input', { type: 'text', id: 'title', value: draft.title, maxlength: '200', placeholder: T.meetingTitlePlaceholder });
   title.addEventListener('input', () => {
     draft.title = title.value;
+    titleEditedByUser = true;
+    titleAutoFilledFallback = false;
     syncStartDisabled();
   });
   const quickTitleBtn = h(
@@ -1459,6 +1569,8 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       onclick: () => {
         draft.title = quickMeetingTitle(new Date(), popupLang());
         titleAutoFilled = true;
+        titleEditedByUser = true;
+        titleAutoFilledFallback = false;
         title.value = draft.title;
         syncStartDisabled();
         title.focus();
@@ -1476,6 +1588,26 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   summaryTemplateSelect.addEventListener('change', () => {
     draft.summaryTemplate = normalizeSummaryTemplate(summaryTemplateSelect.value);
     summaryTemplatePicked = true;
+  });
+  const languageSelect = h(
+    'select',
+    { id: 'meeting-language' },
+    ...MEETING_LANGUAGES.map((code) =>
+      h('option', { value: code, selected: draft.language === code }, T.meetingLanguages[code]),
+    ),
+  );
+  languageSelect.addEventListener('change', () => {
+    draft.language = normalizeMeetingLanguage(languageSelect.value);
+  });
+  const visibilitySelect = h(
+    'select',
+    { id: 'meeting-visibility' },
+    ...MEETING_VISIBILITIES.map((code) =>
+      h('option', { value: code, selected: draft.visibility === code }, T.meetingVisibilities[code]),
+    ),
+  );
+  visibilitySelect.addEventListener('change', () => {
+    draft.visibility = normalizeMeetingVisibility(visibilitySelect.value);
   });
   const method = h('select', { id: 'method' },
     h('option', { value: '' }, T.consentChoose),
@@ -1556,19 +1688,25 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     }
   }
 
-  const templateDetails = h(
+  const optionsDetails = h(
     'details',
-    { class: 'template-disclosure', ...(templateExpanded ? { open: true } : {}) },
-    h('summary', { class: 'disclosure-summary' }, T.templateOptions),
+    { class: 'template-disclosure', id: 'recording-options', ...(optionsExpanded ? { open: true } : {}) },
+    h('summary', { class: 'disclosure-summary' }, T.recordingOptions),
     h(
       'div',
-      { class: 'disclosure-content' },
-      h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate),
-      summaryTemplateSelect,
+      { class: 'disclosure-content stack-xs' },
+      h('div', {}, h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate), summaryTemplateSelect),
+      h(
+        'div',
+        { class: 'options-row' },
+        h('div', {}, h('label', { class: 'block', for: 'meeting-language' }, T.meetingLanguage), languageSelect),
+        h('div', {}, h('label', { class: 'block', for: 'meeting-visibility' }, T.meetingVisibility), visibilitySelect),
+      ),
+      ...linkTargetFields,
     ),
   );
-  templateDetails.addEventListener('toggle', () => {
-    templateExpanded = (templateDetails as HTMLDetailsElement).open;
+  optionsDetails.addEventListener('toggle', () => {
+    optionsExpanded = (optionsDetails as HTMLDetailsElement).open;
   });
 
   out.push(
@@ -1576,8 +1714,7 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       'div',
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
-      templateDetails,
-      ...linkTargetFields,
+      optionsDetails,
       h(
         'div',
         { class: 'consent' },
@@ -1591,9 +1728,13 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
       h(
         'div',
         { class: 'stack-xs' },
-        h('div', { class: 'check-row' }, video, h('label', { for: 'video' }, T.withVideo)),
-        h('div', { class: 'check-row' }, liveNotes, h('label', { for: 'live' }, T.liveNotes)),
-        h('p', { class: 'note' }, T.liveNotesHint),
+        h(
+          'div',
+          { class: 'checks-row' },
+          h('div', { class: 'check-row' }, video, h('label', { for: 'video' }, T.withVideo)),
+          h('div', { class: 'check-row' }, liveNotes, h('label', { for: 'live' }, T.liveNotes)),
+        ),
+        h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
       startHint,
       startBtn,
@@ -1884,7 +2025,7 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
 
 // The "Sắp họp" cards (B2, #3166): the member's next meetings, when the token holds the agenda scope; one button to ask for it when it does not. A click on "Ghi cuộc họp này" only fills the
 // title below; the consent step, the confirmations and "Bắt đầu ghi" are the member's, as always. A failing read (an old server, a refused scope) draws nothing.
-async function agendaView(state: State, me: Me, token: string): Promise<Node[]> {
+async function agendaView(state: State, me: Me, token: string, liveCallDetected = false): Promise<Node[]> {
   if (!me.scopes.includes(AGENDA_SCOPE)) {
     return [
       h(
@@ -1904,7 +2045,7 @@ async function agendaView(state: State, me: Me, token: string): Promise<Node[]> 
   }
   const next: AgendaNext | null = await agendaRead.promise;
   if (!next) return [];
-  if (!next.enabled) return [h('p', { class: 'note', id: 'agenda-off' }, T.agendaOff)];
+  if (!next.enabled) return liveCallDetected ? [] : [h('p', { class: 'note', id: 'agenda-off' }, T.agendaOff)];
   if (next.events.length === 0) return [];
 
   const prepByAgendaId = new Map<string, AgendaPrepItem>();
@@ -1983,6 +2124,8 @@ async function agendaView(state: State, me: Me, token: string): Promise<Node[]> 
 async function fillTitle(title: string): Promise<void> {
   draft.title = title.slice(0, 200);
   titleAutoFilled = true;
+  titleEditedByUser = true;
+  titleAutoFilledFallback = false;
   // A new meeting is a new notice: the member confirms it again, whatever they ticked for an earlier one.
   draft.consentAgreed = false;
   agendaNote = T.agendaFilled;
@@ -2026,8 +2169,13 @@ async function turnOn(): Promise<void> {
   notice = '';
   await activeTab.captureBaseline(chrome.permissions);
   const feature = FEATURES.find((f) => f.id === 'meetings')!;
-  // The browser asks for tab capture, offscreen, and activeTab (to read the active meeting tab URL on click) on this click, and nothing is asked before it.
-  const granted = await chrome.permissions.request({ permissions: [...feature.permissions] }).catch(() => false);
+  // The browser asks for tab capture, offscreen, activeTab, scripting, and the 4 pinned meeting origins on this click.
+  const granted = await chrome.permissions
+    .request({
+      permissions: [...feature.permissions],
+      ...(feature.origins ? { origins: [...feature.origins] } : {}),
+    })
+    .catch(() => false);
   activeTab.onMeetingsEnabled(granted);
   if (!granted) {
     notice = T.permissionDenied;
@@ -2040,19 +2188,37 @@ async function turnOn(): Promise<void> {
   await render();
 }
 
+async function enableAutoDetect(): Promise<void> {
+  notice = '';
+  const granted = await chrome.permissions
+    .request({
+      permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
+      origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
+    })
+    .catch(() => false);
+  if (!granted) {
+    notice = T.autoDetectPermissionDenied;
+  }
+  await render();
+}
+
 async function turnOff(): Promise<void> {
   notice = '';
   await activeTab.captureBaseline(chrome.permissions);
   const current = await loadState(area);
   const remove = permissionsToRemove('meetings', current.enabled);
-  if (remove.length > 0) await chrome.permissions.remove({ permissions: remove }).catch(() => false);
+  const removeOrigins = originsToRemove('meetings');
+  if (remove.length > 0 || removeOrigins.length > 0) {
+    await chrome.permissions
+      .remove({
+        ...(remove.length > 0 ? { permissions: remove } : {}),
+        ...(removeOrigins.length > 0 ? { origins: removeOrigins } : {}),
+      })
+      .catch(() => false);
+  }
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
-  titleAutoFilled = false;
-  consentMethodLoaded = false;
-  summaryTemplateLoaded = false;
-  summaryTemplatePicked = false;
+  resetMeetingFormPreferences();
   draft.consentMethod = '';
-  draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   await clearLastConsentMethod(area).catch(() => undefined);
   await clearLastSummaryTemplate(area).catch(() => undefined);
   await saveState(area, withFeature(await loadState(area), 'meetings', false));
@@ -2075,6 +2241,8 @@ async function startRecording(): Promise<void> {
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
     const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
+    const usedLanguage = normalizeMeetingLanguage(draft.language);
+    const usedVisibility = normalizeMeetingVisibility(draft.visibility);
     const reply = (await chrome.runtime.sendMessage({
       type: 'start',
       title: draft.title,
@@ -2083,6 +2251,8 @@ async function startRecording(): Promise<void> {
       keepVideo: draft.keepVideo,
       liveNotes: draft.liveNotes,
       summaryTemplate: usedTemplate,
+      language: usedLanguage,
+      visibility: usedVisibility,
       streamId,
       ...(joinUrl ? { joinUrl } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
@@ -2097,15 +2267,14 @@ async function startRecording(): Promise<void> {
         keepVideo: false,
         liveNotes: false,
         summaryTemplate: DEFAULT_SUMMARY_TEMPLATE,
+        language: DEFAULT_MEETING_LANGUAGE,
+        visibility: DEFAULT_MEETING_VISIBILITY,
         projectId: '',
         partyId: '',
       };
       resetLiveNoteState();
       await clearSessionLiveNotes(chrome.storage.session);
-      titleAutoFilled = false;
-      consentMethodLoaded = false;
-      summaryTemplateLoaded = false;
-      summaryTemplatePicked = false;
+      resetMeetingFormPreferences();
       agendaNote = '';
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
       await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);

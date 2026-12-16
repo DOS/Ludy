@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { scrapeLiveMeetingTitle } from '../src/meeting-detect.ts';
 import { snapshotDomPage } from '../src/page-capture.ts';
 import { startFakeLudy, type FakeLudy } from './fake-ludy.ts';
 
@@ -91,7 +92,12 @@ test('the default Cloud build locks to Ludy Cloud split origins and --origin sup
   expect([...(cloudManifest.permissions as string[])].sort()).toEqual(['identity', 'storage']);
   expect(cloudManifest.host_permissions).toEqual(['https://api.ludy.vn/*']);
   expect([...(cloudManifest.optional_permissions as string[])].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
-  expect('optional_host_permissions' in cloudManifest).toBe(false);
+  expect([...(cloudManifest.optional_host_permissions as string[])].sort()).toEqual([
+    'https://*.zoom.us/*',
+    'https://meet.google.com/*',
+    'https://teams.live.com/*',
+    'https://teams.microsoft.com/*',
+  ]);
   expect(cloudManifest.web_accessible_resources).toEqual([{ resources: ['connected.html'], matches: ['https://app.ludy.vn/*'] }]);
   const cloudAddressJs = readFileSync(join(cloudDist, 'ludy-address.js'), 'utf8');
   expect(cloudAddressJs).toMatch(/DEFAULT_APP_ADDRESS = ['"]https:\/\/app\.ludy\.vn['"]/);
@@ -105,12 +111,17 @@ test('the default Cloud build locks to Ludy Cloud split origins and --origin sup
   expect(singleAddressJs).toContain('DEFAULT_API_ADDRESS = "https://ludy.congty.vn"');
 });
 
-test('the installed e2e manifest stamps split app/api origins with zero optional_host_permissions', async () => {
+test('the installed e2e manifest stamps split app/api origins with the 4 pinned meeting optional_host_permissions', async () => {
   const manifest = await context.serviceWorkers()[0]!.evaluate(() => chrome.runtime.getManifest());
   expect([...(manifest.permissions ?? [])].sort()).toEqual(['identity', 'storage']);
   expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*']);
   expect([...(manifest.optional_permissions ?? [])].sort()).toEqual(['activeTab', 'offscreen', 'scripting', 'tabCapture']);
-  expect('optional_host_permissions' in manifest).toBe(false);
+  expect([...(manifest.optional_host_permissions ?? [])].sort()).toEqual([
+    'https://*.zoom.us/*',
+    'https://meet.google.com/*',
+    'https://teams.live.com/*',
+    'https://teams.microsoft.com/*',
+  ]);
   expect((manifest as { web_accessible_resources?: unknown }).web_accessible_resources).toEqual([{ resources: ['connected.html'], matches: ['http://localhost/*'] }]);
 });
 
@@ -781,5 +792,92 @@ test('Notes Quick Capture saves private note and to-do with zero optional permis
     fakeApi.scopes = ['meetings'];
     fakeApi.features = { meetings: true, notes: false };
     await page.close();
+  }
+});
+
+test('compact popup fits Start button inside 600px viewport, collapses options with language/visibility pickers, and extracts BD Meeting safely', async () => {
+  await seed({ meetings: true });
+  const page = await popupGranted();
+  try {
+    await page.setViewportSize({ width: 340, height: 600 });
+    await expect(page.locator('#start')).toBeVisible();
+    await expect(page.locator('#recording-options')).toBeVisible();
+    await expect(page.locator('#meeting-language')).toBeHidden();
+    await expect(page.locator('#meeting-visibility')).toBeHidden();
+
+    const startBox = await page.locator('#start').boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(startBox!.y + startBox!.height).toBeLessThanOrEqual(600);
+
+    await page.locator('#recording-options summary').click();
+    await expect(page.locator('#meeting-language')).toBeVisible();
+    await expect(page.locator('#meeting-visibility')).toBeVisible();
+    await expect(page.locator('#meeting-language')).toHaveValue('vi');
+    await expect(page.locator('#meeting-visibility')).toHaveValue('attendees');
+    await page.locator('#meeting-language').selectOption('en');
+    await page.locator('#meeting-visibility').selectOption('org');
+  } finally {
+    await page.close();
+  }
+
+  fakeApi.created.length = 0;
+  fakeApi.uploads.length = 0;
+  const offscreenPage = await context.newPage();
+  try {
+    await offscreenPage.goto(`chrome-extension://${extensionId}/offscreen.html`);
+    const createdResult = await offscreenPage.evaluate(
+      async ([base, address]) => {
+        const run = (await import(`${base}capture-run.js`)) as typeof import('../src/capture-run.ts');
+        const deps = run.browserDeps();
+        deps.getTabStream = async () => {
+          const ctx = new AudioContext();
+          const out = ctx.createMediaStreamDestination();
+          ctx.createOscillator().connect(out);
+          return new MediaStream(out.stream.getAudioTracks());
+        };
+        const started = await run.startCapture(
+          {
+            address,
+            token: 'crx_test',
+            orgId: 'org1',
+            uploads: 'direct',
+            title: 'BD Meeting',
+            consentMethod: 'in_call_chat',
+            consentAgreed: true,
+            keepVideo: false,
+            liveNotes: false,
+            language: 'en',
+            visibility: 'org',
+            streamId: 'fake',
+          },
+          deps,
+        );
+        if (!started.ok) return { ok: false };
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await started.running.stop();
+        return { ok: true };
+      },
+      [`chrome-extension://${extensionId}/`, apiOrigin] as const,
+    );
+    expect(createdResult).toEqual({ ok: true });
+    expect(fakeApi.created[0]).toMatchObject({ title: 'BD Meeting', language: 'en', visibility: 'org' });
+  } finally {
+    await offscreenPage.close();
+  }
+
+  const meetPage = await context.newPage();
+  try {
+    await meetPage.setContent(`
+      <title>Meet - upq-uhaz-ibm</title>
+      <div role="log"><span>7:59 PM | Chat Noise Title</span></div>
+      <div data-participant-id="p1"><span>Alice Nguyen</span></div>
+      <div style="position: fixed; bottom: 12px; left: 16px;">
+        <span>7:59 PM | BD Meeting</span>
+      </div>
+    `);
+    const extracted = await meetPage.evaluate(scrapeLiveMeetingTitle, 'google_meet' as const);
+    expect(extracted).toBe('BD Meeting');
+  } finally {
+    await meetPage.close();
   }
 });
