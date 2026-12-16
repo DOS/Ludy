@@ -328,12 +328,17 @@ export function formatPaymentReminderDraftText(
   const lines: string[] = [draft.words.greeting.trim(), '', lead, ''];
 
   const shown = draft.invoices.slice(0, 10);
+  const draftCurrency = draft.currency.trim().toUpperCase();
   for (const inv of shown) {
-    const label = inv.series ? `${inv.series}-${inv.number}` : inv.number;
+    const label = inv.opening
+      ? t('draftOpeningBalance', { number: inv.number })
+      : inv.series
+        ? `${inv.series}-${inv.number}`
+        : inv.number;
     const invCurrency = inv.currency.trim().toUpperCase();
     const amountText =
-      invCurrency !== draft.currency.trim().toUpperCase() && inv.foreignAmountDue !== null
-        ? formatMoney(inv.foreignAmountDue, locale, invCurrency)
+      invCurrency !== draftCurrency && inv.foreignAmountDue !== null
+        ? `${formatMoney(inv.foreignAmountDue, locale, invCurrency)} (${formatMoney(inv.amountDue, locale, draft.currency)})`
         : formatMoney(inv.amountDue, locale, draft.currency);
     const duePart =
       inv.daysOverdue > 0
@@ -341,6 +346,9 @@ export function formatPaymentReminderDraftText(
         : t('draftInvoiceDue', { date: formatDate(inv.dueDate, locale) });
     const tagPart = inv.transferTag ? ` (${inv.transferTag})` : '';
     lines.push(`- ${label}: ${amountText}, ${duePart}${tagPart}`);
+  }
+  if (draft.invoices.length > shown.length) {
+    lines.push(t('draftMoreInvoices', { count: String(draft.invoices.length - shown.length) }));
   }
 
   const totalAmount = formatMoney(draft.total, locale, draft.currency);
@@ -410,6 +418,7 @@ interface ContactOrderSettlementSectionProps {
   partyName: string;
   conversationKind: ConversationKind;
   canWrite: boolean;
+  canWriteThread?: boolean | undefined;
   canReply: boolean;
   paused?: boolean | undefined;
 }
@@ -420,6 +429,7 @@ export function ContactOrderSettlementSection({
   partyName,
   conversationKind,
   canWrite,
+  canWriteThread = canWrite,
   canReply,
   paused = false,
 }: ContactOrderSettlementSectionProps) {
@@ -504,7 +514,7 @@ export function ContactOrderSettlementSection({
     },
   });
 
-  const canInsertReply = canWrite && canReply && canInsertQuoteLink(conversationKind);
+  const canInsertReply = canWrite && canWriteThread && canReply && canInsertQuoteLink(conversationKind);
   const wordingMutation = useMutation({
     mutationFn: async (draft: PaymentReminderDraft) =>
       client.paymentReminders.wording({
@@ -527,6 +537,17 @@ export function ContactOrderSettlementSection({
         );
       } else {
         setDraftState((current) => (current ? { ...current, wordingNotice: answer.ai } : current));
+      }
+    },
+    onError: (error) => {
+      if (isSilentSettlementError(error)) {
+        setHiddenPartial(true);
+        setDraftState(null);
+        return;
+      }
+      if (errorCodeOf(error) === 'CUSTOMER_PAUSED') {
+        setCustomerPaused(true);
+        setDraftState(null);
       }
     },
   });
@@ -674,14 +695,15 @@ export function ContactOrderSettlementSection({
           )}
           {wordingMutation.error && <ErrorText>{errorMessage(wordingMutation.error)}</ErrorText>}
           {publicThread && <p className="text-xs text-muted-foreground">{t('replyPublicBlocked')}</p>}
-          {!publicThread && !canReply && <p className="text-xs text-muted-foreground">{t('replyWindowClosed')}</p>}
+          {!publicThread && !canWriteThread && <p className="text-xs text-muted-foreground">{t('replyNoDirectPermission')}</p>}
+          {!publicThread && canWriteThread && !canReply && <p className="text-xs text-muted-foreground">{t('replyWindowClosed')}</p>}
           {inserted && (
             <p className="text-xs text-foreground" role="status" data-testid="contact-payment-reminder-inserted">
               {t('inserted')}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-1.5">
-            {!publicThread && (
+            {!publicThread && canWriteThread && (
               <Button
                 type="button"
                 size="sm"

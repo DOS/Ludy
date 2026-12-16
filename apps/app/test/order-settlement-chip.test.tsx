@@ -449,6 +449,13 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     node!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
   }
 
+  // React 19 initTextarea writes initial controlled <textarea> text to defaultValue on FakeDomNode
+  // and writes subsequent updates to value.
+  function readTextareaValue(node: FakeDomNode | null): string {
+    if (!node) return '';
+    return node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '');
+  }
+
   it('opens InfoPopover with estimate explanation when customer has undated balance', async () => {
     const container = await mountNode(
       <OrderSettlementChip
@@ -566,8 +573,9 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       expect(container.querySelector('[data-testid="order-settlement-estimate"]')).not.toBeNull();
 
       const textarea = container.querySelector('[data-testid="contact-payment-reminder-text"]')!;
-      expect(normalize(textarea.value)).toContain('12.000.000 ₫');
-      expect(textarea.value).toContain('LDY 1C26TAA-0000042');
+      const initialDraftText = readTextareaValue(textarea);
+      expect(normalize(initialDraftText)).toContain('12.000.000 ₫');
+      expect(initialDraftText).toContain('LDY 1C26TAA-0000042');
       expect(normalize(container.textContent)).toContain('AI đang tắt');
 
       await act(async () => {
@@ -577,7 +585,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       const insertEvent = dispatched.find((e) => e.type === REPLY_INSERT_EVENT);
       expect(insertEvent?.detail).toEqual({
         conversationId: CONVERSATION_ID,
-        text: textarea.value,
+        text: initialDraftText,
       });
       expect(container.querySelector('[data-testid="contact-payment-reminder-inserted"]')).not.toBeNull();
     } finally {
@@ -607,13 +615,13 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     // Public comment thread must never offer direct reply insertion of private payment details.
     expect(container.querySelector('[data-testid="contact-payment-reminder-insert"]')).toBeNull();
 
-    const original = container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value;
+    const original = readTextareaValue(container.querySelector('[data-testid="contact-payment-reminder-text"]'));
     await act(async () => {
       click(container.querySelector('[data-testid="contact-payment-reminder-wording"]'));
     });
     await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-undo"]') !== null, 'undo rendered');
     expect(testState.reminderWordingCalls).toHaveLength(1);
-    const polished = container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value;
+    const polished = readTextareaValue(container.querySelector('[data-testid="contact-payment-reminder-text"]'));
     expect(polished).toContain('Kính mong Quý khách kiểm tra');
     expect(normalize(polished)).toContain('12.000.000 ₫');
     expect(normalize(container.textContent)).toContain('Dy soạn lời nhắc');
@@ -622,8 +630,31 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     await act(async () => {
       click(container.querySelector('[data-testid="contact-payment-reminder-undo"]'));
     });
-    expect(container.querySelector('[data-testid="contact-payment-reminder-text"]')!.value).toBe(original);
+    expect(readTextareaValue(container.querySelector('[data-testid="contact-payment-reminder-text"]'))).toBe(original);
     expect(container.querySelector('[data-testid="contact-payment-reminder-wording-state"]')).toBeNull();
+
+    // Member with CRM write but without direct thread reply permission cannot insert into ReplyBox.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    const noDirectContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canWriteThread={false}
+        canReply
+      />,
+    );
+    await waitUntil(() => noDirectContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'draft btn no direct');
+    await act(async () => {
+      click(noDirectContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => noDirectContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'draft box no direct');
+    expect(noDirectContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')).toBeNull();
+    expect(noDirectContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')).not.toBeNull();
+    expect(noDirectContainer.textContent).toContain('Bạn chưa có quyền nhắn trực tiếp trong hội thoại này');
 
     // NOTHING_OVERDUE fallback on unpaid invoice not yet in reminder window.
     await domHarness.teardownScopedDom();
@@ -648,7 +679,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       () => fallbackContainer.querySelector('[data-testid="contact-payment-reminder-fallback-note"]') !== null,
       'fallback note rendered',
     );
-    expect(normalize(fallbackContainer.querySelector('[data-testid="contact-payment-reminder-text"]')!.value)).toContain('DH-2026-0001');
+    expect(normalize(readTextareaValue(fallbackContainer.querySelector('[data-testid="contact-payment-reminder-text"]')))).toContain('DH-2026-0001');
 
     // CUSTOMER_PAUSED notice.
     await domHarness.teardownScopedDom();
@@ -726,6 +757,23 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(viText).toContain('12.000.000 ₫');
     expect(viText).toContain('Vietcombank');
     expect(viText).toContain('LDY 1C26TAA-0000042');
+
+    const manyInvoices = Array.from({ length: 12 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(500 + idx).padStart(12, '0')}`,
+      series: idx === 0 ? '' : '1C26TAA',
+      number: `000010${idx}`,
+      date: '2026-11-10',
+      dueDate: '2026-12-10',
+      daysOverdue: 6,
+      amountDue: '1000000',
+      currency: 'VND',
+      foreignTotal: null,
+      foreignAmountDue: null,
+      ...(idx === 0 ? { opening: true } : {}),
+    }));
+    const overflowText = normalize(formatPaymentReminderDraftText(makeReminderDraft({ invoices: manyInvoices }), 'vi', tVi));
+    expect(overflowText).toContain('Số dư đầu kỳ #0000100');
+    expect(overflowText).toContain('...và 2 hóa đơn khác.');
 
     const enFallback = normalize(
       formatChipFallbackReminderText(

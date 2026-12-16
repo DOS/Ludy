@@ -778,6 +778,7 @@ export function ContactPanel({
                 partyName={c.contact.partyName ?? name}
                 conversationKind={c.kind}
                 canWrite={canWrite}
+                canWriteThread={canWriteThread}
                 canReply={detail.data.reply.allowed}
                 paused={paused}
               />
