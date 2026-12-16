@@ -59,7 +59,7 @@ function originOf(name: string, raw: string): string {
 
 // The origin-dependent directives, as one policy string.
 export function metaCsp(origins: CspOrigins): string {
-  const connect = ["'self'", ...new Set([origins.authOrigin ?? origins.apiOrigin, origins.apiOrigin, ...(origins.storageOrigin ? [origins.storageOrigin] : []), ...(origins.hostedLoginOrigin ? [origins.hostedLoginOrigin] : [])])];
+  const connect = ["'self'", "https://www.googletagmanager.com", "https://analytics.google.com", "https://google.com", ...new Set([origins.authOrigin ?? origins.apiOrigin, origins.apiOrigin, ...(origins.storageOrigin ? [origins.storageOrigin] : []), ...(origins.hostedLoginOrigin ? [origins.hostedLoginOrigin] : [])])];
   const frameSources = [
     ...(origins.turnstile ? [TURNSTILE_ORIGIN] : []),
     ...(origins.googlePicker ? GOOGLE_PICKER_FRAME_SRC : []),
@@ -67,7 +67,7 @@ export function metaCsp(origins: CspOrigins): string {
   ];
   return [
     "default-src 'self'",
-    `script-src 'self'${origins.turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${origins.googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
+    `script-src 'self' https://www.googletagmanager.com${origins.turnstile ? ` ${TURNSTILE_ORIGIN}` : ''}${origins.googlePicker ? ` ${GOOGLE_PICKER_SCRIPT_SRC.join(' ')}` : ''}`,
     origins.googlePicker ? `style-src 'self' ${GOOGLE_PICKER_STYLE_SRC.join(' ')}` : "style-src 'self'",
     "img-src 'self' blob: data:",
     // Audio plays from a blob URL, and a meeting's video from the API's stream route by ticket (#2703).
