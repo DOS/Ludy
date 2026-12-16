@@ -610,7 +610,15 @@ describe('MeetingDetailPage workspace, URL persistence, skeleton, and disclosure
     (document as unknown as { createElement: (tag: string) => FakeDomNode }).createElement = (tag: string) => {
       const node = savedCreateElement(tag) as unknown as FakeDomNode;
       const styles = new Map<string, string>();
-      node.style = Object.assign(Object.create(null) as Record<string, unknown>, {
+      (
+        node as unknown as {
+          style: Record<string, unknown> & {
+            setProperty: (prop: string, val: string) => void;
+            removeProperty: (prop: string) => string;
+            getPropertyValue: (prop: string) => string;
+          };
+        }
+      ).style = Object.assign(Object.create(null) as Record<string, unknown>, {
         setProperty: (prop: string, val: string) => {
           styles.set(prop, val);
         },
