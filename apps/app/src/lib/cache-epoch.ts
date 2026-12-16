@@ -162,6 +162,15 @@ interface ClientTxState {
 
 export function createOptimisticTxStore() {
   const states = new WeakMap<object, ClientTxState>();
+  const dirtyListeners = new WeakMap<object, Set<() => void>>();
+
+  const notifyDirtyListeners = (queryClient: QueryClient): void => {
+    const listeners = dirtyListeners.get(queryClient);
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of Array.from(listeners)) {
+      listener();
+    }
+  };
 
   const matchesStateQueries = (state: ClientTxState, queryKey: QueryKey): boolean => {
     for (const rootKey of state.watchedRootKeys.values()) {
@@ -206,6 +215,7 @@ export function createOptimisticTxStore() {
           state.deferredInvalidations.add(fn);
         },
         deactivate: () => {
+          const hadDirty = state.dirtyCounts.size > 0;
           deactivateCacheHooks(queryClient, state);
           state.inFlightIds.clear();
           state.baseEntries.clear();
@@ -217,6 +227,9 @@ export function createOptimisticTxStore() {
           state.deferredInvalidations.clear();
           if (states.get(queryClient) === state) {
             states.delete(queryClient);
+          }
+          if (hadDirty) {
+            notifyDirtyListeners(queryClient);
           }
         },
       };
@@ -285,15 +298,16 @@ export function createOptimisticTxStore() {
     return fresh;
   };
 
-  const releaseDirtyKeys = (state: ClientTxState, txId: number): void => {
+  const releaseDirtyKeys = (queryClient: QueryClient, state: ClientTxState, txId: number): void => {
     const dirtyKeys = state.dirtyKeysByTx.get(txId);
-    if (!dirtyKeys) return;
+    if (!dirtyKeys || dirtyKeys.length === 0) return;
     state.dirtyKeysByTx.delete(txId);
     for (const key of dirtyKeys) {
       const next = (state.dirtyCounts.get(key) ?? 0) - 1;
       if (next <= 0) state.dirtyCounts.delete(key);
       else state.dirtyCounts.set(key, next);
     }
+    notifyDirtyListeners(queryClient);
   };
 
   const resetIfEmpty = (queryClient: QueryClient, state: ClientTxState): void => {
@@ -333,6 +347,22 @@ export function createOptimisticTxStore() {
       return (state.dirtyCounts.get(key) ?? 0) > 0;
     },
 
+    subscribeDirty(queryClient: QueryClient, listener: () => void): () => void {
+      if (!queryClient || typeof queryClient !== 'object') return () => undefined;
+      let listeners = dirtyListeners.get(queryClient);
+      if (!listeners) {
+        listeners = new Set();
+        dirtyListeners.set(queryClient, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        const current = dirtyListeners.get(queryClient);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) dirtyListeners.delete(queryClient);
+      };
+    },
+
     async snapshotAndEnqueue(
       queryClient: QueryClient,
       options: {
@@ -360,6 +390,7 @@ export function createOptimisticTxStore() {
         for (const key of dirtyKeys) {
           state.dirtyCounts.set(key, (state.dirtyCounts.get(key) ?? 0) + 1);
         }
+        notifyDirtyListeners(queryClient);
       }
       state.inFlightIds.add(txId);
       activateCacheHooks(queryClient, state);
@@ -370,7 +401,7 @@ export function createOptimisticTxStore() {
         }
       } catch (err) {
         state.inFlightIds.delete(txId);
-        releaseDirtyKeys(state, txId);
+        releaseDirtyKeys(queryClient, state, txId);
         drainIfEmpty(queryClient, state);
         throw err;
       }
@@ -378,7 +409,7 @@ export function createOptimisticTxStore() {
       const epochAfter = getCacheEpoch(queryClient);
       if (epochAfter !== epochBefore || state.epoch !== epochAfter) {
         state.inFlightIds.delete(txId);
-        releaseDirtyKeys(state, txId);
+        releaseDirtyKeys(queryClient, state, txId);
         resetIfEmpty(queryClient, state);
         return null;
       }
@@ -412,7 +443,7 @@ export function createOptimisticTxStore() {
         const idx = state.ops.findIndex((entry) => entry.id === txId);
         if (idx >= 0) state.ops.splice(idx, 1);
         state.inFlightIds.delete(txId);
-        releaseDirtyKeys(state, txId);
+        releaseDirtyKeys(queryClient, state, txId);
         drainIfEmpty(queryClient, state);
         throw err;
       }
@@ -484,7 +515,7 @@ export function createOptimisticTxStore() {
       if (!state || state.epoch !== epoch) return;
 
       state.inFlightIds.delete(handle.txId);
-      releaseDirtyKeys(state, handle.txId);
+      releaseDirtyKeys(queryClient, state, handle.txId);
       state.settledCallbacks.add(onAllSettled);
       drainIfEmpty(queryClient, state);
     },

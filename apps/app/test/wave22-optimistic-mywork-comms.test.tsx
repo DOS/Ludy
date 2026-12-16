@@ -2194,7 +2194,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
           id: 'todo-tomorrow-anchor',
           title: 'Việc ngày mai neo lịch',
           priority: 2,
-          group: 'upcoming',
+          group: 'next7',
           dueOn: TEST_TOMORROW,
         }),
       ],
@@ -2217,22 +2217,22 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     vi.stubGlobal(
       'addEventListener',
       (type: string, fn: WindowPrefListener | null, opts?: boolean | AddEventListenerOptions) => {
-        if (fn) {
-          let set = windowListeners.get(type);
-          if (!set) {
-            set = new Set();
-            windowListeners.set(type, set);
-          }
-          set.add(fn);
+        if (!fn) return;
+        let set = windowListeners.get(type);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(type, set);
         }
-        origAddEventListener(type, fn as EventListenerOrEventListenerObject | null, opts);
+        set.add(fn);
+        origAddEventListener(type, fn as EventListenerOrEventListenerObject, opts);
       },
     );
     vi.stubGlobal(
       'removeEventListener',
       (type: string, fn: WindowPrefListener | null, opts?: boolean | AddEventListenerOptions) => {
-        if (fn) windowListeners.get(type)?.delete(fn);
-        origRemoveEventListener(type, fn as EventListenerOrEventListenerObject | null, opts);
+        if (!fn) return;
+        windowListeners.get(type)?.delete(fn);
+        origRemoveEventListener(type, fn as EventListenerOrEventListenerObject, opts);
       },
     );
     vi.stubGlobal('dispatchEvent', (event: Event) => {
@@ -2352,6 +2352,132 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('keeps TodoDetailModal strictly server-confirmed and blocks Save while optimistic quickUpdate fails (#9215)', async () => {
+    seedMyWork();
+    const detailTodo: Todo = {
+      ...makeTodo({
+        id: 'todo-1',
+        title: 'Nộp tờ khai GTGT',
+        priority: 1,
+        group: 'today',
+        dueOn: TEST_TODAY,
+        revision: 1,
+      }),
+      details: 'Chi tiết đã xác nhận',
+      checklist: [],
+      links: [],
+    };
+    testState.client.setQueryData(['notes', 'todos', 'get', { todoId: 'todo-1' }], detailTodo);
+    testState.queryHandlers.set('chart.get', () => Promise.resolve({ positions: [] }));
+
+    const quickUpdateDefer = createDeferred<{ todoId: string; revision: number }>();
+    let savedPayloads: unknown[] = [];
+    testState.mutationHandlers.set('notes.todos.update', (input) => {
+      savedPayloads.push(input);
+      return quickUpdateDefer.promise;
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+
+    // 1) Trigger optimistic quickUpdate P1 -> P2 while RPC stays pending.
+    await act(async () => {
+      container.querySelector('[data-testid="todo-inline-priority-trigger-todo-1"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="todo-inline-priority-option-2"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    // List UI shows P2 at 0ms, while todos.get stays strictly server-confirmed at P1.
+    expect(
+      container
+        .querySelector('[data-todo-id="todo-1"]')
+        ?.querySelector('[data-testid="todo-priority-checkbox"]')
+        ?.getAttribute('data-priority'),
+    ).toBe('2');
+    expect(testState.client.getQueryData<Todo>(['notes', 'todos', 'get', { todoId: 'todo-1' }])?.priority).toBe(1);
+
+    // 2) Open TodoDetailModal while quickUpdate is in-flight -> sees confirmed P1 and disables Save until settled.
+    await act(async () => {
+      container.querySelector('[data-todo-id="todo-1"]')!.querySelector('[data-testid="todo-title"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    const editor = container.querySelector('[data-testid="todo-editor"]');
+    expect(editor).not.toBeNull();
+    expect(editor!.querySelector('[data-testid="todo-editor-priority"]')?.value).toBe('1');
+    const saveBtn = editor!.querySelector('[data-testid="todo-editor-save"]')!;
+    expect(saveBtn.disabled).toBe(true);
+
+    // Submitting form while quickUpdate is in-flight must not issue a second todos.update.
+    await act(async () => {
+      editor!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(savedPayloads).toHaveLength(1);
+
+    // 3) Reject quickUpdate -> list rolls back to P1 and Save re-enables with confirmed P1.
+    await act(async () => {
+      quickUpdateDefer.reject(new Error('Priority change failed'));
+    });
+    await flushMicrotasks();
+
+    expect(saveBtn.disabled).toBe(false);
+    expect(editor!.querySelector('[data-testid="todo-editor-priority"]')?.value).toBe('1');
+    expect(
+      container
+        .querySelector('[data-todo-id="todo-1"]')
+        ?.querySelector('[data-testid="todo-priority-checkbox"]')
+        ?.getAttribute('data-priority'),
+    ).toBe('1');
+
+    // 4) Edit only title and save -> submits confirmed priority=1 (never failed priority=2).
+    savedPayloads = [];
+    testState.mutationHandlers.set('notes.todos.update', (input) => {
+      savedPayloads.push(input);
+      return Promise.resolve({ todoId: 'todo-1', revision: 2 });
+    });
+    const titleInput = editor!.querySelector('input')!;
+    await act(async () => {
+      setFakeInputValue(titleInput, 'Tiêu đề đã sửa an toàn');
+    });
+    await act(async () => {
+      editor!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]).toMatchObject({
+      todoId: 'todo-1',
+      revision: 1,
+      title: 'Tiêu đề đã sửa an toàn',
+      priority: 1,
+    });
   });
 });
 

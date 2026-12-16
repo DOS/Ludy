@@ -6,7 +6,7 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   TODO_PRIORITIES,
@@ -32,6 +32,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { browserTimeZone, handOverDescription, todoRecurrenceEqual } from '../lib/my-work.ts';
+import { isTodoOptimisticDirty, subscribeTodoOptimisticState } from '../lib/my-work-optimistic.ts';
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { toast } from '../lib/toast.ts';
@@ -207,6 +208,7 @@ export interface TodoDetailEditorProps {
   todo: Todo;
   lists: readonly TodoListSummary[];
   writer?: boolean;
+  optimisticPending?: boolean | undefined;
   onClose: () => void;
   onOpenTimeblock?: (todo: TodoSummary) => void;
   renderRecurrenceField: (props: { value: TodoRecurrence | null; onChange: (next: TodoRecurrence | null) => void }) => ReactNode;
@@ -221,6 +223,7 @@ export function TodoDetailEditor({
   todo,
   lists,
   writer = true,
+  optimisticPending = false,
   onClose,
   onOpenTimeblock,
   renderRecurrenceField,
@@ -371,6 +374,7 @@ export function TodoDetailEditor({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (optimisticPending || save.isPending) return;
     if (title.trim()) {
       save.mutate({
         title,
@@ -530,7 +534,7 @@ export function TodoDetailEditor({
             <NoteLinks
               links={todo.links}
               slug={slug}
-              onRemove={todo.deletedAt === null ? (linkId) => linkRemove.mutate(linkId) : undefined}
+              onRemove={todo.deletedAt === null && !optimisticPending ? (linkId) => linkRemove.mutate(linkId) : undefined}
               removingId={linkRemove.isPending ? linkRemove.variables : undefined}
             />
             {linkRemove.error && <ErrorText>{errorMessage(linkRemove.error)}</ErrorText>}
@@ -538,7 +542,7 @@ export function TodoDetailEditor({
               <RecordLinkAdder
                 existingLinks={todo.links}
                 onAdd={(target) => linkAdd.mutateAsync(target)}
-                adding={linkAdd.isPending}
+                adding={linkAdd.isPending || optimisticPending}
                 error={linkAdd.error}
                 onClearError={() => linkAdd.reset()}
               />
@@ -551,8 +555,9 @@ export function TodoDetailEditor({
                 loading={save.isPending}
                 type="submit"
                 size="sm"
+                data-testid="todo-editor-save"
                 className="max-md:min-h-11"
-                disabled={save.isPending || !title.trim()}
+                disabled={save.isPending || optimisticPending || !title.trim()}
               >
                 {t('save')}
               </Button>
@@ -566,21 +571,21 @@ export function TodoDetailEditor({
                   size="sm"
                   className="max-md:min-h-11"
                   loading={completeStop.isPending}
-                  disabled={completeStop.isPending || dirty}
-                  onClick={() => completeStop.mutate()}
+                  disabled={completeStop.isPending || dirty || optimisticPending}
+                  onClick={() => !optimisticPending && completeStop.mutate()}
                   data-testid="todo-complete-stop-series"
                 >
                   {t('recurrence.stopSeries')}
                 </Button>
               )}
-              {todo.status === 'open' && todo.deletedAt === null && <HandOverDialog todo={todo} disabled={dirty} onDone={onClose} />}
+              {todo.status === 'open' && todo.deletedAt === null && <HandOverDialog todo={todo} disabled={dirty || optimisticPending} onDone={onClose} />}
               <Button
                 type="button"
                 variant="destructive"
                 size="sm"
                 className="ml-auto max-md:min-h-11"
-                disabled={remove.isPending}
-                onClick={() => remove.mutate()}
+                disabled={remove.isPending || optimisticPending}
+                onClick={() => !optimisticPending && remove.mutate()}
               >
                 {t('delete')}
               </Button>
@@ -739,7 +744,8 @@ export function TodoDetailEditor({
                 size="sm"
                 data-testid="todo-editor-timeblock"
                 className="w-full justify-start gap-1.5 max-md:min-h-11"
-                onClick={() => onOpenTimeblock(todo)}
+                disabled={optimisticPending}
+                onClick={() => !optimisticPending && onOpenTimeblock(todo)}
               >
                 <ProjectIcon name="calendar" className="size-3.5" />
                 {hasTimeblock ? t('detailModal.editTimeblock') : t('timeblock.button')}
@@ -807,6 +813,15 @@ export function TodoDetailModal({
     ...orpc.notes.todos.get.queryOptions({ input: { todoId: todoId ?? '' } }),
     enabled: todoId !== null,
   });
+  const subscribeOptimistic = useCallback(
+    (onStoreChange: () => void) => subscribeTodoOptimisticState(queryClient, onStoreChange),
+    [],
+  );
+  const optimisticPending = useSyncExternalStore(
+    subscribeOptimistic,
+    () => (todoId !== null ? isTodoOptimisticDirty(queryClient, todoId) : false),
+    () => false,
+  );
 
   return (
     <Dialog
@@ -838,6 +853,7 @@ export function TodoDetailModal({
             todo={todo.data}
             lists={lists}
             writer={writer}
+            optimisticPending={optimisticPending}
             onClose={onClose}
             onOpenTimeblock={onOpenTimeblock}
             renderRecurrenceField={renderRecurrenceField}

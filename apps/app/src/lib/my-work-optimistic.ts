@@ -36,6 +36,10 @@ export function isTodoOptimisticDirty(queryClient: QueryClient, todoId: string):
   return todoTxStore.isDirty(queryClient, todoId);
 }
 
+export function subscribeTodoOptimisticState(queryClient: QueryClient, listener: () => void): () => void {
+  return todoTxStore.subscribeDirty(queryClient, listener);
+}
+
 export function enqueueTodoTx(
   queryClient: QueryClient,
   keys: TodoCacheKeys,
@@ -196,22 +200,6 @@ function updateAllTodoListCaches(
   }
 }
 
-function updateTodoDetailCache(
-  queryClient: QueryClient,
-  keys: TodoCacheKeys,
-  todoId: string,
-  updater: (detail: Todo) => Todo,
-): void {
-  if (!keys.getKey || typeof queryClient.getQueryData !== 'function' || typeof queryClient.setQueryData !== 'function') {
-    return;
-  }
-  const key = keys.getKey(todoId);
-  const prev = queryClient.getQueryData<Todo>(key);
-  if (prev && isQueryWritable(queryClient, key)) {
-    queryClient.setQueryData<Todo>(key, updater(prev));
-  }
-}
-
 const OPTIMISTIC_TODO_PREFIX = 'optimistic-todo-';
 
 export function isOptimisticTodoId(id: string): boolean {
@@ -365,15 +353,6 @@ export function applyOptimisticTodoComplete(
     }
     return [...items];
   });
-
-  updateTodoDetailCache(queryClient, keys, todoId, (detail) => ({
-    ...detail,
-    status: 'done',
-    group: null,
-    overdue: false,
-    doneAt: nowIso,
-    updatedAt: nowIso,
-  }));
 }
 
 export function applyOptimisticTodoReopen(
@@ -425,17 +404,6 @@ export function applyOptimisticTodoReopen(
     }
     return [...items];
   });
-
-  if (standing) {
-    updateTodoDetailCache(queryClient, keys, todoId, (detail) => ({
-      ...detail,
-      status: 'open',
-      doneAt: null,
-      group: standing.group,
-      overdue: standing.overdue,
-      updatedAt: nowIso,
-    }));
-  }
 }
 
 export function applyOptimisticTodoRestore(
@@ -488,14 +456,6 @@ export function applyOptimisticTodoRestore(
     }
     return [...items];
   });
-
-  updateTodoDetailCache(queryClient, keys, todoId, (detail) => ({
-    ...detail,
-    deletedAt: null,
-    group: isDone ? null : (standing?.group ?? detail.group),
-    overdue: isDone ? false : (standing?.overdue ?? detail.overdue),
-    updatedAt: nowIso,
-  }));
 }
 
 function reorderTodoArray(
@@ -571,12 +531,6 @@ export function applyOptimisticTodoReschedule(
     todos: mapList(data.todos),
   }));
   updateAllTodoListCaches(queryClient, keys, (items) => mapList(items));
-  for (const todoId of targetIds) {
-    updateTodoDetailCache(queryClient, keys, todoId, (detail) => ({
-      ...detail,
-      ...rescheduleTodoSummary(detail, dueOn, now),
-    }));
-  }
 }
 
 export function applyOptimisticTodoTimeblock(
@@ -608,7 +562,6 @@ export function applyOptimisticTodoTimeblock(
   updateAllTodoListCaches(queryClient, keys, (items) =>
     items.map((item) => (item.id === input.todoId ? patch(item) : item)),
   );
-  updateTodoDetailCache(queryClient, keys, input.todoId, patch);
 }
 
 export function applyOptimisticTodoUntimeblock(
@@ -647,7 +600,6 @@ export function applyOptimisticTodoUntimeblock(
   updateAllTodoListCaches(queryClient, keys, (items) =>
     items.map((item) => (item.id === todoId ? patch(item) : item)),
   );
-  updateTodoDetailCache(queryClient, keys, todoId, patch);
 }
 
 export function applyOptimisticTodoQuickUpdate(
@@ -720,7 +672,6 @@ export function applyOptimisticTodoQuickUpdate(
       return matchesTodoFilterInput(next, filterInput) ? [next] : [];
     });
   });
-  updateTodoDetailCache(queryClient, keys, input.todoId, patch);
 }
 
 /**

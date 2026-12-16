@@ -1746,7 +1746,6 @@ export function MyWorkPage() {
       let capturedTodo: TodoSummary | null = null;
       let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: dirtyIds,
         dirtyTodoIds: dirtyIds,
         apply: () => {
           if (v.what === 'complete') {
@@ -1810,7 +1809,6 @@ export function MyWorkPage() {
               if (isSameOrgSession(originEpoch, undoSlug)) {
                 const undoNow = new Date();
                 undoHandle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-                  detailTodoIds: [v.todoId],
                   dirtyTodoIds: [v.todoId],
                   apply: () => applyOptimisticTodoReopen(queryClient, todoCacheKeys, v.todoId, undoNow, capturedTodo),
                 });
@@ -1883,7 +1881,6 @@ export function MyWorkPage() {
       setReschedulePrompt(null);
       const now = new Date();
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: persistedIds,
         dirtyTodoIds: persistedIds,
         apply: () => applyOptimisticTodoReschedule(queryClient, todoCacheKeys, persistedIds, v.dueOn, now),
       });
@@ -1939,7 +1936,6 @@ export function MyWorkPage() {
       setTimeblockPrompt(null);
       const now = new Date();
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: [v.todoId],
         dirtyTodoIds: [v.todoId],
         apply: () => applyOptimisticTodoTimeblock(queryClient, todoCacheKeys, { ...v, viewerTz }, now),
       });
@@ -1988,7 +1984,6 @@ export function MyWorkPage() {
       const now = new Date();
       let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: [v.todoId],
         dirtyTodoIds: [v.todoId],
         apply: () => {
           capturedCalendarEventIds ??= collectTodoCalendarEventIds(queryClient, todoCacheKeys, v.todoId);
@@ -2114,7 +2109,6 @@ export function MyWorkPage() {
       const now = new Date();
       let capturedCalendarEventIds: string[] | null = null;
       const handle = await enqueueTodoTx(queryClient, todoCacheKeys, {
-        detailTodoIds: [v.todoId],
         dirtyTodoIds: [v.todoId],
         apply: () => {
           if (v.dueOn === null) {
