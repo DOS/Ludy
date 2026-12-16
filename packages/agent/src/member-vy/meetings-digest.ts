@@ -37,7 +37,7 @@ export class DigestError extends Error {
  * The model's answer ({"sentences":[{"text":"...","cites":[1,2]}]}), checked sentence by sentence by the brief's rules and kept to its bounds (at most three sentences of at most 400 characters). An answer that
  * is not such an object throws DIGEST_UNPARSABLE. An answer with no sentence left is valid and empty.
  */
-export function checkDigest(raw: string, facts: readonly (AskLine & { kind?: 'decision' | 'item' | undefined; title?: string | undefined })[], days: number = 7): CheckedAnswer {
+export function checkDigest(raw: string, facts: readonly (AskLine & { kind?: string | undefined; title?: string | undefined })[], days: number = 7): CheckedAnswer {
   try {
     // The card is titled "This week" for its 7 day window, so a sentence may say "tuần này" without a fact saying it; every other day word needs a cited fact (#7307). With the 14 or 30 day window "tuần này"
     // is no longer the card's period (a decision of three weeks ago is not this week's), so it needs a cited fact like any other day word (#7453).

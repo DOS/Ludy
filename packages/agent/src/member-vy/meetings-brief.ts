@@ -67,7 +67,8 @@ function wordsHold(sentence: CheckedSentence, groundedIn: (n: number) => string,
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
 }
 
-type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined; title?: string | undefined };
+// `kind` is any string a caller holds (a fact read from JSON has no narrower type): the check knows the kinds it reads and treats every other as a record.
+type BriefCheckedFact = AskLine & { kind?: string | undefined; title?: string | undefined };
 
 // A fact the member can see, as the checks read it: the text, its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole), and for an open item, a
 // deal and an eSign contract the title a person typed, on its own: code writes those lines as `<prefix>: <title> (<parts>)` and the parts hold text of other people too (an owner, a due date, a stage), so a title is never
