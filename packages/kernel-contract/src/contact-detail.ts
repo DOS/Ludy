@@ -1282,7 +1282,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
             // The wordy reading reads the size of a phone number (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter. A longer run is read for its start only,
             // when the start is known (a number after the link, or one before it whose start the window did not cut: no digits go on past it) and marks a phone number: its 0, or 84 and 9 digits behind a + ("0815 x 555 x 651 x 216 x 505 x 832 x 7", #9305):
             // a list of figures that goes on after a phone number does not hide it.
-            const long = found.digits > WORDY_DIGITS_MAX;
+            const long = found.digits > WORDY_DIGITS_MAX || (found.digits === WORDY_DIGITS_MAX && !WORDY_PHONE_SHAPE.test(joined));
             const plus = plusPrefix(tokens, found.first);
             const marked = plus || (/^84\d{9,10}$/u.test(joined) && bareCountryCode(tokens, kinds, found.first));
             if (long ? !((step === 1 || found.cutDigits === '') && (/^0\d{9}/u.test(joined) || (/^84\d{9}/u.test(joined) && plus))) : !WORDY_PHONE_SHAPE.test(joined)) continue;

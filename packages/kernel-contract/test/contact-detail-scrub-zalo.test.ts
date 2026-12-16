@@ -339,6 +339,10 @@ describe('scrubContactDetails: a phone number followed by more groups, a bare 84
       'zalo.me +84 815 em 555 em 651 em 216 em 505 em 832',
       '0815 x 555 x 651 x 216 x 505 zalo.me',
       '+84 815 x 555 x 651 x 216 zalo.me',
+      // 12 digits that start with a 0 are not the shape of a phone number but the start of one that goes on (the independent review of #9317).
+      'zalo.me 0815 x 555 x 651 x 21',
+      'zalo.me 0815 em 555 em 651 em 21',
+      'ch\u1ecb \u01a1i 0815 x 555 x 651 x 21 zalo.me',
       // A long word right in front of the number ends the window on that word, not on its cap: the start of the number is known (the review of #9317).
       'g\u1ecdi ngay 0815 x 555 x 651 x 216 x 505 zalo.me',
       'li\u00ean 0815 x 555 x 651 x 216 x 505 zalo.me',
@@ -356,7 +360,7 @@ describe('scrubContactDetails: a phone number followed by more groups, a bare 84
 
   it('keeps long lists of figures that do not start like a phone number', () => {
     // No assertion here requires a phone-shaped figure to be returned (a list that starts with 8 or 9 digits of a mobile shape is not asserted).
-    expect(scrubContactDetails('zalo.me 166 x 38 x 73 x 356 x 991 x 344 x 483', 300)).toContain('166 x 38 x 73');
+    expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
     expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
   });
 });
