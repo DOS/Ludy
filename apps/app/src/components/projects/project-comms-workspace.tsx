@@ -2,7 +2,7 @@
 // Wave 15G Slice 2 (#7718, Refs #7715; docs/plan/projects-comms-wave15g.md):
 // Async Project Comms UI: 3-pane workspace (Channels, Threads, Messages), Cross-Project Comms Inbox,
 // 1-click message-to-task conversion, and task detail linked threads section.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_COMMS_ATTACHMENTS_MAX,
   PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX,
@@ -68,7 +68,8 @@ import { useMediaQuery } from '../../lib/media.ts';
 import { formatRelativeNotificationTime } from '../../lib/notifications.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
-import { getCacheEpoch, type OptimisticTxHandle } from '../../lib/cache-epoch.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch, type OptimisticTxHandle } from '../../lib/cache-epoch.ts';
+import { readLiveOrgSlug } from '../../lib/notes-cache-guard.ts';
 import {
   applyOptimisticCommsCreateMessage,
   applyOptimisticCommsMarkRead,
@@ -830,6 +831,7 @@ export function ProjectCommsWorkspace({
     [],
   );
 
+  const keepOrgPreviousData = createOrgScopedKeepPreviousData(queryClient, slug, () => readLiveOrgSlug(getCurrentOrg));
   const threadsQuery = useQuery({
     ...orpc.projects.comms.threads.list.queryOptions({
       input: {
@@ -839,7 +841,7 @@ export function ProjectCommsWorkspace({
         limit: 100,
       },
     }),
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
   const allFetchedThreads = threadsQuery.data?.threads ?? [];
   const visibleThreads = useMemo(
@@ -859,7 +861,7 @@ export function ProjectCommsWorkspace({
       },
     }),
     enabled: Boolean(selectedThreadId),
-    placeholderData: keepPreviousData,
+    placeholderData: keepOrgPreviousData,
   });
 
   const searchQuery = useQuery({
@@ -4553,12 +4555,13 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
     [],
   );
 
+  const keepInboxOrgPreviousData = createOrgScopedKeepPreviousData(queryClient, orgSlug, () => readLiveOrgSlug(getCurrentOrg));
   const inboxQuery = useQuery({
     ...orpc.projects.comms.inbox.list.queryOptions({
       input: { filter: filter === 'bookmarks' ? 'all' : filter, limit: 50 },
     }),
     enabled: filter !== 'bookmarks',
-    placeholderData: keepPreviousData,
+    placeholderData: keepInboxOrgPreviousData,
   });
 
   const bookmarksQuery = useQuery({
@@ -4566,7 +4569,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
       input: { limit: 50 },
     }),
     enabled: filter === 'bookmarks',
-    placeholderData: keepPreviousData,
+    placeholderData: keepInboxOrgPreviousData,
   });
 
   const searchQuery = useQuery({
