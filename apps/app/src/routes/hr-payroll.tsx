@@ -1147,7 +1147,12 @@ export function PayrollDiffPanel({
       {visibleRows.length === 0 ? (
         <Empty title={t('diff.emptyChanged')} hint={t('diff.emptyHint')} />
       ) : (
-        <Table stickyFirstCol className="[&_td]:whitespace-normal" data-testid="hr-diff-table">
+        <Table
+          stickyFirstCol
+          container={{ tabIndex: 0, role: 'group', 'aria-label': t('diff.title') }}
+          className="[&_td]:whitespace-normal"
+          data-testid="hr-diff-table"
+        >
           <TableHeader className="bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">
             <TableRow>
               <TableHead scope="col">{t('diff.colEmployee')}</TableHead>

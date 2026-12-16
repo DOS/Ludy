@@ -635,6 +635,7 @@ export function ProjectTriagePanel({
           onOpenChange={setIntakeDialogOpen}
           projectId={projectId}
           canWrite={writableProjects.some((p) => p.id === projectId)}
+          orgSlug={orgSlug}
         />
       )}
 

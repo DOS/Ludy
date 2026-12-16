@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Wave 18C Slice 2 (Refs #8595, Refs #8593): Pure unit tests for the 14 categorized Vietnamese SME
+// Wave 18C Slice 2 (Refs #8595, Refs #8593, #9408): Pure unit tests for the 16 categorized Vietnamese SME
 // automation recipes, category filtering, and plain-language KHI/NEU/THI rule sentence formatter.
 import { describe, expect, it } from 'vitest';
 import {
@@ -67,10 +67,10 @@ const LOOKUP: AutomationRuleSentenceLookup = {
 };
 
 describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
-  it('preserves all 9 existing starter templates and adds 5 Vietnamese SME recipes (14 total)', () => {
-    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(14);
+  it('preserves all 9 existing starter templates, 5 Wave 18C recipes, and 2 Wave 23 recipes (16 total)', () => {
+    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(16);
     const ids = new Set<StarterTemplateId>(PROJECT_AUTOMATION_STARTER_TEMPLATES.map((tpl) => tpl.id));
-    expect(ids.size).toBe(14);
+    expect(ids.size).toBe(16);
 
     const expectedExisting: StarterTemplateId[] = [
       'pr_merged_done',
@@ -90,7 +90,11 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       'milestone_done_acceptance_handoff',
       'urgent_unassigned_alert',
     ];
-    for (const id of [...expectedExisting, ...expectedNew]) {
+    const expectedWave23: StarterTemplateId[] = [
+      'due_soon_2d_high_priority_remind',
+      'custom_field_changed_notify',
+    ];
+    for (const id of [...expectedExisting, ...expectedNew, ...expectedWave23]) {
       expect(ids.has(id)).toBe(true);
     }
 
@@ -167,9 +171,29 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       { field: 'assignee_user_id', op: 'is_empty' },
     ]);
     expect(urgentUnassigned.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    const dueSoonRemind = buildStarterRuleInput('due_soon_2d_high_priority_remind', {
+      projectId: PROJECT_ID,
+      locale: 'vi',
+    });
+    expect(dueSoonRemind.triggerEvent).toBe('task.due_soon');
+    expect(dueSoonRemind.triggerConfig).toEqual({ daysBefore: 2 });
+    expect(dueSoonRemind.conditions).toEqual([{ field: 'priority', op: 'in', value: ['urgent', 'high'] }]);
+    expect(dueSoonRemind.actions).toEqual([
+      { type: 'notify_member', target: 'assignee' },
+      { type: 'notify_member', target: 'project_owner' },
+    ]);
+
+    const cfChangedNotify = buildStarterRuleInput('custom_field_changed_notify', {
+      projectId: PROJECT_ID,
+      locale: 'en',
+    });
+    expect(cfChangedNotify.triggerEvent).toBe('custom_field.changed');
+    expect(cfChangedNotify.conditions).toEqual([]);
+    expect(cfChangedNotify.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
   });
 
-  it('partitions all 14 recipes cleanly across the 4 categories without overlap or loss', () => {
+  it('partitions all 16 recipes cleanly across the 4 categories without overlap or loss', () => {
     expect(AUTOMATION_RECIPE_CATEGORY_FILTERS).toEqual([
       'all',
       'sla_alerts',
@@ -177,7 +201,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       'team_milestones',
       'software_git',
     ]);
-    expect(filterStarterTemplatesByCategory('all')).toHaveLength(14);
+    expect(filterStarterTemplatesByCategory('all')).toHaveLength(16);
 
     let total = 0;
     for (const cat of AUTOMATION_RECIPE_CATEGORIES) {
@@ -188,7 +212,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       }
       total += items.length;
     }
-    expect(total).toBe(14);
+    expect(total).toBe(16);
   });
 
   it('formats plain-language KHI/NEU/THI sentences in vi and en with entity resolution', () => {
@@ -319,5 +343,55 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       'vi',
     );
     expect(zeroMoney.thenText).toBe('cập nhật trường "Hợp đồng khách hàng" = "0 VND"');
+
+    const dueSoonVi = formatAutomationRuleSentence(
+      {
+        triggerEvent: 'task.due_soon',
+        triggerConfig: { daysBefore: 3 },
+        conditions: [{ field: 'priority', op: 'in', value: ['high', 'urgent'] }],
+        actions: [{ type: 'notify_member', target: 'assignee' }],
+      },
+      LOOKUP,
+      'vi',
+    );
+    expect(dueSoonVi.whenText).toBe('công việc sắp đến hạn (trước hạn 3 ngày)');
+    expect(dueSoonVi.fullSentence).toContain('KHI công việc sắp đến hạn (trước hạn 3 ngày)');
+
+    const dueSoonEn = formatAutomationRuleSentence(
+      {
+        triggerEvent: 'task.due_soon',
+        triggerConfig: { daysBefore: 1 },
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'assignee' }],
+      },
+      LOOKUP,
+      'en',
+    );
+    expect(dueSoonEn.whenText).toBe('a task is due soon (within 1 day)');
+
+    const cfSpecificVi = formatAutomationRuleSentence(
+      {
+        triggerEvent: 'custom_field.changed',
+        triggerConfig: { fieldId: CUSTOM_FIELD_ID },
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      },
+      LOOKUP,
+      'vi',
+    );
+    expect(cfSpecificVi.whenText).toBe('trường "Hợp đồng khách hàng" thay đổi');
+
+    const cfMissingEn = formatAutomationRuleSentence(
+      {
+        triggerEvent: 'custom_field.changed',
+        triggerConfig: { fieldId: MISSING_ID },
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      },
+      {},
+      'en',
+    );
+    expect(cfMissingEn.whenText).toBe('field "deleted custom field" changes');
+    expect(cfMissingEn.fullSentence).not.toContain(MISSING_ID);
   });
 });

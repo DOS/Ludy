@@ -429,6 +429,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.settings.get',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
+      'projects.task.goal_alignment',
       'projects.task.list_sub_issues',
       'projects.task.recurrence.get',
       'projects.task_projects',

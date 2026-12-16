@@ -14,7 +14,9 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { requestOneShotBrowserCoords } from './hr-attendance-checkin-card.tsx';
 import { ErrorText } from './ui.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { client, errorMessage } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
@@ -85,25 +87,49 @@ export function HrGeofencePanel({
   };
 
   const createMut = useMutation({
-    ...orpc.hr.attendance.geofence.create.mutationOptions(),
-    onSuccess: async () => {
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.geofence.create>[0]) =>
+      client.hr.attendance.geofence.create(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       resetForm();
+      toast(t('saveBtn'), 'success');
       await onChanged();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const updateMut = useMutation({
-    ...orpc.hr.attendance.geofence.update.mutationOptions(),
-    onSuccess: async () => {
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.geofence.update>[0]) =>
+      client.hr.attendance.geofence.update(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       resetForm();
+      toast(t('saveBtn'), 'success');
       await onChanged();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const toggleMut = useMutation({
-    ...orpc.hr.attendance.geofence.toggle.mutationOptions(),
-    onSuccess: async () => {
+    mutationFn: (vars: Parameters<typeof client.hr.attendance.geofence.toggle>[0]) =>
+      client.hr.attendance.geofence.toggle(vars),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(vars.enabled ? t('statusEnabled') : t('statusDisabled'), 'success');
       await onChanged();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -178,7 +204,7 @@ export function HrGeofencePanel({
       {formOpen && (
         <form
           onSubmit={handleSubmit}
-          className="rounded-lg border border-border bg-muted/20 p-4 space-y-3"
+          className="space-y-3 rounded-lg bg-muted/30 p-4"
           data-testid="hr-attendance-geofence-form"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -208,7 +234,7 @@ export function HrGeofencePanel({
               }}
               data-testid="hr-attendance-geofence-locate"
             >
-              {locating ? t('locatingBtn') : t('useCurrentLocationBtn')}
+              {t('useCurrentLocationBtn')}
             </Button>
           </div>
 
@@ -362,13 +388,13 @@ export function HrGeofencePanel({
           {t('empty')}
         </p>
       ) : (
-        <div className="space-y-2" data-testid="hr-attendance-geofence-list">
+        <div className="divide-y divide-border rounded-lg bg-muted/30" data-testid="hr-attendance-geofence-list">
           {geofences.map((g) => {
             const wifiDesc = [g.wifiSsid, g.wifiBssid].filter(Boolean).join(' · ');
             return (
               <div
                 key={g.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/10 p-3"
+                className="flex flex-wrap items-center justify-between gap-3 p-3"
                 data-testid={`hr-attendance-geofence-item-${g.id}`}
               >
                 <div className="space-y-1">
@@ -396,7 +422,8 @@ export function HrGeofencePanel({
                     type="button"
                     size="sm"
                     variant="outline"
-                    loading={toggleMut.isPending}
+                    loading={toggleMut.isPending && toggleMut.variables?.geofenceId === g.id}
+                    disabled={toggleMut.isPending}
                     className={PHONE_TARGET}
                     aria-label={
                       g.enabled

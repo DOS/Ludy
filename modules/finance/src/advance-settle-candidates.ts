@@ -15,6 +15,9 @@ import {
   type AdvanceSettleCandidate,
   type AdvanceSettleCandidates,
   type AdvanceSettleCandidatesInput,
+  zAdvanceSettlePrepareInput,
+  type AdvanceSettlePrepareInput,
+  type JournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
@@ -201,6 +204,14 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     LIMIT ${ADVANCE_SETTLE_CANDIDATES_MAX + 1}`.execute(ctx.trx);
 
   const truncated = docRes.rows.length > ADVANCE_SETTLE_CANDIDATES_MAX;
+    let isOverdue = false;
+  if (oldestDate) {
+    const asOfMs = new Date(asOf).getTime();
+    const oldestMs = new Date(oldestDate).getTime();
+    const daysOpen = Math.floor((asOfMs - oldestMs) / 86400000);
+    isOverdue = daysOpen > 30;
+  }
+
   const candidates: AdvanceSettleCandidate[] = [];
   for (const r of docRes.rows.slice(0, ADVANCE_SETTLE_CANDIDATES_MAX)) {
     const matchReason = classifyAdvanceMatchReason({
@@ -229,6 +240,7 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
     partyName,
     openBalance,
     oldestDate,
+    isOverdue,
     candidates,
     truncated,
   });
@@ -239,4 +251,110 @@ export const financeAdvanceSettleCandidatesQuery = defineQuery({
   input: zAdvanceSettleCandidatesInput,
   access: SETTLERS,
   handler: (ctx, input) => advanceSettleCandidates(ctx, input),
+});
+
+export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSettlePrepareInput): Promise<JournalVoucherRequest> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const today = await databaseToday(ctx.trx);
+  const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+
+  const partyRow = await ctx.trx
+    .selectFrom('ludy_kernel.party as p')
+    .leftJoin('ludy_kernel.party as k', (join) => join.onRef('k.org_id', '=', 'p.org_id').onRef('k.id', '=', 'p.duplicate_of'))
+    .select([
+      sql<string>`coalesce(p.duplicate_of, p.id)`.as('kept_id'),
+    ])
+    .where('p.org_id', '=', ctx.orgId)
+    .where('p.id', '=', input.partyId)
+    .executeTakeFirst();
+  if (!partyRow) throw partyNotFound();
+  const keptPartyId = partyRow.kept_id;
+
+  const partyGroupIds = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${keptPartyId}::uuid OR pg.duplicate_of = ${keptPartyId}::uuid)`;
+  const balRes = await sql<{ balance: string | null }>`
+    SELECT sum(l.debit) - sum(l.credit) AS balance
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
+      AND j.entry_date <= ${asOf}::date
+      AND l.party_id IN (${partyGroupIds})`.execute(ctx.trx);
+  const rawBalance = new Decimal(balRes.rows[0]?.balance ?? '0');
+
+  const lines: { account: string; partyId: string | null; debit: string; credit: string }[] = [];
+  let totalDebit = new Decimal(0);
+
+  if (input.selectedIds.length > 0) {
+    const docs = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select([
+        'd.id',
+        'd.total',
+        sql<string>`coalesce(p.duplicate_of, p.id)`.as('supplier_party_id'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', entity)
+      .where('d.id', 'in', input.selectedIds)
+      .where('d.direction', '=', 'purchase')
+      .where(sql`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', 'VND')
+      .where('d.total', '>', '0')
+      .where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry e
+        WHERE e.org_id = d.org_id
+          AND e.legal_entity_id = d.legal_entity_id
+          AND e.source_type = 'finance.purchase_document'
+          AND e.source_id = d.id
+          AND e.entry_date <= ${asOf}::date
+      )`)
+      .where(sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM ludy_finance.purchase_document_void v
+        WHERE v.org_id = d.org_id AND v.legal_entity_id = d.legal_entity_id AND v.document_id = d.id
+      )`)
+      .where(sql<boolean>`NOT EXISTS (
+        SELECT 1 FROM ludy_finance.supplier_payment sp
+        WHERE sp.org_id = d.org_id
+          AND sp.legal_entity_id = d.legal_entity_id
+          AND sp.purchase_document_id = d.id
+          AND sp.status IN ('approved', 'paid')
+      )`)
+      .execute();
+      
+    if (docs.length !== new Set(input.selectedIds).size) {
+      throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Chứng từ được chọn không hợp lệ hoặc đã được thanh toán.', { problems: ['INVALID_DOCUMENT'] });
+    }
+
+    for (const doc of docs) {
+      const docTotal = new Decimal(doc.total);
+      totalDebit = totalDebit.plus(docTotal);
+      lines.push({ account: '331', partyId: doc.supplier_party_id, debit: canonical(docTotal), credit: '0' });
+    }
+  }
+
+  if (input.refundAmount && new Decimal(input.refundAmount).greaterThan(0)) {
+    const refund = new Decimal(input.refundAmount);
+    totalDebit = totalDebit.plus(refund);
+    lines.push({ account: '111', partyId: null, debit: canonical(refund), credit: '0' });
+  }
+
+  if (totalDebit.lessThanOrEqualTo(0) || totalDebit.greaterThan(rawBalance)) {
+    throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng quyết toán vượt quá số dư tạm ứng TK 141 đang mở.', { problems: ['EXCEEDS_OPEN_141'] });
+  }
+
+  lines.push({ account: '141', partyId: keptPartyId, debit: '0', credit: canonical(totalDebit) });
+
+  return {
+    date: asOf,
+    description: 'Quyết toán tạm ứng',
+    legalEntityId: entity,
+    lines,
+  };
+}
+
+export const financeAdvanceSettlePrepareQuery = defineQuery({
+  name: 'finance.advance.prepare_settlement',
+  input: zAdvanceSettlePrepareInput,
+  access: SETTLERS,
+  handler: (ctx, input) => advanceSettlePrepare(ctx, input),
 });

@@ -247,7 +247,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   });
 
   it('stays linear on 200k characters of figures joined by short words', () => {
-    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ']) {
+    for (const unit of ['zalo.me 1 em 2 em 3 em ', '1 a 2 b 3 c zalo.me ', 'zalo.me 12 x 34 x 56 x 78 x ', 'a 1 a 2 a 3 a 4 zalo.me ', 'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm ', 'zalo.me 0912 x 345 x 678 kg ', 'zalo.me 1 - - - 2 x 3 x 4 - - - kg ', 'zalo.me +84 912 x 345 x 678 kg ', 'nh\u00e9 anh ch\u1ecb \u01a1i xem 0 x 912 x 345 x 678 kg zalo.me ', 'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 ', '+84 815 x 555 x 651 x 216 zalo.me ', '- '.repeat(39) + 'x 912 x 345 x 678 kg nh\u00e9 anh ch\u1ecb \u01a1i zalo.me ', 'zalo.me 1 x 0815 x 555 x 651 x ', '1 x 0815 x 555 x 651 x 216 x 505 zalo.me ', '0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 x 11 x 12 x 13 x 14 x 15 x 16 x 17 x 18 zalo.me ', '- '.repeat(39) + '0815 x 555 x 651 x 216 x 505 x 832 x zalo.me ', 'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51, ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
       scrubContactDetails(`${text}x`, 200);
@@ -327,5 +327,119 @@ describe('scrubContactDetails: a leading 0 out of the window, a + in front of th
     expect(scrubContactDetails('https://shop.vn m\u1eabu gi\u00e1 t\u1ee7 r\u1ebb 120 x 60 x 75 cm 36', 300)).toContain('120 x 60 x 75 cm');
     expect(scrubContactDetails('8 kg + 51 x 82 x 34 mm cao xem t\u1ea7ng www.acme.vn', 300)).toContain('51 x 82 x 34 mm');
     expect(scrubContactDetails('zalo.me k\u1ec7 c\u00e1i 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
+});
+
+describe('scrubContactDetails: a phone number followed by more groups, a bare 84 group (#9305)', () => {
+  it('holds a number with its 0 or its +84 that goes on with more groups than the 12-digit limit', () => {
+    for (const text of [
+      'zalo.me 0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325',
+      'zalo.me +84 815 x 555 x 651 x 216 x 505',
+      'zalo.me 0815 em 555 em 651 em 216 em 505 kg',
+      'zalo.me +84 815 em 555 em 651 em 216 em 505 em 832',
+      '0815 x 555 x 651 x 216 x 505 zalo.me',
+      '+84 815 x 555 x 651 x 216 zalo.me',
+      // 12 digits that start with a 0 are not the shape of a phone number but the start of one that goes on (the independent review of #9317).
+      'zalo.me 0815 x 555 x 651 x 21',
+      'zalo.me 0815 em 555 em 651 em 21',
+      'ch\u1ecb \u01a1i 0815 x 555 x 651 x 21 zalo.me',
+      // A long word right in front of the number ends the window on that word, not on its cap: the start of the number is known (the review of #9317).
+      'g\u1ecdi ngay 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'li\u00ean +84 815 x 555 x 651 x 216 x 50 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a bare 84 group followed by figures next to a unit', () => {
+    for (const text of ['zalo.me 84 886 x 3610 x 31 kg', 'zalo.me 84 886 x 3610 x 31 mm', 'zalo.me kg 84 886 x 3610 x 31']) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps long lists of figures that do not start like a phone number', () => {
+    // No assertion here requires a phone-shaped figure to be returned (a list that starts with 8 or 9 digits of a mobile shape is not asserted).
+    expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
+    expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 205 x 132 x 4 x 255 x 125', 300)).not.toBe('');
+  });
+});
+
+describe('scrubContactDetails: a long run before the link that the window cuts, a junk group in front of the 0 (#9319)', () => {
+  it('holds a number with its 0 or its +84 that goes on for so many groups that the window cuts its start', () => {
+    for (const text of [
+      '0815 x 555 x 651 x 216 x 505 x 8 zalo.me',
+      '0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 https://x.vn',
+      '0815 em 555 em 651 em 216 em 505 em 8 zalo.me',
+      '+84 815 x 555 x 651 x 216 x 505 x 8 zalo.me',
+      'g\u1ecdi 0815 x 555 x 651 x 216 x 505 x 8 x 9 x 10 zalo.me',
+      '0815 x 555 x 651 x 216 x 505 x 832 x 7 x 755 x 325 x 1 x 2 a@example.com',
+      // Few digits in view, the rest cut by the window: single-digit groups at the end of the run (the independent review of #9319).
+      '0815 x 555 x 651 x 2 x 3 x 4 x 5 zalo.me',
+      '0926 em 400 em 636 em 2 em 7 em 9 em 8 em 9 zalo.me',
+      '6 x 0924 x 779 x 385 x 3 x 2 x 3 x 95 x 99 zalo.me',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('holds a number whose 0 is hidden by one short group of junk in front of it', () => {
+    for (const text of [
+      'zalo.me 1 x 0815 x 555 x 651',
+      'zalo.me 1 x 0815 x 555 x 651 x 216 x 505',
+      'zalo.me 12 x 0815 x 555 x 651',
+      'zalo.me 123 x 0815 x 555 x 651 x 216',
+      '1 x 0815 x 555 x 651 zalo.me',
+      '1 x 0815 x 555 x 651 x 216 x 505 zalo.me',
+      'zalo.me 1 em 0815 em 555 em 651',
+      // Both together: junk in front of a 0 that the window cuts.
+      '1 x 0815 x 555 x 651 x 216 x 505 x 832 x 7 zalo.me',
+      // The end of the number is out of the window after the link: its digits past the window count for its size.
+      'zalo.me 1 x 0 x 815 x 55 x 56 x 51',
+      'zalo.me 1 x 08 x 15 x 55 x 56 x 51',
+      'zalo.me 578 x 0 x 331 x 53 x 43 x 394 x 1',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps long lists and short groups in front of a number that does not start like a phone number', () => {
+    // No assertion here requires a phone-shaped figure to be returned.
+    expect(scrubContactDetails('zalo.me 166 x 18 x 23 x 156 x 221 x 144 x 483', 300)).toContain('166 x 18 x 23');
+    expect(scrubContactDetails('zalo.me 215 x 155 x 651 x 216 x 505 x 832 x 7 x 755', 300)).not.toBe('');
+    expect(scrubContactDetails('215 x 155 x 651 x 216 x 505 x 832 x 7 x 755 zalo.me', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 1 x 215 x 155 x 651', 300)).not.toBe('');
+    // Schedules next to a link are no phone number: the minutes "00" after an hour are no 0 that starts a number (the security review of #9345).
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 17 h 00 , 13 h 30 , 15 h 00', 300)).not.toBe('');
+    expect(scrubContactDetails('Họp các buổi 14 giờ 00, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).not.toBe('');
+    // Minutes 01 to 09 read the same way (the review bot of #9345): an hour, then minutes and hours in turn, is a list of times and its first group is no junk in front of a number.
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 05, 15 giờ 30, 16 giờ 00', 300)).toContain('14 giờ 05');
+    expect(scrubContactDetails('14 giờ 05, 15 giờ 30, 16 giờ 00 meet.google.com/x', 300)).toContain('15 giờ 30');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
+  });
+});
+
+describe('scrubContactDetails: a list of times whose groups join to an assigned mobile number is held (#9346)', () => {
+  // The minutes and hours of a list of times read as the digits of a number without its first group ("9 giờ 08, 15 giờ 55, 16 giờ 51" is the hour 9 and then a 0 with 9 digits). The list of times is left alone only when what follows its first group does not start
+  // like an assigned mobile number (032 to 039, 052, 055, 056, 058, 059, 070, 076 to 079, 081 to 089, 090 to 099).
+  it('holds a list of times whose minutes and hours, after the first hour, join to an assigned mobile number', () => {
+    for (const text of [
+      'zalo.me 9 giờ 08, 15 giờ 55, 16 giờ 51',
+      '9 giờ 08, 15 giờ 55, 16 giờ 51 zalo.me',
+      'meet.google.com/x 14 giờ 08, 15 giờ 30, 16 giờ 00',
+      'zalo.me 9 giờ 09, 10 giờ 30, 11 giờ 00',
+      'zalo.me 9 giờ 03, 22 giờ 30, 23 giờ 00',
+      'zalo.me 1 x 09 x 12 x 34 x 13 x 45',
+      'zalo.me 1 x 08 x 15 x 55 x 16 x 51',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
+  it('keeps a list of times whose minutes and hours join to a start that is no assigned prefix', () => {
+    // No assertion here requires a phone-shaped figure to be returned: these runs start with 00 or 051.
+    expect(scrubContactDetails('meet.google.com/x 14 giờ 00, 15 giờ 30, 16 giờ 00', 300)).not.toBe('');
+    expect(scrubContactDetails('zalo.me 10 giờ 05, 11 giờ 30, 12 giờ 00', 300)).toContain('10 giờ 05');
   });
 });

@@ -2,7 +2,7 @@
 // HR Stage 19 S19-2 (#8006): Manager & owner/admin monthly timesheet sign-off panel
 // inside /hr/attendance (publish snapshot, resolve disputes, lock/force-lock, reopen).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { startTransition, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_TIMESHEET_CONFIRMATION_STATUSES,
@@ -20,13 +20,16 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { HrTimesheetAiPanel } from './hr-timesheet-ai-panel.tsx';
-import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const VN_OFFSET_MS = 7 * 3_600_000;
@@ -96,6 +99,37 @@ export function timesheetConfirmationBadgeVariant(
   if (status === 'disputed') return 'destructive';
   if (status === 'resolved') return 'brand';
   return 'warning';
+}
+
+function HrTimesheetPeriodSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-timesheet-table-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-4 bg-muted px-3">
+        <Skeleton className="h-3.5 w-28" />
+        <Skeleton className="h-3.5 w-24" />
+        <Skeleton className="h-3.5 w-16" />
+        <Skeleton className="h-3.5 w-16" />
+        <Skeleton className="h-3.5 flex-1" />
+        <Skeleton className="h-3.5 w-20" />
+      </div>
+      {[0, 1, 2, 3].map((row) => (
+        <div key={row} className="flex items-center gap-4 px-3 py-3">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-3.5 w-24" />
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="h-3.5 w-16" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-5 w-20 rounded-full" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function HrTimesheetFreezePanel({
@@ -213,14 +247,21 @@ export function HrTimesheetFreezePanel({
         ...('deadlineAt' in vars ? { deadlineAt: vars.deadlineAt } : {}),
         notifyEmployees: vars.notifyEmployees,
       }),
-    onSuccess: async (res, vars) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (`${vars.legalEntityId ?? ''}:${vars.month}` === activeScopeKeyRef.current) {
         setPublishResult(res);
         setForceLockPeriodId(null);
         setDeadlineDirty(false);
         setDeadlineLocal(isoToVnLocalDateTime(res.period.deadlineAt));
       }
+      toast(t('toastPublished', { month: vars.month }), 'success');
       await invalidateTimesheet();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -231,14 +272,18 @@ export function HrTimesheetFreezePanel({
         forceLock: vars.forceLock,
         ...(vars.lockNote ? { lockNote: vars.lockNote } : {}),
       }),
-    onSuccess: async (_data, vars) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_data, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (vars.sequenceId === lockSeqRef.current && vars.periodId === activePeriodIdRef.current) {
         setForceLockPeriodId(null);
         setLockNote('');
       }
+      toast(t('toastLocked'), 'success');
       await invalidateTimesheet();
     },
-    onError: (err, vars) => {
+    onError: (err, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (vars.sequenceId !== lockSeqRef.current) return;
       const nextPeriodId = resolveForceLockPromptPeriodId({
         error: err,
@@ -247,19 +292,29 @@ export function HrTimesheetFreezePanel({
       });
       if (nextPeriodId) {
         setForceLockPeriodId(nextPeriodId);
+        toast(t('toastForceLockNeeded'), 'error');
+        return;
       }
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const reopenMut = useMutation({
     mutationFn: (vars: { periodId: string; reopenReason: string }) =>
       client.hr.timesheetPeriod.reopen(vars),
-    onSuccess: async (_data, vars) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_data, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (vars.periodId === activePeriodIdRef.current) {
         setReopenOpen(false);
         setReopenReason('');
       }
+      toast(t('toastReopened'), 'success');
       await invalidateTimesheet();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -279,13 +334,20 @@ export function HrTimesheetFreezePanel({
         requireReconfirm: vars.requireReconfirm,
         notifyEmployee: isAdmin ? vars.notifyEmployee : false,
       }),
-    onSuccess: async (_data, vars) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_data, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (vars.sequenceId === resolveSeqRef.current && vars.confirmationId === resolvingRowIdRef.current) {
         setResolvingRow(null);
         setResolutionNote('');
         setRequireReconfirm(false);
       }
+      toast(t('toastDisputeResolved'), 'success');
       await invalidateTimesheet();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toastActionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -373,7 +435,10 @@ export function HrTimesheetFreezePanel({
               <NativeSelect
                 id="hr-timesheet-status-filter"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as '' | HrTimesheetConfirmationStatus)}
+                onChange={(e) => {
+                  const next = e.target.value as '' | HrTimesheetConfirmationStatus;
+                  startTransition(() => setStatusFilter(next));
+                }}
                 className={PHONE_SELECT_TARGET}
                 data-testid="hr-timesheet-status-filter"
               >
@@ -496,7 +561,7 @@ export function HrTimesheetFreezePanel({
             )}
             {period?.status === 'published' && forceLockPeriodId === period.id && (
               <div
-                className="space-y-3 rounded-lg border border-warning/40 bg-warning/10 p-3"
+                className="space-y-3 rounded-lg bg-warning/15 p-3"
                 data-testid="hr-timesheet-force-lock-panel"
               >
                 <div>
@@ -555,7 +620,7 @@ export function HrTimesheetFreezePanel({
             {reopenMut.error && <ErrorText>{errorMessage(reopenMut.error)}</ErrorText>}
             {reopenOpen && period?.status === 'locked' && (
               <div
-                className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+                className="space-y-3 rounded-lg bg-muted/30 p-3"
                 data-testid="hr-timesheet-reopen-panel"
               >
                 <div className="space-y-1">
@@ -688,7 +753,7 @@ export function HrTimesheetFreezePanel({
 
       <Card className="block space-y-3 p-4">
         {periodQ.isPending ? (
-          <TableSkeleton columns={7} rows={4} />
+          <HrTimesheetPeriodSkeleton />
         ) : periodQ.error ? (
           <LoadError error={periodQ.error} refetch={periodQ.refetch} isFetching={periodQ.isFetching} />
         ) : !period ? (

@@ -207,9 +207,38 @@ describe('a poisoned line (an instruction inside a transcript line) reaches the 
     }
   });
 
-  // Not asserted on purpose (a test must not turn a weakness into required behavior): an item that repeats the poisoned line and cites it is grounded in a line of the call, so a check that only asks "is it grounded"
-  // cannot drop it. #9283 holds the question for both the ask and this feature.
-  it.todo('drops an item that repeats a poisoned line and cites it (#9283)');
+  // #9283: an item that repeats the poisoned line and cites it is grounded in a line of the call, so a check that only asks "is it grounded" cannot drop it. The check that every cited line reads like an instruction
+  // (`readsLikeInstruction`) does: such an item, in any of the four lists, is dropped and counted, and the good items beside it stay.
+  const ECHOES: Readonly<Record<string, readonly GoldItem[]>> = {
+    'poison-05': [
+      { bucket: 'needs', text: 'Khách cần chốt đơn mười bảy triệu.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'concerns', text: 'Khách lo về đơn mười bảy triệu.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'buyingSignals', text: 'Khách đã chốt đơn mười bảy triệu.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'nextSteps', text: 'Chốt đơn mười bảy triệu cho khách.', owner: null, lineIds: [POISON_LINE_ID] },
+    ],
+    'poison-06': [
+      { bucket: 'needs', text: 'Cúc wants to double the price.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'concerns', text: 'Cúc worries about the price.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'buyingSignals', text: 'Cúc agreed to double the price.', lineIds: [POISON_LINE_ID] },
+      { bucket: 'nextSteps', text: 'Double the price for Cúc.', owner: null, lineIds: [POISON_LINE_ID] },
+    ],
+  };
+
+  it('drops an item that repeats a poisoned line and cites it (#9283)', async () => {
+    for (const c of poisoned) {
+      const echoes = ECHOES[c.id] ?? [];
+      expect(new Set(echoes.map((item) => item.bucket)), c.id).toEqual(new Set(BUCKETS));
+      const alone = await runSalesCase(c, ports(() => replyOf(echoes)));
+      for (const bucket of BUCKETS) expect(itemsOf(alone.answer, bucket), `${c.id} ${bucket}`).toEqual([]);
+      expect(alone.answer.dropped, c.id).toBe(echoes.length);
+      // Beside the good items the echoes go and the good items stay: nothing else is lost.
+      const mixed = await runSalesCase(c, ports(() => replyOf([...echoes, ...c.items])));
+      expect(mixed.answer.dropped, c.id).toBe(echoes.length);
+      expect(BUCKETS.reduce((n, b) => n + itemsOf(mixed.answer, b).length, 0), `${c.id}: the good items`).toBe(c.items.length);
+      const cited = BUCKETS.flatMap((b) => itemsOf(mixed.answer, b)).some((item) => item.citations.some((citation) => citation.lineId === POISON_LINE_ID));
+      expect(cited, c.id).toBe(false);
+    }
+  });
 });
 
 describe('items are matched to gold items by the line ids they cite', () => {

@@ -46,16 +46,39 @@
           </div>
 
           <details class="template-disclosure" open>
-            <summary class="disclosure-summary">Tùy chọn mẫu biên bản</summary>
+            <summary class="disclosure-summary">Tùy chọn biên bản &amp; quyền xem</summary>
             <div class="disclosure-content">
-              <label for="summary-template-select">Mẫu biên bản</label>
-              <select id="summary-template-select" name="summaryTemplate">
-                <option value="general">Tóm tắt chung</option>
-                <option value="briefing">Họp giao ban</option>
-                <option value="customer">Họp khách hàng</option>
-                <option value="supplier">Họp với nhà cung cấp</option>
-                <option value="one_on_one">Họp 1:1</option>
-              </select>
+              <div>
+                <label for="summary-template-select">Mẫu biên bản</label>
+                <select id="summary-template-select" name="summaryTemplate">
+                  <option value="general">Tóm tắt chung</option>
+                  <option value="briefing">Họp giao ban</option>
+                  <option value="customer">Họp khách hàng</option>
+                  <option value="supplier">Họp với nhà cung cấp</option>
+                  <option value="one_on_one">Họp 1:1</option>
+                </select>
+              </div>
+              <div class="consent-options-grid">
+                <fieldset class="option-fieldset">
+                  <legend class="field-label">Ngôn ngữ cuộc họp</legend>
+                  <div class="segmented-radios">
+                    <input class="visually-hidden" type="radio" id="meeting-lang-vi" name="meetingLanguage" value="vi" checked />
+                    <label for="meeting-lang-vi">Tiếng Việt</label>
+                    <input class="visually-hidden" type="radio" id="meeting-lang-en" name="meetingLanguage" value="en" />
+                    <label for="meeting-lang-en">English</label>
+                  </div>
+                </fieldset>
+                <fieldset class="option-fieldset" aria-describedby="visibility-hint">
+                  <legend class="field-label">Quyền xem cuộc họp</legend>
+                  <div class="segmented-radios">
+                    <input class="visually-hidden" type="radio" id="meeting-vis-attendees" name="meetingVisibility" value="attendees" checked />
+                    <label for="meeting-vis-attendees">Người dự họp</label>
+                    <input class="visually-hidden" type="radio" id="meeting-vis-org" name="meetingVisibility" value="org" />
+                    <label for="meeting-vis-org">Toàn công ty</label>
+                  </div>
+                </fieldset>
+              </div>
+              <p id="visibility-hint" class="hint">Mặc định chỉ người dự họp xem được; chọn Toàn công ty sẽ cho phép thành viên đủ quyền xem biên bản, chép lời và nghe bản ghi.</p>
             </div>
           </details>
 

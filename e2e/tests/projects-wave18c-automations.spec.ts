@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 18C Slice 2 (Refs #8595, Refs #8593):
-//   1) Opens Project Automations Studio UX v2 and verifies 14 categorized SME recipes + ARIA category tablist keyboard nav
+//   1) Opens Project Automations Studio UX v2 and verifies 16 categorized SME recipes + ARIA category tablist keyboard nav
 //   2) Filters recipes by category, loads a Vietnamese SME recipe into the builder, inspects the live KHI/NEU/THI preview, and saves
 //   3) Activates a second Vietnamese SME recipe in 1 click ("Dùng công thức này") and verifies plain-Vietnamese KHI/NEU/THI summaries persist across reload
 //   4) Runs desktop (1440px) + 375px mobile light/dark Axe WCAG 2.2 AA audit (0 serious/critical, 0 horizontal overflow, >= 44px touch targets)
@@ -87,12 +87,12 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
   const projectPath = new URL(page.url()).pathname;
 
-  await test.step('Step 1: Filter 14 recipes by category (keyboard & click), customize SME recipe, verify live KHI/NEU/THI preview and save', async () => {
+  await test.step('Step 1: Filter 16 recipes by category (keyboard & click), customize SME recipe, verify live KHI/NEU/THI preview and save', async () => {
     const autoDialog = await openAutomationsDialog(page);
 
     const gallery = autoDialog.getByTestId('automation-template-gallery');
     await expect(gallery).toBeVisible();
-    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(14);
+    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(16);
 
     // Keyboard navigation across ARIA role="tablist" categories
     const allTab = autoDialog.getByTestId('automation-recipe-category-tab-all');
@@ -103,7 +103,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
     await page.keyboard.press('ArrowRight');
     await expect(slaTab).toHaveAttribute('aria-selected', 'true');
     await expect(slaTab).toBeFocused();
-    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(4);
+    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(5);
     await expect(autoDialog.getByTestId('automation-template-card-overdue_2d_escalate')).toBeVisible();
     await expect(autoDialog.getByTestId('automation-template-card-urgent_unassigned_alert')).toBeVisible();
 

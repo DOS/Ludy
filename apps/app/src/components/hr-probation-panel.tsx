@@ -19,9 +19,12 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { ErrorText, TableSkeleton } from './ui.tsx';
+import { SCROLL_FRAME_FOCUS_CLASS, useHorizontalScrollFade } from './hr/hr-scroll-fade.ts';
+import { HrKeyValuePanelSkeleton, QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
+import { ErrorText } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -89,6 +92,7 @@ export function HrProbationPanel({
   onConvertToOfficial?: () => void;
 }) {
   const t = useTranslations('hrEmployees.probation');
+  const tt = useTranslations('hrEmployees.toast');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const [prevEmployeeId, setPrevEmployeeId] = useState(employeeId);
@@ -186,8 +190,12 @@ export function HrProbationPanel({
       setDecision(null);
       setExtendedUntil('');
       setReviewNote('');
+      toast(tt('probationDecided'), 'success');
       await refresh();
       await Promise.all([previewQ.refetch(), listQ.refetch()]);
+    },
+    onError: (err) => {
+      toast(tt('actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -222,6 +230,7 @@ export function HrProbationPanel({
   });
 
   const history: readonly HrProbationReviewView[] = listQ.data ?? [];
+  const scrollFade = useHorizontalScrollFade(preview?.completedTasks.length ?? 0);
   const latestPass = history[0]?.decision === 'pass' ? history[0] : null;
   const passCutoff =
     latestPass?.extendedUntil ??
@@ -243,7 +252,7 @@ export function HrProbationPanel({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
-          <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
         {showConvertOfficial && (
           <Button
@@ -304,7 +313,7 @@ export function HrProbationPanel({
         </Button>
       </form>
 
-      {previewQ.isPending && <TableSkeleton columns={3} rows={2} />}
+      {previewQ.isPending && <HrKeyValuePanelSkeleton fields={3} rows={3} testId="hr-probation-preview-skeleton" />}
       {previewQ.error && <ErrorText>{errorMessage(previewQ.error)}</ErrorText>}
 
       {preview && (
@@ -325,33 +334,46 @@ export function HrProbationPanel({
           </div>
 
           {preview.completedTasks.length === 0 ? (
-            <p className="text-sm text-subtle-foreground" data-testid="hr-probation-tasks-empty">
+            <p className="text-sm text-muted-foreground" data-testid="hr-probation-tasks-empty">
               {t('completedTasksEmpty')}
             </p>
           ) : (
-            <Table className="min-w-[460px] text-xs">
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">{t('colTask')}</TableHead>
-                  <TableHead scope="col">{t('colProject')}</TableHead>
-                  <TableHead scope="col">{t('colCompletedAt')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {preview.completedTasks.map((task) => (
-                  <TableRow key={task.taskId} data-testid="hr-probation-task-row">
-                    <TableCell className="whitespace-normal font-medium text-foreground">{task.title}</TableCell>
-                    <TableCell className="text-subtle-foreground">{task.projectName ?? '-'}</TableCell>
-                    <TableCell className="text-subtle-foreground tabular-nums">{f.dateTime(task.completedAt)}</TableCell>
+            <div data-slot="table-scroll-frame" className={SCROLL_FRAME_FOCUS_CLASS}>
+              <Table
+                container={{
+                  ref: scrollFade.scrollRef,
+                  tabIndex: 0,
+                  role: 'group',
+                  'aria-label': t('completedTasksLabel'),
+                  onScroll: scrollFade.onScroll,
+                  style: scrollFade.maskStyle,
+                  className: scrollFade.unmaskedContainerClassName,
+                }}
+                className="min-w-[460px] text-xs"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t('colTask')}</TableHead>
+                    <TableHead scope="col">{t('colProject')}</TableHead>
+                    <TableHead scope="col">{t('colCompletedAt')}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {preview.completedTasks.map((task) => (
+                    <TableRow key={task.taskId} data-testid="hr-probation-task-row">
+                      <TableCell className="whitespace-normal font-medium text-foreground">{task.title}</TableCell>
+                      <TableCell className="text-muted-foreground">{task.projectName ?? '-'}</TableCell>
+                      <TableCell className="text-muted-foreground tabular-nums">{f.dateTime(task.completedAt)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
 
-          <div className="space-y-1 rounded-md border bg-muted/20 p-3 text-sm" data-testid="hr-probation-attendance">
+          <div className="space-y-1 rounded-md bg-muted/30 p-3 text-sm" data-testid="hr-probation-attendance">
             <p className="text-xs font-medium text-foreground">{t('attendanceTitle')}</p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-subtle-foreground">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>{t('annualLeave', { days: preview.attendance.annualLeaveDays })}</span>
               <span>{t('unpaidLeave', { days: preview.attendance.unpaidLeaveDays })}</span>
               <span>
@@ -484,25 +506,25 @@ export function HrProbationPanel({
       <div className="space-y-2 border-t pt-3">
         <h4 className="text-sm font-medium text-foreground">{t('historyTitle')}</h4>
         {listQ.isPending ? (
-          <TableSkeleton columns={3} rows={1} />
+          <QueueCardsSkeleton rows={2} showActions={false} testId="hr-probation-history-skeleton" />
         ) : listQ.error ? (
           <ErrorText>{errorMessage(listQ.error)}</ErrorText>
         ) : history.length === 0 ? (
-          <p className="text-sm text-subtle-foreground" data-testid="hr-probation-history-empty">
+          <p className="text-sm text-muted-foreground" data-testid="hr-probation-history-empty">
             {t('historyEmpty')}
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="divide-y divide-border rounded-md bg-muted/30">
             {history.map((rev) => (
-              <div key={rev.id} className="space-y-1 rounded-md border p-3 text-sm" data-testid="hr-probation-history-row">
+              <div key={rev.id} className="space-y-1 p-3 text-sm" data-testid="hr-probation-history-row">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={DECISION_BADGE[rev.decision]}>{t(`decisions.${rev.decision}`)}</Badge>
-                    <span className="text-xs text-subtle-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {f.date(rev.periodStart)} - {f.date(rev.periodEnd)}
                     </span>
                     {rev.extendedUntil && (
-                      <span className="text-xs text-subtle-foreground">
+                      <span className="text-xs text-muted-foreground">
                         {t('extendedUntil')}: {f.date(rev.extendedUntil)}
                       </span>
                     )}
@@ -510,7 +532,7 @@ export function HrProbationPanel({
                   <span className="text-xs text-muted-foreground">{t('decidedOn', { date: f.dateTime(rev.decidedAt) })}</span>
                 </div>
                 {rev.reviewNote && <p className="text-xs text-foreground">{rev.reviewNote}</p>}
-                {rev.aiDraftNote && <p className="text-xs text-subtle-foreground">{rev.aiDraftNote}</p>}
+                {rev.aiDraftNote && <p className="text-xs text-muted-foreground">{rev.aiDraftNote}</p>}
               </div>
             ))}
           </div>

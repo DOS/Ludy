@@ -61,6 +61,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   meetingsBriefWriter: ['provider:ai'],
   // Dy's words before a customer booking (#6512): the sweep of crm-booking-prep asks the deployment's AI endpoint (InboxReader.meetingBrief) for a short summary written from a contact's deal facts; no customer message, email or phone is in the request. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   bookingBriefReader: ['provider:ai'],
+  // Dy's event-driven pre-staged action bundle generator (#9313): calls packages/agent generator (metered under crm.dy_bundle) for approved triggers when no external sales wake is active. Classified before the field exists (step 0, PENDING_DEPS).
+  dyBundleWriter: ['provider:ai'],
   // The audio extraction of a video-only meeting platform recording (C2a, #3306): the import job streams the video into ludy-media, a service of the stack itself (its network has no route out), which returns
   // mono Opus. The job's call to the platform still goes through guardedStream; this field reaches only ludy-media, so it classifies as nothing. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   meetingsImportExtractor: [],
@@ -91,6 +93,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   'channels.broker': [],
   'channels.publishers': ['publishers'],
   'channels.refreshers': ['provider:channel'],
+  // Narrowed external OAuth hub revoker for Social channels drained after disconnect or erase_channel (#9255, #9354): bound to the operator-pinned hub origin over HTTPS with zero redirects.
+  'channels.oauthHubRevoker': ['provider:channel'],
   // The bank feed adapters (ADR-0039, #2044): the offline sandbox reaches nothing; a real adapter is classified here,
   // with its provider, before it is added.
   'channels.bankFeeds': [],
@@ -186,6 +190,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  dyBundleWriter: '#9313',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

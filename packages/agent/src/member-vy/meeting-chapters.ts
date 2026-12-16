@@ -5,7 +5,7 @@
 // phone number, a run of digits or a figure the transcript does not hold is dropped, and the title is cleaned of control, bidi and zero-width characters first. What is left is still
 // the model's text, so it stays private to the recorder and tainted until the recorder's own command copies it into a draft and a person reviews and publishes it. Nothing here reads a
 // database, names a table or command, or persists anything (the boundary test pins that).
-import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
+import { hasAutonomousActionDirective, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords, readsLikeInstruction } from '../injection-guards.ts';
 import { privateText, revealPrivateText, type PrivateText } from '../private-text.ts';
 import { headingAddsName, nameGuard, titleCaseUngrounded } from '../added-names.ts';
 import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glossary.ts';
@@ -121,6 +121,14 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary];
   const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
   const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
+  // The lines that start at each second, each alone: a chapter that starts at lines which all read like an instruction to the model repeats an injected line (#9323).
+  const partsAt = new Map<number, string[]>();
+  for (const s of segments) {
+    const at = wholeSecond(s.startSeconds);
+    const parts = partsAt.get(at) ?? [];
+    parts.push(s.text);
+    partsAt.set(at, parts);
+  }
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {
@@ -136,6 +144,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     if (
       !Number.isInteger(second) ||
       !anchors.has(second) ||
+      (partsAt.get(second) ?? []).every((text) => readsLikeInstruction(text)) ||
       title === '' ||
       // The cheap refusals first (a second already taken), then the expensive guards: the order changes nothing about what is dropped.
       bySecond.has(second) ||

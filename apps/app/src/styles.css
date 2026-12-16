@@ -2,6 +2,7 @@
    class names from the app root. */
 @import '@ludy/ui/globals.css';
 @import './styles/accounting-motion.css';
+@import './styles/motion.css';
 
 html,
 body,
@@ -62,6 +63,9 @@ body,
   ::view-transition-new(*) {
     animation: none !important;
   }
+  .ludy-reaction-pop {
+    animation: none !important;
+  }
 }
 
 /* Complex-layout containment (#9199): skip offscreen rendering for long list items, cards, and self-contained table sections without touching internal table-row boxes. */
@@ -80,12 +84,48 @@ body,
   contain-intrinsic-block-size: auto 360px;
 }
 
+/* Defer off-screen layout/paint and isolate reflows on large My Work & Project Comms lists (#9215). */
+.ludy-cv-group {
+  content-visibility: auto;
+  contain-intrinsic-size: none auto 12rem;
+}
+
+.ludy-cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: none auto 3rem;
+}
+
+.ludy-cv-message {
+  content-visibility: auto;
+  contain-intrinsic-size: none auto 5.5rem;
+}
+
 @supports not (content-visibility: auto) {
   .ludy-cv-item,
   .ludy-cv-card,
-  .ludy-cv-section {
+  .ludy-cv-section,
+  .ludy-cv-group,
+  .ludy-cv-row,
+  .ludy-cv-message {
     contain: layout style paint;
   }
+}
+
+/* Tactile GPU-composited scale pop for instant emoji reactions (#9215). */
+@keyframes ludy-reaction-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.ludy-reaction-pop {
+  animation: ludy-reaction-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* The printable minutes of a meeting (Meetings A4, #3162): A4 with office margins, on a named page so no other printable page changes. The page is outside the org's frame, so only the sheet and no toolbar reach the paper. */
@@ -120,7 +160,10 @@ body,
   }
   .ludy-cv-item,
   .ludy-cv-card,
-  .ludy-cv-section {
+  .ludy-cv-section,
+  .ludy-cv-group,
+  .ludy-cv-row,
+  .ludy-cv-message {
     content-visibility: visible;
     contain: none;
   }
