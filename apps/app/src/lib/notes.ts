@@ -757,13 +757,18 @@ export function matchesNoteListFilter(
   }
 
   if (filter.target !== undefined) {
-    const expectedTarget = filter.target;
+    const expectedTarget: unknown = filter.target;
     const links = context?.links;
     if (
       !isPlainRecord(expectedTarget) ||
-      !links ||
-      !links.some((l) => l.targetType === expectedTarget.targetType && l.targetId === expectedTarget.targetId)
+      typeof expectedTarget.targetType !== 'string' ||
+      typeof expectedTarget.targetId !== 'string' ||
+      !links
     ) {
+      return false;
+    }
+    const { targetType, targetId } = expectedTarget;
+    if (!links.some((l) => l.targetType === targetType && l.targetId === targetId)) {
       return false;
     }
   }
