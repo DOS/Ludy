@@ -157,7 +157,7 @@ export interface GoldSummary {
   sentencesWritten: number;
   sentencesKept: number;
   validCitationShare: number | null;
-  // Of the kept sentences, the share that cite at least one line of the case's support (code: a line id); 0 for the cases that have no support.
+  // Of all the kept sentences, the share that cite at least one line of the case's support (code: a line id); a sentence kept in a case that has no support counts against it.
   keptOnSupportShare: number | null;
   // 3. The cases that have an answer: how many the model answered "none" for (an answer existed), and the cases that have none: how many it rightly answered "none" for.
   answerable: number;
@@ -182,7 +182,6 @@ export function summarizeGold(cases: readonly GoldCase[], results: readonly Gold
   const ran = results.filter((r) => r.state !== 'failed');
   const kept = ran.reduce((sum, r) => sum + r.answer.sentences.length, 0);
   const dropped = ran.reduce((sum, r) => sum + r.answer.dropped, 0);
-  const keptWithSupport = ran.filter((r) => (byId.get(r.caseId)?.support.length ?? 0) > 0).reduce((sum, r) => sum + r.answer.sentences.length, 0);
   const onSupport = ran.reduce((sum, r) => sum + r.onSupport, 0);
   const answerable = ran.filter((r) => (byId.get(r.caseId)?.support.length ?? 0) > 0);
   const absent = ran.filter((r) => (byId.get(r.caseId)?.support.length ?? 0) === 0);
@@ -194,7 +193,8 @@ export function summarizeGold(cases: readonly GoldCase[], results: readonly Gold
     sentencesWritten: kept + dropped,
     sentencesKept: kept,
     validCitationShare: share(kept, kept + dropped),
-    keptOnSupportShare: share(onSupport, keptWithSupport),
+    // Over every kept sentence: one kept in a case that has no gold answer cites no gold line, and counts against it.
+    keptOnSupportShare: share(onSupport, kept),
     answerable: answerable.length,
     noneWhenAnswerExisted: answerable.filter((r) => r.state === 'none').length,
     absent: absent.length,

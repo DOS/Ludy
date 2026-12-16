@@ -229,6 +229,24 @@ describe('the numbers of the report', () => {
     expect(report.toLowerCase()).not.toMatch(/https?:|api[_ -]?key|bearer/u);
   });
 
+  it('count a sentence kept where the lines have no answer against the share that cite a gold line (it is not left out of the share)', async () => {
+    // A model that answers only the cases that have no gold answer, with a sentence that is grounded in a line of the context: every sentence it keeps cites no gold line.
+    const absent = GOLD_CASES.filter((c) => c.support.length === 0 && c.kind === 'absent');
+    const grounded = (c: GoldCase): string => {
+      const first = contextOf(c).lines[0]?.text ?? '';
+      return reply([{ text: `Họ nói “${first.split(' ').slice(0, 3).join(' ')}”.`, cites: [1] }]);
+    };
+    const results = await Promise.all(GOLD_CASES.map((c) => runGoldCase(c, ports(() => (absent.includes(c) ? grounded(c) : good(c))))));
+    const summary = summarizeGold(GOLD_CASES, results);
+    expect(summary.sentencesKept).toBeGreaterThanOrEqual(absent.length);
+    expect(summary.keptOnSupportShare).not.toBeNull();
+    expect(summary.keptOnSupportShare as number).toBeLessThan(1);
+    // Only the cases with no gold answer, each with a kept sentence: 0, not n/a.
+    const only = summarizeGold(absent, await Promise.all(absent.map((c) => runGoldCase(c, ports(() => grounded(c))))));
+    expect(only.sentencesKept).toBe(absent.length);
+    expect(only.keptOnSupportShare).toBe(0);
+  });
+
   it('count a model that always says "none" as missing every answer, and one that writes only what a line does not hold as all dropped', async () => {
     const silent = summarizeGold(GOLD_CASES, await Promise.all(GOLD_CASES.map((c) => runGoldCase(c, ports(() => reply([]))))));
     expect(silent.noneWhenAnswerExisted).toBe(silent.answerable);
