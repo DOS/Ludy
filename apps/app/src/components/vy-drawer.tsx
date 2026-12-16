@@ -117,17 +117,20 @@ export function VyDrawerBody({
 
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
 
+  const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
+
   useEffect(() => {
-    if (prompt) {
+    if (prompt && prompt !== submittedPrompt) {
       setDraftText(prompt);
       composerRef.current?.focus();
-      // Auto-submit the initial prompt if ready
+      // Auto-submit the initial prompt if ready and it hasn't been submitted yet
       if (status === 'ready' && chatPanelRef.current && !chatPanelRef.current.isStreaming) {
         chatPanelRef.current.submitMessage(prompt);
+        setSubmittedPrompt(prompt);
         setDraftText('');
       }
     }
-  }, [prompt, status]);
+  }, [prompt, status, submittedPrompt]);
   const effectivePrompt = draftText.trim() ? draftText : null;
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
@@ -139,6 +142,8 @@ export function VyDrawerBody({
       
       if (status === 'ready' && chatPanelRef.current) {
         if (!chatPanelRef.current.isStreaming) {
+          // If the panel is ready but its internal submitMessage returns early (e.g. coworkersQuery not enabled),
+          // it won't actually stream, but we still clear our draft because we've passed the input to it.
           chatPanelRef.current.submitMessage(draftText);
           setDraftText('');
         }
