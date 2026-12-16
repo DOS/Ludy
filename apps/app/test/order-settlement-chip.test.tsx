@@ -44,6 +44,7 @@ const testState = vi.hoisted(() => ({
   reminderDraftResult: null as PaymentReminderDraft | null,
   reminderDraftError: null as unknown,
   reminderDraftCalls: [] as Array<{ partyId: string }>,
+  customerCollectionResult: { partyId: PARTY_ID, termsDays: null as number | null, effectiveTermsDays: 30, pausedUntil: null as string | null },
   reminderWordingResult: { ai: 'off', words: null } as PaymentReminderWording,
   reminderWordingCalls: [] as Array<{ partyId: string; stage?: string; channel?: string }>,
   reminderSendCalls: [] as unknown[],
@@ -154,6 +155,9 @@ vi.mock('../src/lib/api.ts', async () => {
           testState.reminderDraftCalls.push(input);
           if (testState.reminderDraftError) throw testState.reminderDraftError;
           return testState.reminderDraftResult;
+        },
+        customer: {
+          get: async () => testState.customerCollectionResult,
         },
         wording: async (input: { partyId: string; stage?: string; channel?: string }) => {
           testState.reminderWordingCalls.push(input);
@@ -415,6 +419,7 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.reminderDraftResult = makeReminderDraft();
     testState.reminderDraftError = null;
     testState.reminderDraftCalls = [];
+    testState.customerCollectionResult = { partyId: PARTY_ID, termsDays: null, effectiveTermsDays: 30, pausedUntil: null };
     testState.reminderWordingResult = {
       ai: 'used',
       words: {
@@ -553,14 +558,18 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(testState.settlementCalls[0]?.orderIds).toHaveLength(SALES_ORDER_SETTLEMENT_ORDERS_MAX);
     expect(boundedContainer.querySelector('[data-testid="order-settlement-truncated"]')?.textContent).toContain('100/105');
 
-    // Never display bare "Đã thu" across >100 confirmed orders when unqueried orders exist.
-    const partialPaidHtml = renderSsr(
-      <OrderSettlementChip
-        settlement={[makeSettlement({ state: 'paid', openAmount: '0', dueDate: null })]}
-        totalOrdersCount={SALES_ORDER_SETTLEMENT_ORDERS_MAX + 5}
-      />,
+    // Never display bare "Đã thu" when byDeal reaches its 100-row limit even if all returned orders are paid.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX }, (_, idx) =>
+      makeOrder(`00000000-0000-4000-8000-${String(idx + 1000).padStart(12, '0')}`, `DH-P-${idx + 1}`),
     );
-    expect(partialPaidHtml).toContain('Đã thu 1 đơn gần nhất');
+    testState.settlementResult = {
+      items: testState.dealOrders.map((o) => makeSettlement({ orderId: o.id, state: 'paid', openAmount: '0', dueDate: null })),
+    };
+    const cappedPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
+    await waitUntil(() => cappedPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'capped deal paid rendered');
+    expect(cappedPaidContainer.textContent).toContain('Đã thu 100 đơn gần nhất');
   });
 
   it('drafts polite payment reminder in CS Inbox via finance.payment_reminder.draft with AI off, inserts into reply on person click, and never auto-sends', async () => {
@@ -711,7 +720,38 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     );
     expect(normalize(readTextareaValue(fallbackContainer.querySelector('[data-testid="contact-payment-reminder-text"]')))).toContain('DH-2026-0001');
 
-    // CUSTOMER_PAUSED notice.
+    // CUSTOMER_PAUSED via customer collection pause blocks chip fallback even if draft API returned NOTHING_OVERDUE.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.reminderDraftCalls = [];
+    testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+    testState.customerCollectionResult = { partyId: PARTY_ID, termsDays: null, effectiveTermsDays: 30, pausedUntil: '2099-12-31' };
+    const pausedFallbackContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(
+      () => pausedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null,
+      'paused fallback draft button',
+    );
+    await act(async () => {
+      click(pausedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => pausedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-paused"]') !== null,
+      'paused fallback notice rendered',
+    );
+    expect(pausedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-box"]')).toBeNull();
+    expect(testState.reminderDraftCalls).toEqual([]);
+    testState.customerCollectionResult = { partyId: PARTY_ID, termsDays: null, effectiveTermsDays: 30, pausedUntil: null };
+
+    // CUSTOMER_PAUSED direct API refusal notice.
     await domHarness.teardownScopedDom();
     testState.qc.clear();
     testState.reminderDraftError = Object.assign(new Error('paused'), { code: 'CUSTOMER_PAUSED', status: 409 });

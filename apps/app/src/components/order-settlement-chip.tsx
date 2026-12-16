@@ -290,6 +290,7 @@ export function OrderSettlementChip({
   const { item } = aggregated;
   if (item.state === 'not_invoiced') return null;
 
+  const showExactTotalCap = aggregated.orderCount > aggregated.queriedCount;
   const partialPaid = item.state === 'paid' && aggregated.truncated;
   const overdueDays = item.state === 'overdue' ? overdueDaysOf(item.dueDate, today) : null;
   const label = partialPaid
@@ -310,9 +311,9 @@ export function OrderSettlementChip({
       </Badge>
       {aggregated.truncated && !partialPaid && (
         <Badge variant="outline" className="tabular-nums" data-testid="order-settlement-truncated">
-          {aggregated.hasMoreOrders
-            ? t('partialOrdersPlusTag', { count: String(aggregated.queriedCount) })
-            : t('partialOrdersTag', { queried: String(aggregated.queriedCount), total: String(aggregated.orderCount) })}
+          {showExactTotalCap
+            ? t('partialOrdersTag', { queried: String(aggregated.queriedCount), total: String(aggregated.orderCount) })
+            : t('partialOrdersPlusTag', { count: String(aggregated.queriedCount) })}
         </Badge>
       )}
       {aggregated.estimated && (
@@ -325,13 +326,13 @@ export function OrderSettlementChip({
           <p className="font-medium text-foreground">{t(`invoiced.${item.invoiced}`)}</p>
           {aggregated.truncated ? (
             <p className="font-medium text-warning" data-testid="order-settlement-truncated-note">
-              {aggregated.hasMoreOrders
-                ? t('ordersCountPartialMoreInfo', { invoiced: String(aggregated.invoicedCount), queried: String(aggregated.queriedCount) })
-                : t('ordersCountPartialInfo', {
+              {showExactTotalCap
+                ? t('ordersCountPartialInfo', {
                     invoiced: String(aggregated.invoicedCount),
                     queried: String(aggregated.queriedCount),
                     total: String(aggregated.orderCount),
-                  })}
+                  })
+                : t('ordersCountPartialMoreInfo', { invoiced: String(aggregated.invoicedCount), queried: String(aggregated.queriedCount) })}
             </p>
           ) : (
             aggregated.orderCount > 1 && (
@@ -365,7 +366,8 @@ export function DealSettlementSummary({ dealId }: { dealId: string }) {
     enabled: financeOn,
     retry: false,
   });
-  const confirmedIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id);
+  const allOrders = orders.data ?? [];
+  const confirmedIds = allOrders.filter((o) => o.status === 'confirmed').map((o) => o.id);
   const settlements = useOrderSettlements(confirmedIds, { enabled: financeOn && confirmedIds.length > 0 });
 
   if (!financeOn || settlements.isPartialView || settlements.isSilentError || settlements.isError || settlements.items.length === 0) {
@@ -376,6 +378,7 @@ export function DealSettlementSummary({ dealId }: { dealId: string }) {
     <OrderSettlementChip
       settlement={settlements.items}
       totalOrdersCount={settlements.totalOrdersCount}
+      hasMoreOrders={allOrders.length >= SALES_ORDER_SETTLEMENT_ORDERS_MAX}
       testId="deal-settlement-chip"
     />
   );
@@ -533,7 +536,18 @@ export function ContactOrderSettlementSection({
   });
 
   const draftMutation = useMutation({
-    mutationFn: async () => client.paymentReminders.draft({ partyId }),
+    mutationFn: async () => {
+      // Check per-customer pause state ahead of reminder drafting because finance.payment_reminder.draft
+      // throws NOTHING_OVERDUE before checking customer.paused when invoices are not yet due/overdue.
+      const getCollection = client.paymentReminders.customer?.get;
+      if (typeof getCollection === 'function') {
+        const collection = await getCollection({ partyId });
+        if (collection.pausedUntil !== null && collection.pausedUntil >= vietnamToday()) {
+          throw Object.assign(new Error('Customer collection paused'), { code: 'CUSTOMER_PAUSED', status: 409 });
+        }
+      }
+      return client.paymentReminders.draft({ partyId });
+    },
     onMutate: () => {
       setCustomerPaused(false);
       setNoOverdueDirect(false);
