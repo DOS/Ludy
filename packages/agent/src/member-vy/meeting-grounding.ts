@@ -5,8 +5,8 @@
 // and a weekday or relative date. Each check compares a sentence with the one text it cites, so a feature cannot invent a quote, a duration or a deadline the text does not hold.
 // Pure and linear: no model, no I/O.
 import { dayWordsGrounded } from '../day-words.ts';
-import { hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
-import { quotedPhrases, squashSpaces } from './meeting-ask.ts';
+import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLikeInstruction, stripInvisibleFormat } from '../injection-guards.ts';
+import { quotedPhrases, squashSpaces, withoutQuotedPhrases } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 
@@ -373,11 +373,84 @@ export function quotesGrounded(text: string, cited: readonly string[]): boolean 
   return true;
 }
 
-/** Whether every number a sentence says in words ("hai ngày", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
+// ---- #9390: the Vietnamese numbers in words, as a whole. `numberWordsIn` reads the scale words ("trăm", "mươi", "triệu"), a few units after a digit word ("hai ngày", "chín giờ") and English number words, one
+// match each, so two different numbers that share their scale words matched alike: "hai mươi triệu" for the cited "ba mươi triệu", "bảy phần trăm" for "sáu phần trăm" and "ba chuyến" for "hai chuyến"
+// all gave the same matches and passed. A written number is read here as a run of number words ("ba mươi", "một triệu hai trăm nghìn"), and the run of a sentence must be one the cited text writes.
+// A digit word alone is a number only before a unit of a count ("sáu phần trăm", "hai người"): "một số", "hai bên", "anh Hai", "năm nay", "ba mẹ" say no number. "một" alone is left out (it is also the article: "một hợp
+// đồng" is "a contract", and a model adds it freely), and "không" is no digit word here (it is "no"). A lone "một" that a sentence writes is not compared: a known limit.
+const NUMBER_RUN_STRONG = 'mươi|chục|trăm|nghìn|ngàn|triệu|tỷ|tỉ|rưỡi';
+// "linh" and "lẻ" ("một trăm linh năm") continue a run but start none: "Linh" is a name.
+const NUMBER_RUN_JOIN = 'linh|lẻ';
+const NUMBER_RUN_DIGITS = 'một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|tám|chín|mười';
+const NUMBER_RUN_WORD = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|${NUMBER_RUN_JOIN})`;
+// What a lone digit word may count: a percent, a weight, a trip, people and things sold or used, and the units of time and money numberWordsIn already reads. Not the nouns a sentence enumerates by itself
+// ("hai cuộc họp", "ba việc", "hai khoản", "một bản"): a digest or a brief counts those without a fact saying the count, and a check on them would drop honest sentences. Not "bên", "số", "mẹ", "nay" (no unit).
+const COUNT_UNIT =
+  '(?:phần trăm|người|chuyến|ký|kg|cái|chiếc|bộ|lần|thùng|bao|hộp|lô|xe|máy|bàn|ghế|cây|ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút|nghìn|ngàn|triệu|tỷ|tỉ)';
+const NUMBER_RUN_RE = new RegExp(`(?<![\\p{L}\\p{N}])${NUMBER_RUN_WORD}(?:\\s+${NUMBER_RUN_WORD})*(?![\\p{L}\\p{N}])`, 'giu');
+const UNIT_AFTER_RE = new RegExp(`^\\s+${COUNT_UNIT}(?![\\p{L}\\p{N}])`, 'iu');
+const STRONG_RE = new RegExp(`^(?:${NUMBER_RUN_STRONG})$`, 'iu');
+// One spelling for the words people write two ways, on both sides of the comparison, and only where the word is a number: "mốt" and "một", "tư" and "bốn" only right after "mươi" ("hai mươi tư"; a lone "thứ tư", "tháng tư",
+// "đầu tư" or "trường tư" is no number, so a lone "tư" or "mốt" counts like a lone "một": not compared), "tỉ" and "tỷ" only after a number word or a digit ("tỉ lệ" and "tỉ mỉ" are no number), "linh" and "lẻ", "ngàn" and "nghìn".
+// "lăm" and "năm" are NOT unified: "hai mươi năm" is twenty years, so "năm" for 25 would tie 25 to 20 ("hai mươi lăm triệu" is not "hai mươi năm triệu"). The non-standard "năm" for 25 is dropped.
+const AFTER_TEN: Readonly<Record<string, string>> = { mốt: 'một', tư: 'bốn' };
+const ALWAYS_SPELLED: Readonly<Record<string, string>> = { lẻ: 'linh', ngàn: 'nghìn' };
+const LONE_NOT_COUNTED: ReadonlySet<string> = new Set(['một', 'mốt', 'tư']);
+const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
+// Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic).
+const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?!\\s+mỉ)`, 'giu');
+const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ\s+mỉ(?![\p{L}\p{N}])/giu;
+// The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number).
+const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+// What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
+const UNIT_WINDOW = 40;
+const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
+// U+2800 (a braille blank) draws nothing either.
+const BLANK_RE = /\u2800/gu;
+
+/** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces, one spelling per word. */
+export function spokenNumbersIn(text: string): string[] {
+  // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
+  // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
+  const read = text
+    .replace(HIDDEN_RE, ' ')
+    .replace(INVISIBLE_FILLER_RE, ' ')
+    .replace(BLANK_RE, ' ')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/gu, ' ')
+    .replace(TI_MI_RE, 'tỉmỉ');
+  const out: string[] = [];
+  for (const m of read.matchAll(NUMBER_RUN_RE)) {
+    // "linh" and "lẻ" only continue a number, and so does "tỉ": a run that starts or ends with one is a number and a name or a word ("Linh ba người", "tỉ lệ").
+    const raw = m[0].split(/\s+/u);
+    let from = 0;
+    while (from < raw.length && (raw[from] === 'linh' || raw[from] === 'lẻ' || raw[from] === 'tỉ')) from += 1;
+    let to = raw.length;
+    while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
+    if (to <= from) continue;
+    const words = raw.slice(from, to).map((word, i, all) => {
+      if (word === 'tỉ') return 'tỷ';
+      const afterTen = i > 0 && all[i - 1] === 'mươi' ? AFTER_TEN[word] : undefined;
+      return afterTen ?? ALWAYS_SPELLED[word] ?? word;
+    });
+    const end = (m.index ?? 0) + m[0].length;
+    const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
+    if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
+      out.push(words.join(' '));
+    } else if (unit !== null && !LONE_NOT_COUNTED.has(words[0] as string)) {
+      out.push(`${words[0]} ${unit[0].trim().split(/\s+/u).map((word) => (word === 'tỉ' ? 'tỷ' : (ALWAYS_SPELLED[word] ?? word))).join(' ')}`);
+    }
+  }
+  return out;
+}
+
+/** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
 export function numberWordsGrounded(text: string, citedText: string): boolean {
-  const said = numberWordsIn(text);
+  // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
+  const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
   if (said.length === 0) return true;
-  const held = new Set(numberWordsIn(citedText));
+  const held = new Set([...numberWordsIn(oneSpellingText(citedText)), ...spokenNumbersIn(citedText)]);
   return said.every((w) => held.has(w));
 }
 

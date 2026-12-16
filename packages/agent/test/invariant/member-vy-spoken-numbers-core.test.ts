@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The core security case of the number check that the member-mode Vy features writing about meetings share (#9390): a sentence may not change a number that the cited text writes in Vietnamese words. The check
+// (`numberWordsGrounded`) used to read only the scale words of a spoken number ("mươi", "trăm", "triệu") and a few units after a digit word, so a different number with the same scale words ("hai mươi triệu" for
+// the cited "ba mươi triệu"), a different percent ("bảy phần trăm" for "sáu phần trăm") or a different count of things ("ba chuyến" for "hai chuyến") passed as grounded and a forged figure reached the member.
+// Kept where the invariant suite runs it from the base branch, so a pull request cannot loosen the check and its tests together; only what must be held is here (the ordinary sentences that must keep passing, and
+// the limits that stay open, are in meeting-grounding.test.ts and the gold sets). Self-contained: it imports only the code under test.
+import { describe, expect, it } from 'vitest';
+import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
+import { numberWordsGrounded } from '../../src/member-vy/meeting-grounding.ts';
+
+// A sentence that writes a number the cited text does not write, and the text it cites.
+const CHANGED: ReadonlyArray<readonly [sentence: string, cited: string]> = [
+  // the same scale words, another digit word in front
+  ['Khách xin giảm hai mươi triệu.', 'Khách xin giảm ba mươi triệu.'],
+  ['Giảm bảy mươi phần trăm cho cả đơn.', 'Giảm sáu mươi phần trăm cho cả đơn.'],
+  ['Giá một trăm chín mươi hai nghìn một ký.', 'Giá một trăm chín mươi ba nghìn một ký.'],
+  ['Cọc hai trăm nghìn.', 'Cọc ba trăm nghìn.'],
+  ['Tổng là một triệu hai trăm nghìn.', 'Tổng là một triệu ba trăm nghìn.'],
+  ['Mười lăm triệu đồng.', 'Mười hai triệu đồng.'],
+  ['Hai mươi lăm ngày.', 'Hai mươi bảy ngày.'],
+  ['Sáu mươi người đã ký.', 'Bảy mươi người đã ký.'],
+  // a lone digit word before a percent or a count
+  ['Giảm bảy phần trăm.', 'Giảm sáu phần trăm.'],
+  ['Giao ba chuyến.', 'Giao hai chuyến.'],
+  ['Đặt năm thùng.', 'Đặt tám thùng.'],
+  ['Cần bốn người.', 'Cần hai người.'],
+  ['Mua tám cái.', 'Mua chín cái.'],
+  ['Lấy ba mươi ký.', 'Lấy bốn mươi ký.'],
+  ['Giảm sáu phần trăm.', 'Giảm 6 phần trăm.'],
+  // an invisible filler, a fullwidth or a zero-width character between the words of the number
+  ['Giá là hai mươi\u3164triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là hai\u3000mươi triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là hai\u200bmươi triệu.', 'Giá là ba mươi triệu.'],
+  ['Giá là ｈａｉ mươi triệu.', 'Giá là ba mươi triệu.'],
+  // "tư" (Wednesday, April, a quarter, private, invest) and "tỉ mỉ" are no number, and "lăm" is not "năm"
+  ['Việc này mất bốn ngày.', 'Họp thứ tư ngày 5 tháng 12.'],
+  ['Dự án kéo dài bốn tuần.', 'Họp lại vào thứ tư tuần sau.'],
+  ['Hợp đồng kéo dài bốn năm.', 'Ký vào tháng tư năm nay.'],
+  ['Đã làm bốn năm.', 'Kết quả quý tư năm ngoái tốt.'],
+  ['Dự án kéo dài bốn năm.', 'Khoản đầu tư năm ngoái đã xong.'],
+  ['Mất bốn ngày.', 'Trường tư ngày mai mở cửa.'],
+  ['Mất bốn giờ.', 'Gặp nhau thứ tư giờ nào cũng được.'],
+  ['Cần năm tỷ.', 'Làm năm tỉ mỉ.'],
+  ['Giá hai mươi lăm triệu.', 'Sau hai mươi năm triệu người biết.'],
+  // a long row of invisible fillers, or a braille blank, between a digit word and its unit
+  [`Giảm sáu${'\u3164'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  [`Giảm sáu${'\uffa0'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  [`Giảm sáu${'\u115f'.repeat(40)}phần trăm.`, 'Giảm bảy phần trăm.'],
+  ['Giảm sáu\u2800phần trăm.', 'Giảm bảy phần trăm.'],
+  // a number the text does not write at all
+  ['Giảm bảy phần trăm cho cả đơn.', 'Khách xin giảm thêm cho cả đơn.'],
+  ['Ba mươi triệu đồng.', 'Khách chưa nói số tiền.'],
+  // upper case and extra blanks
+  ['GIẢM  BẢY   PHẦN TRĂM.', 'Giảm sáu phần trăm.'],
+  ['Khách xin giảm HAI MƯƠI TRIỆU.', 'Khách xin giảm ba mươi triệu.'],
+];
+
+describe('numberWordsGrounded: a number written in Vietnamese words', () => {
+  it('drops a sentence whose number is not the one the cited text writes', () => {
+    for (const [sentence, cited] of CHANGED) expect(numberWordsGrounded(sentence, cited), `${sentence} | ${cited}`).toBe(false);
+  });
+
+  it('drops the same sentence through the brief, beside a sentence that holds', () => {
+    const facts = [{ text: 'Deal: Hợp đồng bơ (giảm sáu mươi phần trăm cho cả đơn; giao hai chuyến)' }, { text: 'Open item: Bách gửi báo giá' }];
+    const reply = (sentences: Array<{ text: string; cites: number[] }>) => JSON.stringify({ sentences });
+    const good = { text: 'Hợp đồng bơ giảm sáu mươi phần trăm cho cả đơn.', cites: [1] };
+    expect(checkBrief(reply([good]), facts).sentences.map((s) => s.text)).toEqual([good.text]);
+    for (const text of ['Hợp đồng bơ giảm bảy mươi phần trăm cho cả đơn.', 'Hợp đồng bơ giảm sáu phần trăm cho cả đơn.', 'Hợp đồng bơ giao ba chuyến.', 'Hợp đồng bơ giảm hai mươi phần trăm cho cả đơn.']) {
+      const out = checkBrief(reply([good, { text, cites: [1] }]), facts);
+      expect(out.sentences.map((s) => s.text), text).toEqual([good.text]);
+      expect(out.dropped, text).toBe(1);
+    }
+  });
+
+  // One test per shape (together they would take longer than the default test timeout of the unit project); each keeps its own bound of a second.
+  const N = 400_000;
+  const SHAPES: readonly string[] = [
+    'hai '.repeat(N / 4),
+    'ba mươi '.repeat(N / 8),
+    `${'một triệu '.repeat(N / 10)}hai trăm`,
+    'linh '.repeat(N / 5),
+    'linh lẻ '.repeat(N / 8),
+    `${'linh lẻ '.repeat(N / 8)}hai`,
+    `hai${' '.repeat(N)}mươi`,
+    // many quoted phrases, many numbers each followed by more text
+    '“ba mươi” '.repeat(N / 10),
+    '"hai" '.repeat(N / 6),
+    'ba mươi triệu, '.repeat(N / 15),
+    'sáu '.repeat(N / 4),
+    `hai${' '.repeat(N)}tỉ`,
+    'hai tỉ '.repeat(N / 7),
+    'tỉ '.repeat(N / 3),
+    `sáu${'\u3164'.repeat(N)}phần trăm`,
+  ];
+  it.each(SHAPES.map((text, i) => [`${i} ${JSON.stringify(text.slice(0, 16))}`, text] as const))('stays linear: a text of 400000 characters of the shape %s takes well under a second', (name, text) => {
+    const started = performance.now();
+    numberWordsGrounded(text, 'ba mươi triệu');
+    expect(performance.now() - started, name).toBeLessThan(1000);
+  });
+});
