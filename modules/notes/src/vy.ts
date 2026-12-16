@@ -31,6 +31,7 @@ import {
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { insertRecordLink } from './links.ts';
 import { lockNote, lockNotesEraseShared } from './locks.ts';
 import { assertAuthor, assertNotInTrash, clearsSopVerification, loadForChange, recordNoteVersionSnapshot } from './notes.ts';
 import { TODO_SUMMARY_COLUMNS, detailsOf, due, lockTodoSortOrder, placeFrontBatch, remindAt, todoSummaryRow } from './todos.ts';
@@ -421,12 +422,18 @@ export const todoAcceptSuggestions = defineCommand({
     }
 
     const todoIds = createdReversed.reverse();
+    if (input.link) {
+      for (const todoId of todoIds) {
+        await insertRecordLink(ctx, { kind: 'todo', id: todoId }, userId, input.link.targetType, input.link.targetId);
+      }
+    }
     ctx.audit({
       noteId: input.noteId,
       noteRevision: note.revision,
       created: todoIds.length,
       todoIds,
       ...(input.runId !== undefined ? { vyRunId: input.runId } : {}),
+      ...(input.link ? { target: 'private' as const } : {}),
     });
     return { noteId: input.noteId, created: todoIds.length, todoIds };
   },

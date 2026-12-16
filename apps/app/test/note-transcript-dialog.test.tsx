@@ -311,7 +311,9 @@ function setInputValue(node: FakeDomNode, next: string) {
 }
 
 function setSelectValue(node: FakeDomNode, next: string) {
-  valueSetter.call(node, next);
+  for (const opt of node.options) {
+    opt.selected = opt.value === next;
+  }
   node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
@@ -649,6 +651,73 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(2);
     expect(testState.todoCreateSpy).toHaveBeenCalledTimes(2);
     expect(testState.todoCreateSpy.mock.calls[1]![0].idempotencyKey).toBe(todoKey1);
+    expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it('links @Vy accepted personal to-dos to the selected project when taskTarget is todo', async () => {
+    seedQueries({ status: { available: true, reason: null, resetOn: null }, aiOn: true });
+    const onCreated = vi.fn();
+
+    const container = await mountNode(
+      'vi',
+      <NoteTranscriptDialog
+        open={true}
+        onOpenChange={() => undefined}
+        slug="demo"
+        notebooks={[]}
+        onCreated={onCreated}
+      />,
+    );
+
+    const textarea = container.querySelector('[data-testid="note-transcript-textarea"]')!;
+    await act(async () => {
+      setInputValue(textarea, 'Lan: Sẽ gửi báo cáo tài chính trước 2026-12-24.');
+    });
+
+    testState.proposeSpy.mockResolvedValueOnce({
+      source: 'ai',
+      fallbackReason: null,
+      proposal: {
+        detectedFormat: 'txt',
+        title: 'Họp tài chính (@Vy)',
+        summary: 'Theo dõi báo cáo tài chính.',
+        bullets: ['Chuẩn bị báo cáo'],
+        decisions: [],
+        speakers: ['Lan'],
+        actionItems: [{ title: 'Gửi báo cáo tài chính', speaker: 'Lan', dueOn: '2026-12-24' }],
+      },
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-transcript-refine-btn"]'));
+      await flushMicrotasks();
+    });
+
+    // Select Project A then switch taskTarget back to personal to-dos ('todo').
+    const projectSelect = container.querySelector('[data-testid="note-transcript-project-select"]')!;
+    await act(async () => {
+      setSelectValue(projectSelect, PROJECT_A_ID);
+    });
+    const taskTargetSelect = container.querySelector('[data-testid="note-transcript-task-target-select"]')!;
+    await act(async () => {
+      setSelectValue(taskTargetSelect, 'todo');
+    });
+
+    testState.noteCreateSpy.mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
+    testState.todoAcceptSpy.mockResolvedValueOnce({
+      noteId: NOTE_CREATED_ID,
+      created: 1,
+      todoIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+    });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+
+    expect(testState.todoAcceptSpy).toHaveBeenCalledTimes(1);
+    expect(testState.todoAcceptSpy.mock.calls[0]![0]).toMatchObject({
+      noteId: NOTE_CREATED_ID,
+      link: { targetType: 'projects.project', targetId: PROJECT_A_ID },
+    });
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
 

@@ -559,6 +559,7 @@ export function NoteTranscriptDialog({
               JSON.stringify({
                 noteId: savedNote.noteId,
                 noteRevision: savedNote.revision,
+                projectId: effectiveSavedProjectId,
                 items: chunkItems,
               }),
             );
@@ -566,6 +567,9 @@ export function NoteTranscriptDialog({
             const accepted = await api.notes.todos.acceptSuggestions({
               noteId: savedNote.noteId,
               noteRevision: savedNote.revision,
+              ...(effectiveSavedProjectId
+                ? { link: { targetType: 'projects.project' as const, targetId: effectiveSavedProjectId } }
+                : {}),
               items: chunkItems,
               idempotencyKey: chunkKeyState.key,
             });
@@ -1031,7 +1035,7 @@ export function NoteTranscriptDialog({
                   className={isTranscriptOverLimit ? 'text-xs font-medium text-destructive tabular-nums' : 'text-xs text-subtle-foreground tabular-nums'}
                   data-testid="note-transcript-bytes-usage"
                 >
-                  {t('bytesUsage', { used: rawByteCount, max: NOTE_TRANSCRIPT_MAX_BYTES })}
+                  {t('bytesUsage', { used: f.number(rawByteCount), max: f.number(NOTE_TRANSCRIPT_MAX_BYTES) })}
                 </span>
               </div>
             </div>

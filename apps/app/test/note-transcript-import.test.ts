@@ -98,6 +98,17 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(rawTsPreview.actionItems[0]?.speaker).toBe('Tùng');
     expect(rawTsPreview.actionItems[0]?.dueOn).toBe('2026-12-17');
 
+    // Multi-line speaker header (`Lan 00:10\nCần gửi báo cáo ngày mai.`) preserves speaker attribution across lines.
+    const headerSpeakerPreview = buildClientTranscriptProposalPreview({
+      transcript: 'Lan 00:10\nCần gửi báo cáo ngày mai.',
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(headerSpeakerPreview.speakers).toEqual(['Lan']);
+    expect(headerSpeakerPreview.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo ngày mai.', speaker: 'Lan', dueOn: '2026-12-16' },
+    ]);
+
     // Keeps decision prefix when VTT cue already captures <v Speaker>, and matches server action phrases cleanly.
     const vttDecisionAndAction = buildClientTranscriptProposalPreview({
       transcript: [
@@ -141,6 +152,8 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(extractGroundedDueDate('Lan cần cập nhật thủ tục đăng ký', '2026-12-15')).toBeNull();
     // Next-week calculation on passed weekdays in the current week: Tue 2026-12-15 + "thứ Hai tuần sau" -> Mon 2026-12-21.
     expect(extractGroundedDueDate('Sẽ gửi báo cáo thứ Hai tuần sau', '2026-12-15')).toBe('2026-12-21');
+    // Yearless DD/MM rollover across year boundary (Dec -> Jan).
+    expect(extractGroundedDueDate('Cần gửi báo cáo trước 05/01', '2026-12-16')).toBe('2027-01-05');
     // Tuesday 2026-12-15 + "next Friday" / "thứ Sáu tuần sau" -> +10 days = 2026-12-25.
     expect(extractGroundedDueDate('Gửi báo giá thứ Sáu tuần sau', '2026-12-15')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Send proposal next Friday', '2026-12-15')).toBe('2026-12-25');

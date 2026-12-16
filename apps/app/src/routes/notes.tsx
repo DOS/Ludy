@@ -3849,7 +3849,7 @@ export function NotesPage() {
               <NotesMeetingsHub
                 slug={slug}
                 writer={writer}
-                inTrash={view === 'trash'}
+                inTrash={false}
                 existingNotes={hubExistingNotes}
                 notebooks={notebooksList}
                 defaultNotebookId={selectedNotebookObj?.id ?? null}

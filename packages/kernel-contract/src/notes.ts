@@ -1871,6 +1871,7 @@ export const zTodoAcceptSuggestions = z.strictObject({
   noteId: zId,
   noteRevision: z.number().int().positive(),
   runId: zId.optional(),
+  link: zNoteLinkTarget.optional(),
   items: z.array(zTodoAcceptSuggestionRow).min(1).max(10),
 });
 export const zTodoAcceptSuggestionsCall = zTodoAcceptSuggestions.extend({ idempotencyKey: zId.optional() });

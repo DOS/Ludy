@@ -382,25 +382,66 @@ function rawTimestampPrefixLength(raw: string, requireFullMatch: boolean): numbe
   return raw[i] === ' ' || raw[i] === '\t' ? i : 0;
 }
 
-function stripLeadingTimestampPrefix(line: string): string {
+function stripLeadingTimestampPrefix(line: string): { text: string; strippedTs: boolean } {
   let s = line.trimStart();
+  let strippedTs = false;
   if (s.startsWith('[')) {
     const close = s.indexOf(']');
     if (close > 1 && close <= 16 && rawTimestampPrefixLength(s.slice(1, close).trim(), true) > 0) {
       s = s.slice(close + 1).trimStart();
+      strippedTs = true;
     }
   } else if (s.startsWith('(')) {
     const close = s.indexOf(')');
     if (close > 1 && close <= 16 && rawTimestampPrefixLength(s.slice(1, close).trim(), true) > 0) {
       s = s.slice(close + 1).trimStart();
+      strippedTs = true;
     }
   } else {
     const tsLen = rawTimestampPrefixLength(s, false);
     if (tsLen > 0) {
       s = s.slice(tsLen).trimStart();
+      strippedTs = true;
     }
   }
-  return s;
+  if (strippedTs && (s.startsWith('- ') || s.startsWith('-\t') || s.startsWith('\u2013 ') || s.startsWith('\u2013\t'))) {
+    s = s.slice(2).trimStart();
+  }
+  return { text: s, strippedTs };
+}
+
+function matchHeaderSpeakerTime(trimmedLine: string): string | null {
+  if (trimmedLine.length < 6 || trimmedLine.length > 84 || !trimmedLine.includes(':')) return null;
+  const trimmed = trimmedLine.trim();
+  let tokenStart = -1;
+  let tsRaw = '';
+  const end = trimmed.length;
+  if (trimmed.endsWith(']')) {
+    const open = trimmed.lastIndexOf('[', end - 2);
+    if (open >= 1 && end - open <= 18) {
+      tokenStart = open;
+      tsRaw = trimmed.slice(open + 1, end - 1).trim();
+    }
+  } else if (trimmed.endsWith(')')) {
+    const open = trimmed.lastIndexOf('(', end - 2);
+    if (open >= 1 && end - open <= 18) {
+      tokenStart = open;
+      tsRaw = trimmed.slice(open + 1, end - 1).trim();
+    }
+  } else {
+    const sp = Math.max(trimmed.lastIndexOf(' '), trimmed.lastIndexOf('\t'));
+    if (sp >= 1 && end - sp <= 18) {
+      tokenStart = sp + 1;
+      tsRaw = trimmed.slice(tokenStart).trim();
+    }
+  }
+  if (tokenStart <= 0 || rawTimestampPrefixLength(tsRaw, true) === 0) return null;
+  let before = trimmed.slice(0, tokenStart).trimEnd();
+  if (before.endsWith('-') || before.endsWith('\u2013')) {
+    before = before.slice(0, -1).trimEnd();
+  }
+  if (!before || before.includes(':') || before.includes('/') || before.includes('\\')) return null;
+  return cleanSpeakerCandidate(before);
 }
 
 function cleanSpeakerCandidate(raw: string): string | null {
@@ -458,12 +499,11 @@ function cleanSpeakerCandidate(raw: string): string | null {
   return s;
 }
 
-function extractSpeakerPrefix(line: string): { speaker: string | null; text: string } {
-  const withoutTs = stripLeadingTimestampPrefix(line);
-  const colonIdx = withoutTs.indexOf(':');
+function extractSpeakerPrefixNoTs(textWithoutTs: string): { speaker: string | null; text: string } {
+  const colonIdx = textWithoutTs.indexOf(':');
   if (colonIdx >= 2 && colonIdx <= 64) {
-    const before = withoutTs.slice(0, colonIdx);
-    const after = withoutTs.slice(colonIdx + 1).trim();
+    const before = textWithoutTs.slice(0, colonIdx);
+    const after = textWithoutTs.slice(colonIdx + 1).trim();
     if (!before.includes('/') && !before.includes('\\') && !before.includes('://')) {
       const candidate = cleanSpeakerCandidate(before);
       if (candidate && after.length > 0) {
@@ -471,7 +511,11 @@ function extractSpeakerPrefix(line: string): { speaker: string | null; text: str
       }
     }
   }
-  return { speaker: null, text: withoutTs };
+  return { speaker: null, text: textWithoutTs };
+}
+
+function extractSpeakerPrefix(line: string): { speaker: string | null; text: string } {
+  return extractSpeakerPrefixNoTs(stripLeadingTimestampPrefix(line).text);
 }
 
 function isWebVttMagicLine(trimmed: string): boolean {
@@ -623,6 +667,7 @@ export function parseTranscriptLinearClient(
   let inCue = detectedFormat === 'txt';
   let sawWebVttHeader = false;
   let activeSpeaker: string | null = null;
+  let pendingHeaderSpeaker: string | null = null;
   let currentCueParts: string[] = [];
 
   const flushCue = () => {
@@ -697,14 +742,45 @@ export function parseTranscriptLinearClient(
         currentCueParts.push(stripped.text);
       }
     } else {
-      if (trimmed === '') continue;
+      if (trimmed === '') {
+        pendingHeaderSpeaker = null;
+        continue;
+      }
       const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
       if (!stripped.text) continue;
+      if (!stripped.voiceSpeaker) {
+        const headerSpeaker = matchHeaderSpeakerTime(stripped.text);
+        if (headerSpeaker) {
+          pendingHeaderSpeaker = headerSpeaker;
+          continue;
+        }
+      }
       const cueSpeaker = stripped.voiceSpeaker;
-      const { speaker: textSpeaker, text } = cueSpeaker
-        ? { speaker: cueSpeaker, text: stripped.text }
-        : extractSpeakerPrefix(stripped.text);
-      const finalSpeaker = cueSpeaker ?? textSpeaker;
+      let finalSpeaker: string | null;
+      let text: string;
+      if (cueSpeaker) {
+        pendingHeaderSpeaker = null;
+        finalSpeaker = cueSpeaker;
+        text = stripped.text;
+      } else {
+        const tsStripped = stripLeadingTimestampPrefix(stripped.text);
+        const extracted = extractSpeakerPrefixNoTs(tsStripped.text);
+        if (extracted.speaker) {
+          pendingHeaderSpeaker = null;
+          finalSpeaker = extracted.speaker;
+          text = extracted.text;
+        } else if (tsStripped.strippedTs) {
+          pendingHeaderSpeaker = null;
+          finalSpeaker = null;
+          text = tsStripped.text;
+        } else if (pendingHeaderSpeaker) {
+          finalSpeaker = pendingHeaderSpeaker;
+          text = extracted.text;
+        } else {
+          finalSpeaker = null;
+          text = extracted.text;
+        }
+      }
       const cleanText = collapseSpaces(text);
       if (!cleanText) continue;
       recordSpeaker(finalSpeaker);
@@ -747,13 +823,20 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   }
 
   const todayYear = Number(today.slice(0, 4));
+  const todayMonth = Number(today.slice(5, 7));
   DMY_DATE_RE.lastIndex = 0;
   let dmyMatch: RegExpExecArray | null;
   while ((dmyMatch = DMY_DATE_RE.exec(text)) !== null) {
     const dayNum = Number(dmyMatch[1]);
     const monthNum = Number(dmyMatch[2]);
-    let yearNum = dmyMatch[3] ? Number(dmyMatch[3]) : todayYear;
-    if (dmyMatch[3] && dmyMatch[3].length === 2) yearNum += 2000;
+    let yearNum = dmyMatch[3]
+      ? Number(dmyMatch[3])
+      : monthNum < todayMonth && todayMonth === 12
+        ? todayYear + 1
+        : todayYear;
+    if (dmyMatch[3] && dmyMatch[3].length === 2) {
+      yearNum = Math.floor(todayYear / 100) * 100 + Number(dmyMatch[3]);
+    }
     if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
       const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
       if (isRealCalendarDate(candidate)) return candidate;
@@ -765,7 +848,11 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
   if (viDateMatch) {
     const dayNum = Number(viDateMatch[1]);
     const monthNum = Number(viDateMatch[2]);
-    const yearNum = viDateMatch[3] ? Number(viDateMatch[3]) : todayYear;
+    const yearNum = viDateMatch[3]
+      ? Number(viDateMatch[3])
+      : monthNum < todayMonth && todayMonth === 12
+        ? todayYear + 1
+        : todayYear;
     if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
       const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
       if (isRealCalendarDate(candidate)) return candidate;

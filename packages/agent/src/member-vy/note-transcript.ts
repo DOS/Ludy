@@ -244,21 +244,59 @@ function decodeCaptionEntities(value: string): string {
     .replace(/&amp;/gi, '&');
 }
 
+const DANGEROUS_TAG_NAMES = ['script', 'style', 'iframe', 'object', 'embed', 'svg'] as const;
+
+function stripDangerousTagBlocks(raw: string): string {
+  let current = raw;
+  for (const tag of DANGEROUS_TAG_NAMES) {
+    const openNeedle = `<${tag}`;
+    const closeNeedle = `</${tag}`;
+    const lower = current.toLowerCase();
+    let out = '';
+    let pos = 0;
+    while (pos < current.length) {
+      const idx = lower.indexOf(openNeedle, pos);
+      if (idx < 0) {
+        out += current.slice(pos);
+        break;
+      }
+      const nextCh = lower[idx + openNeedle.length];
+      if (nextCh !== undefined && !/[\s>/]/.test(nextCh)) {
+        out += current.slice(pos, idx + openNeedle.length);
+        pos = idx + openNeedle.length;
+        continue;
+      }
+      out += current.slice(pos, idx);
+      const endTag = lower.indexOf(closeNeedle, idx + openNeedle.length);
+      if (endTag < 0) {
+        pos = current.length;
+        break;
+      }
+      const closeGt = current.indexOf('>', endTag + closeNeedle.length);
+      pos = closeGt >= 0 ? closeGt + 1 : endTag + closeNeedle.length;
+      out += ' ';
+    }
+    current = out;
+  }
+  return current;
+}
+
 /** Strips HTML/VTT/SRT cue tags in strict O(n) time, extracting optional `<v Speaker>` label cleanly. */
 function stripCueTagsLinear(rawLine: string): { text: string; voiceSpeaker: string | null } {
+  const safeInput = stripDangerousTagBlocks(rawLine);
   let out = '';
   let voiceSpeaker: string | null = null;
   let cachedGt = -1;
-  const len = rawLine.length;
+  const len = safeInput.length;
 
   let i = 0;
   while (i < len) {
-    const ch = rawLine[i]!;
-    if (ch === '{' && rawLine[i + 1] === '\\') {
+    const ch = safeInput[i]!;
+    if (ch === '{' && safeInput[i + 1] === '\\') {
       let closeBrace = -1;
       const scanEnd = Math.min(len, i + 65);
       for (let k = i + 2; k < scanEnd; k++) {
-        if (rawLine[k] === '}') {
+        if (safeInput[k] === '}') {
           closeBrace = k;
           break;
         }
@@ -270,11 +308,11 @@ function stripCueTagsLinear(rawLine: string): { text: string; voiceSpeaker: stri
     }
     if (ch === '<') {
       if (cachedGt < i) {
-        const found = rawLine.indexOf('>', i + 1);
+        const found = safeInput.indexOf('>', i + 1);
         cachedGt = found === -1 ? Number.POSITIVE_INFINITY : found;
       }
       if (cachedGt !== Number.POSITIVE_INFINITY && cachedGt - i <= 220) {
-        const inner = rawLine.slice(i + 1, cachedGt);
+        const inner = safeInput.slice(i + 1, cachedGt);
         const nextCh = inner[0];
         const isTagLike =
           nextCh !== undefined &&
@@ -304,7 +342,7 @@ function stripCueTagsLinear(rawLine: string): { text: string; voiceSpeaker: stri
 
 /** Neutralizes any angle-bracket HTML/script markup even after entity decoding, in strict O(n) time. */
 function stripResidualMarkupLinear(raw: string): string {
-  const decoded = decodeCaptionEntities(raw);
+  const decoded = stripDangerousTagBlocks(decodeCaptionEntities(raw));
   const { text } = stripCueTagsLinear(decoded);
   return text.replace(/</g, ' ').replace(/>/g, ' ');
 }
@@ -706,7 +744,7 @@ function extractDecisionText(text: string): string | null {
   const prefixMatch = DECISION_PREFIX_RE.exec(text);
   if (prefixMatch) return collapseSpaces(prefixMatch[1]!);
   const folded = foldAscii(text);
-  if (/(?:^|\s)(?:thong nhat|quyet dinh|chot phuong an|chot lich|we agreed|decided to|agreed to)\b/.test(folded)) {
+  if (/(?:^|\s)(?:thong nhat|quyet dinh|chot phuong an|chot lich|we agreed|decided to|agreed to|agreed|decided)\b/.test(folded)) {
     return text;
   }
   return null;
