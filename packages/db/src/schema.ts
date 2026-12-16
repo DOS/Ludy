@@ -1223,6 +1223,8 @@ export type PortalInvoiceRowTable = Refine<
 >;
 
 // Finance tables refined only for their legal entity (#1280).
+export type DocumentRequestTable = Refine<G.FinanceDocumentRequestTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type DocumentRequestItemTable = Refine<G.FinanceDocumentRequestItemTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
 export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -3982,6 +3984,8 @@ type Refined = Tables<{
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
+  'ludy_finance.document_request': DocumentRequestTable;
+  'ludy_finance.document_request_item': DocumentRequestItemTable;
   'ludy_finance.bank_line': BankLineTable;
   'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;

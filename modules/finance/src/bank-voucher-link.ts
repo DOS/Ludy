@@ -24,6 +24,7 @@ import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const LINKABLE_VOUCHERS_LIMIT = 20;
@@ -373,6 +374,7 @@ export const bankLinkVoucher = defineCommand({
       voucher_id: voucher.id,
       code,
     });
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [line.id], voucher.id);
     return { linkId: inserted.id, bankLineId: line.id, voucherId: voucher.id, code };
   },
 });
