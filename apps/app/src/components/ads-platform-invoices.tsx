@@ -111,7 +111,7 @@ export function AdsPlatformInvoices({
                             )}
                             <AdInvoicePostingBadge 
                               state={statuses[inv.id]?.status ?? 'none'} 
-                              voucherCode={statuses[inv.id]?.journalVoucherId /* Wait, I need to fetch journalVoucherCode or it's just the id? */}
+                              voucherCode={statuses[inv.id]?.voucherCode ?? undefined}
                             />
                             {inv.fileId ? (
                               <a
