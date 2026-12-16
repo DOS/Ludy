@@ -429,7 +429,8 @@
 
   /* Overlay entry/exit */
   .ludy-overlay-transition {
-    transition: opacity 0.3s var(--ease-spring-snappy), overlay 0.3s allow-discrete, display 0.3s allow-discrete;
+    transition: opacity 0.3s var(--ease-spring-snappy), overlay 0.3s, display 0.3s;
+    transition-behavior: allow-discrete;
     opacity: 1;
   }
   @starting-style {
@@ -440,7 +441,8 @@
   
   @media (prefers-reduced-motion: no-preference) {
     .ludy-overlay-transition {
-      transition: opacity 0.3s var(--ease-spring-snappy), transform 0.3s var(--ease-spring-snappy), overlay 0.3s allow-discrete, display 0.3s allow-discrete;
+      transition: opacity 0.3s var(--ease-spring-snappy), transform 0.3s var(--ease-spring-snappy), overlay 0.3s, display 0.3s;
+      transition-behavior: allow-discrete;
       transform: scale(1);
     }
     @starting-style {
