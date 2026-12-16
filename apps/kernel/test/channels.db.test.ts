@@ -4,15 +4,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { AD_PROVIDERS } from '@ludy/kernel-contract';
-import { kernelCommands, kernelQueries, type SealedChannelCredential } from '@ludy/kernel';
+import { hubGrantLockKey, kernelCommands, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { ConnectorError, ThreadsConnector, type ConnectedAccount, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createAuthenticator } from '../src/auth.ts';
+import { sweepChannelHubRevokes, type ChannelHubRevoker } from '../src/channel-refresh.ts';
 import { loadConfig } from '../src/config.ts';
 import { noCredentialBroker } from '../src/credentials.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -68,6 +70,8 @@ suite('channel connections through the API (ADR-0025)', () => {
   let pool: pg.Pool;
   let workerPool: pg.Pool;
   let db: Db;
+  let workerDb: Db;
+  let runtime: Runtime;
   let worker: Runtime;
   let config: ReturnType<typeof loadConfig>;
   let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads', ReturnType<typeof createHttpApp>>;
@@ -145,8 +149,9 @@ suite('channel connections through the API (ADR-0025)', () => {
     db = createDb(pool);
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
     const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
-    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(defs);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(defs);
+    workerDb = createDb(workerPool);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
     config = loadConfig({
       DATABASE_URL: appUrl,
       AUTH_JWT_SECRET: SECRET,
@@ -530,5 +535,361 @@ suite('channel connections through the API (ADR-0025)', () => {
         await admin((c) => c.query('DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = ANY ($2::uuid[])', [org.orgId, inserted]));
       }
     }
+  });
+
+  describe('external OAuth hub grant tracking & revocation (#9255)', () => {
+    const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, aal: 'aal1' as const });
+
+    async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
+      const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
+      expect(res.status).toBe(200);
+      return { orgId: String(res.body?.orgId), slug: String(res.body?.slug) };
+    }
+
+    async function connectChannel(
+      targetOrgId: string,
+      actor: Account,
+      params: {
+        provider: string;
+        externalAccountId: string;
+        displayName: string;
+        oauthHub: { slug: string; connectionId: string } | null;
+      },
+    ): Promise<{ connectionId: string; reconnected: boolean }> {
+      const payload = params.oauthHub
+        ? JSON.stringify({
+            kind: 'oauth_hub_ref',
+            version: 1,
+            hubSlug: params.oauthHub.slug,
+            hubConnectionId: params.oauthHub.connectionId,
+            externalAccountId: params.externalAccountId,
+          })
+        : JSON.stringify({ accessToken: `direct-${params.externalAccountId}` });
+      const sealed = vault.seal(payload, { orgId: targetOrgId, provider: params.provider, externalAccountId: params.externalAccountId });
+      const command: ChannelConnectInput = {
+        provider: params.provider,
+        externalAccountId: params.externalAccountId,
+        displayName: params.displayName,
+        scopes: ['manage_posts'],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+        oauthHub: params.oauthHub,
+      };
+      return runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, {
+        actor: asUser(actor),
+        orgId: targetOrgId,
+      });
+    }
+
+    async function hubRowsFor(targetOrgId: string, externalAccountId: string) {
+      const { rows } = await admin((c) =>
+        c.query<{
+          id: string;
+          status: string;
+          status_reason: string | null;
+          oauth_hub_slug: string | null;
+          oauth_hub_connection_id: string | null;
+          oauth_hub_revoke_pending: boolean;
+          oauth_hub_revoke_attempts: number;
+          oauth_hub_revoke_next_at: Date | null;
+        }>(
+          `SELECT id, status, status_reason, oauth_hub_slug, oauth_hub_connection_id, oauth_hub_revoke_pending, oauth_hub_revoke_attempts, oauth_hub_revoke_next_at
+           FROM ludy_kernel.channel_connection
+           WHERE org_id = $1 AND external_account_id = $2
+           ORDER BY status = 'revoked', status_changed_at ASC, id ASC`,
+          [targetOrgId, externalAccountId],
+        ),
+      );
+      return rows;
+    }
+
+    it('queues superseded hub grants on reconnect (hub -> new hub and hub -> direct) and revokes unshared grants via worker sweep', async () => {
+      const hubOrg = await createTestOrg(owner, 'Hub Superseded Org');
+      const grantA = randomUUID();
+      const grantB = randomUUID();
+
+      const first = await connectChannel(hubOrg.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sup-1',
+        displayName: 'Page Sup 1',
+        oauthHub: { slug: 'facebook-page', connectionId: grantA },
+      });
+      expect(first.reconnected).toBe(false);
+
+      // Reconnecting the active Page to a new hub grant keeps the row id on grantB and records a revoked superseded row for grantA.
+      const second = await connectChannel(hubOrg.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sup-1',
+        displayName: 'Page Sup 1 (new grant)',
+        oauthHub: { slug: 'facebook-page', connectionId: grantB },
+      });
+      expect(second).toEqual({ connectionId: first.connectionId, reconnected: true });
+
+      const afterHubSwap = await hubRowsFor(hubOrg.orgId, 'fb-sup-1');
+      expect(afterHubSwap).toHaveLength(2);
+      expect(afterHubSwap[0]).toMatchObject({
+        id: first.connectionId,
+        status: 'active',
+        status_reason: null,
+        oauth_hub_slug: 'facebook-page',
+        oauth_hub_connection_id: grantB,
+        oauth_hub_revoke_pending: false,
+      });
+      expect(afterHubSwap[1]).toMatchObject({
+        status: 'revoked',
+        status_reason: 'superseded',
+        oauth_hub_slug: 'facebook-page',
+        oauth_hub_connection_id: grantA,
+        oauth_hub_revoke_pending: true,
+        oauth_hub_revoke_attempts: 0,
+      });
+      expect(afterHubSwap[1]?.id).not.toBe(first.connectionId);
+
+      // Default channels/list continues exposing only the single active connection (not superseded tombstones).
+      const activeList = await rpc('channels/list', await tokenFor(owner), {}, { slug: hubOrg.slug });
+      expect(activeList.status).toBe(200);
+      expect(activeList.body).toHaveLength(1);
+      expect(activeList.body[0]?.id).toBe(first.connectionId);
+
+      const calls: Array<{ slug: string; id: string }> = [];
+      const revoker: ChannelHubRevoker = {
+        revokeConnection: async (slug, id) => {
+          calls.push({ slug, id });
+          return { how: 'revoked' };
+        },
+      };
+      const sweepOne = await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker });
+      expect(sweepOne).toEqual({ revoked: 1, gone: 0, shared: 0, retried: 0, skipped: false });
+      expect(calls).toEqual([{ slug: 'facebook-page', id: grantA }]);
+
+      const afterFirstSweep = await hubRowsFor(hubOrg.orgId, 'fb-sup-1');
+      expect(afterFirstSweep[0]).toMatchObject({ id: first.connectionId, status: 'active', oauth_hub_connection_id: grantB });
+      expect(afterFirstSweep[1]).toMatchObject({
+        status: 'revoked',
+        status_reason: 'superseded',
+        oauth_hub_slug: null,
+        oauth_hub_connection_id: null,
+        oauth_hub_revoke_pending: false,
+      });
+
+      // Switching from hub to direct OAuth queues grantB for revocation too.
+      const toDirect = await connectChannel(hubOrg.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sup-1',
+        displayName: 'Page Sup 1 (direct)',
+        oauthHub: null,
+      });
+      expect(toDirect).toEqual({ connectionId: first.connectionId, reconnected: true });
+
+      const goneRevoker: ChannelHubRevoker = {
+        revokeConnection: async (slug, id) => {
+          calls.push({ slug, id });
+          return { how: 'gone' };
+        },
+      };
+      const sweepTwo = await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: goneRevoker });
+      expect(sweepTwo).toEqual({ revoked: 0, gone: 1, shared: 0, retried: 0, skipped: false });
+      expect(calls).toEqual([
+        { slug: 'facebook-page', id: grantA },
+        { slug: 'facebook-page', id: grantB },
+      ]);
+      const finalRows = await hubRowsFor(hubOrg.orgId, 'fb-sup-1');
+      expect(finalRows.every((r) => !r.oauth_hub_revoke_pending && r.oauth_hub_connection_id === null)).toBe(true);
+    });
+
+    it('defers revocation when another channel in the org or another active org shares the grant, ignoring closed tenants', async () => {
+      const orgOne = await createTestOrg(owner, 'Hub Share Org 1');
+      const orgTwo = await createTestOrg(adminMember, 'Hub Share Org 2');
+      const orgClosed = await createTestOrg(adminMember, 'Hub Share Org Closed');
+      const grantSameOrg = randomUUID();
+      const grantOther = randomUUID();
+      const grantCrossOrg = randomUUID();
+      const grantClosed = randomUUID();
+
+      // Same-org siblings share grantSameOrg: replacing Page 1 must NOT queue revocation while Page 2 holds grantSameOrg.
+      const p1 = await connectChannel(orgOne.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sib-1',
+        displayName: 'Sibling 1',
+        oauthHub: { slug: 'facebook-page', connectionId: grantSameOrg },
+      });
+      await connectChannel(orgOne.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sib-2',
+        displayName: 'Sibling 2',
+        oauthHub: { slug: 'facebook-page', connectionId: grantSameOrg },
+      });
+      await connectChannel(orgOne.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sib-1',
+        displayName: 'Sibling 1 Switched',
+        oauthHub: { slug: 'facebook-page', connectionId: grantOther },
+      });
+      expect(await hubRowsFor(orgOne.orgId, 'fb-sib-1')).toHaveLength(1);
+
+      await runtime.execute('kernel.channel.disconnect', { connectionId: p1.connectionId }, { actor: asUser(owner), orgId: orgOne.orgId });
+
+      // Cross-org siblings share grantCrossOrg across active tenants; closed tenant holding grantClosed must be ignored.
+      const oaOne = await connectChannel(orgOne.orgId, owner, {
+        provider: 'zalo_oa',
+        externalAccountId: 'oa-cross-1',
+        displayName: 'Zalo Cross 1',
+        oauthHub: { slug: 'zalo-oa', connectionId: grantCrossOrg },
+      });
+      const oaTwo = await connectChannel(orgTwo.orgId, adminMember, {
+        provider: 'zalo_oa',
+        externalAccountId: 'oa-cross-2',
+        displayName: 'Zalo Cross 2',
+        oauthHub: { slug: 'zalo-oa', connectionId: grantCrossOrg },
+      });
+      await connectChannel(orgClosed.orgId, adminMember, {
+        provider: 'zalo_oa',
+        externalAccountId: 'oa-closed',
+        displayName: 'Zalo Closed',
+        oauthHub: { slug: 'zalo-oa', connectionId: grantClosed },
+      });
+      await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", [orgClosed.orgId]));
+
+      const oaClosedLive = await connectChannel(orgOne.orgId, owner, {
+        provider: 'zalo_oa',
+        externalAccountId: 'oa-live-closed-peer',
+        displayName: 'Zalo Live',
+        oauthHub: { slug: 'zalo-oa', connectionId: grantClosed },
+      });
+      await runtime.execute('kernel.channel.disconnect', { connectionId: oaOne.connectionId }, { actor: asUser(owner), orgId: orgOne.orgId });
+      await runtime.execute('kernel.channel.disconnect', { connectionId: oaClosedLive.connectionId }, { actor: asUser(owner), orgId: orgOne.orgId });
+
+      const { rows: dueRows } = await sql<{ hub_connection_id: string; shared: boolean }>`
+        SELECT hub_connection_id, shared FROM ludy_kernel.channel_hub_revoke_due(20)`.execute(workerDb);
+      expect(dueRows.find((r) => r.hub_connection_id === grantCrossOrg)?.shared).toBe(true);
+      expect(dueRows.find((r) => r.hub_connection_id === grantClosed)?.shared).toBe(false);
+
+      const { rows: closedShared } = await sql<{ shared: boolean }>`
+        SELECT ludy_kernel.channel_hub_revoke_shared('zalo-oa', ${grantClosed}::uuid) AS shared`.execute(workerDb);
+      expect(closedShared[0]?.shared).toBe(false);
+
+      const revokedIds: string[] = [];
+      const revoker: ChannelHubRevoker = {
+        revokeConnection: async (_slug, id) => {
+          revokedIds.push(id);
+          return { how: 'revoked' };
+        },
+      };
+      const outcome = await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker });
+      expect(outcome).toEqual({ revoked: 2, gone: 0, shared: 1, retried: 0, skipped: false });
+      expect(revokedIds.sort()).toEqual([grantClosed, grantOther].sort());
+
+      // Now orgTwo disconnects the last live reference to grantCrossOrg, allowing external revocation.
+      await runtime.execute('kernel.channel.disconnect', { connectionId: oaTwo.connectionId }, { actor: asUser(adminMember), orgId: orgTwo.orgId });
+      revokedIds.length = 0;
+      const finalOutcome = await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker });
+      expect(finalOutcome).toEqual({ revoked: 1, gone: 0, shared: 0, retried: 0, skipped: false });
+      expect(revokedIds).toEqual([grantCrossOrg]);
+
+      // Drain remaining active Page 2 grantSameOrg cleanly so later tests start with an empty revoke queue.
+      await connectChannel(orgOne.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: 'fb-sib-2',
+        displayName: 'Sibling 2 Direct',
+        oauthHub: null,
+      });
+      await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker });
+    });
+
+    it('clears superseded pending revoke when reconnected with the same grant, schedules retry backoff, and respects hub_grant advisory lock', async () => {
+      const lockOrg = await createTestOrg(adminMember, 'Hub Retry Lock Org');
+      const grantReused = randomUUID();
+      const grantTmp = randomUUID();
+
+      const conn = await connectChannel(lockOrg.orgId, adminMember, {
+        provider: 'x',
+        externalAccountId: 'x-reused-1',
+        displayName: 'X Account',
+        oauthHub: { slug: 'x', connectionId: grantReused },
+      });
+      await connectChannel(lockOrg.orgId, adminMember, {
+        provider: 'x',
+        externalAccountId: 'x-reused-1',
+        displayName: 'X Account Tmp',
+        oauthHub: { slug: 'x', connectionId: grantTmp },
+      });
+      // Reconnecting back to grantReused before the sweep cancels grantReused's superseded pending revoke while keeping grantTmp queued.
+      await connectChannel(lockOrg.orgId, adminMember, {
+        provider: 'x',
+        externalAccountId: 'x-reused-1',
+        displayName: 'X Account Back',
+        oauthHub: { slug: 'x', connectionId: grantReused },
+      });
+
+      const revokedIds: string[] = [];
+      const okRevoker: ChannelHubRevoker = {
+        revokeConnection: async (_slug, id) => {
+          revokedIds.push(id);
+          return { how: 'revoked' };
+        },
+      };
+      expect(await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: okRevoker })).toEqual({
+        revoked: 1,
+        gone: 0,
+        shared: 0,
+        retried: 0,
+        skipped: false,
+      });
+      expect(revokedIds).toEqual([grantTmp]);
+
+      await runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, { actor: asUser(adminMember), orgId: lockOrg.orgId });
+
+      // When a concurrent connect transaction holds hubGrantLockKey('x', grantReused), the sweep skips it without calling hub.
+      revokedIds.length = 0;
+      const lockHolder = new pg.Client({ connectionString: adminUrl });
+      await lockHolder.connect();
+      try {
+        await lockHolder.query('BEGIN');
+        await lockHolder.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [hubGrantLockKey('x', grantReused)]);
+        const lockedSweep = await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: okRevoker });
+        expect(lockedSweep).toEqual({ revoked: 0, gone: 0, shared: 0, retried: 0, skipped: false });
+        expect(revokedIds).toEqual([]);
+        await lockHolder.query('COMMIT');
+      } finally {
+        await lockHolder.end();
+      }
+
+      // Transient error increments attempts and sets future backoff so an immediate re-sweep waits.
+      const failingRevoker: ChannelHubRevoker = {
+        revokeConnection: async () => {
+          throw new Error('HUB_TEMPORARILY_UNAVAILABLE');
+        },
+      };
+      expect(await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: failingRevoker })).toEqual({
+        revoked: 0,
+        gone: 0,
+        shared: 0,
+        retried: 1,
+        skipped: false,
+      });
+      const failedRow = (await hubRowsFor(lockOrg.orgId, 'x-reused-1')).find((r) => r.id === conn.connectionId);
+      expect(failedRow).toMatchObject({ status: 'revoked', oauth_hub_revoke_pending: true, oauth_hub_revoke_attempts: 1 });
+      expect(failedRow?.oauth_hub_revoke_next_at).not.toBeNull();
+      expect((failedRow?.oauth_hub_revoke_next_at?.getTime() ?? 0) > Date.now()).toBe(true);
+
+      // Next sweep skips the backed-off row until its next_at elapses.
+      expect(await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: okRevoker })).toEqual({
+        revoked: 0,
+        gone: 0,
+        shared: 0,
+        retried: 0,
+        skipped: false,
+      });
+
+      await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET oauth_hub_revoke_next_at = now() - interval '1 second' WHERE id = $1", [conn.connectionId]));
+      expect(await sweepChannelHubRevokes({ runtime: worker, workerDb, revoker: okRevoker })).toEqual({
+        revoked: 1,
+        gone: 0,
+        shared: 0,
+        retried: 0,
+        skipped: false,
+      });
+      expect(revokedIds).toEqual([grantReused]);
+    });
   });
 });

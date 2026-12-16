@@ -153,13 +153,23 @@ export const channelConnect = defineCommand({
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'status', 'chat_state'])
+      .select(['id', 'status', 'display_name', 'chat_state', 'oauth_hub_slug', 'oauth_hub_connection_id'])
       .where('org_id', '=', ctx.orgId)
       .where('provider', '=', input.provider)
       .where('external_account_id', '=', input.externalAccountId)
       .where('status', '<>', 'revoked')
       .forUpdate()
       .executeTakeFirst();
+    const nextHubSlug = isAdProviderId(input.provider) ? null : (input.oauthHub?.slug ?? null);
+    const nextHubConnId = isAdProviderId(input.provider) ? null : (input.oauthHub?.connectionId ?? null);
+    const supersededHub =
+      existing &&
+      !isAdProviderId(input.provider) &&
+      existing.oauth_hub_slug !== null &&
+      existing.oauth_hub_connection_id !== null &&
+      (existing.oauth_hub_slug !== nextHubSlug || existing.oauth_hub_connection_id !== nextHubConnId)
+        ? { slug: existing.oauth_hub_slug, connectionId: existing.oauth_hub_connection_id }
+        : null;
     // Read clock_timestamp() strictly after acquiring locks (and, for a new WhatsApp row, strictly after INSERT clears
     // any unique-index wait against an uncommitted org_purge delete) so connected_at cannot predate the previous holder (#3152).
     const now = existing && input.provider === 'whatsapp' ? await readPostLockTimestamp(ctx.trx) : ctx.now;
@@ -174,8 +184,8 @@ export const channelConnect = defineCommand({
       // (CV6, #2305) does not reach this connection's conversations through them. The connector that knows the new grantor sets it again
       // (Ads connections keep their hash on the ad account table instead).
       granted_by_hash: isAdProviderId(input.provider) ? null : (input.grantedByHash ?? null),
-      oauth_hub_slug: isAdProviderId(input.provider) ? null : (input.oauthHub?.slug ?? null),
-      oauth_hub_connection_id: isAdProviderId(input.provider) ? null : (input.oauthHub?.connectionId ?? null),
+      oauth_hub_slug: nextHubSlug,
+      oauth_hub_connection_id: nextHubConnId,
       oauth_hub_revoke_pending: false,
       oauth_hub_revoke_attempts: 0,
       oauth_hub_revoke_next_at: null,
@@ -189,6 +199,7 @@ export const channelConnect = defineCommand({
       updated_at: now,
     };
     let id: string;
+    let supersededRevokeQueued = false;
     if (existing) {
       const patch: typeof values & { status_changed_at?: Date; place_id?: string | null } = { ...values };
       if (existing.status !== 'active') patch.status_changed_at = now;
@@ -202,6 +213,32 @@ export const channelConnect = defineCommand({
         .where('id', '=', existing.id)
         .execute();
       id = existing.id;
+      // Record a revoked tombstone when replacing an external OAuth hub grant (or switching to direct OAuth)
+      // so the worker can revoke the orphaned hub grant after checking cross-org sharing (#9255).
+      if (supersededHub) {
+        const supersededPatch = await hubRevokePatchOnClose(ctx.trx, ctx.orgId, existing.id, input.provider, supersededHub.slug, supersededHub.connectionId);
+        if (supersededPatch.oauth_hub_revoke_pending) {
+          supersededRevokeQueued = true;
+          await ctx.trx
+            .insertInto('ludy_kernel.channel_connection')
+            .values({
+              org_id: ctx.orgId,
+              provider: input.provider,
+              external_account_id: input.externalAccountId,
+              display_name: existing.display_name,
+              scopes: [],
+              status: 'revoked',
+              status_reason: 'superseded',
+              connected_by: userId,
+              expires_at: null,
+              connected_at: now,
+              updated_at: now,
+              status_changed_at: now,
+              ...supersededPatch,
+            })
+            .execute();
+        }
+      }
       // A Telegram connection that answers chats gets a new hook, and so a new secret, with its new token (#3132): the webhook is set again by a job,
       // with the token that was just sealed, and the old hook stays valid until then. A connection being turned off stays as it is.
       if (input.provider === 'telegram' && (existing.chat_state === 'on' || existing.chat_state === 'enabling')) {
@@ -273,7 +310,7 @@ export const channelConnect = defineCommand({
         .where('oauth_hub_connection_id', '=', input.oauthHub.connectionId)
         .execute();
     }
-    ctx.audit({ connection_id: id, provider: input.provider, reconnected: Boolean(existing) });
+    ctx.audit({ connection_id: id, provider: input.provider, reconnected: Boolean(existing), ...(supersededRevokeQueued ? { superseded_hub_revoke: true } : {}) });
     await ctx.emit('kernel.channel.connected', { connection_id: id, provider: input.provider, reconnected: Boolean(existing) });
     return { connectionId: id, reconnected: Boolean(existing) };
   },
