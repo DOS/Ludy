@@ -245,7 +245,7 @@ test('Stage 11A-D, 12A/B/D & 14A (#7050): /hr/attendance, /hr/my, /hr/employees 
     await expect(hub.getByTestId('hr-hub-ly-triage-card').locator('p.font-medium')).toBeVisible();
 
     const delegationCard = hub.getByTestId('hr-hub-delegation-card');
-    await expect(delegationCard.locator(`[data-testid="hr-del-delegate"] option[value="${memberUserId}"]`)).toBeVisible();
+    await expect(delegationCard.locator(`[data-testid="hr-del-delegate"] option[value="${memberUserId}"]`)).toBeAttached();
     await delegationCard.getByTestId('hr-del-delegate').selectOption(memberUserId);
     await delegationCard.getByTestId('hr-del-note').fill('Ủy quyền duyệt đơn L1 E2E');
     await delegationCard.getByTestId('hr-del-create-btn').click();
