@@ -3974,7 +3974,6 @@ type Refined = Tables<{
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
-  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
@@ -4010,4 +4009,6 @@ type Refined = Tables<{
 }>;
 
 // Every table ludy_tenant may read: the generated table type, or its refinement above.
-export type Database = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+export type Database = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] } & {
+  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
+};
