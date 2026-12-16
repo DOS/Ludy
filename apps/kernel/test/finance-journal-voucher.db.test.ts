@@ -36,7 +36,7 @@ suite('general journal vouchers (#888)', () => {
   const mockAdsInvoicePostingSource = {
     name: 'ads.invoice.posting_source',
     input: z.any(),
-    access: 'staff',
+    access: ['owner', 'admin', 'member'],
     risk: 'R0',
     handler: async () => {
       if (!adInvoiceSourceMock) throw new Error('Not found');
@@ -230,7 +230,7 @@ suite('general journal vouchers (#888)', () => {
       currency: 'VND',
       amount: '500000',
       legalEntityId: null,
-      adAccount: { partyId: vendor, expenseAccountCode: '6421' },
+      expenseAccountCode: '6421',
       externalInvoiceId: 'INV-9174',
       month: '2026-10',
       issueDate: '2026-10-31',

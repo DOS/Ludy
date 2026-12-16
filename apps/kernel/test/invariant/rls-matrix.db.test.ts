@@ -1582,7 +1582,7 @@ const openingEntries = new Map<string, string>();
 // seeds both the linked voucher and one spare unlinked posted voucher cached here; every later probe links a fresh bank_line to the cached spare voucher and rolls back.
 const bankLineLinkProbeVouchers = new Map<string, string>();
 // An ad invoice posting (#9174) names a posted journal voucher (tenant roles hold no INSERT on journal_entry) and its proposal: the first factory call for an org (beforeAll, as admin) seeds both and caches them here.
-const adInvoicePostingProbeRefs = new Map<string, { voucher: string; proposal: string }>();
+const adInvoicePostingProbeRefs = new Map<string, { voucher: string }>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
