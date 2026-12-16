@@ -116,6 +116,15 @@ export function createOptimisticTxStore() {
     }
   };
 
+  const drainIfEmpty = (queryClient: QueryClient, state: ClientTxState): void => {
+    if (state.inFlightIds.size > 0) return;
+    const callbacks = state.epoch === getCacheEpoch(queryClient) ? [...state.settledCallbacks] : [];
+    resetIfEmpty(queryClient, state);
+    for (const cb of callbacks) {
+      cb();
+    }
+  };
+
   return {
     isDirty(queryClient: QueryClient, key: string): boolean {
       const epoch = getCacheEpoch(queryClient);
@@ -153,7 +162,7 @@ export function createOptimisticTxStore() {
       } catch (err) {
         state.inFlightIds.delete(txId);
         releaseDirtyKeys(state, txId);
-        resetIfEmpty(queryClient, state);
+        drainIfEmpty(queryClient, state);
         throw err;
       }
 
@@ -195,7 +204,7 @@ export function createOptimisticTxStore() {
         if (idx >= 0) state.ops.splice(idx, 1);
         state.inFlightIds.delete(txId);
         releaseDirtyKeys(state, txId);
-        resetIfEmpty(queryClient, state);
+        drainIfEmpty(queryClient, state);
         throw err;
       }
       return { epoch: epochAfter, txId };
@@ -254,14 +263,7 @@ export function createOptimisticTxStore() {
       state.inFlightIds.delete(handle.txId);
       releaseDirtyKeys(state, handle.txId);
       state.settledCallbacks.add(onAllSettled);
-
-      if (state.inFlightIds.size === 0) {
-        const callbacks = [...state.settledCallbacks];
-        resetIfEmpty(queryClient, state);
-        for (const cb of callbacks) {
-          cb();
-        }
-      }
+      drainIfEmpty(queryClient, state);
     },
   };
 }

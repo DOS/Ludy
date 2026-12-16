@@ -198,8 +198,6 @@ function toastWithUndo(
       if (applied !== false) toast(undone);
     } catch (error) {
       toast(labels.failed(errorMessage(error)), 'error');
-    } finally {
-      refresh();
     }
   };
   return toast(said, 'success', { action: { label: labels.undo, run: () => void undo() } });
