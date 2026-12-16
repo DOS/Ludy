@@ -7,9 +7,9 @@ ALTER TABLE ludy_sign.envelope_anchor_receipt
   ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0 AND attempt_count <= 100);
 
 -- ludy:contract adr=0069
-DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates(integer, uuid[]);
+DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]);
 
-CREATE FUNCTION ludy_sign.anchor_sweep_candidates(
+CREATE FUNCTION ludy_sign.anchor_sweep_candidates_v2(
   p_limit integer,
   p_skip_orgs uuid[] DEFAULT '{}'::uuid[]
 )
@@ -70,15 +70,15 @@ AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 100), 500))
 $$;
 
-REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
 BEGIN
   FOR v_role IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) FROM %I', v_role);
   END LOOP;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates(integer, uuid[]) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_sign.anchor_sweep_candidates_v2(integer, uuid[]) TO ludy_worker;
 
