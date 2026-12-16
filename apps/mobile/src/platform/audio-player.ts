@@ -81,7 +81,7 @@ export interface ExpoAudioPlayerStatusLike {
   playing?: boolean;
   didJustFinish?: boolean;
   isBuffering?: boolean;
-  isLoaded?: boolean;
+  readonly isLoaded?: boolean;
   playbackRate?: number;
   error?: string | null;
 }
@@ -94,7 +94,7 @@ export interface ExpoAudioPlayerInstance {
   currentTime?: number;
   duration?: number;
   playing?: boolean;
-  isLoaded?: boolean;
+  readonly isLoaded?: boolean;
   isBuffering?: boolean;
   playbackRate?: number;
   play(): void;
@@ -348,6 +348,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
   let pendingAutoPlay = false;
   let seekingTargetSeconds: number | null = null;
   let flushingPending = false;
+  let playerLoaded = false;
 
   function emit(): void {
     for (const listener of listeners) {
@@ -409,17 +410,18 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     activeScopeKey = null;
     seekingTargetSeconds = null;
     flushingPending = false;
+    playerLoaded = false;
     await cleanupTempFile(tempUri);
   }
 
-  async function flushPendingCommands(player: ExpoAudioPlayerInstance, myEpoch: number): Promise<void> {
-    if (flushingPending || loadEpoch !== myEpoch || activePlayer !== player) return;
-    if (!player.isLoaded && pendingSeekSeconds !== null) return;
+  async function flushPendingCommands(player: ExpoAudioPlayerInstance, myEpoch: number): Promise<boolean> {
+    if (flushingPending || loadEpoch !== myEpoch || activePlayer !== player) return true;
+    if (!playerLoaded && pendingSeekSeconds !== null) return true;
 
     flushingPending = true;
     try {
       while (loadEpoch === myEpoch && activePlayer === player) {
-        if (pendingSeekSeconds !== null && player.isLoaded) {
+        if (pendingSeekSeconds !== null && playerLoaded) {
           const seekTarget = clampAudioSeconds(pendingSeekSeconds, state.durationSeconds);
           pendingSeekSeconds = null;
           seekingTargetSeconds = seekTarget;
@@ -428,13 +430,15 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             await player.seekTo(seekTarget);
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
+              pendingSeekSeconds = null;
+              pendingAutoPlay = false;
               seekingTargetSeconds = null;
               updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
               await releaseNativePlayer();
             }
-            return;
+            return false;
           }
-          if (loadEpoch !== myEpoch || activePlayer !== player) return;
+          if (loadEpoch !== myEpoch || activePlayer !== player) return true;
           seekingTargetSeconds = null;
         } else if (pendingAutoPlay) {
           pendingAutoPlay = false;
@@ -444,15 +448,19 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             updateState({ status: 'playing', didJustFinish: false, errorReason: null, retryAfterSeconds: null });
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
+              pendingSeekSeconds = null;
+              pendingAutoPlay = false;
+              seekingTargetSeconds = null;
               updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
               await releaseNativePlayer();
             }
-            return;
+            return false;
           }
         } else {
           break;
         }
       }
+      return true;
     } finally {
       flushingPending = false;
     }
@@ -488,16 +496,19 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
     if (seekingTargetSeconds !== null) {
       currentSeconds = seekingTargetSeconds;
+    } else if (pendingSeekSeconds !== null) {
+      currentSeconds = clampAudioSeconds(pendingSeekSeconds, durationSeconds);
     } else if (rawCurrent !== null) {
       currentSeconds = clampAudioSeconds(rawCurrent, durationSeconds);
     }
 
     const isLoaded = Boolean(status.isLoaded ?? player.isLoaded);
+    playerLoaded = isLoaded;
     const didJustFinish = status.didJustFinish === true;
     const playing = didJustFinish ? false : Boolean(status.playing ?? player.playing);
     const isBuffering = Boolean(status.isBuffering ?? player.isBuffering);
 
-    if (didJustFinish && durationSeconds > 0) {
+    if (didJustFinish && durationSeconds > 0 && pendingSeekSeconds === null && seekingTargetSeconds === null) {
       currentSeconds = durationSeconds;
     }
 
@@ -524,7 +535,6 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     });
 
     if (isLoaded && (pendingSeekSeconds !== null || pendingAutoPlay)) {
-      player.isLoaded = true;
       void flushPendingCommands(player, myEpoch);
     }
   }
@@ -717,7 +727,11 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             })
             .catch(() => undefined);
           if (!isTargetStillActive(target, myEpoch)) {
-            await releaseNativePlayer();
+            if (loadEpoch === myEpoch) {
+              await releaseNativePlayer();
+            } else if (prepared.isTempFile) {
+              await cleanupTempFile(prepared.source.uri);
+            }
             return { ok: false, reason: 'unavailable' };
           }
         }
@@ -730,9 +744,11 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             keepAudioSessionActive: false,
           });
         } catch {
-          await releaseNativePlayer();
           if (loadEpoch === myEpoch) {
+            await releaseNativePlayer();
             updateState({ status: 'error', isBuffering: false, errorReason: 'unavailable', retryAfterSeconds: null });
+          } else if (prepared.isTempFile) {
+            await cleanupTempFile(prepared.source.uri);
           }
           return { ok: false, reason: 'unavailable' };
         }
@@ -740,6 +756,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         activePlayer = player;
         activeScopeKey = scopeKey;
         activeAbort = null;
+        playerLoaded = Boolean(player.isLoaded);
 
         try {
           player.setPlaybackRate(state.rate);
@@ -756,13 +773,16 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           status: 'ready',
           meetingId: target.meetingId,
           durationSeconds: initialDuration,
-          isBuffering: !player.isLoaded,
+          isBuffering: !playerLoaded,
           errorReason: null,
           retryAfterSeconds: null,
         });
 
-        if (player.isLoaded || (pendingAutoPlay && pendingSeekSeconds === null)) {
-          await flushPendingCommands(player, myEpoch);
+        if (playerLoaded || (pendingAutoPlay && pendingSeekSeconds === null)) {
+          const flushed = await flushPendingCommands(player, myEpoch);
+          if (!flushed) {
+            return { ok: false, reason: 'playback-error' };
+          }
         }
 
         return { ok: true };
@@ -775,6 +795,26 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
     inFlightLoad = { scopeKey, epoch: myEpoch, promise: loadPromise };
     return loadPromise;
+  }
+
+  function resolveTargetScope(target: MeetingAudioLoadTarget | null | undefined) {
+    if (!target) {
+      return {
+        scopeKey: null,
+        sameLoadedScope: false,
+        sameInFlightScope: false,
+        sameScope: false,
+        clampDuration: undefined,
+      };
+    }
+    const scopeKey = scopeKeyOf(target);
+    const sameLoadedScope = Boolean(
+      activePlayer && activeScopeKey === scopeKey && state.status !== 'error' && state.status !== 'idle',
+    );
+    const sameInFlightScope = inFlightLoad?.scopeKey === scopeKey;
+    const sameScope = sameLoadedScope || sameInFlightScope;
+    const clampDuration = sameScope ? state.durationSeconds || target.durationHintSeconds : target.durationHintSeconds;
+    return { scopeKey, sameLoadedScope, sameInFlightScope, sameScope, clampDuration };
   }
 
   return {
@@ -798,17 +838,20 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       const startAt = options?.startAtSeconds;
       const autoplay = options?.autoplay ?? true;
 
-      if (typeof startAt === 'number' && Number.isFinite(startAt)) {
-        pendingSeekSeconds = clampAudioSeconds(startAt, state.durationSeconds || target?.durationHintSeconds);
-      }
-      pendingAutoPlay = autoplay;
-
       if (!target) {
         return { ok: false, reason: 'unavailable' };
       }
 
-      const scopeKey = scopeKeyOf(target);
-      if (activePlayer && activeScopeKey === scopeKey && state.status !== 'error' && state.status !== 'idle') {
+      const { scopeKey, sameLoadedScope, sameInFlightScope, sameScope, clampDuration } = resolveTargetScope(target);
+
+      if (typeof startAt === 'number' && Number.isFinite(startAt)) {
+        pendingSeekSeconds = clampAudioSeconds(startAt, clampDuration);
+      } else if (!sameScope) {
+        pendingSeekSeconds = null;
+      }
+      pendingAutoPlay = autoplay;
+
+      if (sameLoadedScope && activePlayer) {
         const myEpoch = loadEpoch;
         if (
           pendingSeekSeconds === null &&
@@ -817,14 +860,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         ) {
           pendingSeekSeconds = 0;
         }
-        await flushPendingCommands(activePlayer, myEpoch);
-        return { ok: true };
+        const flushed = await flushPendingCommands(activePlayer, myEpoch);
+        return flushed ? { ok: true } : { ok: false, reason: 'playback-error' };
       }
 
-      if (inFlightLoad && inFlightLoad.scopeKey === scopeKey) {
+      if (sameInFlightScope && inFlightLoad) {
         const result = await inFlightLoad.promise;
         if (activePlayer && activeScopeKey === scopeKey && (pendingSeekSeconds !== null || pendingAutoPlay)) {
-          await flushPendingCommands(activePlayer, loadEpoch);
+          const flushed = await flushPendingCommands(activePlayer, loadEpoch);
+          if (!flushed) {
+            return { ok: false, reason: 'playback-error' };
+          }
         }
         return result;
       }
@@ -869,28 +915,27 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     },
 
     async seekTo(seconds, target) {
-      const clamped = clampAudioSeconds(seconds, state.durationSeconds || target?.durationHintSeconds);
       const resolvedTarget = target ?? activeTarget;
-      if (
-        activePlayer &&
-        resolvedTarget &&
-        activeScopeKey === scopeKeyOf(resolvedTarget) &&
-        state.status !== 'error' &&
-        state.status !== 'idle'
-      ) {
+      const { scopeKey, sameLoadedScope, sameInFlightScope, clampDuration } = resolveTargetScope(resolvedTarget);
+      const clamped = clampAudioSeconds(seconds, clampDuration);
+
+      if (sameLoadedScope && activePlayer) {
         const myEpoch = loadEpoch;
         pendingSeekSeconds = clamped;
         updateState({ currentSeconds: clamped, didJustFinish: false });
-        await flushPendingCommands(activePlayer, myEpoch);
-        return { ok: true };
+        const flushed = await flushPendingCommands(activePlayer, myEpoch);
+        return flushed ? { ok: true } : { ok: false, reason: 'playback-error' };
       }
 
-      if (inFlightLoad && resolvedTarget && inFlightLoad.scopeKey === scopeKeyOf(resolvedTarget)) {
+      if (sameInFlightScope && inFlightLoad) {
         pendingSeekSeconds = clamped;
         updateState({ currentSeconds: clamped, didJustFinish: false });
         const result = await inFlightLoad.promise;
-        if (activePlayer && activeScopeKey === scopeKeyOf(resolvedTarget) && pendingSeekSeconds !== null) {
-          await flushPendingCommands(activePlayer, loadEpoch);
+        if (activePlayer && scopeKey && activeScopeKey === scopeKey && pendingSeekSeconds !== null) {
+          const flushed = await flushPendingCommands(activePlayer, loadEpoch);
+          if (!flushed) {
+            return { ok: false, reason: 'playback-error' };
+          }
         }
         return result;
       }
@@ -909,15 +954,16 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       if (!resolvedTarget) {
         return { ok: false, reason: 'unavailable' };
       }
-      const clamped = clampAudioSeconds(seconds, state.durationSeconds || resolvedTarget.durationHintSeconds);
-      return this.play({ target: resolvedTarget, startAtSeconds: clamped, autoplay: true });
+      const startAtSeconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+      return this.play({ target: resolvedTarget, startAtSeconds, autoplay: true });
     },
 
     async skipBy(deltaSeconds, target) {
-      const base = state.currentSeconds;
-      const duration = state.durationSeconds || target?.durationHintSeconds || 0;
-      const next = clampAudioSeconds(base + deltaSeconds, duration);
-      return this.seekTo(next, target);
+      const resolvedTarget = target ?? activeTarget;
+      const { sameScope, clampDuration } = resolveTargetScope(resolvedTarget);
+      const base = sameScope ? state.currentSeconds : 0;
+      const next = clampAudioSeconds(base + deltaSeconds, clampDuration);
+      return this.seekTo(next, resolvedTarget ?? undefined);
     },
 
     setRate(rate) {
@@ -944,9 +990,10 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       pendingSeekSeconds = null;
       pendingAutoPlay = false;
       activeTarget = null;
-      await releaseNativePlayer();
+      playerLoaded = false;
       state = makeInitialSnapshot(DEFAULT_PLAYBACK_RATE);
       emit();
+      await releaseNativePlayer();
     },
   };
 }

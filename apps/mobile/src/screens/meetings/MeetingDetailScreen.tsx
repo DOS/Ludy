@@ -594,6 +594,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     focusedSegmentYRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
+    setWindowAnchorSegmentId(null);
     setExtraBefore(0);
     setExtraAfter(0);
     setJumpToken((n) => n + 1);
@@ -746,7 +747,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     segmentYMapRef.current = {};
-  }, [transcriptSegments, windowAnchorSegmentId, extraBefore, extraAfter]);
+  }, [transcriptSegments, windowAnchorSegmentId, extraBefore]);
 
   useEffect(() => {
     if (!canPlayAudio) {
@@ -804,7 +805,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     startEpoch: number,
   ) {
     if (!isSameTenantEpoch(activeScope, startEpoch)) {
-      void activeAudioPort.dispose();
+      if (mountedRef.current && scopeRef.current === activeScope) {
+        void activeAudioPort.dispose();
+      }
       return;
     }
     if (!outcome.ok) {
@@ -872,18 +875,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleToggleAutoFollow() {
-    setAutoFollow((prev) => {
-      const next = !prev;
-      if (next && activeSegmentId) {
-        lastAutoScrolledIdRef.current = null;
-        if (activeSegmentIndex < transcriptWindow.startIndex || activeSegmentIndex >= transcriptWindow.endIndex) {
-          setWindowAnchorSegmentId(activeSegmentId);
-        } else {
-          maybeScrollToSegmentId(activeSegmentId);
-        }
+    const next = !autoFollow;
+    setAutoFollow(next);
+    if (next && activeSegmentId) {
+      lastAutoScrolledIdRef.current = null;
+      if (activeSegmentIndex < transcriptWindow.startIndex || activeSegmentIndex >= transcriptWindow.endIndex) {
+        setWindowAnchorSegmentId(activeSegmentId);
+      } else {
+        maybeScrollToSegmentId(activeSegmentId);
       }
-      return next;
-    });
+    }
   }
 
   function handleRetryAudio() {
@@ -916,6 +917,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
+    setAutoFollow(false);
+    setWindowAnchorSegmentId(null);
     userScrolledRef.current = false;
     lastScrolledYRef.current = null;
     setJumpToken((n) => n + 1);

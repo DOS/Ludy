@@ -106,9 +106,6 @@ function createFakeExpoPlayback(options?: {
         get isLoaded() {
           return loaded;
         },
-        set isLoaded(next: boolean) {
-          loaded = next;
-        },
         get playbackRate() {
           return rate;
         },
@@ -321,6 +318,10 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(p0.playCalls).toBe(0);
     expect(port.snapshot().currentSeconds).toBe(92);
 
+    // Intermediate unloading status does not flicker currentSeconds back to 0.
+    p0.emitStatus({ isLoaded: false, duration: 240, currentTime: 0, playing: false });
+    expect(port.snapshot().currentSeconds).toBe(92);
+
     p0.emitStatus({ isLoaded: true, duration: 240, currentTime: 0, playing: false });
     await Promise.resolve();
     await Promise.resolve();
@@ -329,6 +330,28 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(p0.playCalls).toBe(1);
     expect(port.snapshot().status).toBe('playing');
     expect(port.snapshot().currentSeconds).toBe(92);
+  });
+
+  it('replays cleanly from 0 after Android-style STATE_ENDED where status.isLoaded is true while getter is false', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 100 });
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => 'tok',
+      fetchFn: (async () => new Response(null, { status: 206 })) as typeof fetch,
+    });
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 100 };
+    await port.play({ target });
+    const p0 = fake.players[0]!;
+
+    // Simulate Android ExoPlayer STATE_ENDED: player.isLoaded getter returns false while status event reports isLoaded: true & didJustFinish: true.
+    p0.setLoaded(false);
+    p0.emitStatus({ isLoaded: true, didJustFinish: true, playing: false, currentTime: 100, duration: 100 });
+    expect(port.snapshot().didJustFinish).toBe(true);
+
+    await port.togglePlayPause(target);
+    expect(p0.seekCalls[p0.seekCalls.length - 1]).toBe(0);
+    expect(p0.playCalls).toBe(2);
+    expect(port.snapshot().status).toBe('playing');
   });
 
   it('does not override recording audio mode when a recording is active', async () => {
@@ -452,6 +475,29 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
       'file:///private/cache/temp-audio-2.m4a',
     ]);
     expect(fake.players[1]?.removed).toBe(true);
+
+    // Dispose resets snapshot synchronously before slow temp cleanup so a newly loaded meeting is never clobbered.
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseCleanup = resolve;
+    });
+    const racingPort = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => 'tok',
+      prepareSource: async () => ({ source: { uri: 'file:///private/cache/temp-race.m4a' }, isTempFile: true }),
+      deleteTempFile: async () => {
+        await cleanupGate;
+      },
+    });
+    await racingPort.load({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1 });
+    const disposePromise = racingPort.dispose();
+    expect(racingPort.snapshot().status).toBe('idle');
+    expect(racingPort.snapshot().meetingId).toBeNull();
+    await racingPort.load({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2 });
+    releaseCleanup();
+    await disposePromise;
+    expect(racingPort.snapshot().meetingId).toBe(MEETING_2);
+    expect(racingPort.snapshot().status).toBe('ready');
 
     // Org switch mid-flight prevents creating a player and cleans up the prepared temp file.
     let releasePrepare!: () => void;

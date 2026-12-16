@@ -1715,7 +1715,8 @@ export function findActiveSegmentIndex(
 
 /**
  * Resolves a transcript segment index to scroll to when seeking via an action-item timestamp:
- * uses `findActiveSegmentIndex` first, then falls back to the nearest segment at or just before `targetSeconds`.
+ * uses `findActiveSegmentIndex` first, then falls back to the first segment at or after
+ * `targetSeconds`, or the latest preceding segment.
  */
 export function findNearestTranscriptSegmentIndex(
   segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
