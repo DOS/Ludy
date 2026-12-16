@@ -17,6 +17,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link } from '@tanstack/react-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -70,6 +71,7 @@ import { Empty } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { TASK_STATUSES, taskDueFromDay, type TaskStatus } from '../lib/agents.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { isOptimisticTaskPending } from '../lib/project-optimistic.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import {
   COLUMN_COLOR_DOT_CLASS,
@@ -407,7 +409,7 @@ function QuickAddTask({
               options={PROJECT_TASK_ISSUE_TYPES.map((kind) => ({
                 value: kind,
                 label: t(`softwareMeta.issueTypes.${kind}`),
-                iconName: ISSUE_TYPE_ICON_NAME[kind],
+                ...(kind !== 'task' ? { iconName: ISSUE_TYPE_ICON_NAME[kind] } : {}),
               }))}
             />
           </div>
@@ -505,13 +507,15 @@ function StoryPointsChip({
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [invalid, setInvalid] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
 
-  const editable = pointsEnabled && canEdit && !task.checkedOut && onSetTaskPoints !== undefined;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = pointsEnabled && canEdit && !task.checkedOut && !pendingCreate && onSetTaskPoints !== undefined;
   const hasPoints = task.storyPoints !== null && task.storyPoints !== undefined;
   const label = hasPoints ? t('cycles.pointsChip', { points: task.storyPoints! }) : t('cycles.setPointsShort');
 
@@ -640,12 +644,14 @@ function TaskSoftwareMetaBadges({
   hideEmptyMetaUntilHover?: boolean | undefined;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const priority = task.priority ?? 'none';
   const issueType = task.issueType ?? 'task';
   const labels = task.labels ?? [];
   const visibleLabels = displayPrefs.properties.labels ? labels.slice(0, 3) : [];
   const overflowCount = displayPrefs.properties.labels ? Math.max(0, labels.length - 3) : 0;
-  const editableMeta = canEdit && !task.checkedOut && projectId !== undefined;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editableMeta = canEdit && !task.checkedOut && !pendingCreate && projectId !== undefined;
   const hasSelectableMilestones = milestones.some((m) => m.status !== 'archived' || m.id === task.milestoneId);
   const showMilestone =
     displayPrefs.properties.milestone && (Boolean(task.milestoneName) || (editableMeta && hasSelectableMilestones));
@@ -1020,6 +1026,7 @@ function TaskCardOverflowMenu({
   triggerTestId,
   contentTestId,
   includeVyItem = false,
+  pendingCreate = false,
   open,
   onOpenChange,
   onMoveStatus,
@@ -1034,6 +1041,7 @@ function TaskCardOverflowMenu({
   triggerTestId: string;
   contentTestId: string;
   includeVyItem?: boolean | undefined;
+  pendingCreate?: boolean | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
@@ -1044,6 +1052,7 @@ function TaskCardOverflowMenu({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const moveLocked = task.checkedOut || pendingCreate;
   const hasCustomCols = customColumns.length > 0 && onMoveColumn !== undefined;
   const currentMoveValue = hasCustomCols
     ? task.status === 'cancelled'
@@ -1077,7 +1086,10 @@ function TaskCardOverflowMenu({
         onClick={(e) => e.stopPropagation()}
       >
         <DropdownMenuItem
-          onClick={() => onEdit(task)}
+          disabled={pendingCreate}
+          onClick={() => {
+            if (!pendingCreate) onEdit(task);
+          }}
           data-testid="task-menu-edit-item"
           aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
           className="max-md:min-h-11"
@@ -1087,7 +1099,10 @@ function TaskCardOverflowMenu({
         </DropdownMenuItem>
         {includeVyItem && onQuickVy && (
           <DropdownMenuItem
-            onClick={() => onQuickVy(task)}
+            disabled={pendingCreate}
+            onClick={() => {
+              if (!pendingCreate) onQuickVy(task);
+            }}
             data-testid="task-quick-vy-button"
             aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
             className="max-md:min-h-11 text-primary"
@@ -1108,7 +1123,7 @@ function TaskCardOverflowMenu({
           aria-label={hasCustomCols ? t('task.moveToColumn') : t('task.moveToStatus')}
           value={currentMoveValue}
           onValueChange={(nextVal) => {
-            if (task.checkedOut) return;
+            if (moveLocked) return;
             if (hasCustomCols && onMoveColumn) {
               if (nextVal === '__cancelled__') {
                 onMoveStatus(task.id, 'cancelled');
@@ -1128,7 +1143,7 @@ function TaskCardOverflowMenu({
                   <DropdownMenuRadioItem
                     key={col.id}
                     value={col.id}
-                    disabled={task.checkedOut}
+                    disabled={moveLocked}
                     data-testid={`card-move-column-option-${col.id}`}
                     className="max-md:min-h-11 text-xs"
                   >
@@ -1138,7 +1153,7 @@ function TaskCardOverflowMenu({
                 ))}
                 <DropdownMenuRadioItem
                   value="__cancelled__"
-                  disabled={task.checkedOut}
+                  disabled={moveLocked}
                   data-testid="card-move-column-option-cancelled"
                   className="max-md:min-h-11 text-xs"
                 >
@@ -1151,7 +1166,7 @@ function TaskCardOverflowMenu({
                 <DropdownMenuRadioItem
                   key={st}
                   value={st}
-                  disabled={task.checkedOut}
+                  disabled={moveLocked}
                   data-testid={`card-move-status-option-${st}`}
                   className="max-md:min-h-11 text-xs"
                 >
@@ -1162,7 +1177,10 @@ function TaskCardOverflowMenu({
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onClick={() => onRemove(task)}
+          disabled={pendingCreate}
+          onClick={() => {
+            if (!pendingCreate) onRemove(task);
+          }}
           data-testid="task-menu-remove-item"
           aria-label={t('task.removeFromProjectOf', { title: taskTitleText(task) })}
           className="max-md:min-h-11 text-destructive focus:text-destructive"
@@ -1190,7 +1208,10 @@ function ListRowStatusControl({
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
+  const activeQueryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const statusLocked = task.checkedOut || pendingCreate;
   const hasCustomCols = customColumns.length > 0;
   const resolvedColId = hasCustomCols ? resolveBoardColumnId(customColumns, task) : null;
   const resolvedCol = resolvedColId ? customColumns.find((c) => c.id === resolvedColId) : undefined;
@@ -1212,7 +1233,7 @@ function ListRowStatusControl({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        disabled={task.checkedOut}
+        disabled={statusLocked}
         data-testid="list-row-status-trigger"
         aria-label={ariaLabel}
         onClick={(e) => e.stopPropagation()}
@@ -1244,6 +1265,7 @@ function ListRowStatusControl({
                     aria-pressed={active}
                     data-testid={`list-column-option-${col.id}`}
                     onClick={() => {
+                      if (statusLocked) return;
                       setOpen(false);
                       onMoveColumn(task.id, col);
                     }}
@@ -1264,6 +1286,7 @@ function ListRowStatusControl({
                 aria-pressed={task.status === 'cancelled'}
                 data-testid="list-column-option-cancelled"
                 onClick={() => {
+                  if (statusLocked) return;
                   setOpen(false);
                   onMoveStatus(task.id, 'cancelled');
                 }}
@@ -1288,6 +1311,7 @@ function ListRowStatusControl({
                   aria-pressed={active}
                   data-testid={`list-status-option-${st}`}
                   onClick={() => {
+                    if (statusLocked) return;
                     setOpen(false);
                     onMoveStatus(task.id, st);
                   }}
@@ -1388,9 +1412,11 @@ function TaskBoardCard({
   onRemove: (task: ProjectTaskCard) => void;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
   const [copiedCardBranch, setCopiedCardBranch] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const draggable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const draggable = canEdit && !task.checkedOut && !pendingCreate;
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
     githubEnabled && displayPrefs.properties.github && task.taskKey
@@ -1415,6 +1441,8 @@ function TaskBoardCard({
       data-vt-task-id={task.id}
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
+      data-pending-create={pendingCreate ? 'true' : undefined}
+      aria-busy={pendingCreate ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
       data-kbd-active={kbdActive ? 'true' : undefined}
       tabIndex={kbdActive ? 0 : -1}
@@ -1430,7 +1458,7 @@ function TaskBoardCard({
       onDrop={onDropOnCard}
       className={`vt-card group rounded-lg border border-border bg-card p-3 transition-[transform,opacity,border-color,box-shadow] duration-150 hover:border-foreground/25 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
-      } ${dragging ? 'opacity-60 shadow-sm border-primary/60 motion-safe:rotate-1 motion-safe:scale-[1.01]' : ''} ${
+      } ${dragging ? 'opacity-60 shadow-sm border-primary/60 motion-safe:rotate-1 motion-safe:scale-[1.01]' : pendingCreate ? 'opacity-85' : ''} ${
         selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''
       } ${
         kbdActive ? 'ring-2 ring-primary ring-offset-1 ring-offset-background' : ''
@@ -1442,15 +1470,17 @@ function TaskBoardCard({
             <button
               type="button"
               role="checkbox"
+              disabled={pendingCreate}
               aria-checked={selected}
               aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
               data-testid="task-bulk-select"
               data-task-id={task.id}
               onClick={(e) => {
                 e.stopPropagation();
+                if (pendingCreate) return;
                 onToggleSelect(e.shiftKey);
               }}
-              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 ${
+              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-6 ${
                 selected || menuOpen
                   ? 'opacity-100'
                   : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
@@ -1503,14 +1533,20 @@ function TaskBoardCard({
               <TooltipContent>{copiedCardBranch ? t('github.copyBranchCopied') : cardBranchName}</TooltipContent>
             </Tooltip>
           )}
-          <Link
-            to="/$slug/tasks/$id"
-            params={{ slug, id: task.id }}
-            draggable={false}
-            className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {taskTitleText(task)}
-          </Link>
+          {pendingCreate ? (
+            <span className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground/80">
+              {taskTitleText(task)}
+            </span>
+          ) : (
+            <Link
+              to="/$slug/tasks/$id"
+              params={{ slug, id: task.id }}
+              draggable={false}
+              className="min-w-0 break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {taskTitleText(task)}
+            </Link>
+          )}
         </div>
         {canEdit && (
           <div
@@ -1527,8 +1563,9 @@ function TaskBoardCard({
                     render={
                       <button
                         type="button"
-                        disabled={!canMoveUp}
+                        disabled={!canMoveUp || pendingCreate}
                         onClick={(e) => {
+                          if (pendingCreate) return;
                           if (isSecondInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
                           onMoveUp();
                         }}
@@ -1547,8 +1584,9 @@ function TaskBoardCard({
                     render={
                       <button
                         type="button"
-                        disabled={!canMoveDown}
+                        disabled={!canMoveDown || pendingCreate}
                         onClick={(e) => {
+                          if (pendingCreate) return;
                           if (isSecondToLastInColumn) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
                           onMoveDown();
                         }}
@@ -1567,22 +1605,26 @@ function TaskBoardCard({
             {onQuickVy && (
               <button
                 type="button"
+                disabled={pendingCreate}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onQuickVy(task);
+                  if (!pendingCreate) onQuickVy(task);
                 }}
                 aria-label={t('workToolbar.quickVyTaskAria', { title: taskTitleText(task) })}
                 data-testid="task-quick-vy-button"
-                className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+                className="grid size-11 place-items-center rounded text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
               >
                 <ProjectIcon name="sparkles" className="size-3.5" />
               </button>
             )}
             <button
               type="button"
-              onClick={() => onEdit(task)}
+              disabled={pendingCreate}
+              onClick={() => {
+                if (!pendingCreate) onEdit(task);
+              }}
               aria-label={t('task.editTaskOf', { title: taskTitleText(task) })}
-              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+              className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-7"
             >
               <ProjectIcon name="edit" className="size-3.5" />
             </button>
@@ -1592,6 +1634,7 @@ function TaskBoardCard({
               resolvedColumnId={resolvedColumnId}
               triggerTestId="task-card-menu-trigger"
               contentTestId="task-card-menu-content"
+              pendingCreate={pendingCreate}
               open={menuOpen}
               onOpenChange={setMenuOpen}
               onMoveStatus={onMoveStatus}
@@ -1999,6 +2042,8 @@ export function ProjectBoardView({
             : arrangeListTasksByHierarchy(group.tasks, effectiveSubIssueListMode).map(({ task }) => task.id),
         );
   const showReorder = canEdit && onReorderTask !== undefined;
+  const activeQueryClient = useQueryClient();
+  const isPendingCreateTask = (taskId: string) => isOptimisticTaskPending(activeQueryClient, taskId);
   const lastHandledMoveSeqRef = useRef<number>(0);
 
   useEffect(() => {
@@ -2027,6 +2072,7 @@ export function ProjectBoardView({
     placement?: TaskPlacement,
     groupPatch?: TaskGroupSeedPatch,
   ) => {
+    if (isPendingCreateTask(taskId)) return;
     const targetTask = tasks.find((item) => item.id === taskId);
     if (targetTask && shouldConfirmBlockedStatusMove(targetTask.status, nextStatus, targetTask.openBlockerCount ?? 0)) {
       setPendingBlockedMove({ task: targetTask, nextStatus, placement, groupPatch });
@@ -2044,6 +2090,7 @@ export function ProjectBoardView({
     placement?: TaskPlacement,
     groupPatch?: TaskGroupSeedPatch,
   ) => {
+    if (isPendingCreateTask(taskId)) return;
     if (!onMoveColumn) {
       requestMoveStatus(taskId, column.taskStatus, placement, groupPatch);
       return;
@@ -2088,7 +2135,7 @@ export function ProjectBoardView({
     }
     const task = tasks.find((item) => item.id === columnMoveRequest.taskId);
     if (!task) return;
-    if (task.checkedOut) {
+    if (task.checkedOut || isPendingCreateTask(task.id)) {
       lastHandledMoveSeqRef.current = columnMoveRequest.seq;
       onColumnMoveHandled?.();
       return;
@@ -2127,13 +2174,13 @@ export function ProjectBoardView({
     clearDrag();
     if (!canEdit || !droppedId) return;
     const task = tasks.find((item) => item.id === droppedId);
-    if (!task) return;
+    if (!task || isPendingCreateTask(task.id)) return;
     const currentKey = bucketKeyOfTask(task, customColumns);
     if (currentKey === bucket.key) {
       if (!customSortActive && onReorderTask) {
         const items = bucket.tasks;
         const last = items[items.length - 1];
-        if (last && last.id !== droppedId) {
+        if (last && last.id !== droppedId && !isPendingCreateTask(last.id)) {
           onReorderTask(droppedId, { place: 'after', anchorId: last.id });
         }
       }
@@ -2146,11 +2193,19 @@ export function ProjectBoardView({
   const handleDragOverCard = (e: DragEvent<HTMLLIElement>, targetTask: ProjectTaskCard, targetIndex: number, targetBucket: BoardBucket) => {
     if (!canEdit || !draggingId || draggingId === targetTask.id) return;
     const draggingTask = tasks.find((item) => item.id === draggingId);
-    if (!draggingTask) return;
+    if (!draggingTask || isPendingCreateTask(draggingTask.id)) return;
     const draggingKey = bucketKeyOfTask(draggingTask, customColumns);
     const sameColumn = draggingKey === targetBucket.key;
     if (sameColumn && (customSortActive || !onReorderTask)) return;
     if (!sameColumn && draggingTask.checkedOut) return;
+    if (isPendingCreateTask(targetTask.id)) {
+      if (sameColumn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOverBucketKey((cur) => (cur === targetBucket.key ? cur : targetBucket.key));
+      setDropTarget((cur) => (cur ? null : cur));
+      return;
+    }
     const columnItems = targetBucket.tasks;
     const draggingIndex = sameColumn ? columnItems.findIndex((item) => item.id === draggingId) : -1;
     const place = dropPlaceForCard(e, sameColumn, draggingIndex, targetIndex);
@@ -2167,21 +2222,25 @@ export function ProjectBoardView({
     clearDrag();
     if (!canEdit || !droppedId || droppedId === targetTask.id) return;
     const droppedTask = tasks.find((item) => item.id === droppedId);
-    if (!droppedTask) return;
+    if (!droppedTask || isPendingCreateTask(droppedTask.id)) return;
     const droppedKey = bucketKeyOfTask(droppedTask, customColumns);
     const sameColumn = droppedKey === targetBucket.key;
     const columnItems = targetBucket.tasks;
     const draggingIndex = sameColumn ? columnItems.findIndex((item) => item.id === droppedId) : -1;
     const place = dropPlaceForCard(e, sameColumn, draggingIndex, targetIndex);
     if (sameColumn) {
-      if (customSortActive || !onReorderTask) return;
+      if (customSortActive || !onReorderTask || isPendingCreateTask(targetTask.id)) return;
       if (place === 'before' && columnItems[targetIndex - 1]?.id === droppedId) return;
       if (place === 'after' && columnItems[targetIndex + 1]?.id === droppedId) return;
       onReorderTask(droppedId, { place, anchorId: targetTask.id });
       return;
     }
     if (droppedTask.checkedOut) return;
-    moveAcrossBuckets(droppedId, targetBucket, !customSortActive && onReorderTask ? { place, anchorId: targetTask.id } : undefined);
+    const safePlacement =
+      !customSortActive && onReorderTask && !isPendingCreateTask(targetTask.id)
+        ? { place, anchorId: targetTask.id }
+        : undefined;
+    moveAcrossBuckets(droppedId, targetBucket, safePlacement);
   };
 
   const handleDropOnDynamicBucket = (
@@ -2194,7 +2253,7 @@ export function ProjectBoardView({
     clearDrag();
     if (!canEdit || !droppedId || !onUpdateTaskGroupFields) return;
     const task = tasks.find((item) => item.id === droppedId);
-    if (!task || task.checkedOut) return;
+    if (!task || task.checkedOut || isPendingCreateTask(task.id)) return;
     const colKeyChanged =
       effectiveBoardGroupBy !== 'status' &&
       taskGroupKeyForField(task, effectiveBoardGroupBy, knownSeatIds) !== bucket.key;
@@ -2223,7 +2282,7 @@ export function ProjectBoardView({
     clearDrag();
     if (!canEdit || !droppedId) return;
     const task = tasks.find((item) => item.id === droppedId);
-    if (!task || task.checkedOut) return;
+    if (!task || task.checkedOut || isPendingCreateTask(task.id)) return;
     const currentStatusKey = bucketKeyOfTask(task, customColumns);
     const statusChanged = currentStatusKey !== bucket.key;
     const laneChanged =
@@ -2517,6 +2576,9 @@ export function ProjectBoardView({
     const rowSelected = selectedSet.has(task.id);
     const rowKbdActive = activeTaskId === task.id;
     const rowMenuOpen = openListMenuTaskId === task.id;
+    const pendingCreate = isPendingCreateTask(task.id);
+    const prevPending = prev ? isPendingCreateTask(prev.id) : false;
+    const nextPending = next ? isPendingCreateTask(next.id) : false;
     const resolvedListColId = hasCustomColumns ? resolveBoardColumnId(customColumns, task) : null;
     return (
       <li
@@ -2524,10 +2586,14 @@ export function ProjectBoardView({
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
         data-vt-task-id={task.id}
+        data-pending-create={pendingCreate ? 'true' : undefined}
+        aria-busy={pendingCreate ? 'true' : undefined}
         data-task-status={task.status}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
         tabIndex={rowKbdActive ? 0 : -1}
         className={`vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
+          pendingCreate ? 'opacity-85' : ''
+        } ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
         } ${rowSelected ? 'bg-primary/5 ring-1 ring-inset ring-primary/50' : ''} ${
           rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
@@ -2538,18 +2604,20 @@ export function ProjectBoardView({
             <button
               type="button"
               role="checkbox"
+              disabled={pendingCreate}
               aria-checked={rowSelected}
               aria-label={t('softwareMeta.bulk.selectTaskAria', { title: taskTitleText(task) })}
               data-testid="task-bulk-select"
               data-task-id={task.id}
               onClick={(e) => {
                 e.stopPropagation();
+                if (pendingCreate) return;
                 onToggleTaskSelect(task.id, {
                   shiftKey: e.shiftKey,
                   orderedIds: orderedListIds,
                 });
               }}
-              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 ${
+              className={`grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40 md:size-6 ${
                 rowSelected || rowMenuOpen
                   ? 'opacity-100'
                   : 'md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus-visible:opacity-100'
@@ -2582,13 +2650,19 @@ export function ProjectBoardView({
               {task.taskKey}
             </Badge>
           )}
-          <Link
-            to="/$slug/tasks/$id"
-            params={{ slug, id: task.id }}
-            className="min-w-0 truncate rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {taskTitleText(task)}
-          </Link>
+          {pendingCreate ? (
+            <span className="min-w-0 truncate rounded text-sm font-medium text-foreground/80">
+              {taskTitleText(task)}
+            </span>
+          ) : (
+            <Link
+              to="/$slug/tasks/$id"
+              params={{ slug, id: task.id }}
+              className="min-w-0 truncate rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {taskTitleText(task)}
+            </Link>
+          )}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between sm:flex-nowrap">
@@ -2715,7 +2789,7 @@ export function ProjectBoardView({
                     field={cf}
                     value={val}
                     canEdit={canEdit}
-                    checkedOut={task.checkedOut}
+                    checkedOut={task.checkedOut || pendingCreate}
                     formatDate={(iso) => f.date(iso)}
                   />
                 );
@@ -2739,11 +2813,11 @@ export function ProjectBoardView({
                           type="button"
                           size="sm"
                           variant="ghost"
-                          disabled={customSortActive || prev === undefined}
+                          disabled={customSortActive || prev === undefined || pendingCreate || prevPending}
                           aria-label={t('task.moveUpOf', { title: taskTitleText(task) })}
                           data-testid="move-task-up"
                           onClick={(e) => {
-                            if (!customSortActive && onReorderTask && prev) {
+                            if (!customSortActive && onReorderTask && prev && !pendingCreate && !prevPending) {
                               if (isSecondInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'up');
                               onReorderTask(task.id, { place: 'before', anchorId: prev.id });
                             }
@@ -2763,11 +2837,11 @@ export function ProjectBoardView({
                           type="button"
                           size="sm"
                           variant="ghost"
-                          disabled={customSortActive || next === undefined}
+                          disabled={customSortActive || next === undefined || pendingCreate || nextPending}
                           aria-label={t('task.moveDownOf', { title: taskTitleText(task) })}
                           data-testid="move-task-down"
                           onClick={(e) => {
-                            if (!customSortActive && onReorderTask && next) {
+                            if (!customSortActive && onReorderTask && next && !pendingCreate && !nextPending) {
                               if (isSecondToLastInGroup) focusSiblingAfterBoundaryMove(e.currentTarget, 'down');
                               onReorderTask(task.id, { place: 'after', anchorId: next.id });
                             }
@@ -2789,6 +2863,7 @@ export function ProjectBoardView({
                 triggerTestId="list-row-menu-trigger"
                 contentTestId="list-row-menu-content"
                 includeVyItem
+                pendingCreate={pendingCreate}
                 open={rowMenuOpen}
                 onOpenChange={(nextOpen) => setOpenListMenuTaskId(nextOpen ? task.id : null)}
                 onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
@@ -3492,8 +3567,18 @@ export function ProjectBoardView({
                                   onToggleTaskSelect(task.id, { shiftKey, orderedIds: orderedBoardIds })
                               : undefined
                           }
-                          canMoveUp={!customSortActive && prev !== undefined}
-                          canMoveDown={!customSortActive && next !== undefined}
+                          canMoveUp={
+                            !customSortActive &&
+                            prev !== undefined &&
+                            !isPendingCreateTask(task.id) &&
+                            !isPendingCreateTask(prev.id)
+                          }
+                          canMoveDown={
+                            !customSortActive &&
+                            next !== undefined &&
+                            !isPendingCreateTask(task.id) &&
+                            !isPendingCreateTask(next.id)
+                          }
                           isSecondInColumn={idx === 1}
                           isSecondToLastInColumn={idx === items.length - 2}
                           customSortActive={customSortActive}
@@ -3503,12 +3588,24 @@ export function ProjectBoardView({
                           onDragOverCard={(e) => handleDragOverCard(e, task, idx, bucket)}
                           onDropOnCard={(e) => handleDropOnCard(e, task, idx, bucket)}
                           onMoveUp={() => {
-                            if (!customSortActive && onReorderTask && prev) {
+                            if (
+                              !customSortActive &&
+                              onReorderTask &&
+                              prev &&
+                              !isPendingCreateTask(task.id) &&
+                              !isPendingCreateTask(prev.id)
+                            ) {
                               onReorderTask(task.id, { place: 'before', anchorId: prev.id });
                             }
                           }}
                           onMoveDown={() => {
-                            if (!customSortActive && onReorderTask && next) {
+                            if (
+                              !customSortActive &&
+                              onReorderTask &&
+                              next &&
+                              !isPendingCreateTask(task.id) &&
+                              !isPendingCreateTask(next.id)
+                            ) {
                               onReorderTask(task.id, { place: 'after', anchorId: next.id });
                             }
                           }}

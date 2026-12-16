@@ -12,7 +12,30 @@ import type {
 } from '@ludy/kernel-contract';
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import type { TaskStatus } from './agents.ts';
-import { orpc, queryClient as defaultQueryClient } from './api.ts';
+import * as apiModule from './api.ts';
+import { getCurrentOrg as getHttpCurrentOrg } from './http-fetch.ts';
+
+function liveOrpc(): unknown {
+  return (apiModule as { orpc?: unknown }).orpc;
+}
+
+function liveDefaultQueryClient(): QueryClient | undefined {
+  return (apiModule as { queryClient?: QueryClient }).queryClient;
+}
+
+/** Reads the live org slug across production runtime and api.ts-mocked unit tests. */
+export function captureCurrentOrg(): string | null {
+  const apiOrg = (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg;
+  if (typeof apiOrg === 'function') {
+    return apiOrg();
+  }
+  return getHttpCurrentOrg();
+}
+
+export function isSameOrgContext(originOrg: string | null | undefined): boolean {
+  if (originOrg === undefined) return true;
+  return captureCurrentOrg() === originOrg;
+}
 
 export type OptimisticTaskField = 'priority' | 'assigneePositionId' | 'milestone' | 'due';
 
@@ -27,6 +50,7 @@ interface TrackerState {
   tokenSeq: number;
   fields: Map<string, FieldBaseline>;
   taskQueues: Map<string, Promise<void>>;
+  pendingCreateIds: Set<string>;
 }
 
 const TRACKERS = new WeakMap<QueryClient, TrackerState>();
@@ -39,14 +63,20 @@ function trackerFor(client: QueryClient): TrackerState {
       tokenSeq: 0,
       fields: new Map(),
       taskQueues: new Map(),
+      pendingCreateIds: new Set(),
     };
     TRACKERS.set(client, state);
   }
   return state;
 }
 
+/** Returns true while an optimistically created card still uses a client-only tempId awaiting server creation. */
+export function isOptimisticTaskPending(client: QueryClient, taskId: string): boolean {
+  return TRACKERS.get(client)?.pendingCreateIds.has(taskId) ?? false;
+}
+
 export function projectBoardRootKey(): QueryKey {
-  const boardApi = (orpc as { projects?: { board?: { key?: () => QueryKey } } } | undefined)?.projects?.board;
+  const boardApi = (liveOrpc() as { projects?: { board?: { key?: () => QueryKey } } } | undefined)?.projects?.board;
   const candidate = typeof boardApi?.key === 'function' ? boardApi.key() : undefined;
   return Array.isArray(candidate) ? candidate : ['projects', 'board'];
 }
@@ -67,11 +97,17 @@ export function endProjectBoardWave(client: QueryClient, onDrain: () => void): v
   }
 }
 
-export function invalidateClientProjectQueries(client: QueryClient, refreshDefault: () => Promise<void>): void {
-  if (client === defaultQueryClient) {
+export function invalidateClientProjectQueries(
+  client: QueryClient,
+  refreshDefault: () => Promise<void>,
+  originOrg?: string | null,
+): void {
+  if (!isSameOrgContext(originOrg)) return;
+  if (client === liveDefaultQueryClient()) {
     void refreshDefault();
     return;
   }
+  const orpc = liveOrpc();
   const projectsApi = (orpc as { projects?: { key?: () => QueryKey } } | undefined)?.projects;
   const tasksApi = (orpc as { tasks?: { key?: () => QueryKey } } | undefined)?.tasks;
   const projectsKey = typeof projectsApi?.key === 'function' ? projectsApi.key() : undefined;
@@ -92,13 +128,9 @@ function matchingBoardEntries(
   const matched: Array<[QueryKey, ProjectBoard]> = [];
   for (const [key, data] of entries) {
     if (!data || !Array.isArray(data.tasks)) continue;
-    if (opts.projectId !== undefined) {
-      if (data.project?.id === opts.projectId) matched.push([key, data]);
-      continue;
-    }
-    if (opts.taskId !== undefined && data.tasks.some((item) => item.id === opts.taskId)) {
-      matched.push([key, data]);
-    }
+    if (opts.projectId !== undefined && data.project?.id !== opts.projectId) continue;
+    if (opts.taskId !== undefined && !data.tasks.some((item) => item.id === opts.taskId)) continue;
+    matched.push([key, data]);
   }
   return matched;
 }
@@ -156,6 +188,7 @@ export interface OptimisticFieldContext {
   projectId?: string | undefined;
   field: OptimisticTaskField;
   token: number;
+  originOrg: string | null;
 }
 
 /**
@@ -169,11 +202,10 @@ export function applyOptimisticTaskFieldPatch(
     projectId?: string | undefined;
     field: OptimisticTaskField;
     patch: Partial<ProjectTaskCard>;
+    originOrg?: string | null | undefined;
   },
 ): OptimisticFieldContext {
-  cancelProjectBoardQueries(client);
-  beginProjectBoardWave(client);
-
+  const originOrg = opts.originOrg !== undefined ? opts.originOrg : captureCurrentOrg();
   const state = trackerFor(client);
   state.tokenSeq += 1;
   const token = state.tokenSeq;
@@ -190,12 +222,25 @@ export function applyOptimisticTaskFieldPatch(
   baseline.pendingCount += 1;
   baseline.latestToken = token;
 
+  beginProjectBoardWave(client);
+  if (!isSameOrgContext(originOrg)) {
+    return {
+      taskId: opts.taskId,
+      projectId: opts.projectId,
+      field: opts.field,
+      token,
+      originOrg,
+    };
+  }
+
+  cancelProjectBoardQueries(client);
   const entries = matchingBoardEntries(client, {
     projectId: opts.projectId,
     taskId: opts.taskId,
   });
 
   for (const [queryKey, board] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     const kHash = hashKey(queryKey);
     const existingTask = board.tasks.find((item) => item.id === opts.taskId);
     if (!existingTask) continue;
@@ -203,7 +248,9 @@ export function applyOptimisticTaskFieldPatch(
       baseline.snapshots.set(kHash, extractFieldSnapshot(existingTask, opts.field));
     }
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current) return current;
+      if (!current || (opts.projectId !== undefined && current.project?.id !== opts.projectId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: current.tasks.map((item) =>
@@ -218,15 +265,16 @@ export function applyOptimisticTaskFieldPatch(
     projectId: opts.projectId,
     field: opts.field,
     token,
+    originOrg,
   };
 }
 
-/** Rolls back only the specified field if no newer mutation for `(taskId, field)` superseded it. */
+/** Rolls back only the specified field if no newer mutation for `(taskId, field)` superseded it and the org matches. */
 export function rollbackOptimisticTaskFieldPatch(
   client: QueryClient,
   ctx: OptimisticFieldContext | undefined,
 ): void {
-  if (!ctx) return;
+  if (!ctx || !isSameOrgContext(ctx.originOrg)) return;
   const state = trackerFor(client);
   const baseline = state.fields.get(fieldKey(ctx.taskId, ctx.field));
   if (!baseline || baseline.latestToken !== ctx.token) return;
@@ -236,11 +284,14 @@ export function rollbackOptimisticTaskFieldPatch(
     taskId: ctx.taskId,
   });
   for (const [queryKey] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     const kHash = hashKey(queryKey);
     const saved = baseline.snapshots.get(kHash);
     if (!saved) continue;
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current) return current;
+      if (!current || (ctx.projectId !== undefined && current.project?.id !== ctx.projectId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: current.tasks.map((item) =>
@@ -257,7 +308,7 @@ export function commitOptimisticTaskFieldBaseline(
   ctx: OptimisticFieldContext | undefined,
   committedPatch: Partial<ProjectTaskCard>,
 ): void {
-  if (!ctx) return;
+  if (!ctx || !isSameOrgContext(ctx.originOrg)) return;
   const state = trackerFor(client);
   const baseline = state.fields.get(fieldKey(ctx.taskId, ctx.field));
   if (!baseline || baseline.pendingCount <= 1) return;
@@ -281,7 +332,11 @@ export function finishOptimisticTaskFieldPatch(
       state.fields.delete(key);
     }
   }
-  endProjectBoardWave(client, onDrain);
+  endProjectBoardWave(client, () => {
+    if (isSameOrgContext(ctx.originOrg)) {
+      onDrain();
+    }
+  });
 }
 
 /** Updates cached `revision` from a `tasks.update` response so chained edits never send stale revisions. */
@@ -290,11 +345,16 @@ export function updateOptimisticTaskRevision(
   taskId: string,
   revision: number,
   projectId?: string | undefined,
+  originOrg?: string | null | undefined,
 ): void {
+  if (!isSameOrgContext(originOrg)) return;
   const entries = matchingBoardEntries(client, { projectId, taskId });
   for (const [queryKey] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current) return current;
+      if (!current || (projectId !== undefined && current.project?.id !== projectId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: current.tasks.map((item) =>
@@ -346,6 +406,7 @@ export function serializeTaskMutation<T>(
 export interface OptimisticCreateTaskContext {
   projectId: string;
   tempId: string;
+  originOrg: string | null;
 }
 
 export function applyOptimisticTaskCreate(
@@ -365,18 +426,25 @@ export function applyOptimisticTaskCreate(
     milestoneId?: string | null | undefined;
     labelIds?: readonly string[] | undefined;
     beginWave?: boolean | undefined;
+    originOrg?: string | null | undefined;
   },
 ): OptimisticCreateTaskContext {
+  const originOrg = input.originOrg !== undefined ? input.originOrg : captureCurrentOrg();
+  const tempId = crypto.randomUUID();
+  if (!isSameOrgContext(originOrg)) {
+    return { projectId: input.projectId, tempId, originOrg };
+  }
   if (input.beginWave !== false) {
     cancelProjectBoardQueries(client);
     beginProjectBoardWave(client);
   }
 
-  const tempId = crypto.randomUUID();
+  trackerFor(client).pendingCreateIds.add(tempId);
   const nowIso = new Date().toISOString();
   const entries = matchingBoardEntries(client, { projectId: input.projectId });
 
   for (const [queryKey, board] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     const milestoneName =
       input.milestoneId !== undefined && input.milestoneId !== null
         ? ((board.milestones ?? []).find((m: ProjectMilestone) => m.id === input.milestoneId)?.name ?? null)
@@ -417,7 +485,9 @@ export function applyOptimisticTaskCreate(
     };
 
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current || current.tasks.some((t) => t.id === tempId)) return current;
+      if (!current || current.project?.id !== input.projectId || current.tasks.some((t) => t.id === tempId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: [...current.tasks, optimisticCard],
@@ -426,7 +496,7 @@ export function applyOptimisticTaskCreate(
     });
   }
 
-  return { projectId: input.projectId, tempId };
+  return { projectId: input.projectId, tempId, originOrg };
 }
 
 export function reconcileOptimisticTaskCreate(
@@ -435,10 +505,13 @@ export function reconcileOptimisticTaskCreate(
   serverTaskId: string | undefined,
 ): void {
   if (!ctx || !serverTaskId || serverTaskId === ctx.tempId) return;
+  trackerFor(client).pendingCreateIds.delete(ctx.tempId);
+  if (!isSameOrgContext(ctx.originOrg)) return;
   const entries = matchingBoardEntries(client, { projectId: ctx.projectId });
   for (const [queryKey] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current) return current;
+      if (!current || current.project?.id !== ctx.projectId) return current;
       const hasReal = current.tasks.some((t) => t.id === serverTaskId);
       const hasTemp = current.tasks.some((t) => t.id === ctx.tempId);
       if (!hasTemp) return current;
@@ -462,10 +535,15 @@ export function rollbackOptimisticTaskCreate(
   ctx: OptimisticCreateTaskContext | undefined,
 ): void {
   if (!ctx) return;
+  trackerFor(client).pendingCreateIds.delete(ctx.tempId);
+  if (!isSameOrgContext(ctx.originOrg)) return;
   const entries = matchingBoardEntries(client, { projectId: ctx.projectId });
   for (const [queryKey] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current || !current.tasks.some((t) => t.id === ctx.tempId)) return current;
+      if (!current || current.project?.id !== ctx.projectId || !current.tasks.some((t) => t.id === ctx.tempId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: current.tasks.filter((t) => t.id !== ctx.tempId),
@@ -475,16 +553,37 @@ export function rollbackOptimisticTaskCreate(
   }
 }
 
+export function finishOptimisticTaskCreate(
+  client: QueryClient,
+  ctx: OptimisticCreateTaskContext | undefined,
+): void {
+  if (!ctx) return;
+  if (!isSameOrgContext(ctx.originOrg)) {
+    trackerFor(client).pendingCreateIds.delete(ctx.tempId);
+    return;
+  }
+  // Keep tempId write-locked if it still remains in cache (for example when createTask settled without a server taskId).
+  const stillCached = matchingBoardEntries(client, { projectId: ctx.projectId, taskId: ctx.tempId }).length > 0;
+  if (!stillCached) {
+    trackerFor(client).pendingCreateIds.delete(ctx.tempId);
+  }
+}
+
 export interface OptimisticRemoveTaskContext {
   projectId: string;
   taskId: string;
+  originOrg: string | null;
   snapshots: Array<{ queryKey: QueryKey; task: ProjectTaskCard; index: number }>;
 }
 
 export function applyOptimisticTaskRemove(
   client: QueryClient,
-  opts: { projectId: string; taskId: string; beginWave?: boolean | undefined },
+  opts: { projectId: string; taskId: string; beginWave?: boolean | undefined; originOrg?: string | null | undefined },
 ): OptimisticRemoveTaskContext {
+  const originOrg = opts.originOrg !== undefined ? opts.originOrg : captureCurrentOrg();
+  if (!isSameOrgContext(originOrg)) {
+    return { projectId: opts.projectId, taskId: opts.taskId, originOrg, snapshots: [] };
+  }
   if (opts.beginWave !== false) {
     cancelProjectBoardQueries(client);
     beginProjectBoardWave(client);
@@ -494,13 +593,16 @@ export function applyOptimisticTaskRemove(
   const entries = matchingBoardEntries(client, { projectId: opts.projectId });
 
   for (const [queryKey, board] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
     const index = board.tasks.findIndex((t) => t.id === opts.taskId);
     if (index === -1) continue;
     const task = board.tasks[index];
     if (!task) continue;
     snapshots.push({ queryKey, task, index });
     client.setQueryData<ProjectBoard>(queryKey, (current) => {
-      if (!current || !current.tasks.some((t) => t.id === opts.taskId)) return current;
+      if (!current || current.project?.id !== opts.projectId || !current.tasks.some((t) => t.id === opts.taskId)) {
+        return current;
+      }
       return {
         ...current,
         tasks: current.tasks.filter((t) => t.id !== opts.taskId),
@@ -509,17 +611,20 @@ export function applyOptimisticTaskRemove(
     });
   }
 
-  return { projectId: opts.projectId, taskId: opts.taskId, snapshots };
+  return { projectId: opts.projectId, taskId: opts.taskId, originOrg, snapshots };
 }
 
 export function rollbackOptimisticTaskRemove(
   client: QueryClient,
   ctx: OptimisticRemoveTaskContext | undefined,
 ): void {
-  if (!ctx) return;
+  if (!ctx || !isSameOrgContext(ctx.originOrg)) return;
   for (const snap of ctx.snapshots) {
+    if (client.getQueryData(snap.queryKey) === undefined) continue;
     client.setQueryData<ProjectBoard>(snap.queryKey, (current) => {
-      if (!current || current.tasks.some((t) => t.id === ctx.taskId)) return current;
+      if (!current || current.project?.id !== ctx.projectId || current.tasks.some((t) => t.id === ctx.taskId)) {
+        return current;
+      }
       const nextTasks = [...current.tasks];
       const insertAt = Math.min(Math.max(0, snap.index), nextTasks.length);
       nextTasks.splice(insertAt, 0, snap.task);

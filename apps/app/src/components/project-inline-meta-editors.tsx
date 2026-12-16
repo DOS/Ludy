@@ -22,9 +22,12 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import {
   applyOptimisticTaskFieldPatch,
+  captureCurrentOrg,
   commitOptimisticTaskFieldBaseline,
   finishOptimisticTaskFieldPatch,
   invalidateClientProjectQueries,
+  isOptimisticTaskPending,
+  isSameOrgContext,
   readLatestTaskRevision,
   rollbackOptimisticTaskFieldPatch,
   serializeTaskMutation,
@@ -134,6 +137,8 @@ export function InlinePopoverSelect<T extends string>({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOption = options.find((opt) => opt.value === value);
+  const visibleLabel = selectedOption?.label ?? placeholder;
+  const computedAriaLabel = visibleLabel ? `${ariaLabel}: ${visibleLabel}` : ariaLabel;
 
   const closeAndReturnFocus = () => {
     setOpen(false);
@@ -144,7 +149,7 @@ export function InlinePopoverSelect<T extends string>({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-testid={triggerTestId}
-        aria-label={ariaLabel}
+        aria-label={computedAriaLabel}
         aria-expanded={open}
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
@@ -284,41 +289,51 @@ export function InlinePriorityEditor({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const priority: ProjectTaskPriority = task.priority ?? 'none';
-  const editable = canEdit && !task.checkedOut && (projectId !== undefined || onPrioritySaved !== undefined);
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable =
+    canEdit && !task.checkedOut && !pendingCreate && (projectId !== undefined || onPrioritySaved !== undefined);
 
-  type PriorityVars = {
+  type PriorityPayload = {
     projectId: string;
     taskId: string;
     priority: ProjectTaskPriority;
     idempotencyKey: string;
   };
+  type PriorityVars = {
+    payload: PriorityPayload;
+    originOrg: string | null;
+  };
   const baseSetMetadata = orpc.projects.task.setMetadata.mutationOptions();
   const setMetadata = useMutation<unknown, unknown, PriorityVars, OptimisticFieldContext>({
     ...(baseSetMetadata.mutationKey ? { mutationKey: baseSetMetadata.mutationKey } : {}),
     mutationFn: (vars) =>
-      serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+      serializeTaskMutation(activeQueryClient, vars.payload.taskId, async () => {
+        if (!isSameOrgContext(vars.originOrg)) return undefined;
         if (typeof baseSetMetadata.mutationFn === 'function') {
-          return (baseSetMetadata.mutationFn as (v: PriorityVars) => Promise<unknown>)(vars);
+          return (baseSetMetadata.mutationFn as (v: PriorityPayload) => Promise<unknown>)(vars.payload);
         }
-        return orpc.projects.task.setMetadata.call(vars);
+        return orpc.projects.task.setMetadata.call(vars.payload);
       }),
     onMutate: (vars) =>
       applyOptimisticTaskFieldPatch(activeQueryClient, {
-        taskId: vars.taskId,
-        projectId: vars.projectId,
+        taskId: vars.payload.taskId,
+        projectId: vars.payload.projectId,
         field: 'priority',
-        patch: { priority: vars.priority },
+        patch: { priority: vars.payload.priority },
+        originOrg: vars.originOrg,
       }),
     onSuccess: (_data, vars, ctx) => {
-      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { priority: vars.priority });
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { priority: vars.payload.priority });
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, vars, ctx) => {
       finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       });
     },
   });
@@ -347,17 +362,20 @@ export function InlinePriorityEditor({
 
   const handleSelect = (nextPriority: ProjectTaskPriority) => {
     closeAndFocusTrigger();
-    if (nextPriority === priority) return;
+    if (nextPriority === priority || isOptimisticTaskPending(activeQueryClient, task.id)) return;
     if (onPrioritySaved) {
       onPrioritySaved(task.id, nextPriority);
       return;
     }
     if (!projectId) return;
     setMetadata.mutate({
-      projectId,
-      taskId: task.id,
-      priority: nextPriority,
-      idempotencyKey: crypto.randomUUID(),
+      payload: {
+        projectId,
+        taskId: task.id,
+        priority: nextPriority,
+        idempotencyKey: crypto.randomUUID(),
+      },
+      originOrg: captureCurrentOrg(),
     });
   };
 
@@ -465,59 +483,86 @@ export function InlineAssigneeEditor({
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const seat = formatSeatDisplay(task.assigneePositionId, seats, rootAssignee, tt('unknownPosition'));
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
   const selectableSeats = seats.filter((s) => s.status !== 'archived' || s.id === task.assigneePositionId);
 
-  type AssigneeUpdateVars = {
+  type AssigneePayload = {
     id: string;
     assigneePositionId: string | null;
     expectedRevision?: number | undefined;
     idempotencyKey: string;
+  };
+  type AssigneeUpdateVars = {
+    payload: AssigneePayload;
+    originOrg: string | null;
   };
   type TaskUpdateResult = { taskId?: string; revision?: number | undefined };
   const baseUpdateTask = orpc.tasks.update.mutationOptions();
   const updateTask = useMutation<TaskUpdateResult | undefined, unknown, AssigneeUpdateVars, OptimisticFieldContext>({
     ...(baseUpdateTask.mutationKey ? { mutationKey: baseUpdateTask.mutationKey } : {}),
     mutationFn: (vars) =>
-      serializeTaskMutation(activeQueryClient, vars.id, async () => {
-        const latestRev = readLatestTaskRevision(activeQueryClient, vars.id, vars.expectedRevision, projectId);
-        const payload = latestRev !== undefined ? { ...vars, expectedRevision: latestRev } : vars;
+      serializeTaskMutation(activeQueryClient, vars.payload.id, async () => {
+        if (!isSameOrgContext(vars.originOrg)) return undefined;
+        const latestRev = readLatestTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          vars.payload.expectedRevision,
+          projectId,
+        );
+        const rpcPayload =
+          latestRev !== undefined ? { ...vars.payload, expectedRevision: latestRev } : vars.payload;
         const res =
           typeof baseUpdateTask.mutationFn === 'function'
-            ? await (baseUpdateTask.mutationFn as (v: AssigneeUpdateVars) => Promise<TaskUpdateResult | undefined>)(
-                payload,
+            ? await (baseUpdateTask.mutationFn as (v: AssigneePayload) => Promise<TaskUpdateResult | undefined>)(
+                rpcPayload,
               )
-            : await orpc.tasks.update.call(payload);
-        if (res && typeof res.revision === 'number') {
-          updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
+            : await orpc.tasks.update.call(rpcPayload);
+        if (res && typeof res.revision === 'number' && isSameOrgContext(vars.originOrg)) {
+          updateOptimisticTaskRevision(
+            activeQueryClient,
+            vars.payload.id,
+            res.revision,
+            projectId,
+            vars.originOrg,
+          );
         }
         return res;
       }),
     onMutate: (vars) =>
       applyOptimisticTaskFieldPatch(activeQueryClient, {
-        taskId: vars.id,
+        taskId: vars.payload.id,
         projectId,
         field: 'assigneePositionId',
-        patch: { assigneePositionId: vars.assigneePositionId },
+        patch: { assigneePositionId: vars.payload.assigneePositionId },
+        originOrg: vars.originOrg,
       }),
     onSuccess: (res, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       if (res && typeof res.revision === 'number') {
-        updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
+        updateOptimisticTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          res.revision,
+          projectId,
+          vars.originOrg,
+        );
       }
       commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, {
-        assigneePositionId: vars.assigneePositionId,
+        assigneePositionId: vars.payload.assigneePositionId,
       });
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       if (isTaskStaleRevision(err)) {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, vars, ctx) => {
       finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       });
     },
   });
@@ -557,16 +602,19 @@ export function InlineAssigneeEditor({
 
   const handleSelect = (nextSeatId: string | null) => {
     closeAndFocusTrigger();
-    if (nextSeatId === task.assigneePositionId) return;
+    if (nextSeatId === task.assigneePositionId || isOptimisticTaskPending(activeQueryClient, task.id)) return;
     if (onAssigneeSaved) {
       onAssigneeSaved(task.id, nextSeatId);
       return;
     }
     updateTask.mutate({
-      id: task.id,
-      assigneePositionId: nextSeatId,
-      ...taskRevisionPrecondition(task.revision),
-      idempotencyKey: crypto.randomUUID(),
+      payload: {
+        id: task.id,
+        assigneePositionId: nextSeatId,
+        ...taskRevisionPrecondition(task.revision),
+        idempotencyKey: crypto.randomUUID(),
+      },
+      originOrg: captureCurrentOrg(),
     });
   };
 
@@ -693,56 +741,66 @@ export function InlineMilestoneEditor({
   const selectableMilestones = milestones.filter(
     (m) => m.status !== 'archived' || m.id === task.milestoneId,
   );
-  const editable = canEdit && !task.checkedOut && (projectId !== undefined || onMilestoneSaved !== undefined);
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable =
+    canEdit && !task.checkedOut && !pendingCreate && (projectId !== undefined || onMilestoneSaved !== undefined);
 
-  type MilestoneVars = {
+  type MilestonePayload = {
     projectId: string;
     taskId: string;
     milestoneId: string | null;
     idempotencyKey: string;
   };
+  type MilestoneVars = {
+    payload: MilestonePayload;
+    originOrg: string | null;
+  };
   const baseSetMetadata = orpc.projects.task.setMetadata.mutationOptions();
   const setMetadata = useMutation<unknown, unknown, MilestoneVars, OptimisticFieldContext>({
     ...(baseSetMetadata.mutationKey ? { mutationKey: baseSetMetadata.mutationKey } : {}),
     mutationFn: (vars) =>
-      serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+      serializeTaskMutation(activeQueryClient, vars.payload.taskId, async () => {
+        if (!isSameOrgContext(vars.originOrg)) return undefined;
         if (typeof baseSetMetadata.mutationFn === 'function') {
-          return (baseSetMetadata.mutationFn as (v: MilestoneVars) => Promise<unknown>)(vars);
+          return (baseSetMetadata.mutationFn as (v: MilestonePayload) => Promise<unknown>)(vars.payload);
         }
-        return orpc.projects.task.setMetadata.call(vars);
+        return orpc.projects.task.setMetadata.call(vars.payload);
       }),
     onMutate: (vars) => {
       const nextMilestoneName =
-        vars.milestoneId !== null
-          ? (milestones.find((m) => m.id === vars.milestoneId)?.name ?? null)
+        vars.payload.milestoneId !== null
+          ? (milestones.find((m) => m.id === vars.payload.milestoneId)?.name ?? null)
           : null;
       return applyOptimisticTaskFieldPatch(activeQueryClient, {
-        taskId: vars.taskId,
-        projectId: vars.projectId,
+        taskId: vars.payload.taskId,
+        projectId: vars.payload.projectId,
         field: 'milestone',
         patch: {
-          milestoneId: vars.milestoneId,
+          milestoneId: vars.payload.milestoneId,
           milestoneName: nextMilestoneName,
         },
+        originOrg: vars.originOrg,
       });
     },
     onSuccess: (_data, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       const nextMilestoneName =
-        vars.milestoneId !== null
-          ? (milestones.find((m) => m.id === vars.milestoneId)?.name ?? null)
+        vars.payload.milestoneId !== null
+          ? (milestones.find((m) => m.id === vars.payload.milestoneId)?.name ?? null)
           : null;
       commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, {
-        milestoneId: vars.milestoneId,
+        milestoneId: vars.payload.milestoneId,
         milestoneName: nextMilestoneName,
       });
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, vars, ctx) => {
       finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       });
     },
   });
@@ -779,17 +837,20 @@ export function InlineMilestoneEditor({
 
   const handleSelect = (nextMilestoneId: string | null) => {
     closeAndFocusTrigger();
-    if ((task.milestoneId ?? null) === nextMilestoneId) return;
+    if ((task.milestoneId ?? null) === nextMilestoneId || isOptimisticTaskPending(activeQueryClient, task.id)) return;
     if (onMilestoneSaved) {
       onMilestoneSaved(task.id, nextMilestoneId);
       return;
     }
     if (!projectId) return;
     setMetadata.mutate({
-      projectId,
-      taskId: task.id,
-      milestoneId: nextMilestoneId,
-      idempotencyKey: crypto.randomUUID(),
+      payload: {
+        projectId,
+        taskId: task.id,
+        milestoneId: nextMilestoneId,
+        idempotencyKey: crypto.randomUUID(),
+      },
+      originOrg: captureCurrentOrg(),
     });
   };
 
@@ -910,56 +971,83 @@ export function InlineDueDateEditor({
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const overdue = isTaskOverdue(task);
-  const editable = canEdit && !task.checkedOut;
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
 
-  type DueUpdateVars = {
+  type DuePayload = {
     id: string;
     due: string | null;
     expectedRevision?: number | undefined;
     idempotencyKey: string;
+  };
+  type DueUpdateVars = {
+    payload: DuePayload;
+    originOrg: string | null;
   };
   type TaskUpdateResult = { taskId?: string; revision?: number | undefined };
   const baseUpdateTask = orpc.tasks.update.mutationOptions();
   const updateTask = useMutation<TaskUpdateResult | undefined, unknown, DueUpdateVars, OptimisticFieldContext>({
     ...(baseUpdateTask.mutationKey ? { mutationKey: baseUpdateTask.mutationKey } : {}),
     mutationFn: (vars) =>
-      serializeTaskMutation(activeQueryClient, vars.id, async () => {
-        const latestRev = readLatestTaskRevision(activeQueryClient, vars.id, vars.expectedRevision, projectId);
-        const payload = latestRev !== undefined ? { ...vars, expectedRevision: latestRev } : vars;
+      serializeTaskMutation(activeQueryClient, vars.payload.id, async () => {
+        if (!isSameOrgContext(vars.originOrg)) return undefined;
+        const latestRev = readLatestTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          vars.payload.expectedRevision,
+          projectId,
+        );
+        const rpcPayload =
+          latestRev !== undefined ? { ...vars.payload, expectedRevision: latestRev } : vars.payload;
         const res =
           typeof baseUpdateTask.mutationFn === 'function'
-            ? await (baseUpdateTask.mutationFn as (v: DueUpdateVars) => Promise<TaskUpdateResult | undefined>)(
-                payload,
+            ? await (baseUpdateTask.mutationFn as (v: DuePayload) => Promise<TaskUpdateResult | undefined>)(
+                rpcPayload,
               )
-            : await orpc.tasks.update.call(payload);
-        if (res && typeof res.revision === 'number') {
-          updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
+            : await orpc.tasks.update.call(rpcPayload);
+        if (res && typeof res.revision === 'number' && isSameOrgContext(vars.originOrg)) {
+          updateOptimisticTaskRevision(
+            activeQueryClient,
+            vars.payload.id,
+            res.revision,
+            projectId,
+            vars.originOrg,
+          );
         }
         return res;
       }),
     onMutate: (vars) =>
       applyOptimisticTaskFieldPatch(activeQueryClient, {
-        taskId: vars.id,
+        taskId: vars.payload.id,
         projectId,
         field: 'due',
-        patch: { due: vars.due },
+        patch: { due: vars.payload.due },
+        originOrg: vars.originOrg,
       }),
     onSuccess: (res, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       if (res && typeof res.revision === 'number') {
-        updateOptimisticTaskRevision(activeQueryClient, vars.id, res.revision, projectId);
+        updateOptimisticTaskRevision(
+          activeQueryClient,
+          vars.payload.id,
+          res.revision,
+          projectId,
+          vars.originOrg,
+        );
       }
-      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { due: vars.due });
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { due: vars.payload.due });
     },
-    onError: (err, _vars, ctx) => {
+    onError: (err, vars, ctx) => {
+      if (!isSameOrgContext(vars.originOrg) || !isSameOrgContext(ctx?.originOrg)) return;
       rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       if (isTaskStaleRevision(err)) {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, vars, ctx) => {
       finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
-        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries);
+        invalidateClientProjectQueries(activeQueryClient, refreshProjectQueries, vars.originOrg);
       });
     },
   });
@@ -1002,15 +1090,19 @@ export function InlineDueDateEditor({
 
   const commitDue = (nextDue: string | null) => {
     closeAndFocusTrigger();
+    if (isOptimisticTaskPending(activeQueryClient, task.id)) return;
     if (onDueSaved) {
       onDueSaved(task.id, nextDue);
       return;
     }
     updateTask.mutate({
-      id: task.id,
-      due: nextDue,
-      ...taskRevisionPrecondition(task.revision),
-      idempotencyKey: crypto.randomUUID(),
+      payload: {
+        id: task.id,
+        due: nextDue,
+        ...taskRevisionPrecondition(task.revision),
+        idempotencyKey: crypto.randomUUID(),
+      },
+      originOrg: captureCurrentOrg(),
     });
   };
 

@@ -19,8 +19,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -51,15 +49,18 @@ function createDeferred<T>(): Deferred<T> {
 
 const rpcControls = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  currentOrg: 'demo-org' as string | null,
   toastCalls: [] as Array<{ message: unknown; kind: string | undefined }>,
   setMetadataQueue: [] as Array<(input: Record<string, unknown>) => Promise<unknown>>,
   tasksUpdateQueue: [] as Array<(input: Record<string, unknown>) => Promise<unknown>>,
   createTaskQueue: [] as Array<(input: Record<string, unknown>) => Promise<unknown>>,
   removeTaskQueue: [] as Array<(input: Record<string, unknown>) => Promise<unknown>>,
+  setTaskDatesQueue: [] as Array<(input: Record<string, unknown>) => Promise<unknown>>,
   setMetadataCalls: [] as Array<Record<string, unknown>>,
   tasksUpdateCalls: [] as Array<Record<string, unknown>>,
   createTaskCalls: [] as Array<Record<string, unknown>>,
   removeTaskCalls: [] as Array<Record<string, unknown>>,
+  setTaskDatesCalls: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -117,16 +118,25 @@ vi.mock('../src/lib/api.ts', async () => {
       if (next) return next(input);
       return { projectId: input.projectId, taskId: input.taskId, removed: true };
     }
+    if (fullPath === 'projects.setTaskDates') {
+      rpcControls.setTaskDatesCalls.push(input);
+      const next = rpcControls.setTaskDatesQueue.shift();
+      if (next) return next(input);
+      return { projectId: input.projectId, taskId: input.taskId };
+    }
     return {};
   };
 
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
-      get: (_t, prop: string) => {
+      get: (_t, prop: string | symbol) => {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'catch' || prop === 'finally') {
+          return undefined;
+        }
         if (prop === 'queryOptions') {
           return (args?: { input?: unknown }) => ({
             queryKey: [...path, args?.input ?? {}],
-            queryFn: async () => null,
+            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
           });
         }
         if (prop === 'mutationOptions') {
@@ -150,6 +160,10 @@ vi.mock('../src/lib/api.ts', async () => {
     clientForOrg: () => node([]),
     orpc: node([]),
     queryClient: rpcControls.queryClient,
+    getCurrentOrg: () => rpcControls.currentOrg,
+    setCurrentOrg: (slug: string | null) => {
+      rpcControls.currentOrg = slug;
+    },
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
   };
 });
@@ -573,13 +587,184 @@ vi.mock('@ludy/ui/components/tabs', () => {
   };
 });
 
+vi.mock('@ludy/ui/components/sheet', () => {
+  const SheetCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+
+  function Sheet({
+    open: controlledOpen,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (next: boolean) => void;
+    children?: ReactNode;
+  }) {
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+    const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+    const setOpen = (next: boolean) => {
+      if (controlledOpen === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    };
+    return <SheetCtx.Provider value={{ open, setOpen }}>{children}</SheetCtx.Provider>;
+  }
+
+  function SheetTrigger({
+    render,
+    children,
+    ...rest
+  }: {
+    render?: ReactElement<Record<string, unknown>>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) {
+    const { open, setOpen } = useContext(SheetCtx);
+    const onClick = () => setOpen(!open);
+    if (render && isValidElement(render)) return cloneElement(render, { ...rest, onClick }, children);
+    return (
+      <button type="button" onClick={onClick} {...rest}>
+        {children}
+      </button>
+    );
+  }
+
+  function SheetClose({
+    render,
+    children,
+    ...rest
+  }: {
+    render?: ReactElement<Record<string, unknown>>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) {
+    const { setOpen } = useContext(SheetCtx);
+    const onClick = () => setOpen(false);
+    if (render && isValidElement(render)) return cloneElement(render, { ...rest, onClick }, children);
+    return (
+      <button type="button" onClick={onClick} {...rest}>
+        {children}
+      </button>
+    );
+  }
+
+  function SheetContent({
+    children,
+    closeLabel: _closeLabel,
+    side: _side,
+    showCloseButton: _showCloseButton,
+    ...rest
+  }: {
+    children?: ReactNode;
+    closeLabel?: string;
+    side?: 'left' | 'right';
+    showCloseButton?: boolean;
+    [key: string]: unknown;
+  }) {
+    const { open } = useContext(SheetCtx);
+    if (!open) return null;
+    return (
+      <div role="dialog" {...rest}>
+        {children}
+      </div>
+    );
+  }
+
+  const wrapTag =
+    (tag: 'div' | 'h2' | 'p') =>
+    ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => {
+      if (tag === 'h2') return <h2 {...rest}>{children}</h2>;
+      if (tag === 'p') return <p {...rest}>{children}</p>;
+      return <div {...rest}>{children}</div>;
+    };
+
+  return {
+    Sheet,
+    SheetBody: wrapTag('div'),
+    SheetClose,
+    SheetContent,
+    SheetDescription: wrapTag('p'),
+    SheetFooter: wrapTag('div'),
+    SheetHeader: wrapTag('div'),
+    SheetTitle: wrapTag('h2'),
+    SheetTrigger,
+  };
+});
+
+vi.mock('@ludy/ui/components/tooltip', () => ({
+  TooltipProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({
+    render,
+    children,
+    ...rest
+  }: {
+    render?: ReactElement<Record<string, unknown>>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => {
+    if (render && isValidElement(render)) {
+      const renderProps = render.props as Record<string, unknown>;
+      return cloneElement(
+        render,
+        { ...renderProps, ...rest },
+        children !== undefined ? children : (renderProps.children as ReactNode),
+      );
+    }
+    return <span {...rest}>{children}</span>;
+  },
+  TooltipContent: () => null,
+}));
+
+vi.mock('@ludy/ui/components/checkbox', () => ({
+  Checkbox: ({
+    checked,
+    indeterminate,
+    disabled,
+    onCheckedChange,
+    ...rest
+  }: {
+    checked?: boolean | 'indeterminate';
+    indeterminate?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (next: boolean) => void;
+    [key: string]: unknown;
+  }) => (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={indeterminate || checked === 'indeterminate' ? 'mixed' : String(Boolean(checked))}
+      disabled={Boolean(disabled)}
+      onClick={() => {
+        if (!disabled) onCheckedChange?.(!checked);
+      }}
+      {...rest}
+    />
+  ),
+}));
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+const { renderToStaticMarkup } = await import('react-dom/server');
+await bootstrapDom.teardownScopedDom();
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<Record<string, unknown>>()),
-    useParams: () => ({ slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' }),
+    useParams: () => ({
+      slug: rpcControls.currentOrg ?? 'demo-org',
+      id: '00000000-0000-4000-8000-000000000001',
+    }),
     useNavigate: () => () => Promise.resolve(),
-    useLocation: () => ({ pathname: '/demo-org/projects/00000000-0000-4000-8000-000000000001', searchStr: '' }),
+    useLocation: () => ({
+      pathname: `/${rpcControls.currentOrg ?? 'demo-org'}/projects/00000000-0000-4000-8000-000000000001`,
+      searchStr: '',
+    }),
     Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) =>
       createElement('a', { href: to ?? '#', ...rest }, children),
   };
@@ -587,12 +772,26 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 const { runViewTransition, taskViewTransitionName } = await import('../src/lib/view-transition.ts');
 const {
+  applyOptimisticTaskCreate,
+  applyOptimisticTaskFieldPatch,
+  applyOptimisticTaskRemove,
+  finishOptimisticTaskCreate,
+  isOptimisticTaskPending,
+  reconcileOptimisticTaskCreate,
+  rollbackOptimisticTaskCreate,
+  rollbackOptimisticTaskFieldPatch,
+  rollbackOptimisticTaskRemove,
+} = await import('../src/lib/project-optimistic.ts');
+const { DEFAULT_PROJECT_DISPLAY_PREFS } = await import('../src/lib/project-display-prefs.ts');
+const {
   InlineAssigneeEditor,
   InlineDueDateEditor,
   InlineMilestoneEditor,
   InlinePriorityEditor,
 } = await import('../src/components/project-inline-meta-editors.tsx');
 const { ProjectBoardView } = await import('../src/components/project-board.tsx');
+const { ProjectSpreadsheetView } = await import('../src/components/projects/project-spreadsheet-view.tsx');
+const { ProjectCalendarView } = await import('../src/components/projects/project-calendar-view.tsx');
 const { ProjectDetailView } = await import('../src/routes/projects.tsx');
 
 const PROJECT_ID = '00000000-0000-4000-8000-000000000001';
@@ -747,16 +946,18 @@ function makeBoard(tasks: ProjectTaskCard[]): ProjectBoard {
 }
 
 const domHarness = createScopedDomHarness(() => {
-  rpcControls.queryClient.clear();
+  rpcControls.currentOrg = 'demo-org';
   rpcControls.toastCalls.length = 0;
   rpcControls.setMetadataQueue.length = 0;
   rpcControls.tasksUpdateQueue.length = 0;
   rpcControls.createTaskQueue.length = 0;
   rpcControls.removeTaskQueue.length = 0;
+  rpcControls.setTaskDatesQueue.length = 0;
   rpcControls.setMetadataCalls.length = 0;
   rpcControls.tasksUpdateCalls.length = 0;
   rpcControls.createTaskCalls.length = 0;
   rpcControls.removeTaskCalls.length = 0;
+  rpcControls.setTaskDatesCalls.length = 0;
 });
 
 function wrap(locale: 'vi' | 'en', node: ReactNode): ReactNode {
@@ -769,6 +970,8 @@ function wrap(locale: 'vi' | 'en', node: ReactNode): ReactNode {
   );
 }
 
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
@@ -778,13 +981,20 @@ function submitForm(form: FakeDomNode): void {
 }
 
 function setInputValue(input: FakeDomNode, nextValue: string): void {
-  input.value = nextValue;
+  if (input.tagName === 'INPUT' && input.type === '') input.type = 'text';
+  fakeValueSetter?.call(input, nextValue);
   input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
   input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 10));
+}
+
 afterEach(async () => {
   await domHarness.teardownScopedDom();
+  rpcControls.queryClient.clear();
 });
 
 describe('Wave 22 Slice 3 (#9216): runViewTransition progressive helper', () => {
@@ -1196,19 +1406,40 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
         submitForm(addDialog.querySelector('form')!);
       });
 
-      // Card is visible on board at 0ms while createTask RPC is still pending!
+      // Card is visible on board at 0ms while createTask RPC is still pending, with writes locked until server taskId reconciles.
       expect(rpcControls.createTaskCalls).toHaveLength(1);
       expect(container.querySelectorAll('[data-testid="project-task-card"]')).toHaveLength(2);
       const optimisticCards = container.querySelectorAll('[data-testid="project-task-card"]');
-      expect(optimisticCards.some((c) => c.textContent.includes('Nhiệm vụ 0ms mới'))).toBe(true);
+      const pendingCard = optimisticCards.find((c) => c.textContent.includes('Nhiệm vụ 0ms mới'))!;
+      expect(pendingCard).toBeDefined();
+      expect(pendingCard.getAttribute('data-pending-create')).toBe('true');
+      expect(pendingCard.getAttribute('draggable')).toBe('false');
+      expect(pendingCard.querySelector('[data-testid="task-bulk-select"]')!.disabled).toBe(true);
+      expect(pendingCard.querySelector('[data-testid="task-assignee-chip"]')!.tagName).toBe('SPAN');
+      expect(pendingCard.querySelector('[data-testid="task-priority-badge"]')).toBeNull();
+      const prevRemoveCount = rpcControls.removeTaskCalls.length;
+      await act(async () => {
+        clickNode(pendingCard.querySelector('[data-testid="task-card-menu-trigger"]')!);
+      });
+      const pendingMenu = pendingCard.querySelector('[data-testid="task-card-menu-content"]')!;
+      expect(pendingMenu.querySelector('[data-testid="card-move-status-option-in_progress"]')!.disabled).toBe(true);
+      expect(pendingMenu.querySelector('[data-testid="task-menu-remove-item"]')!.disabled).toBe(true);
+      expect(rpcControls.removeTaskCalls).toHaveLength(prevRemoveCount);
+      await act(async () => {
+        clickNode(pendingCard.querySelector('[data-testid="task-card-menu-trigger"]')!);
+      });
 
       await act(async () => {
         createSuccessDeferred.resolve({ projectId: PROJECT_ID, taskId: 'created-real-999' });
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushAsync();
       });
 
       expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks.some((t) => t.id === 'created-real-999')).toBe(true);
+      const reconciledCard = container.querySelector('[data-task-id="created-real-999"]')!;
+      expect(reconciledCard.getAttribute('data-pending-create')).toBeNull();
+      expect(reconciledCard.getAttribute('draggable')).toBe('true');
+      expect(reconciledCard.querySelector('[data-testid="task-bulk-select"]')!.disabled).toBe(false);
+      expect(reconciledCard.querySelector('[data-testid="task-assignee-chip"]')!.tagName).toBe('BUTTON');
 
       // Test createTask error rollback & toast.
       const createFailDeferred = createDeferred<unknown>();
@@ -1227,8 +1458,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
 
       await act(async () => {
         createFailDeferred.reject(new Error('create failed'));
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushAsync();
       });
       expect(container.querySelectorAll('[data-testid="project-task-card"]')).toHaveLength(2);
       expect(rpcControls.toastCalls.some((c) => c.kind === 'error' && String(c.message).includes('create failed'))).toBe(true);
@@ -1244,7 +1474,9 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
         clickNode(container.querySelector('[data-testid="task-menu-remove-item"]')!);
       });
       const confirmLabel = catalog('vi').projects.task.removeConfirmBtn;
-      const dialogButtons = container.querySelectorAll('[role="dialog"] button');
+      const dialogButtons = container
+        .querySelectorAll('[role="dialog"]')
+        .flatMap((dlg) => dlg.querySelectorAll('button'));
       const confirmBtn =
         dialogButtons.find((btn) => btn.textContent.includes(confirmLabel)) ??
         dialogButtons[dialogButtons.length - 1]!;
@@ -1257,8 +1489,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
 
       await act(async () => {
         removeFailDeferred.reject(new Error('remove denied'));
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushAsync();
       });
 
       // Restored cleanly on rollback + error toast!
@@ -1288,8 +1519,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
       });
       await act(async () => {
         submitForm(asyncDialog.querySelector('form')!);
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushAsync();
       });
       // Mutation settled BEFORE animation frame invoked pendingFrameCb: invalidateQueries fired cleanly & delayed frame skips duplicate apply!
       expect(invalidateSpy).toHaveBeenCalled();
@@ -1308,8 +1538,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
       });
       await act(async () => {
         submitForm(afterDialog.querySelector('form')!);
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushAsync();
       });
       expect(invalidateSpy).toHaveBeenCalled();
       invalidateSpy.mockRestore();
@@ -1556,5 +1785,366 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(cssText).toContain('contain-intrinsic-size: auto 280px auto 520px');
     expect(cssText).toContain('@supports not (content-visibility: auto)');
     expect(cssText).toContain('contain: layout style paint');
+  });
+
+  it('locks tempId writes across List, Table, Calendar, drag-hover/adjacent-reorder anchors, and missing serverTaskId settle', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const saved = makeTask({
+      id: 'persisted-1',
+      title: 'Việc đã lưu',
+      status: 'todo',
+      due: '2026-12-16T16:59:00.000Z',
+    });
+    const otherColSaved = makeTask({
+      id: 'persisted-2',
+      title: 'Việc đang làm',
+      status: 'in_progress',
+      due: '2026-12-17T16:59:00.000Z',
+    });
+    const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([saved, otherColSaved]));
+
+    // 1) Missing serverTaskId on finishOptimisticTaskCreate must keep tempId locked while cached.
+    const createdCtx = applyOptimisticTaskCreate(rpcControls.queryClient, {
+      projectId: PROJECT_ID,
+      title: 'Việc đang tạo',
+      assigneePositionId: null,
+      status: 'todo',
+      due: '2026-12-16T16:59:00.000Z',
+    });
+    expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
+    finishOptimisticTaskCreate(rpcControls.queryClient, createdCtx);
+    expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
+    reconcileOptimisticTaskCreate(rpcControls.queryClient, createdCtx, undefined);
+    expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(true);
+
+    const boardTasks = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)!.tasks;
+
+    // 2) List view locks tempId row and disables adjacent move-task-down pointing at tempId.
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectBoardView
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            view="list"
+            tasks={boardTasks}
+            seats={[SEAT_MINH]}
+            milestones={[MILESTONE_V1]}
+            canEdit
+            includeCancelled={false}
+            creatingTask={false}
+            onMoveStatus={() => undefined}
+            onReorderTask={() => undefined}
+            onCreateTask={() => undefined}
+            onEditTask={() => undefined}
+            onRemoveTask={() => undefined}
+          />,
+        ),
+      );
+    });
+    const pendingListRow = container.querySelector(`[data-task-id="${createdCtx.tempId}"]`)!;
+    const savedListRow = container.querySelector(`[data-task-id="${saved.id}"]`)!;
+    expect(pendingListRow.getAttribute('data-pending-create')).toBe('true');
+    expect(pendingListRow.querySelector('[data-testid="task-bulk-select"]')!.disabled).toBe(true);
+    expect(pendingListRow.querySelector('[data-testid="list-row-status-trigger"]')!.disabled).toBe(true);
+    // In flat todo-sorted list (`persisted-1`, `persisted-2`, `tempId`): `persisted-2`'s `next` is `tempId`, so move-task-down is disabled.
+    const otherListRow = container.querySelector(`[data-task-id="${otherColSaved.id}"]`)!;
+    expect(savedListRow.querySelector('[data-testid="move-task-down"]')!.disabled).toBe(false);
+    expect(otherListRow.querySelector('[data-testid="move-task-down"]')!.disabled).toBe(true);
+
+    // 3) Cross-column dragover on a pending card in Board view highlights column without placing a card drop ring on tempId.
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectBoardView
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            view="board"
+            tasks={boardTasks}
+            seats={[SEAT_MINH]}
+            milestones={[MILESTONE_V1]}
+            canEdit
+            includeCancelled={false}
+            creatingTask={false}
+            onMoveStatus={() => undefined}
+            onReorderTask={() => undefined}
+            onCreateTask={() => undefined}
+            onEditTask={() => undefined}
+            onRemoveTask={() => undefined}
+          />,
+        ),
+      );
+    });
+    const otherColCard = container.querySelector(`[data-task-id="${otherColSaved.id}"]`)!;
+    const pendingBoardCard = container.querySelector(`[data-task-id="${createdCtx.tempId}"]`)!;
+    await act(async () => {
+      otherColCard.dispatchEvent({
+        type: 'dragstart',
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: { effectAllowed: '', setData: () => undefined },
+      });
+    });
+    await act(async () => {
+      pendingBoardCard.dispatchEvent({
+        type: 'dragover',
+        clientY: 1,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(pendingBoardCard.className).not.toContain('border-t-2');
+    expect(pendingBoardCard.className).not.toContain('border-b-2');
+    expect(container.querySelector('[data-testid="project-column"][data-status="todo"]')!.getAttribute('data-drop-over')).toBe('true');
+
+    // 4) Table view locks pending tempId row cells and excludes tempId from Select-All toggle.
+    let selectedIds: string[] = [];
+    const renderTable = (nextSelected: string[]) =>
+      wrap(
+        'vi',
+        <ProjectSpreadsheetView
+          slug="demo-org"
+          projectId={PROJECT_ID}
+          tasks={boardTasks}
+          seats={[SEAT_MINH]}
+          canEdit
+          includeCancelled={false}
+          creatingTask={false}
+          selectedTaskIds={nextSelected}
+          onToggleTaskSelect={(id) => {
+            selectedIds = selectedIds.includes(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id];
+          }}
+          onSelectAllTasks={(ids) => {
+            selectedIds = [...ids];
+          }}
+          onMoveStatus={() => undefined}
+          onCreateTask={() => undefined}
+          onEditTask={() => undefined}
+        />,
+      );
+    await act(async () => {
+      root.render(renderTable(selectedIds));
+    });
+    const pendingTableRow = container.querySelector(`[data-testid="spreadsheet-row-${createdCtx.tempId}"]`)!;
+    expect(pendingTableRow.getAttribute('data-pending-create')).toBe('true');
+    expect(pendingTableRow.querySelector(`[data-testid="spreadsheet-title-trigger-${createdCtx.tempId}"]`)).toBeNull();
+    expect(pendingTableRow.querySelector(`[data-testid="spreadsheet-open-task-${createdCtx.tempId}"]`)!.disabled).toBe(true);
+    expect(pendingTableRow.querySelector('[data-testid="task-bulk-select"]')!.disabled).toBe(true);
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="spreadsheet-select-all"]')!);
+    });
+    expect(selectedIds).toEqual([saved.id, otherColSaved.id]);
+    await act(async () => {
+      root.render(renderTable(selectedIds));
+    });
+    expect(container.querySelector('[data-testid="spreadsheet-select-all"]')!.getAttribute('aria-checked')).toBe('true');
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="spreadsheet-select-all"]')!);
+    });
+    expect(selectedIds).toEqual([]);
+
+    // 5) Calendar view locks pending tempId drag, edit, and reschedule popover triggers.
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectCalendarView
+            projectId={PROJECT_ID}
+            tasks={boardTasks}
+            milestones={[MILESTONE_V1]}
+            seats={[SEAT_MINH]}
+            displayPrefs={DEFAULT_PROJECT_DISPLAY_PREFS}
+            canWrite
+            savingTaskId={null}
+            creatingTask={false}
+            onRescheduleTask={() => undefined}
+            onCreateTaskOnDate={() => undefined}
+            onEditTask={() => undefined}
+            todayOverride="2026-12-15"
+            timeZoneOverride="Asia/Ho_Chi_Minh"
+          />,
+        ),
+      );
+    });
+    const pendingCalCard = container.querySelector(`[data-testid="calendar-task-${createdCtx.tempId}"]`)!;
+    expect(pendingCalCard.getAttribute('data-pending-create')).toBe('true');
+    expect(pendingCalCard.getAttribute('draggable')).toBe('false');
+    expect(pendingCalCard.querySelector(`[data-testid="calendar-reschedule-trigger-${createdCtx.tempId}"]`)!.disabled).toBe(true);
+
+    // Rollback cleans up pendingCreateIds cleanly.
+    rollbackOptimisticTaskCreate(rpcControls.queryClient, createdCtx);
+    expect(isOptimisticTaskPending(rpcControls.queryClient, createdCtx.tempId)).toBe(false);
+  });
+
+  it('guards optimistic inline edits, queued writes, create/remove & calendar reschedule against enterOrg() org switches and cache clearing', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    rpcControls.currentOrg = 'org-a';
+    const orgATask = makeTask({ id: 'shared-task-id', title: 'Task Org A', priority: 'none' });
+    const boardKey = ['projects', 'board', { projectId: PROJECT_ID }];
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgATask]));
+
+    function EditorHarness() {
+      const board = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey);
+      const currentTask = board?.tasks[0] ?? orgATask;
+      return (
+        <div>
+          <InlinePriorityEditor task={currentTask} projectId={PROJECT_ID} canEdit />
+          <InlineAssigneeEditor task={currentTask} projectId={PROJECT_ID} seats={[SEAT_MINH, SEAT_ALT]} canEdit />
+          <InlineDueDateEditor task={currentTask} projectId={PROJECT_ID} canEdit />
+        </div>
+      );
+    }
+
+    await act(async () => {
+      root.render(wrap('vi', <EditorHarness />));
+    });
+
+    const priorityDeferred = createDeferred<unknown>();
+    const assigneeDeferred = createDeferred<unknown>();
+    const dueQueuedDeferred = createDeferred<unknown>();
+    rpcControls.setMetadataQueue.push(() => priorityDeferred.promise);
+    rpcControls.tasksUpdateQueue.push(() => assigneeDeferred.promise, () => dueQueuedDeferred.promise);
+
+    // 1) Start optimistic Priority edit + serialized Assignee -> DueDate edits in org-a.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-priority-badge"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="inline-priority-option-urgent"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-assignee-chip"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="inline-assignee-option-${SEAT_ALT.id}"]`)!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-due-badge"]')!);
+    });
+    const dueInput = container.querySelector('[data-testid="inline-due-input"]')!;
+    await act(async () => {
+      setInputValue(dueInput, '2027-09-01');
+    });
+    await act(async () => {
+      submitForm(dueInput.closest('form')!);
+    });
+    expect(rpcControls.tasksUpdateCalls).toHaveLength(1);
+    expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.priority).toBe('urgent');
+
+    // 2) Simulate enterOrg('org-b'): clear shared QueryClient cache and switch active org mid-flight.
+    const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
+    invalidateSpy.mockClear();
+    rpcControls.toastCalls.length = 0;
+    await rpcControls.queryClient.cancelQueries();
+    rpcControls.queryClient.clear();
+    rpcControls.currentOrg = 'org-b';
+
+    // Settle failing Priority + resolving Assignee while in org-b:
+    // - cleared cache entry MUST stay undefined (never recreated by rollback/revision update!)
+    // - queued second tasks.update RPC MUST abort before hitting org-b
+    // - zero error toasts and zero invalidations leak into org-b
+    await act(async () => {
+      priorityDeferred.reject(new Error('org-a priority failure'));
+      assigneeDeferred.resolve({ taskId: orgATask.id, revision: 9 });
+      await flushAsync();
+    });
+    expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
+    expect(rpcControls.tasksUpdateCalls).toHaveLength(1);
+    expect(rpcControls.toastCalls).toHaveLength(0);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // 3) Same org-switch test for createTask & removeTask inside ProjectDetailView when org-b seeds new cache.
+    rpcControls.currentOrg = 'org-a';
+    rpcControls.toastCalls.length = 0;
+    const detailTask = makeTask({ id: 'detail-a-1', title: 'Task A Detail', priority: 'low' });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([detailTask]));
+
+    await act(async () => {
+      root.render(wrap('vi', <ProjectDetailView initialView="board" />));
+    });
+
+    const createDef = createDeferred<unknown>();
+    const removeDef = createDeferred<unknown>();
+    rpcControls.createTaskQueue.push(() => createDef.promise);
+    rpcControls.removeTaskQueue.push(() => removeDef.promise);
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="project-header-add-task-button"]')!);
+    });
+    const addDlg = container.querySelector('[data-testid="project-header-add-task-dialog"]')!;
+    await act(async () => {
+      setInputValue(addDlg.querySelector('[data-testid="project-header-add-task-title"]')!, 'Cross-org temp');
+    });
+    await act(async () => {
+      submitForm(addDlg.querySelector('form')!);
+    });
+    const firstCard = container.querySelector('[data-testid="project-task-card"][data-task-id="detail-a-1"]')!;
+    const firstCardMenu = firstCard.querySelector('[data-testid="task-card-menu-trigger"]')!;
+    await act(async () => {
+      clickNode(firstCardMenu);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="task-menu-remove-item"]')!);
+    });
+    const confirmLabel = catalog('vi').projects.task.removeConfirmBtn;
+    const confirmBtn = container
+      .querySelectorAll('[role="dialog"]')
+      .flatMap((dlg) => dlg.querySelectorAll('button'))
+      .find((b) => b.textContent.includes(confirmLabel))!;
+    await act(async () => {
+      clickNode(confirmBtn);
+    });
+
+    // Switch to org-b, clear cache, and populate org-b's own board under the same synthetic cache key.
+    await rpcControls.queryClient.cancelQueries();
+    rpcControls.queryClient.clear();
+    rpcControls.currentOrg = 'org-b';
+    const orgBTask = makeTask({ id: 'detail-b-1', title: 'Task Org B Clean', priority: 'high' });
+    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBTask]));
+    invalidateSpy.mockClear();
+
+    await act(async () => {
+      createDef.reject(new Error('org-a create failed'));
+      removeDef.reject(new Error('org-a remove failed'));
+      await flushAsync();
+    });
+
+    const afterBoard = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)!;
+    expect(afterBoard.tasks.map((t) => t.id)).toEqual(['detail-b-1']);
+    expect(rpcControls.toastCalls).toHaveLength(0);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Also verify helper rollback functions never recreate cleared snapshots when cache was wiped directly.
+    const fieldCtx = applyOptimisticTaskFieldPatch(rpcControls.queryClient, {
+      taskId: orgBTask.id,
+      projectId: PROJECT_ID,
+      field: 'priority',
+      patch: { priority: 'urgent' },
+      originOrg: 'org-b',
+    });
+    const removedCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
+      projectId: PROJECT_ID,
+      taskId: orgBTask.id,
+      originOrg: 'org-b',
+    });
+    rpcControls.queryClient.clear();
+    rollbackOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx);
+    rollbackOptimisticTaskRemove(rpcControls.queryClient, removedCtx);
+    expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
+    invalidateSpy.mockRestore();
   });
 });
