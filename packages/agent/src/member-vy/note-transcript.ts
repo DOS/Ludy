@@ -497,6 +497,40 @@ function cleanTitleCandidate(raw: string): string | null {
   return cleaned;
 }
 
+interface PendingHeaderSpeaker {
+  speaker: string;
+  timestamp: string | null;
+}
+
+function applyVoiceSegmentsInPlainMode(
+  initialSpeaker: PendingHeaderSpeaker | null,
+  segs: readonly CueVoiceSegment[],
+  pushUtterance: (speaker: string | null, timestamp: string | null, text: string) => void,
+): PendingHeaderSpeaker | null {
+  let active: PendingHeaderSpeaker | null = initialSpeaker;
+  for (const seg of segs) {
+    if (seg.voiceSpeaker !== null) {
+      if (seg.text) {
+        pushUtterance(seg.voiceSpeaker, null, seg.text);
+      }
+      active = seg.closedVoice ? null : { speaker: seg.voiceSpeaker, timestamp: null };
+    } else {
+      if (seg.text) {
+        if (active) {
+          pushUtterance(active.speaker, active.timestamp, seg.text);
+        } else {
+          const extracted = extractLeadingSpeakerAndText(seg.text, true);
+          pushUtterance(extracted.speaker, null, extracted.text);
+        }
+      }
+      if (seg.closedVoice) {
+        active = null;
+      }
+    }
+  }
+  return active;
+}
+
 /** Parses WebVTT (.vtt), SubRip (.srt), or speaker-prefixed raw transcripts in strict O(n) linear time. */
 export function parseTranscriptLinear(
   raw: string,
@@ -659,7 +693,7 @@ export function parseTranscriptLinear(
     flushCue();
   } else {
     // Plain text / Zoom / Meet / Otter / Fireflies transcript.
-    let pendingHeaderSpeaker: { speaker: string; timestamp: string | null } | null = null;
+    let pendingHeaderSpeaker: PendingHeaderSpeaker | null = null;
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i]!.trim();
       if (!trimmed) {
@@ -693,28 +727,7 @@ export function parseTranscriptLinear(
 
       const segs = splitCueVoiceSegmentsLinear(trimmed);
       if (segs.some((s) => s.voiceSpeaker !== null || s.closedVoice)) {
-        let openVoiceSpeaker: string | null = pendingHeaderSpeaker?.speaker ?? null;
-        for (const seg of segs) {
-          if (seg.voiceSpeaker !== null) {
-            if (seg.text) {
-              pushUtterance(seg.voiceSpeaker, null, seg.text);
-            }
-            openVoiceSpeaker = seg.closedVoice ? null : seg.voiceSpeaker;
-          } else {
-            if (seg.text) {
-              if (openVoiceSpeaker) {
-                pushUtterance(openVoiceSpeaker, null, seg.text);
-              } else {
-                const extracted = extractLeadingSpeakerAndText(seg.text, true);
-                pushUtterance(extracted.speaker, null, extracted.text);
-              }
-            }
-            if (seg.closedVoice) {
-              openVoiceSpeaker = null;
-            }
-          }
-        }
-        pendingHeaderSpeaker = openVoiceSpeaker ? { speaker: openVoiceSpeaker, timestamp: null } : null;
+        pendingHeaderSpeaker = applyVoiceSegmentsInPlainMode(pendingHeaderSpeaker, segs, pushUtterance);
         continue;
       }
 

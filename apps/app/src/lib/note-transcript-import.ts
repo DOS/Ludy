@@ -652,6 +652,35 @@ export function decodeTranscriptFileBytes(bytes: Uint8Array): string {
   return decoded;
 }
 
+function applyVoiceSegmentsInPlainModeClient(
+  initialSpeaker: string | null,
+  segs: readonly CueVoiceSegment[],
+  pushParsedUtterance: (speaker: string | null, text: string) => void,
+): string | null {
+  let active: string | null = initialSpeaker;
+  for (const seg of segs) {
+    if (seg.voiceSpeaker !== null) {
+      if (seg.text) {
+        pushParsedUtterance(seg.voiceSpeaker, seg.text);
+      }
+      active = seg.closedVoice ? null : seg.voiceSpeaker;
+    } else {
+      if (seg.text) {
+        if (active) {
+          pushParsedUtterance(active, seg.text);
+        } else {
+          const extracted = extractSpeakerPrefix(seg.text);
+          pushParsedUtterance(extracted.speaker, extracted.text);
+        }
+      }
+      if (seg.closedVoice) {
+        active = null;
+      }
+    }
+  }
+  return active;
+}
+
 /** Parses WebVTT (.vtt), SubRip (.srt), and speaker-prefixed transcripts strictly in O(n) time. */
 export function parseTranscriptLinearClient(
   rawInput: string,
@@ -803,28 +832,7 @@ export function parseTranscriptLinearClient(
       const segs = splitCueVoiceSegmentsLinear(trimmed);
       if (segs.length === 0) continue;
       if (segs.some((s) => s.voiceSpeaker !== null || s.closedVoice)) {
-        let openVoiceSpeaker: string | null = pendingHeaderSpeaker;
-        for (const seg of segs) {
-          if (seg.voiceSpeaker !== null) {
-            if (seg.text) {
-              pushParsedUtterance(seg.voiceSpeaker, seg.text);
-            }
-            openVoiceSpeaker = seg.closedVoice ? null : seg.voiceSpeaker;
-          } else {
-            if (seg.text) {
-              if (openVoiceSpeaker) {
-                pushParsedUtterance(openVoiceSpeaker, seg.text);
-              } else {
-                const extracted = extractSpeakerPrefix(seg.text);
-                pushParsedUtterance(extracted.speaker, extracted.text);
-              }
-            }
-            if (seg.closedVoice) {
-              openVoiceSpeaker = null;
-            }
-          }
-        }
-        pendingHeaderSpeaker = openVoiceSpeaker;
+        pendingHeaderSpeaker = applyVoiceSegmentsInPlainModeClient(pendingHeaderSpeaker, segs, pushParsedUtterance);
         continue;
       }
       const lineText = segs.map((s) => s.text).filter(Boolean).join(' ');
