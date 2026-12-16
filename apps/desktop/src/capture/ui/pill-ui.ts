@@ -62,6 +62,7 @@ export function bootPillUi(): void {
       pillSetExpanded?: (expanded: boolean) => Promise<{ ok: boolean; expanded: boolean }>;
       openMacAudioSettings?: () => Promise<void>;
       onPillUpdate(cb: (state: PillViewPayload) => void): () => void;
+      onPillFocusNote?: (cb: () => void) => () => void;
     };
   }).ludyDesktopBridge;
   if (!bridge) return;
@@ -366,6 +367,10 @@ export function bootPillUi(): void {
   });
 
   bridge.onPillUpdate(render);
+  bridge.onPillFocusNote?.(() => {
+    if (stopping) return;
+    setExpandedUi(true, 'input');
+  });
   void bridge.pillInit().then(render);
 }
 

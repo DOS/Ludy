@@ -1049,6 +1049,77 @@ describe('holdsContactDetail: no loosening in a text that holds a phone sign or 
   it('keeps a phone sign that a mark inside a word would hide when the marks are taken off (PO review of #9107)', () => {
     for (const text of ['x̲zalo nhé, 987.654.321 đ', 'Gọi̲em 987.654.321 đ', 'a\u0301zalo nhé, 987.654.321 đ', 'Za̲l̂o DH-2026-001245(1.500.000']) expect(holdsContactDetail(text), text).toBe(true);
   });
+
+  it('reads parenthesised, full-stop, circled and dingbat digits and CJK numerals as digits, in detection and scrub (#9108)', () => {
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⒈⒉⒊⒋⒌⒍⒎⒏⒐', 'Gọi ⓪❶❷❸❹❺❻❼❽❾', 'Gọi ➀➁➂➃➄➅➆➇➈', 'Gọi ➊➋➌➍➎➏➐➑➒', 'Gọi 〇九一二三四五六七八', 'Zalo 零九一二三四五六七八', 'Gọi ⓪⑨①②③④⑤⑥⑦⑧', 'Gọi 〇九一 二三四 五六七八']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+      expect(/[0-9]{7}/u.test(scrubbed), scrubbed).toBe(false);
+    }
+    expect(normaliseContactText('Gọi ⑴⑵⑶')).toBe('Gọi 123');
+  });
+
+  it('keeps an ordinary Chinese sentence and short numerals as they are (#9108)', () => {
+    expect(scrubContactDetails('Chúng tôi 一个人 和 一二三', 100)).toBe('Chúng tôi 一个人 和 一二三');
+    for (const text of ['我有一二三', 'Mã ② và ⑩ trang', 'Hợp đồng 一个人', 'Tầng ⑶ phòng ⑷']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('judges a label that ends in an accented letter with its marks off, and keeps an accented ending clean (#9066)', () => {
+    for (const text of ['Xem eviĺ.com', 'Xem café.com', 'Xem bánhmì.vn', 'Xem ñ.com', 'Xem eviĺ.com'.normalize('NFD'), 'Xem café.com'.normalize('NFD'), 'Mở bánhmì.vn/x']) expect(holdsContactDetail(text), text).toBe(true);
+    for (const text of ['xong.họp', 'anh.bình', 'ổn.định', 'lúc 9.30.sáng', 'TP.Hồ Chí Minh', 'Q.1, P.Bến Nghé']) expect(holdsContactDetail(text), text).toBe(false);
+  });
+
+  it('stays linear on numerals and accented labels, with a code tail so the gate runs (#9108, #9066)', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['⑴'.repeat(100000), '〇九一'.repeat(60000), '一'.repeat(150000), 'é.'.repeat(100000), 'ñ.com '.repeat(40000), '❶ '.repeat(80000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: a sign word glued to look-alikes or with a tone keeps the loosenings off (#9108)', () => {
+  it('reads a swapped letter inside a longer token and a tone or horn on a long sign word as the sign', () => {
+    for (const text of ['xZaIo MST 0312345678', 'ZaIoanh MST 0312345678', '4ZaIo MST 0312345678', 'x4ZaIo MST 0312345678', 'Z\u00e0lo MST 0312345678', 'Zal\u00f4 MST 0312345678', 'Zal\u01a1 nh\u00e9, 987.654.321 \u0111', 'Z\u00e0loAnh MST 0312345678', 'Hotl\u00ecne MST 0312345678', 'Vib\u00ear MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+
+  it('leaves ordinary words alone that the same reading could catch', () => {
+    for (const text of ['H\u00e8 n\u00e0y iPhone MST 0312345678', 'G\u00f3i h\u00e0ng MST 0312345678', 'G\u1ecfi cu\u1ed1n, MST 0312345678', 'Gonzalo MST 0312345678', 'Mobifone MST 0312345678', 'Skyline MST 0312345678', 'Ph\u00f2ng h\u1ecdp, MST 0312345678']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+});
+
+describe('holdsContactDetail: numerals read as digits never hide what the digits of other scripts alone showed (#9108, review)', () => {
+  it('judges the text with the digits of other scripts read as ASCII and the numerals left as written', () => {
+    for (const text of ['\u0660\u0662\u0668-\u2776 DH-2026-001245', '\u0660\u0662\u0668/\u2776 DH-2026-001245', '\u0660\u0662\u0668-\u24ff DH-2026-001245', 'Ph\u00f2ng \u0660\u0662\u0668-\u2776 DH-2026-001245', '9\u0666\u0662 \u0668\u24881\u0665', '\u2776\u0660\u2460 05/12/2026', ' \u0111 \u0661\u24ff\u24ea\u0669 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+    expect(scrubContactDetails('\u2776\u0660\u2460 05/12/2026', 300)).toBe('');
+  });
+
+  it('stays linear on a long run of dashes in a label that ends in an accented letter', () => {
+    const started = Date.now();
+    holdsContactDetail('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245');
+    scrubContactDetails('Xem a' + '-'.repeat(100000) + '\u00e9.com DH-2026-001245', 300000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: a lone parenthesised numeral is a list marker (#9108, review)', () => {
+  it('leaves ⑴ and ⒈ alone next to an amount, a year or a code, and reads a run of them as digits', () => {
+    for (const text of ['⑴ 1.500.000đ', '⑴ 100.000đ ⑵ 200.000đ ⑶ 300.000đ', 'Kế hoạch: ⑴ 2025 ⑵ 2026 ⑶ 2027', 'Năm ⑴ 2025 - ⑵ 2026', '⑴ 2026-2027 ⑵ 2027-2028', 'Đơn DH-2026-001245 ⑴', 'Giá ⑴ 50k ⑵ 60k', 'Lớp ⑴ 30 HS', 'Ngày ⑴⑵/⑴⑵/2026']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+    for (const text of ['Gọi ⑴⑵⑶⑷⑸⑹⑺⑻⑼', 'Gọi ⓪ ⑨ ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻', 'Gọi ⑼⑻⑺⑹⑸⑷⑶⑵⑴', 'Quy trình ⑴ ⑵ ⑶ ⑷ ⑸ ⑹ ⑺ ⑻ ⑼', 'Zalo ⓪⑨⑴②③④⑤⑥⑦⑧']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
 });
 
 describe('holdsContactDetail: a combining mark inside a number or after its separator (#9117)', () => {
@@ -1148,5 +1219,107 @@ describe('holdsContactDetail: a combining mark inside a number or after its sepa
       scrubContactDetails(text + tail, 300000);
     }
     expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('holdsContactDetail: any sign between the groups of a number, and near variants of the chain cases (#9140 parts 2 and 3)', () => {
+  it('finds a number whose groups are joined by any character that is no letter, digit, mark, space, dot or dash', () => {
+    for (const text of ['0912:345:678', '0912!345!678', '0912=345=678', '0912\u2215345\u2215678', '0912\u2044345\u2044678', 'G\u1ecdi 0912 ? 345 ? 678', '0912?345?678', '0912+345+678', '0912&345&678', '0912%345%678', '0912@345@678', '0912$345$678', '0912\u2192345\u2192678', 'Zalo 912:345:678', '0912 : 345 : 678', '0912::345::678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+      expect(holdsContactDetail(scrubbed), text).toBe(false);
+    }
+  });
+
+  it('keeps times, dates, amounts, ratios and sums clean with the same signs', () => {
+    for (const text of ['H\u1ecdp 09:30 ng\u00e0y 12/05', 'T\u1eeb 08:30 \u0111\u1ebfn 09:30', 'T\u1ec9 l\u1ec7 9:5:1', '\u0110i\u1ec3m 8:9:10', '12%+15%+20%', '2+2=4', 'Ph\u00f2ng 0912?', 'H\u1ea1n 15:00 h\u00f4m 12/05, m\u00e3 0123:45', 'S\u1ed1 0900:12:34 ghi ch\u00fa']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+
+  it('leaves a clock time with a fraction of a second alone, in a sentence, a transcript cue or a video note (Codex review of #9148)', () => {
+    for (const text of ['Ho\u00e0n t\u1ea5t l\u00fac 09:30:00.123', 'Xem l\u1ea1i \u0111o\u1ea1n 00:12:34.567 trong video', 'L\u00fac 08:15:30.500 h\u1ec7 th\u1ed1ng l\u1ed7i', '00:00:01.000 --> 00:00:04.000', '00:01:23,456 --> 00:01:25,789', 'L\u00fac 23:59:59.9']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+      expect(scrubContactDetails(text, 100), text).toBe(text);
+    }
+    expect(holdsContactDetail('0912:345:678')).toBe(true);
+    expect(holdsContactDetail('G\u1ecdi 09:30:00.123 0912345678')).toBe(true);
+  });
+
+  it('never holds less than the list of separators did, whatever sign is added next to it', () => {
+    for (const text of ['\u0111\u1ed3ng 500+456 ? 12:1234 456/28 nh\u00e9', '0912/345/678 = 12:30', '0912,345,678 + 5%', '(028) 3822:1234']) {
+      const withoutExtra = text.replace(/[:=+%?]/gu, ' ');
+      if (holdsContactDetail(withoutExtra)) expect(holdsContactDetail(text), text).toBe(true);
+    }
+  });
+
+  it('finds the chain behind a phone word with a mark or look-alike on the word, a filler word, a glued digit and short groups in front', () => {
+    for (const text of ['Za\u0332lo 912/345/678', 'Z\u00e1lo 912/345/678', 'Z\u0430lo 912/345/678', 'ZAL\u00d4 912/345/678', 'Zalo em 912/345/678', 'Zalo c\u1ee7a ch\u1ecb 912/345/678', 'Zalo s\u1ed1 912/345/678', 'Viber em 584/912/345/678', 'Zalo5-09/12/34/56/78', 'Zalo 1.2.912/345/678', 'Zalo: 1.2.912/345/678', 'Zalo 1-2-912/345/678']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{3}/u.test(scrubbed), text).toBe(false);
+      expect(holdsContactDetail(scrubbed), text).toBe(false);
+    }
+  });
+
+  it('leaves amounts, dates and lists alone behind the same words', () => {
+    for (const text of ['Zalo 1.000/2.000/3.000 \u0111', 'Zalo 50.000/100.000', 'Zalo 300/500/700\u0111', 'Zalo em 300/500/700 ngh\u00ecn', 'Zalo em 1.2.3', 'Zalo c\u1ee7a ch\u1ecb 1.500.000\u0111', 'Zalo 05/12/26, 15/12', 'Zalo5 500/700/900k', 'M\u00e3 912/345/678', 'T\u1ed5ng 912/345/678 \u0111', 'Zalo 2026/2027', 'Zalo em \u0111i h\u1ecdp 912/345/678', 'Zalo 7.000/8.000/9.000']) {
+      expect(holdsContactDetail(text), text).toBe(false);
+    }
+  });
+
+  it('keeps what dev held where the normaliser makes the new sign or the word is glued to a digit (PO-line review of #9140)', () => {
+    for (const text of [
+      'Ph\u00f2ng 2/(84)28/3822', 'L\u00f4 5/(84)28/3822', '12/(84)09/2026', 'x 31(84)345/000', 'Gi\u00e1 09 1\u21555678/2026', '000\u2155912/2026 k',
+      '5Zalo 912/345/678', 'Q1zalo 912/345/678', '2Viber: 584/912/345/678', '1zalo 5-09/12/34/56/78', 'Q1LH 900/100/200',
+      'Telegram: 345, \u0301912/ 2026\u0301/ 09\u0323', 'x\u0332zalo \uff17\ud835\udfce \u0662\ud835\udfd0/\u06696 / \u0660\ud835\udfd6\u0e59-inbo\ud835\udfecx',
+    ]) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe(text === 'x 31(84)345/000' ? 'x /000' : '');
+    }
+  });
+
+  it('stays linear on long chains of any sign, with a code tail', () => {
+    const tail = ' DH-2026-001245';
+    const started = Date.now();
+    for (const text of ['1:'.repeat(50000), '0:9'.repeat(33000), '912!'.repeat(25000), '0 ? '.repeat(25000), 'Zalo em '.repeat(12000)]) {
+      holdsContactDetail(text + tail);
+      scrubContactDetails(text + tail, 300000);
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe('scrubContactDetails: numerals read as digits keep every fail-closed check of the other-script digit text (#9108, PO security review of #9115)', () => {
+  it('returns nothing for a number that a Tel word and numerals or digits of other scripts hid', () => {
+    for (const text of ['Tel: 0\u066924\u00b281\u2478', 'Tel: \u24ff\u30073-1\u3251  \u247d4\u2476 \u066000 nh\u00e9', 'tel:viber \u247b436\u2473\u2468\u00bd4 0312345678', 'Tel: \u247812345678', 'tel:viber \u247812/345/678', 'https://zalo.me \u247812/345/678']) {
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+  });
+});
+
+describe('holdsContactDetail: more numerals read as digits (#9140, the LOW numerals of the review of #9115)', () => {
+  it('reads double circled digits, circled ideographs, circled sans-serif zeros and CJK numerals mixed with ASCII digits', () => {
+    for (const text of ['Gọi ⓵⓶⓷⓸⓹⓺⓻⓼⓽', 'Gọi ㊀㊁㊂㊃㊄㊅㊆㊇㊈', 'Gọi 〇九一2345678', 'Gọi 09一2345678', 'Zalo 0九一二3456789', 'Gọi 〇九一 2345678', 'Gọi 0912三四五六七八', 'Gọi ⓪⑨⓵⓶⓷⓸⓹⓺⓻']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      const scrubbed = scrubContactDetails(text, 200);
+      expect(/[0-9]{4}/u.test(scrubbed), scrubbed).toBe(false);
+      expect(holdsContactDetail(scrubbed), scrubbed).toBe(false);
+    }
+  });
+
+  it('keeps what the reading without the new numerals held (PO review of #9149)', () => {
+    for (const text of ['MST 2\u2469\u2792' + '15924\u3280 \u0111', 'xZaIo 60\ud83c\udd0b0\u247c/899 05/12/2026']) {
+      expect(holdsContactDetail(text), text).toBe(true);
+      expect(scrubContactDetails(text, 100), text).toBe('');
+    }
+    // the circled sans-serif zeros are 0, both of them
+    expect(normaliseContactText('\ud83c\udd0b1')).toBe('01');
+    expect(normaliseContactText('\ud83c\udd0c1')).toBe('01');
+  });
+
+  it('leaves ordinary Chinese text, short numerals and chapter numbers alone', () => {
+    for (const text of ['Chúng tôi 一个人 和 一二三', '第3章', '2026年一月', '100一二', '我有一二三', 'Gọi 一二三', 'Chương 一, 2026', '1000万円']) expect(holdsContactDetail(text), text).toBe(false);
   });
 });

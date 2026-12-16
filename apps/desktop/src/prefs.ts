@@ -10,11 +10,24 @@ import {
 import type { FileIO } from './token-store.ts';
 
 export const DEFAULT_QUICK_ADD_ACCELERATOR = 'CommandOrControl+Shift+L';
+export const DEFAULT_RECORDING_BOOKMARK_ACCELERATOR = 'CommandOrControl+Alt+M';
+export const DEFAULT_RECORDING_NOTE_ACCELERATOR = 'CommandOrControl+Alt+N';
+export const DEFAULT_RECORDING_PAUSE_ACCELERATOR = 'CommandOrControl+Alt+P';
+
+export interface RecordingHotkeyAccelerators {
+  bookmark: string;
+  note: string;
+  pause: string;
+}
 
 export interface DesktopPrefs {
   notificationsEnabled: boolean;
   quickAddEnabled: boolean;
   quickAddAccelerator: string;
+  recordingHotkeysEnabled?: boolean;
+  recordingBookmarkAccelerator?: string;
+  recordingNoteAccelerator?: string;
+  recordingPauseAccelerator?: string;
   summaryTemplate?: BuiltInSummaryTemplate;
 }
 
@@ -136,38 +149,153 @@ export function formatAcceleratorLabel(accelerator: string, platform: NodeJS.Pla
     .join('+');
 }
 
+const RECORDING_ACCELERATOR_FALLBACKS: readonly string[] = [
+  DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+  DEFAULT_RECORDING_NOTE_ACCELERATOR,
+  DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+  'CommandOrControl+Alt+B',
+  'CommandOrControl+Alt+K',
+  'CommandOrControl+Alt+R',
+  'CommandOrControl+Alt+J',
+  'CommandOrControl+Shift+M',
+  'CommandOrControl+Shift+N',
+  'CommandOrControl+Shift+P',
+];
+
+/** Normalizes modifiers and key into a platform-aware signature for duplicate/conflict detection. */
+export function acceleratorConflictKey(accelerator: string, platform: NodeJS.Platform = process.platform): string {
+  const checked = validateAccelerator(accelerator);
+  const canonical = checked.ok ? checked.accelerator : accelerator.trim();
+  const parts = canonical.split('+').map((part) => part.trim()).filter((part) => part.length > 0);
+  if (parts.length < 2) return canonical.toLowerCase();
+  const mainKey = parts[parts.length - 1]!;
+  const resolvedMod = platform === 'darwin' ? 'Command' : 'Control';
+  const mods = Array.from(
+    new Set(parts.slice(0, -1).map((mod) => (mod === 'CommandOrControl' ? resolvedMod : mod))),
+  ).sort();
+  return `${mods.join('+')}+${mainKey}`;
+}
+
+/** Returns true when two accelerators represent the same physical shortcut on the target OS. */
+export function acceleratorsConflict(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  return acceleratorConflictKey(a, platform) === acceleratorConflictKey(b, platform);
+}
+
+/** Resolves effective recording hotkey settings, filling defaults when optional fields are omitted. */
+export function resolveRecordingHotkeysPrefs(prefs: DesktopPrefs): {
+  enabled: boolean;
+  accelerators: RecordingHotkeyAccelerators;
+} {
+  return {
+    enabled: prefs.recordingHotkeysEnabled === true,
+    accelerators: {
+      bookmark: prefs.recordingBookmarkAccelerator ?? DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+      note: prefs.recordingNoteAccelerator ?? DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      pause: prefs.recordingPauseAccelerator ?? DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    },
+  };
+}
+
 export function prefsKeyFor(identity: { ludyUrl: string; orgId?: string | null; userId?: string | null }): string {
   const orgPart = identity.orgId && identity.orgId.length > 0 ? identity.orgId : 'org';
   const userPart = identity.userId && identity.userId.length > 0 ? identity.userId : 'org';
   return `${identity.ludyUrl}|${orgPart}|${userPart}`;
 }
 
-function applySummaryTemplatePref(prefs: DesktopPrefs, template: BuiltInSummaryTemplate): DesktopPrefs {
+function pickNonConflictingAccelerator(
+  preferred: string,
+  defaultFallback: string,
+  usedKeys: Set<string>,
+  platform: NodeJS.Platform,
+): string {
+  const candidates = [preferred, defaultFallback, ...RECORDING_ACCELERATOR_FALLBACKS];
+  for (const candidate of candidates) {
+    const checked = validateAccelerator(candidate);
+    if (!checked.ok) continue;
+    const key = acceleratorConflictKey(checked.accelerator, platform);
+    if (!usedKeys.has(key)) {
+      usedKeys.add(key);
+      return checked.accelerator;
+    }
+  }
+  usedKeys.add(acceleratorConflictKey(defaultFallback, platform));
+  return defaultFallback;
+}
+
+function buildNormalizedPrefs(
+  prefs: DesktopPrefs,
+  template: BuiltInSummaryTemplate,
+  platform: NodeJS.Platform = process.platform,
+): DesktopPrefs {
+  const checkedQuickAdd = validateAccelerator(prefs.quickAddAccelerator);
+  const quickAddAccelerator = checkedQuickAdd.ok ? checkedQuickAdd.accelerator : DEFAULT_QUICK_ADD_ACCELERATOR;
+  const usedKeys = new Set<string>([acceleratorConflictKey(quickAddAccelerator, platform)]);
+
+  const bookmark = pickNonConflictingAccelerator(
+    prefs.recordingBookmarkAccelerator ?? DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+    DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+    usedKeys,
+    platform,
+  );
+  const note = pickNonConflictingAccelerator(
+    prefs.recordingNoteAccelerator ?? DEFAULT_RECORDING_NOTE_ACCELERATOR,
+    DEFAULT_RECORDING_NOTE_ACCELERATOR,
+    usedKeys,
+    platform,
+  );
+  const pause = pickNonConflictingAccelerator(
+    prefs.recordingPauseAccelerator ?? DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    usedKeys,
+    platform,
+  );
+
   const next: DesktopPrefs = {
     notificationsEnabled: prefs.notificationsEnabled,
     quickAddEnabled: prefs.quickAddEnabled,
-    quickAddAccelerator: prefs.quickAddAccelerator,
+    quickAddAccelerator,
   };
+  if (prefs.recordingHotkeysEnabled === true) {
+    next.recordingHotkeysEnabled = true;
+  }
+  if (bookmark !== DEFAULT_RECORDING_BOOKMARK_ACCELERATOR) {
+    next.recordingBookmarkAccelerator = bookmark;
+  }
+  if (note !== DEFAULT_RECORDING_NOTE_ACCELERATOR) {
+    next.recordingNoteAccelerator = note;
+  }
+  if (pause !== DEFAULT_RECORDING_PAUSE_ACCELERATOR) {
+    next.recordingPauseAccelerator = pause;
+  }
   if (template !== DEFAULT_SUMMARY_TEMPLATE) {
     next.summaryTemplate = template;
   }
   return next;
 }
 
-function sanitizePrefs(raw: unknown): DesktopPrefs {
+function sanitizePrefs(raw: unknown, platform: NodeJS.Platform = process.platform): DesktopPrefs {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_DESKTOP_PREFS };
   }
   const rec = raw as Record<string, unknown>;
   const checkedAcc = typeof rec.quickAddAccelerator === 'string' ? validateAccelerator(rec.quickAddAccelerator) : null;
+  const checkedBookmark =
+    typeof rec.recordingBookmarkAccelerator === 'string' ? validateAccelerator(rec.recordingBookmarkAccelerator) : null;
+  const checkedNote = typeof rec.recordingNoteAccelerator === 'string' ? validateAccelerator(rec.recordingNoteAccelerator) : null;
+  const checkedPause = typeof rec.recordingPauseAccelerator === 'string' ? validateAccelerator(rec.recordingPauseAccelerator) : null;
   const summaryTemplate = isBuiltInSummaryTemplate(rec.summaryTemplate) ? rec.summaryTemplate : DEFAULT_SUMMARY_TEMPLATE;
-  return applySummaryTemplatePref(
+  return buildNormalizedPrefs(
     {
       notificationsEnabled: rec.notificationsEnabled === true,
       quickAddEnabled: rec.quickAddEnabled === true,
       quickAddAccelerator: checkedAcc?.ok ? checkedAcc.accelerator : DEFAULT_QUICK_ADD_ACCELERATOR,
+      ...(rec.recordingHotkeysEnabled === true ? { recordingHotkeysEnabled: true } : {}),
+      ...(checkedBookmark?.ok ? { recordingBookmarkAccelerator: checkedBookmark.accelerator } : {}),
+      ...(checkedNote?.ok ? { recordingNoteAccelerator: checkedNote.accelerator } : {}),
+      ...(checkedPause?.ok ? { recordingPauseAccelerator: checkedPause.accelerator } : {}),
     },
     summaryTemplate,
+    platform,
   );
 }
 
@@ -179,8 +307,9 @@ export interface PrefsStore {
 const PREFS_VERSION = 1;
 
 /** Persists per-person desktop preferences in `prefs.json`, defaulting everything OFF for each new person. */
-export function createPrefsStore(options: { file: string; io: FileIO }): PrefsStore {
+export function createPrefsStore(options: { file: string; io: FileIO; platform?: NodeJS.Platform }): PrefsStore {
   const { file, io } = options;
+  const platform = options.platform ?? process.platform;
   let cache: Record<string, DesktopPrefs> | null = null;
   let loadPromise: Promise<Record<string, DesktopPrefs>> | null = null;
   let writeChain: Promise<void> = Promise.resolve();
@@ -205,7 +334,7 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
           }
           const next = emptyMap();
           for (const [k, v] of Object.entries(parsed.profiles as Record<string, unknown>)) {
-            if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v);
+            if (k.length > 0 && k.length <= 512) next[k] = sanitizePrefs(v, platform);
           }
           cache = next;
           return cache;
@@ -228,7 +357,7 @@ export function createPrefsStore(options: { file: string; io: FileIO }): PrefsSt
       return hit ? { ...hit } : { ...DEFAULT_DESKTOP_PREFS };
     },
     async set(key, next) {
-      const clean = sanitizePrefs(next);
+      const clean = sanitizePrefs(next, platform);
       const runWrite = async (): Promise<void> => {
         const all = await loadAll();
         const candidate = emptyMap();
@@ -277,6 +406,7 @@ export interface DesktopPrefsControllerDeps<TState> {
   applyCapabilities: () => { shortcutError: string | null };
   buildState: () => TState;
   onSignedOut?: () => void;
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -284,6 +414,7 @@ export interface DesktopPrefsControllerDeps<TState> {
  * concurrent sign-out, account switch, or overlapping save never mutates a newer session's state.
  */
 export function createDesktopPrefsController<TState>(deps: DesktopPrefsControllerDeps<TState>): DesktopPrefsController<TState> {
+  const platform = deps.platform ?? process.platform;
   let activePrefsKey: string | null = null;
   let currentPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
   let lastPersistedPrefs: DesktopPrefs = { ...DEFAULT_DESKTOP_PREFS };
@@ -360,31 +491,104 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       ) {
         return { ok: false, error: 'Dữ liệu cài đặt không hợp lệ.', state: deps.buildState() };
       }
-      const typedPatch = patch as { notificationsEnabled: boolean; quickAddEnabled: boolean; quickAddAccelerator: string };
+      const rawPatch = patch as {
+        notificationsEnabled: boolean;
+        quickAddEnabled: boolean;
+        quickAddAccelerator: string;
+        recordingHotkeysEnabled?: unknown;
+        recordingBookmarkAccelerator?: unknown;
+        recordingNoteAccelerator?: unknown;
+        recordingPauseAccelerator?: unknown;
+      };
+      if (
+        (rawPatch.recordingHotkeysEnabled !== undefined && typeof rawPatch.recordingHotkeysEnabled !== 'boolean') ||
+        (rawPatch.recordingBookmarkAccelerator !== undefined && typeof rawPatch.recordingBookmarkAccelerator !== 'string') ||
+        (rawPatch.recordingNoteAccelerator !== undefined && typeof rawPatch.recordingNoteAccelerator !== 'string') ||
+        (rawPatch.recordingPauseAccelerator !== undefined && typeof rawPatch.recordingPauseAccelerator !== 'string')
+      ) {
+        return { ok: false, error: 'Dữ liệu cài đặt không hợp lệ.', state: deps.buildState() };
+      }
       if (!session || activePrefsKey === null) {
         return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.', state: deps.buildState() };
       }
       if (keyForSession(session) !== activePrefsKey) {
         return { ok: false, stale: true, error: 'Phiên đăng nhập đã thay đổi trong lúc lưu cài đặt.' };
       }
-      const accCheck = validateAccelerator(typedPatch.quickAddAccelerator);
+      const accCheck = validateAccelerator(rawPatch.quickAddAccelerator);
       if (!accCheck.ok) {
         return { ok: false, error: accCheck.reason, state: deps.buildState() };
       }
-      const nextPrefs = applySummaryTemplatePref(
+
+      const currentRecording = resolveRecordingHotkeysPrefs(currentPrefs);
+      const nextRecordingEnabled =
+        typeof rawPatch.recordingHotkeysEnabled === 'boolean' ? rawPatch.recordingHotkeysEnabled : currentRecording.enabled;
+      const bmCheck = validateAccelerator(
+        typeof rawPatch.recordingBookmarkAccelerator === 'string'
+          ? rawPatch.recordingBookmarkAccelerator
+          : currentRecording.accelerators.bookmark,
+      );
+      if (!bmCheck.ok) {
+        return { ok: false, error: `Phím tắt Đánh dấu: ${bmCheck.reason}`, state: deps.buildState() };
+      }
+      const noteCheck = validateAccelerator(
+        typeof rawPatch.recordingNoteAccelerator === 'string'
+          ? rawPatch.recordingNoteAccelerator
+          : currentRecording.accelerators.note,
+      );
+      if (!noteCheck.ok) {
+        return { ok: false, error: `Phím tắt Ghi chú nhanh: ${noteCheck.reason}`, state: deps.buildState() };
+      }
+      const pauseCheck = validateAccelerator(
+        typeof rawPatch.recordingPauseAccelerator === 'string'
+          ? rawPatch.recordingPauseAccelerator
+          : currentRecording.accelerators.pause,
+      );
+      if (!pauseCheck.ok) {
+        return { ok: false, error: `Phím tắt Tạm dừng/Tiếp tục: ${pauseCheck.reason}`, state: deps.buildState() };
+      }
+
+      const bindings: ReadonlyArray<{ label: string; accelerator: string }> = [
+        { label: 'Lưu nhanh', accelerator: accCheck.accelerator },
+        { label: 'Đánh dấu', accelerator: bmCheck.accelerator },
+        { label: 'Ghi chú nhanh', accelerator: noteCheck.accelerator },
+        { label: 'Tạm dừng/Tiếp tục', accelerator: pauseCheck.accelerator },
+      ];
+      const seenKeys = new Map<string, string>();
+      for (const item of bindings) {
+        const key = acceleratorConflictKey(item.accelerator, platform);
+        const existing = seenKeys.get(key);
+        if (existing) {
+          return {
+            ok: false,
+            error: `Phím tắt ${item.label} không được trùng với phím tắt ${existing}.`,
+            state: deps.buildState(),
+          };
+        }
+        seenKeys.set(key, item.label);
+      }
+
+      const nextPrefs = buildNormalizedPrefs(
         {
-          notificationsEnabled: typedPatch.notificationsEnabled,
-          quickAddEnabled: typedPatch.quickAddEnabled,
+          notificationsEnabled: rawPatch.notificationsEnabled,
+          quickAddEnabled: rawPatch.quickAddEnabled,
           quickAddAccelerator: accCheck.accelerator,
+          recordingHotkeysEnabled: nextRecordingEnabled,
+          recordingBookmarkAccelerator: bmCheck.accelerator,
+          recordingNoteAccelerator: noteCheck.accelerator,
+          recordingPauseAccelerator: pauseCheck.accelerator,
         },
         normalizeSummaryTemplate(currentPrefs.summaryTemplate),
+        platform,
       );
       const saveSeq = ++prefsLoadSeq;
       const savedKey = activePrefsKey;
       currentPrefs = nextPrefs;
       const { shortcutError } = deps.applyCapabilities();
       const regError = nextPrefs.quickAddEnabled && session.notesEnabled && shortcutError !== null ? shortcutError : null;
-      const toPersist: DesktopPrefs = regError !== null ? { ...nextPrefs, quickAddEnabled: false } : nextPrefs;
+      const toPersist: DesktopPrefs =
+        regError !== null
+          ? buildNormalizedPrefs({ ...nextPrefs, quickAddEnabled: false }, normalizeSummaryTemplate(nextPrefs.summaryTemplate), platform)
+          : nextPrefs;
       let persisted: DesktopPrefs;
       try {
         persisted = await deps.store.set(savedKey, toPersist);
@@ -436,7 +640,7 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       if (activePrefsKey !== savedKey) {
         try {
           const existing = await deps.store.get(savedKey);
-          await deps.store.set(savedKey, applySummaryTemplatePref(existing, clean));
+          await deps.store.set(savedKey, buildNormalizedPrefs(existing, clean, platform));
         } catch {
           // Best-effort persistence when session switched before save ran.
         }
@@ -444,21 +648,21 @@ export function createDesktopPrefsController<TState>(deps: DesktopPrefsControlle
       }
       const tSeq = ++templateSaveSeq;
       const sSeq = sessionSeq;
-      const toPersist = applySummaryTemplatePref(currentPrefs, clean);
+      const toPersist = buildNormalizedPrefs(currentPrefs, clean, platform);
       currentPrefs = toPersist;
       try {
         const persisted = await deps.store.set(savedKey, toPersist);
         const persistedTemplate = normalizeSummaryTemplate(persisted.summaryTemplate);
         if (activePrefsKey === savedKey && sSeq === sessionSeq) {
-          lastPersistedPrefs = applySummaryTemplatePref(lastPersistedPrefs, persistedTemplate);
+          lastPersistedPrefs = buildNormalizedPrefs(lastPersistedPrefs, persistedTemplate, platform);
           if (tSeq === templateSaveSeq) {
-            currentPrefs = applySummaryTemplatePref(currentPrefs, persistedTemplate);
+            currentPrefs = buildNormalizedPrefs(currentPrefs, persistedTemplate, platform);
           }
         }
         return persistedTemplate;
       } catch {
         if (activePrefsKey === savedKey && sSeq === sessionSeq && tSeq === templateSaveSeq) {
-          currentPrefs = applySummaryTemplatePref(currentPrefs, normalizeSummaryTemplate(lastPersistedPrefs.summaryTemplate));
+          currentPrefs = buildNormalizedPrefs(currentPrefs, normalizeSummaryTemplate(lastPersistedPrefs.summaryTemplate), platform);
         }
         return clean;
       }

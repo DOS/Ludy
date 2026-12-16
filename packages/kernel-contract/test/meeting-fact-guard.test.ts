@@ -121,14 +121,37 @@ describe('factsHeldBack: paragraphs and fail-closed neighbours', () => {
 describe('factsHeldBack: size', () => {
   it('is linear: 300k characters of facts are read in well under a second', () => {
     const facts = Array.from({ length: 1500 }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
+    // The absolute bounds only catch gross slowness (#9165): the same work took 1.7 s to 4.4 s on the CI runners of one day, so a tight bound fails at random on a slow runner. Growth that is not linear is caught
+    // by the ratio test below, which does not depend on the speed of the runner.
     const started = Date.now();
     const held = factsHeldBack(facts, { holdsLink: bare });
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(held).toHaveLength(1500);
     const long = ['a'.repeat(300_000)];
     const startedLong = Date.now();
     factsHeldBack(long);
-    expect(Date.now() - startedLong).toBeLessThan(5000);
+    expect(Date.now() - startedLong).toBeLessThan(10_000);
+  });
+
+  it('grows linearly with the number of facts: four times the facts take less than six times as long (#9165)', () => {
+    // The same shape of fact at n and at 4n; the two sizes are timed one after the other, three times, so a slow stretch of the runner touches both; the median of three is compared. Linear growth gives a ratio near 4,
+    // quadratic growth near 16, whatever the speed of the runner.
+    const facts = (count: number): string[] => Array.from({ length: count }, (_, i) => `Khách ${i} chê giá và cần giao nhanh hơn ${'x'.repeat(180)}`);
+    const small = facts(200);
+    const large = facts(800);
+    const time = (list: string[]): number => {
+      const started = performance.now();
+      factsHeldBack(list, { holdsLink: bare });
+      return performance.now() - started;
+    };
+    const smalls: number[] = [];
+    const larges: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      smalls.push(time(small));
+      larges.push(time(large));
+    }
+    const median = (values: number[]): number => [...values].sort((a, b) => a - b)[1] as number;
+    expect(median(larges) / Math.max(median(smalls), 1), `${median(smalls).toFixed(0)} ms for 200 facts, ${median(larges).toFixed(0)} ms for 800`).toBeLessThan(6);
   });
 });
 

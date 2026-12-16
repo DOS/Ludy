@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
+import { dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -82,6 +82,9 @@ function jsonObject(raw: string): unknown {
   }
 }
 
+// What the lines are judged by when read joined: the same contact rules each line passed alone, without the allowance of the line a point rests on.
+const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(text.normalize('NFKC'));
+
 /**
  * The checks. `raw` is the model's text ({"points":[{"kind":"question"|"decision","text":"...","second":65}]}); the answer is what survives: at most five of each kind, in order of time. A point is dropped (and
  * counted) for any reason in the file's header. Nothing left is OPEN_POINTS_EMPTY.
@@ -102,6 +105,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
   // An amount that keeps the digits of one said at the cited second but changes its scale or currency (#7178): judged against the lines that start at that second.
   const textAt = new Map<number, string>();
+  // The phone numbers the transcript writes, once: a line may not carry a piece of one (#9150).
+  const phonePieces = phonePiecesIn(segments.map((segment) => segment.text));
   for (const s of segments) textAt.set(wholeSecond(s.startSeconds), `${textAt.get(wholeSecond(s.startSeconds)) ?? ''}\n${s.text}`);
   const kept: Record<OpenPointKind, { lines: OpenPointLine[]; seen: Set<string> }> = { question: { lines: [], seen: new Set() }, decision: { lines: [], seen: new Set() } };
   let dropped = 0;
@@ -125,6 +130,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       hasObfuscatedContactOrLink(text) ||
       // A short link, a bare domain or an IP address the fixed lists miss (#8965), unless the very line the reader opens writes the same word.
       inventsLink(text, textAt.get(point.second) ?? '') ||
+      // A piece of a phone number the transcript writes (#9150): the number may not be split over lines, whichever line the point cites.
+      repeatsContactDigits(text, phonePieces) ||
       hasPromptMarkupLeak(point.text) ||
       hasPromptMarkupLeak(text) ||
       hasAutonomousActionDirective(text) ||
@@ -145,8 +152,16 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
     into.lines.push({ text, seconds: point.second });
   }
   const byTime = (a: OpenPointLine, b: OpenPointLine): number => a.seconds - b.seconds;
-  const questions = [...kept.question.lines].sort(byTime);
-  const decisions = [...kept.decision.lines].sort(byTime);
+  const sortedQuestions = [...kept.question.lines].sort(byTime);
+  const sortedDecisions = [...kept.decision.lines].sort(byTime);
+  // Each line passed alone: a number or an address the model split over two or three of the lines the reader sees one after the other (the questions, then the decisions) is judged joined (#9150).
+  const shown = [...sortedQuestions, ...sortedDecisions];
+  const heldByJoin = linesHeldByJoin(shown.map((line) => line.text), holdsContactJoined);
+  const heldByDigits = digitRunsHeld(shown.map((line) => line.text), phonePieces);
+  const goes = new Set(shown.filter((_, index) => heldByJoin[index] === true || heldByDigits[index] === true));
+  const questions = sortedQuestions.filter((line) => !goes.has(line));
+  const decisions = sortedDecisions.filter((line) => !goes.has(line));
+  dropped += goes.size;
   if (questions.length === 0 && decisions.length === 0) throw new OpenPointsError('OPEN_POINTS_EMPTY');
   return { questions, decisions, dropped: Math.min(dropped, DROPPED_MAX) };
 }

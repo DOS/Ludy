@@ -60,6 +60,60 @@
           <div id="shortcut-error" class="warning-box hidden" role="alert"></div>
         </section>
 
+        <section class="setting-card" aria-labelledby="recording-hotkeys-heading-card">
+          <h2 id="recording-hotkeys-heading-card" class="field-label">Phím tắt ghi âm toàn cục</h2>
+          <label class="check-row" for="recording-hotkeys-toggle">
+            <input id="recording-hotkeys-toggle" type="checkbox" role="switch" />
+            <span>Bật phím tắt toàn cục khi đang ghi âm (chỉ kích hoạt trong lúc ghi hoặc tạm dừng)</span>
+          </label>
+          <div class="hotkey-grid">
+            <div class="hotkey-field">
+              <label for="recording-bookmark-shortcut">Đánh dấu mốc [mm:ss]</label>
+              <div class="inline-row">
+                <input
+                  id="recording-bookmark-shortcut"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Ctrl+Alt+M hoặc Cmd+Option+M"
+                  aria-describedby="recording-hotkeys-hint"
+                />
+                <button type="button" id="recording-bookmark-reset-btn" aria-label="Khôi phục mặc định phím tắt Đánh dấu">Mặc định</button>
+              </div>
+            </div>
+            <div class="hotkey-field">
+              <label for="recording-note-shortcut">Mở nhanh ô Ghi chú</label>
+              <div class="inline-row">
+                <input
+                  id="recording-note-shortcut"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Ctrl+Alt+N hoặc Cmd+Option+N"
+                  aria-describedby="recording-hotkeys-hint"
+                />
+                <button type="button" id="recording-note-reset-btn" aria-label="Khôi phục mặc định phím tắt Ghi chú nhanh">Mặc định</button>
+              </div>
+            </div>
+            <div class="hotkey-field">
+              <label for="recording-pause-shortcut">Tạm dừng / Tiếp tục</label>
+              <div class="inline-row">
+                <input
+                  id="recording-pause-shortcut"
+                  type="text"
+                  maxlength="64"
+                  placeholder="Ctrl+Alt+P hoặc Cmd+Option+P"
+                  aria-describedby="recording-hotkeys-hint"
+                />
+                <button type="button" id="recording-pause-reset-btn" aria-label="Khôi phục mặc định phím tắt Tạm dừng và Tiếp tục">Mặc định</button>
+              </div>
+            </div>
+          </div>
+          <p id="recording-hotkeys-hint" class="hint">
+            Chỉ đăng ký khi đang ghi âm để tránh trùng phím tắt hệ thống hoặc Zoom, Teams, Zalo. Nhấn trực tiếp tổ hợp phím mới để đổi.
+          </p>
+          <p id="recording-hotkeys-status" class="hint hidden" role="status" aria-live="polite"></p>
+          <div id="recording-hotkeys-error" class="warning-box hidden" role="status" aria-live="polite"></div>
+        </section>
+
         <div id="settings-error" class="alert hidden" role="alert"></div>
         <div id="settings-status" class="success-box hidden" role="status" aria-live="polite"></div>
 

@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
     ipcRenderer.on('desktop-capture:pill-update', listener);
     return () => ipcRenderer.removeListener('desktop-capture:pill-update', listener);
   },
+  onPillFocusNote: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('desktop-capture:pill-focus-note', listener);
+    return () => ipcRenderer.removeListener('desktop-capture:pill-focus-note', listener);
+  },
 
   onWorkerStart: (cb) => {
     const listener = (_event, payload) => cb(payload);

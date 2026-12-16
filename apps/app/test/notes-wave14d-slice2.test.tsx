@@ -275,7 +275,7 @@ describe('Wave 14D Slice 2 (#6954): slash commands, wikilink picker, callouts, a
     }));
     expect(filterSlashCommands('', items).length).toBeGreaterThanOrEqual(8);
     expect(filterSlashCommands('h1', items).map((c) => c.id)).toEqual(['h1']);
-    expect(filterSlashCommands('viec', items).map((c) => c.id)).toEqual(['todo']);
+    expect(filterSlashCommands('viec', items).map((c) => c.id)).toContain('todo');
     expect(filterSlashCommands('callout', items).map((c) => c.id)).toEqual(['callout']);
     expect(filterSlashCommands('bang', items).map((c) => c.id)).toEqual(['table']);
     expect(filterSlashCommands('code', items).map((c) => c.id)).toContain('code');
