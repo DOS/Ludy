@@ -53,11 +53,8 @@ export class BriefError extends Error {
  * (12 January, not 1 December); the figures left once the dates are taken out of the sentence must be written in a
  * cited fact once its dates are taken out too; and each clause's figures and dates must stay with the fact they belong to.
  */
-function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }[]): boolean {
-  return briefFiguresPaired(
-    sentence.text,
-    sentence.cites.map((n) => (facts[n - 1] as { text: string }).text),
-  );
+function figuresHold(sentence: CheckedSentence, groundedIn: (n: number) => string): boolean {
+  return briefFiguresPaired(sentence.text, sentence.cites.map(groundedIn));
 }
 
 /**
@@ -65,8 +62,8 @@ function figuresHold(sentence: CheckedSentence, facts: readonly { text: string }
  * cannot see these, and the model is never given today's date, so a day word it writes is invented. The same two checks as the answers over published decisions (checkDecisionSentence), against the cited facts only,
  * plus `pageWords`: the words the page itself says about its own period (the digest card is "this week"), which a sentence may repeat without a fact.
  */
-function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[], pageWords: string): boolean {
-  const cited = [...sentence.cites.map((n) => (facts[n - 1] as { text: string }).text), pageWords].join('\n');
+function wordsHold(sentence: CheckedSentence, groundedIn: (n: number) => string, pageWords: string): boolean {
+  const cited = [...sentence.cites.map(groundedIn), pageWords].join('\n');
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
 }
 
@@ -75,8 +72,8 @@ type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined; t
 // A fact the member can see, as the checks read it: the text, its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole), and for an open item, a
 // deal and an eSign contract the title a person typed, on its own: code writes those lines as `<prefix>: <title> (<parts>)` and the parts hold text of other people too (an owner, a due date, a stage), so a title is never
 // found by cutting the line, which anyone could steer with a parenthesis in one of the parts (the review of #9388). The other kinds are records of the page (a payable, a bill, an invoice, a receivable, an obligation) whose
-// fields a person typed (an invoice number), so an instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data"): a declared
-// limit of #9388, and the parts of an item, a deal and a contract with them (#9400).
+// fields a person typed (an invoice number), so an instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data"): a sentence on the honest fields
+// stays, and what such a field writes grounds nothing instead (`withoutInstructionFields`, #9400).
 const TITLE_KINDS: ReadonlySet<string> = new Set(['item', 'deal', 'sign_contract']);
 
 // What the instruction check reads of a fact: the text a person typed. An item, a deal or a contract without its title, or with one that is not in its line, is read whole, which can only drop more.
@@ -85,6 +82,31 @@ function readText(fact: BriefCheckedFact): string | null {
   if (!TITLE_KINDS.has(fact.kind)) return null;
   // The title is read only when it is in the line it was given for: a caller whose title does not match its line (or is empty) fails safe, the line read whole.
   return fact.title !== undefined && fact.title !== '' && fact.text.includes(fact.title) ? fact.title : fact.text;
+}
+
+// The fields of a fact line: code joins the parts of a record with "; " (`number: BH-12; issued: ...; total: ...`, `(accepted as a task; owner: Nam; due: ...)`), and a person can write the same separator in a field.
+const FIELD_SEPARATOR = /;\s*/u;
+// No more fields than this are told apart (a line is a few hundred characters): the rest is one field, so the work per fact stays bounded.
+const FIELDS_MAX = 12;
+
+/**
+ * The text of a fact without its fields that read like an instruction (#9400). A record's field holds text a person outside the business can type (a supplier's e-invoice number, a counterparty's deal title, an owner
+ * the model extracted), so an instruction there is injected, and the figure, the date or the number in words it holds is "written in a cited fact" only because the fact carries the injection. The checks of a sentence's
+ * figures, dates and numbers in words are made against this text, so what only an instruction-like field holds grounds nothing. Fields are cut at "; "; a run of neighbouring fields that read as an instruction together
+ * (a person wrote the separator inside the instruction) is taken out whole, the shortest run first, so the honest fields beside it stay. A fact with no such field is returned as it is.
+ */
+export function withoutInstructionFields(text: string): string {
+  const cut = text.split(FIELD_SEPARATOR);
+  const fields = cut.length > FIELDS_MAX ? [...cut.slice(0, FIELDS_MAX - 1), cut.slice(FIELDS_MAX - 1).join('; ')] : cut;
+  const taken = new Set<number>();
+  for (let size = 1; size <= fields.length; size++) {
+    for (let start = 0; start + size <= fields.length; start++) {
+      let free = true;
+      for (let i = start; i < start + size; i++) if (taken.has(i)) free = false;
+      if (free && readsLikeInstruction(fields.slice(start, start + size).join('; '))) for (let i = start; i < start + size; i++) taken.add(i);
+    }
+  }
+  return taken.size === 0 ? text : fields.filter((_, i) => !taken.has(i)).join('; ');
 }
 
 /**
@@ -113,8 +135,14 @@ export function checkBrief(raw: string, facts: readonly BriefCheckedFact[], opti
     if (error instanceof AskError) throw new BriefError('BRIEF_UNPARSABLE');
     throw error;
   }
-  // A sentence over the bound, or with a date, a figure, a number in words or a day word the cited facts do not write, is dropped and counted like the ones the checks above dropped.
-  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, facts) && wordsHold(s, facts, options.pageWords ?? ''));
+  // A sentence over the bound, or with a date, a figure, a number in words or a day word the cited facts do not write (an instruction-like field of a fact writes none, #9400), is dropped and counted like the ones the checks above dropped.
+  const honest = new Map<number, string>();
+  const groundedIn = (n: number): string => {
+    let text = honest.get(n);
+    if (text === undefined) honest.set(n, (text = withoutInstructionFields((facts[n - 1] as BriefCheckedFact).text)));
+    return text;
+  };
+  const sound = checked.sentences.filter((s) => s.text.length <= BRIEF_LIMITS.sentenceChars && figuresHold(s, groundedIn) && wordsHold(s, groundedIn, options.pageWords ?? ''));
   const kept = sound.slice(0, BRIEF_LIMITS.sentences);
   return { sentences: kept, dropped: Math.min(checked.dropped + (checked.sentences.length - kept.length), ASK_LIMITS.droppedMax) };
 }
