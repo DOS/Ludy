@@ -255,8 +255,15 @@ function stripCueTagsLinear(rawLine: string): { text: string; voiceSpeaker: stri
   while (i < len) {
     const ch = rawLine[i]!;
     if (ch === '{' && rawLine[i + 1] === '\\') {
-      const closeBrace = rawLine.indexOf('}', i + 2);
-      if (closeBrace !== -1 && closeBrace - i <= 64) {
+      let closeBrace = -1;
+      const scanEnd = Math.min(len, i + 65);
+      for (let k = i + 2; k < scanEnd; k++) {
+        if (rawLine[k] === '}') {
+          closeBrace = k;
+          break;
+        }
+      }
+      if (closeBrace !== -1) {
         i = closeBrace + 1;
         continue;
       }
@@ -1120,20 +1127,40 @@ export async function proposeNoteFromTranscript(
     throw new NoteTranscriptError('TRANSCRIPT_TOO_LONG', 'Transcript exceeds maximum byte length');
   }
 
-  const subjectPayload = JSON.stringify({
-    language,
-    today: input.today,
-    titleHint: input.titleHint ? escapePromptFences(input.titleHint) : null,
-    speakers: parsed.speakers.map((s) => escapePromptFences(s)),
-    transcript: escapePromptFences(parsed.plainText),
-  });
-  const fencedSubject = `<<<\n${subjectPayload}\n>>>`;
+  const MAX_MODEL_SUBJECT_CHARS = 236_000;
+  const escapedSpeakers = parsed.speakers.map((s) => escapePromptFences(s));
+  const escapedTitleHint = input.titleHint ? escapePromptFences(input.titleHint) : null;
+  let boundedTranscript = escapePromptFences(parsed.plainText);
+  const buildFencedSubject = (transcriptSlice: string): string =>
+    `<<<\n${JSON.stringify({
+      language,
+      today: input.today,
+      titleHint: escapedTitleHint,
+      speakers: escapedSpeakers,
+      transcript: transcriptSlice,
+    })}\n>>>`;
+
+  let fencedSubject = buildFencedSubject(boundedTranscript);
+  while (fencedSubject.length > MAX_MODEL_SUBJECT_CHARS && boundedTranscript.length > 0) {
+    const excess = fencedSubject.length - MAX_MODEL_SUBJECT_CHARS;
+    const shrinkBy = Math.max(256, Math.ceil(excess / 2) + 256);
+    let nextLen = Math.max(0, boundedTranscript.length - shrinkBy);
+    if (
+      nextLen > 0 &&
+      boundedTranscript.charCodeAt(nextLen - 1) >= 0xd800 &&
+      boundedTranscript.charCodeAt(nextLen - 1) <= 0xdbff
+    ) {
+      nextLen -= 1;
+    }
+    boundedTranscript = boundedTranscript.slice(0, nextLen);
+    fencedSubject = buildFencedSubject(boundedTranscript);
+  }
 
   const out = await runFeature(
     {
       instruction: buildInstruction(language, input.today),
       subject: privateText(fencedSubject),
-      maxSubjectChars: Math.max(NOTE_TRANSCRIPT_LIMITS.maxChars + 4_000, fencedSubject.length),
+      maxSubjectChars: MAX_MODEL_SUBJECT_CHARS,
       feature: 'notes.organize',
     },
     ports,

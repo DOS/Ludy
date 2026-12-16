@@ -59,12 +59,12 @@ const ALLOWED_TRANSCRIPT_EXTENSIONS = new Set(['vtt', 'srt', 'txt']);
 const DANGEROUS_TAG_NAMES = ['script', 'style', 'iframe', 'object', 'embed', 'svg'] as const;
 const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
   ['&nbsp;', ' '],
-  ['&amp;', '&'],
   ['&lt;', '<'],
   ['&gt;', '>'],
   ['&quot;', '"'],
   ['&#39;', "'"],
   ['&apos;', "'"],
+  ['&amp;', '&'],
 ];
 
 const DECISION_MARKERS = [
@@ -322,8 +322,37 @@ function stripInlineTagsAndCaptureSpeaker(rawLine: string): {
     i += 1;
   }
 
+  // Decode entities then neutralize any decoded HTML/script tag blocks and remaining angle brackets in strict O(n) time.
+  const decoded = stripDangerousTagBlocks(decodeHtmlEntities(out));
+  let plain = '';
+  let decodedGt = -2;
+  let j = 0;
+  while (j < decoded.length) {
+    if (decoded[j] === '<') {
+      const next = decoded[j + 1];
+      if (
+        decodedGt !== -1 &&
+        (next === '/' || next === '!' || next === '?' || isAsciiWordChar(next) || isDigit(next))
+      ) {
+        const gt = decoded.indexOf('>', j + 1);
+        if (gt < 0) {
+          decodedGt = -1;
+        } else {
+          j = gt + 1;
+          plain += ' ';
+          continue;
+        }
+      }
+      plain += ' ';
+      j += 1;
+      continue;
+    }
+    plain += decoded[j] === '>' ? ' ' : decoded[j]!;
+    j += 1;
+  }
+
   return {
-    text: collapseSpaces(decodeHtmlEntities(out)),
+    text: collapseSpaces(plain),
     voiceSpeaker,
   };
 }
@@ -393,12 +422,22 @@ function extractSpeakerPrefix(line: string): { speaker: string | null; text: str
   return { speaker: null, text: withoutTs };
 }
 
+function isWebVttMagicLine(trimmed: string): boolean {
+  const upper = trimmed.toUpperCase();
+  return (
+    upper === 'WEBVTT' ||
+    upper.startsWith('WEBVTT ') ||
+    upper.startsWith('WEBVTT\t') ||
+    upper.startsWith('WEBVTT-')
+  );
+}
+
 function detectFormat(lines: readonly string[], requested: NoteTranscriptSourceFormat): NoteTranscriptDetectedFormat {
   if (requested === 'vtt' || requested === 'srt' || requested === 'txt') return requested;
   for (let i = 0; i < Math.min(lines.length, 40); i += 1) {
     const trimmed = lines[i]!.trim();
     if (trimmed === '') continue;
-    if (trimmed === 'WEBVTT' || trimmed.startsWith('WEBVTT ') || trimmed.startsWith('WEBVTT\t')) {
+    if (isWebVttMagicLine(trimmed)) {
       return 'vtt';
     }
     break;
@@ -548,10 +587,7 @@ export function parseTranscriptLinearClient(
     activeSpeaker = null;
     if (!cleanText) return;
     recordSpeaker(finalSpeaker);
-    const prev = utterances[utterances.length - 1];
-    if (prev && prev.speaker === finalSpeaker && prev.text.length + cleanText.length + 1 <= 600) {
-      prev.text = `${prev.text} ${cleanText}`;
-    } else if (utterances.length < MAX_UTTERANCES) {
+    if (utterances.length < MAX_UTTERANCES) {
       utterances.push({ speaker: finalSpeaker, text: cleanText });
     }
   };
@@ -567,8 +603,9 @@ export function parseTranscriptLinearClient(
         continue;
       }
 
-      if (detectedFormat === 'vtt' && !sawWebVttHeader && (trimmed === 'WEBVTT' || trimmed.startsWith('WEBVTT '))) {
+      if (detectedFormat === 'vtt' && !sawWebVttHeader && isWebVttMagicLine(trimmed)) {
         sawWebVttHeader = true;
+        inVttHeaderMeta = true;
         continue;
       }
 
@@ -577,14 +614,15 @@ export function parseTranscriptLinearClient(
         continue;
       }
 
-      if (inVttHeaderMeta) continue;
-
       if (isCueTimingLine(trimmed)) {
+        inVttHeaderMeta = false;
         flushCue();
         inCue = true;
         activeSpeaker = null;
         continue;
       }
+
+      if (inVttHeaderMeta) continue;
 
       if (!inCue && isAsciiDigits(trimmed)) {
         const nextLine = rawLines[i + 1]?.trim() ?? '';
@@ -612,10 +650,7 @@ export function parseTranscriptLinearClient(
       const cleanText = collapseSpaces(text);
       if (!cleanText) continue;
       recordSpeaker(finalSpeaker);
-      const prev = utterances[utterances.length - 1];
-      if (prev && prev.speaker === finalSpeaker && prev.text.length + cleanText.length + 1 <= 600) {
-        prev.text = `${prev.text} ${cleanText}`;
-      } else if (utterances.length < MAX_UTTERANCES) {
+      if (utterances.length < MAX_UTTERANCES) {
         utterances.push({ speaker: finalSpeaker, text: cleanText });
       }
     }
@@ -700,8 +735,10 @@ export function extractGroundedDueDate(text: string, today: string): string | nu
       const [yStr, mStr, dStr] = today.split('-');
       const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
       let delta = (targetDow - currentDow + 7) % 7;
-      if (delta === 0 || folded.includes('tuan sau') || folded.includes('next ')) {
-        delta = delta === 0 ? 7 : delta;
+      if (folded.includes('tuan sau') || folded.includes('next ')) {
+        delta += 7;
+      } else if (delta === 0) {
+        delta = 7;
       }
       return addLocalDays(today, delta);
     }

@@ -132,7 +132,7 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
     });
   });
 
-  it('processes adversarial 120KB inputs with nested unclosed brackets strictly in O(n) time', () => {
+  it('processes adversarial 120KB inputs with nested unclosed brackets and unclosed ASS braces strictly in O(n) time', () => {
     const line = `<v Speaker>${'<'.repeat(40)} unclosed angle text ${'a'.repeat(100)}\n`;
     const bigInput = line.repeat(Math.floor(NOTE_TRANSCRIPT_LIMITS.maxChars / line.length));
     const startedAt = Date.now();
@@ -142,6 +142,39 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
     expect(elapsedMs).toBeLessThan(150);
     expect(parsed.utterances.length).toBeGreaterThan(0);
     expect(parsed.utterances.length).toBeLessThanOrEqual(NOTE_TRANSCRIPT_LIMITS.maxUtterances);
+
+    const assAdversarial = '{\\'.repeat(60_000);
+    const tAss = Date.now();
+    const parsedAss = parseTranscriptLinear(assAdversarial, 'srt');
+    expect(Date.now() - tAss).toBeLessThan(150);
+    expect(parsedAss.plainText.length).toBeGreaterThan(0);
+  });
+
+  it('bounds serialized model prompt subject below NOTE_AI_MAX_PROMPT_CHARS even on heavy quote-escaped 120KB transcripts', async () => {
+    const heavyQuotes = `Minh: ${'"'.repeat(119_000)}`;
+    expect(Buffer.byteLength(heavyQuotes, 'utf8')).toBeLessThanOrEqual(NOTE_TRANSCRIPT_LIMITS.maxBytes);
+
+    let capturedUserLen = 0;
+    const ports = makePorts(async (prompt) => {
+      capturedUserLen = prompt.user.length;
+      return {
+        text: JSON.stringify({
+          title: 'Họp tổng kết',
+          summary: 'Tóm tắt nhanh từ bản ghi.',
+          bullets: ['Trao đổi tổng kết'],
+          decisions: [],
+          actionItems: [],
+        }),
+        usage: { inputTokens: 100, outputTokens: 20 },
+      };
+    });
+
+    const out = await proposeNoteFromTranscript(
+      { transcript: heavyQuotes, today: '2026-12-15', language: 'vi' },
+      ports,
+    );
+    expect(out.usedFallback).toBe(false);
+    expect(capturedUserLen).toBeLessThanOrEqual(240_000);
   });
 
   it('rejects invalid calendar dates like Feb 31 during deterministic extraction', () => {

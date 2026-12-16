@@ -584,6 +584,7 @@ export function NoteTranscriptDialog({
       }
       setSaveError(errorMessage(err));
       if (createdNoteRef.current) {
+        void refreshNotes();
         setPartialSavedNote({
           noteId: createdNoteRef.current.noteId,
           visibility: vars.payloadVisibility,
@@ -974,6 +975,9 @@ export function NoteTranscriptDialog({
                   ref={fileInputRef}
                   type="file"
                   accept=".vtt,.srt,.txt,text/vtt,text/plain"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  aria-label={t('uploadButton')}
                   disabled={isBusy}
                   onChange={(e) => {
                     const fSelected = e.target.files?.[0];
@@ -1175,6 +1179,7 @@ export function NoteTranscriptDialog({
                       maxLength={NOTE_TRANSCRIPT_BULLET_CHARS_MAX}
                       disabled={isBusy}
                       placeholder={t('bulletPlaceholder')}
+                      aria-label={t('bulletAria', { n: String(idx + 1) })}
                       onChange={(e) => {
                         draftVersionRef.current += 1;
                         setBullets((prev) => prev.map((entry, j) => (j === idx ? e.target.value : entry)));
@@ -1229,6 +1234,7 @@ export function NoteTranscriptDialog({
                       maxLength={NOTE_TRANSCRIPT_BULLET_CHARS_MAX}
                       disabled={isBusy}
                       placeholder={t('decisionPlaceholder')}
+                      aria-label={t('decisionAria', { n: String(idx + 1) })}
                       onChange={(e) => {
                         draftVersionRef.current += 1;
                         setDecisions((prev) => prev.map((entry, j) => (j === idx ? e.target.value : entry)));
@@ -1526,6 +1532,7 @@ export function NoteTranscriptDialog({
                   size="xs"
                   variant="outline"
                   onClick={() => {
+                    void refreshNotes();
                     onOpenChange(false);
                     onOpenNote?.(partialSavedNote.noteId, {
                       visibility: partialSavedNote.visibility,

@@ -45,12 +45,17 @@ describe('note-transcript-import client utilities (#9410)', () => {
   it('parses VTT, SRT, and speaker-prefixed raw transcripts strictly in linear O(n) time without HTML sinks', () => {
     const vtt = [
       'WEBVTT',
+      'Kind: captions',
+      'Language: vi',
       '',
       '00:00:01.000 --> 00:00:04.000',
-      '<v Anh Minh>Chốt triển khai giai đoạn 1 vào 2026-12-22.<iframe src="evil"></iframe></v>',
+      '<v Anh Minh>Chốt triển khai giai đoạn 1 vào 2026-12-22.<iframe src="evil"></iframe> &lt;script&gt;alert(2)&lt;/script&gt;</v>',
       '',
       '00:00:05.000 --> 00:00:09.000',
-      '<v Lan>Anh Minh sẽ gửi tài liệu hướng dẫn trước 2026-12-19.',
+      '<v Lan>Chào cả nhóm đã tham gia đúng giờ.</v>',
+      '',
+      '00:00:10.000 --> 00:00:14.000',
+      '<v Lan>Action item: Lan sẽ gửi tài liệu hướng dẫn trước 2026-12-19.</v>',
     ].join('\n');
 
     const preview = buildClientTranscriptProposalPreview({
@@ -62,13 +67,17 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(preview.detectedFormat).toBe('vtt');
     expect(preview.title).toBe('Họp triển khai Q4');
     expect(preview.speakers).toEqual(['Anh Minh', 'Lan']);
+    expect(preview.speakers).not.toContain('Kind');
+    expect(preview.speakers).not.toContain('Language');
     expect(preview.decisions.length).toBeGreaterThan(0);
     expect(preview.actionItems[0]).toEqual({
-      title: 'Anh Minh sẽ gửi tài liệu hướng dẫn trước 2026-12-19.',
+      title: 'Lan sẽ gửi tài liệu hướng dẫn trước 2026-12-19.',
       speaker: 'Lan',
       dueOn: '2026-12-19',
     });
     expect(preview.summary).not.toContain('iframe');
+    expect(preview.summary).not.toContain('<script>');
+    expect(preview.summary).not.toContain('alert(2)');
 
     // Adversarial worst-case nested unclosed `<` tags under max char bound completes in < 150ms.
     const hostile = `<v Test>${'<'.repeat(30)} line ${'z'.repeat(80)}\n`.repeat(1000);
@@ -80,6 +89,9 @@ describe('note-transcript-import client utilities (#9410)', () => {
 
   it('extracts grounded due dates accurately and builds bounded Markdown without em dashes', () => {
     expect(extractGroundedDueDate('Hoàn thành vào ngày mai', '2026-12-15')).toBe('2026-12-16');
+    // Tuesday 2026-12-15 + "next Friday" / "thứ Sáu tuần sau" -> +10 days = 2026-12-25.
+    expect(extractGroundedDueDate('Gửi báo giá thứ Sáu tuần sau', '2026-12-15')).toBe('2026-12-25');
+    expect(extractGroundedDueDate('Send proposal next Friday', '2026-12-15')).toBe('2026-12-25');
     expect(extractGroundedDueDate('Deadline 30/02/2026', '2026-12-15')).toBeNull();
 
     const md = formatTranscriptNoteMarkdown({
