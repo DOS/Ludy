@@ -370,6 +370,7 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_quote_presets.sql',
       // #9230 (eSign Slice 95d / ADR-0069 hash anchor receipt): org_purge restates the full table list adding ludy_sign.envelope_anchor_receipt ahead of ludy_sign.envelope.
       'ludy_sign_envelope_anchor_receipt.sql',
+      '20270526210000_ludy_finance_document_request.sql',
     ]);
   });
 });

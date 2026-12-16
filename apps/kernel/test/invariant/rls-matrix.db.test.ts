@@ -171,8 +171,8 @@ const PENDING_TABLES = new Set<string>([
   // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
   'ludy_finance.ad_invoice_posting',
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
-  'ludy_finance.document_request',
-  'ludy_finance.document_request_item',
+  // 'ludy_finance.document_request',
+  // 'ludy_finance.document_request_item',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.

@@ -52,6 +52,7 @@ import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { duplicateBankVoucherCheck } from './bank-voucher-link.ts';
 import {
   VOUCHER_LABELS,
@@ -609,6 +610,11 @@ export async function recordVoucherPayload(
           accountCode: onlyLine.account,
         })
       : null;
+  const matchedBankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
+  if (matchedBankLineIds.length > 0) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, matchedBankLineIds, voucher.id);
+  }
+
   ctx.audit({
     voucher_type: payload.type,
     number: voucher.number,
