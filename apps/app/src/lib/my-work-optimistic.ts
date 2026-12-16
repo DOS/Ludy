@@ -30,6 +30,10 @@ interface TodoCacheKeys {
 
 const todoTxStore = createOptimisticTxStore();
 
+export function isTodoOptimisticDirty(queryClient: QueryClient, todoId: string): boolean {
+  return todoTxStore.isDirty(queryClient, todoId);
+}
+
 export function enqueueTodoTx(
   queryClient: QueryClient,
   keys: TodoCacheKeys,

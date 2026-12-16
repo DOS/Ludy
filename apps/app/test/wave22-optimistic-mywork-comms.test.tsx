@@ -1401,6 +1401,101 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       resched2.resolve({ todoIds: ['todo-1'] });
     });
     await flushMicrotasks();
+
+    // Part 9: Manual reorder skips optimistic anchors, and mid-flight timeblock -> untimeblock serializes & fetches fresh revision.
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+    testState.calls = [];
+    testState.prefetchedQueries = [];
+    testState.client.clear();
+    const t1Base = makeTodo({ id: 'todo-1', title: 'Nộp tờ khai GTGT', priority: 1, group: 'today', dueOn: TEST_TODAY, revision: 1 });
+    seedMyWork({
+      todos: [
+        t1Base,
+        makeTodo({ id: 'optimistic-todo-mid', title: 'Việc tạm ở giữa', priority: 2, group: 'today', dueOn: TEST_TODAY }),
+        makeTodo({ id: 'todo-2', title: 'Gọi khách hàng', priority: 3, group: 'today', dueOn: TEST_TODAY, revision: 1 }),
+      ],
+    });
+    const reorderDefer = createDeferred<{ ok: boolean }>();
+    const timeblockDefer = createDeferred<{ todoId: string; revision: number }>();
+    const untimeblockDefer = createDeferred<{ todoId: string; revision: number }>();
+    testState.mutationHandlers.set('notes.todos.reorder', () => reorderDefer.promise);
+    testState.mutationHandlers.set('notes.todos.timeblock', () => timeblockDefer.promise);
+    testState.mutationHandlers.set('notes.todos.untimeblock', () => untimeblockDefer.promise);
+    testState.queryHandlers.set('notes.todos.get', () =>
+      Promise.resolve({
+        ...t1Base,
+        revision: 2,
+        dueTime: '09:00',
+        durationMinutes: 30,
+        details: '',
+        checklist: [],
+        links: [],
+      }),
+    );
+
+    const body4 = domHarness.installScopedDom();
+    const container4 = new FakeDomNode(1, 'div');
+    body4.appendChild(container4);
+    const root4 = createRoot(container4 as unknown as Element);
+    domHarness.setMountedRoot(root4);
+    await act(async () => {
+      root4.render(wrapApp(<MyWorkPage />));
+    });
+
+    const todo2UpBtn = container4
+      .querySelector('[data-todo-id="todo-2"]')
+      ?.querySelectorAll('button')
+      .find((b) => b.textContent.trim() === '↑');
+    expect(todo2UpBtn).toBeDefined();
+    await act(async () => {
+      todo2UpBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const reorderCall = testState.calls.find((c) => c.route === 'notes.todos.reorder');
+    expect(reorderCall?.input).toEqual({ todoId: 'todo-2', place: 'before', anchorId: 'todo-1' });
+    await act(async () => {
+      reorderDefer.resolve({ ok: true });
+    });
+    await flushMicrotasks();
+
+    // Timeblock todo-1, then immediately untimeblock before timeblock finishes -> untimeblock waits, fetches revision 2, and sends rev 2!
+    const timeblockTrigger = container4
+      .querySelector('[data-todo-id="todo-1"]')
+      ?.querySelector('[data-testid="todo-timeblock-trigger"]');
+    expect(timeblockTrigger).not.toBeNull();
+    await act(async () => {
+      timeblockTrigger!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const timeblockSaveBtn = container4.querySelector('[data-testid="timeblock-save-btn"]');
+    expect(timeblockSaveBtn).not.toBeNull();
+    await act(async () => {
+      timeblockSaveBtn!.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    const untimeblockBtn = container4
+      .querySelector('[data-todo-id="todo-1"]')
+      ?.querySelector('[data-testid="todo-untimeblock-btn"]');
+    expect(untimeblockBtn).not.toBeNull();
+    await act(async () => {
+      untimeblockBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(testState.calls.some((c) => c.route === 'notes.todos.untimeblock')).toBe(false);
+    await act(async () => {
+      timeblockDefer.resolve({ todoId: 'todo-1', revision: 2 });
+    });
+    await flushMicrotasks();
+
+    const untimeblockCall = testState.calls.find((c) => c.route === 'notes.todos.untimeblock');
+    expect((untimeblockCall?.input as { revision?: number } | undefined)?.revision).toBe(2);
+    await act(async () => {
+      untimeblockDefer.resolve({ todoId: 'todo-1', revision: 3 });
+    });
+    await flushMicrotasks();
   });
 });
 

@@ -4,6 +4,7 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 
 const epochs = new WeakMap<object, number>();
 const patched = new WeakSet<object>();
+const activeReplayCheck = new WeakMap<object, (queryKey: QueryKey) => boolean>();
 
 export function bumpCacheEpoch(queryClient: QueryClient): number {
   const next = (epochs.get(queryClient) ?? 0) + 1;
@@ -42,8 +43,11 @@ export function extractOrpcQueryInput(queryKey: QueryKey): Record<string, unknow
 }
 
 export function isQueryWritable(queryClient: QueryClient, queryKey: QueryKey): boolean {
-  if (typeof queryClient.getQueryState !== 'function') return true;
-  return queryClient.getQueryState(queryKey)?.status !== 'error';
+  if (typeof queryClient.getQueryState === 'function' && queryClient.getQueryState(queryKey)?.status === 'error') {
+    return false;
+  }
+  const replayFilter = activeReplayCheck.get(queryClient);
+  return replayFilter ? replayFilter(queryKey) : true;
 }
 
 interface OptimisticSnapshotEntry {
@@ -246,29 +250,18 @@ export function createOptimisticTxStore() {
       }
 
       let activeReplayTxId: number | null = null;
-      const hasOwnSet = Object.prototype.hasOwnProperty.call(queryClient, 'setQueryData');
-      const rawOwnSet = queryClient.setQueryData;
-      const origSetQueryData = queryClient.setQueryData.bind(queryClient);
-      queryClient.setQueryData = ((queryKey: QueryKey, updater: unknown, options?: unknown) => {
+      activeReplayCheck.set(queryClient, (queryKey) => {
         const entry = state.baseEntries.get(JSON.stringify(queryKey));
         // Only replay ops onto queries whose baseline was restored and captured at or before this op.
-        if (!entry || (activeReplayTxId !== null && entry.capturedAtTxId > activeReplayTxId)) {
-          return undefined;
-        }
-        return origSetQueryData(queryKey, updater as never, options as never);
-      }) as typeof queryClient.setQueryData;
-
+        return Boolean(entry && (activeReplayTxId === null || entry.capturedAtTxId <= activeReplayTxId));
+      });
       try {
         for (const op of state.ops) {
           activeReplayTxId = op.id;
           op.apply();
         }
       } finally {
-        if (hasOwnSet) {
-          queryClient.setQueryData = rawOwnSet;
-        } else {
-          delete (queryClient as unknown as { setQueryData?: unknown }).setQueryData;
-        }
+        activeReplayCheck.delete(queryClient);
       }
       return true;
     },

@@ -94,6 +94,7 @@ import {
   enqueueTodoTx,
   findTodoInCaches,
   isOptimisticTodoId,
+  isTodoOptimisticDirty,
   readFreshCachedTodoForQuickUpdate,
   rollbackTodoTx,
   settleTodoTx,
@@ -1680,7 +1681,7 @@ export function MyWorkPage() {
   const activeSlugRef = useRef(slug);
   activeSlugRef.current = slug;
   const quickUpdatePreFullRef = useRef<WeakMap<object, Todo>>(new WeakMap());
-  const originSlugByCallRef = useRef<WeakMap<object, string>>(new WeakMap());
+  const callMetaByVarRef = useRef<WeakMap<object, { originSlug: string; wasDirty?: boolean }>>(new WeakMap());
   const todoRpcChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const todoCacheKeys = useMemo(
     () => ({
@@ -1699,11 +1700,14 @@ export function MyWorkPage() {
         | { what: 'reopen' | 'restore'; todoId: string }
         | { what: 'reorder'; todoId: string; place: 'before' | 'after'; anchorId: string },
     ) => {
-      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
-      originSlugByCallRef.current.delete(v);
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
       const originClient = clientForOrg(originSlug);
       if (v.what === 'reorder') {
-        return originClient.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId });
+        return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId, v.anchorId], () =>
+          originClient.notes.todos.reorder({ todoId: v.todoId, place: v.place, anchorId: v.anchorId }),
+        );
       }
       return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () => {
         switch (v.what) {
@@ -1718,7 +1722,7 @@ export function MyWorkPage() {
     },
     onMutate: async (v) => {
       const originSlug = slug;
-      originSlugByCallRef.current.set(v, originSlug);
+      callMetaByVarRef.current.set(v, { originSlug });
       const originEpoch = getCacheEpoch(queryClient);
       const dirtyIds = v.what === 'reorder' ? [v.todoId, v.anchorId] : [v.todoId];
       const now = new Date();
@@ -1818,11 +1822,12 @@ export function MyWorkPage() {
     mutationFn: (v: { todoIds: string[]; dueOn: string; bulk?: boolean }) => {
       const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
       if (persistedIds.length === 0) {
-        originSlugByCallRef.current.delete(v);
+        callMetaByVarRef.current.delete(v);
         return Promise.resolve<string[]>([]);
       }
-      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
-      originSlugByCallRef.current.delete(v);
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
       const originClient = clientForOrg(originSlug);
       return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, persistedIds, async () => {
         const updatedIds: string[] = [];
@@ -1837,7 +1842,7 @@ export function MyWorkPage() {
       const persistedIds = v.todoIds.filter((id) => !isOptimisticTodoId(id));
       if (persistedIds.length === 0) return undefined;
       const originSlug = slug;
-      originSlugByCallRef.current.set(v, originSlug);
+      callMetaByVarRef.current.set(v, { originSlug });
       const originEpoch = getCacheEpoch(queryClient);
       setReschedulePrompt(null);
       const now = new Date();
@@ -1866,23 +1871,34 @@ export function MyWorkPage() {
 
   const timeblockMutation = useMutation({
     mutationFn: (v: { todoId: string; revision: number; dueOn: string; dueTime: string; durationMinutes: number }) => {
-      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
-      originSlugByCallRef.current.delete(v);
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
       const originClient = clientForOrg(originSlug);
-      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () =>
-        originClient.notes.todos.timeblock({
-          todoId: v.todoId,
-          revision: v.revision,
-          dueOn: v.dueOn,
-          dueTime: v.dueTime,
-          durationMinutes: v.durationMinutes,
-          timeZone: viewerTz,
-        }),
-      );
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], async () => {
+        const sendTimeblock = (revision: number) =>
+          originClient.notes.todos.timeblock({
+            todoId: v.todoId,
+            revision,
+            dueOn: v.dueOn,
+            dueTime: v.dueTime,
+            durationMinutes: v.durationMinutes,
+            timeZone: viewerTz,
+          });
+        if (!meta?.wasDirty) {
+          try {
+            return await sendTimeblock(v.revision);
+          } catch (err) {
+            if (!isTodoRevisionConflict(err)) throw err;
+          }
+        }
+        const fresh = await originClient.notes.todos.get({ todoId: v.todoId });
+        return sendTimeblock(fresh.revision);
+      });
     },
     onMutate: async (v) => {
       const originSlug = slug;
-      originSlugByCallRef.current.set(v, originSlug);
+      callMetaByVarRef.current.set(v, { originSlug, wasDirty: isTodoOptimisticDirty(queryClient, v.todoId) });
       const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
       const now = new Date();
@@ -1910,16 +1926,27 @@ export function MyWorkPage() {
 
   const untimeblockMutation = useMutation({
     mutationFn: (v: { todoId: string; revision: number; title: string }) => {
-      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
-      originSlugByCallRef.current.delete(v);
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
       const originClient = clientForOrg(originSlug);
-      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], () =>
-        originClient.notes.todos.untimeblock({ todoId: v.todoId, revision: v.revision, clearDueTime: true }),
-      );
+      return runSerializedTodoBatchRpc(todoRpcChainRef.current, originSlug, [v.todoId], async () => {
+        const sendUntimeblock = (revision: number) =>
+          originClient.notes.todos.untimeblock({ todoId: v.todoId, revision, clearDueTime: true });
+        if (!meta?.wasDirty) {
+          try {
+            return await sendUntimeblock(v.revision);
+          } catch (err) {
+            if (!isTodoRevisionConflict(err)) throw err;
+          }
+        }
+        const fresh = await originClient.notes.todos.get({ todoId: v.todoId });
+        return sendUntimeblock(fresh.revision);
+      });
     },
     onMutate: async (v) => {
       const originSlug = slug;
-      originSlugByCallRef.current.set(v, originSlug);
+      callMetaByVarRef.current.set(v, { originSlug, wasDirty: isTodoOptimisticDirty(queryClient, v.todoId) });
       const originEpoch = getCacheEpoch(queryClient);
       setTimeblockPrompt(null);
       const now = new Date();
@@ -1994,8 +2021,9 @@ export function MyWorkPage() {
       deadlineDate?: string | null;
       listId?: string | null;
     }) => {
-      const originSlug = originSlugByCallRef.current.get(v) ?? slug;
-      originSlugByCallRef.current.delete(v);
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
       const originClient = clientForOrg(originSlug);
       const sendUpdate = (full: Todo) => {
         const nextDueOn = v.dueOn !== undefined ? v.dueOn : full.dueOn;
@@ -2035,7 +2063,7 @@ export function MyWorkPage() {
     },
     onMutate: async (v) => {
       const originSlug = slug;
-      originSlugByCallRef.current.set(v, originSlug);
+      callMetaByVarRef.current.set(v, { originSlug });
       const originEpoch = getCacheEpoch(queryClient);
       setInlineDeadlineId(null);
       // Read before marking dirty in enqueueTodoTx so clean single-flight cache hits skip todos.get safely,
@@ -2672,8 +2700,9 @@ export function MyWorkPage() {
     focusSession?.targetKind === 'todo' && focusSession.targetId === todoId;
 
   const renderTodoActionButtons = (todo: TodoSummary, group: readonly TodoSummary[], layout: 'list' | 'table') => {
-    const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
-    const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'down') : null;
+    const persistedGroup = group.filter((item) => !isOptimisticTodoId(item.id));
+    const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(persistedGroup, todo.id, 'up') : null;
+    const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(persistedGroup, todo.id, 'down') : null;
     const focusActiveRow = isTodoFocusActive(todo.id);
     const revealClass =
       view === 'trash' || focusActiveRow
@@ -2759,9 +2788,9 @@ export function MyWorkPage() {
               type="button"
               variant="ghost"
               size="icon-xs"
-              disabled={!up || isOptimisticTodoId(todo.id)}
+              disabled={!up || isOptimisticTodoId(todo.id) || isOptimisticTodoId(up.anchorId)}
               aria-label={t('moveUp', { title: todo.title })}
-              onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}
+              onClick={() => up && !isOptimisticTodoId(up.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}
               className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
               ↑
@@ -2770,9 +2799,9 @@ export function MyWorkPage() {
               type="button"
               variant="ghost"
               size="icon-xs"
-              disabled={!down || isOptimisticTodoId(todo.id)}
+              disabled={!down || isOptimisticTodoId(todo.id) || isOptimisticTodoId(down.anchorId)}
               aria-label={t('moveDown', { title: todo.title })}
-              onClick={() => down && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}
+              onClick={() => down && !isOptimisticTodoId(down.anchorId) && act.mutate({ what: 'reorder', todoId: todo.id, ...down })}
               className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
               ↓
@@ -2857,7 +2886,15 @@ export function MyWorkPage() {
                 setReorderDropTarget(null);
                 setDraggedTodoId(null);
                 draggedTodoIdRef.current = null;
-                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                if (
+                  !draggedId ||
+                  draggedId === todo.id ||
+                  isOptimisticRow ||
+                  isOptimisticTodoId(draggedId) ||
+                  !group.some((item) => item.id === draggedId)
+                ) {
+                  return;
+                }
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
                 const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
@@ -3125,7 +3162,15 @@ export function MyWorkPage() {
                 setReorderDropTarget(null);
                 setDraggedTodoId(null);
                 draggedTodoIdRef.current = null;
-                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                if (
+                  !draggedId ||
+                  draggedId === todo.id ||
+                  isOptimisticRow ||
+                  isOptimisticTodoId(draggedId) ||
+                  !group.some((item) => item.id === draggedId)
+                ) {
+                  return;
+                }
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
                 const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
