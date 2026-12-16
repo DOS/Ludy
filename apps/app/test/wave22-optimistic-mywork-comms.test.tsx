@@ -2187,104 +2187,171 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
   });
 
   it('keeps day inline TodoQuickAddBar mounted when empty Upcoming day moves 0 -> 1 and restores failed draft (#9215)', async () => {
-    seedMyWork({ todos: [] });
+    // Seed an item on tomorrow so Upcoming renders day buckets while today remains an empty day bucket (0 -> 1 transition).
+    seedMyWork({
+      todos: [
+        makeTodo({
+          id: 'todo-tomorrow-anchor',
+          title: 'Việc ngày mai neo lịch',
+          priority: 2,
+          group: 'upcoming',
+          dueOn: TEST_TOMORROW,
+        }),
+      ],
+    });
     const createFail = createDeferred<{ todoId: string; revision: number }>();
     testState.mutationHandlers.set('notes.todos.create', () => createFail.promise);
 
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
     const body = domHarness.installScopedDom();
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
-
-    await act(async () => {
-      root.render(wrapApp(<MyWorkPage />));
+    type WindowPrefListener = ((e: Event) => void) | { handleEvent: (e: Event) => void };
+    const origAddEventListener = window.addEventListener.bind(window);
+    const origRemoveEventListener = window.removeEventListener.bind(window);
+    const windowListeners = new Map<string, Set<WindowPrefListener>>();
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal(
+      'addEventListener',
+      (type: string, fn: WindowPrefListener | null, opts?: boolean | AddEventListenerOptions) => {
+        if (fn) {
+          let set = windowListeners.get(type);
+          if (!set) {
+            set = new Set();
+            windowListeners.set(type, set);
+          }
+          set.add(fn);
+        }
+        origAddEventListener(type, fn as EventListenerOrEventListenerObject | null, opts);
+      },
+    );
+    vi.stubGlobal(
+      'removeEventListener',
+      (type: string, fn: WindowPrefListener | null, opts?: boolean | AddEventListenerOptions) => {
+        if (fn) windowListeners.get(type)?.delete(fn);
+        origRemoveEventListener(type, fn as EventListenerOrEventListenerObject | null, opts);
+      },
+    );
+    vi.stubGlobal('dispatchEvent', (event: Event) => {
+      for (const fn of windowListeners.get(event.type) ?? []) {
+        if (typeof fn === 'function') fn(event);
+        else fn.handleEvent(event);
+      }
+      return true;
     });
-    await act(async () => {
-      container.querySelector('[data-testid="my-work-tab-upcoming"]')!.dispatchEvent({
-        type: 'click',
-        button: 0,
-        bubbles: true,
-        cancelable: true,
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      const findOptimisticTodoRow = () =>
+        container
+          .querySelectorAll('[data-testid="todo-row"]')
+          .find((node) => (node.getAttribute('data-todo-id') ?? '').startsWith('optimistic-todo-')) ?? null;
+
+      await act(async () => {
+        root.render(wrapApp(<MyWorkPage />));
       });
-    });
-    await flushMicrotasks();
-
-    // Verify in default Table layout first: opening empty-day add bar, inserting optimistic item (0 -> 1) keeps exact same input node mounted and restores draft on error.
-    await act(async () => {
-      container.querySelector(`[data-testid="day-bucket-quick-add-trigger-${TEST_TODAY}"]`)!.dispatchEvent({
-        type: 'click',
-        button: 0,
-        bubbles: true,
-        cancelable: true,
+      await act(async () => {
+        container.querySelector('[data-testid="my-work-tab-upcoming"]')!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
       });
-    });
-    const tableDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
-    expect(tableDayInput).not.toBeNull();
-    await act(async () => {
-      setFakeInputValue(tableDayInput, 'Việc ngày trống table');
-    });
-    await act(async () => {
-      tableDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
-    });
-    await flushMicrotasks();
+      await flushMicrotasks();
 
-    // Optimistic item rendered (count 0 -> 1) AND exact same TodoQuickAddBar DOM node remained mounted!
-    expect(container.querySelector('[data-optimistic="true"]')?.textContent).toContain('Việc ngày trống table');
-    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
-    expect(tableDayInput.value).toBe('');
-
-    await act(async () => {
-      createFail.reject(new Error('Empty day table failed'));
-    });
-    await flushMicrotasks();
-
-    expect(container.querySelector('[data-optimistic="true"]')).toBeNull();
-    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
-    expect(tableDayInput.value).toBe('Việc ngày trống table');
-    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day table failed'))).toBe(true);
-
-    // Switch to List layout and repeat on empty Upcoming day -> also stays mounted across 0 -> 1 and restores draft on error.
-    clearAllToasts();
-    const createListFail = createDeferred<{ todoId: string; revision: number }>();
-    testState.mutationHandlers.set('notes.todos.create', () => createListFail.promise);
-    const displayTrigger = container.querySelector('[data-testid="my-work-display-trigger"]')!;
-    await act(async () => {
-      displayTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    await act(async () => {
-      container.querySelector('[data-testid="my-work-display-layout-list"]')!.dispatchEvent({
-        type: 'click',
-        button: 0,
-        bubbles: true,
-        cancelable: true,
+      // Verify in default Table layout first: opening empty-day add bar, inserting optimistic item (0 -> 1) keeps exact same input node mounted and restores draft on error.
+      const tableTrigger = container.querySelector(`[data-testid="day-bucket-quick-add-trigger-${TEST_TODAY}"]`);
+      expect(tableTrigger).not.toBeNull();
+      await act(async () => {
+        tableTrigger!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
       });
-    });
-    await flushMicrotasks();
+      const tableDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
+      expect(tableDayInput).not.toBeNull();
+      await act(async () => {
+        setFakeInputValue(tableDayInput, 'Việc ngày trống table');
+      });
+      await act(async () => {
+        tableDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await flushMicrotasks();
 
-    const listDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
-    expect(listDayInput).not.toBeNull();
-    await act(async () => {
-      setFakeInputValue(listDayInput, 'Việc ngày trống list');
-    });
-    await act(async () => {
-      listDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
-    });
-    await flushMicrotasks();
+      // Optimistic item rendered (count 0 -> 1) AND exact same TodoQuickAddBar DOM node remained mounted!
+      expect(container.querySelector(`[data-testid="upcoming-day-${TEST_TODAY}"]`)?.querySelector('h2')?.textContent).toContain('(1)');
+      expect(findOptimisticTodoRow()?.textContent).toContain('Việc ngày trống table');
+      expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
+      expect(tableDayInput.value).toBe('');
 
-    expect(container.querySelector('[data-optimistic="true"]')?.textContent).toContain('Việc ngày trống list');
-    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
-    expect(listDayInput.value).toBe('');
+      await act(async () => {
+        createFail.reject(new Error('Empty day table failed'));
+      });
+      await flushMicrotasks();
 
-    await act(async () => {
-      createListFail.reject(new Error('Empty day list failed'));
-    });
-    await flushMicrotasks();
+      expect(findOptimisticTodoRow()).toBeNull();
+      expect(container.querySelector(`[data-testid="upcoming-day-${TEST_TODAY}"]`)?.querySelector('h2')?.textContent).toContain('(0)');
+      expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(tableDayInput);
+      expect(tableDayInput.value).toBe('Việc ngày trống table');
+      expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day table failed'))).toBe(true);
 
-    expect(container.querySelector('[data-optimistic="true"]')).toBeNull();
-    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
-    expect(listDayInput.value).toBe('Việc ngày trống list');
-    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day list failed'))).toBe(true);
+      // Switch to List layout and repeat on empty Upcoming day -> also stays mounted across 0 -> 1 and restores draft on error.
+      clearAllToasts();
+      const createListFail = createDeferred<{ todoId: string; revision: number }>();
+      testState.mutationHandlers.set('notes.todos.create', () => createListFail.promise);
+      const displayTrigger = container.querySelector('[data-testid="my-work-display-trigger"]')!;
+      expect(displayTrigger).not.toBeNull();
+      await act(async () => {
+        displayTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await act(async () => {
+        container.querySelector('[data-testid="my-work-display-layout-list"]')!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      await flushMicrotasks();
+      expect(container.querySelector('[data-testid="my-work-table"]')).toBeNull();
+
+      const listDayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
+      expect(listDayInput).not.toBeNull();
+      await act(async () => {
+        setFakeInputValue(listDayInput, 'Việc ngày trống list');
+      });
+      await act(async () => {
+        listDayInput.closest('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      await flushMicrotasks();
+
+      expect(container.querySelector(`[data-testid="upcoming-day-${TEST_TODAY}"]`)?.querySelector('h2')?.textContent).toContain('(1)');
+      expect(findOptimisticTodoRow()?.textContent).toContain('Việc ngày trống list');
+      expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
+      expect(listDayInput.value).toBe('');
+
+      await act(async () => {
+        createListFail.reject(new Error('Empty day list failed'));
+      });
+      await flushMicrotasks();
+
+      expect(findOptimisticTodoRow()).toBeNull();
+      expect(container.querySelector(`[data-testid="upcoming-day-${TEST_TODAY}"]`)?.querySelector('h2')?.textContent).toContain('(0)');
+      expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(listDayInput);
+      expect(listDayInput.value).toBe('Việc ngày trống list');
+      expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Empty day list failed'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
