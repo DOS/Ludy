@@ -4,27 +4,20 @@ import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
-import { AlertCircle } from 'lucide-react';
 import { cn } from '@ludy/ui/lib/utils';
-import { runtime } from '../lib/runtime.ts';
+import { orpc } from '../lib/api.ts';
 import { useChosenEntity } from './entity-switcher.tsx';
 
 export function BooksHealthCard({ slug }: { slug: string }) {
   const t = useTranslations('booksHealth');
   const entity = useChosenEntity();
-  const query = useQuery({
-    queryKey: ['finance.books_health.summary', entity.legalEntityId],
-    queryFn: async () => {
-      return runtime.query('finance.books_health.summary', { legalEntityId: entity.legalEntityId });
-    },
-    enabled: entity.ready,
-  });
+  const query = useQuery({ ...orpc.financeBooksHealth.summary.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
 
   if (query.isError) {
     return (
       <Card className="mb-6 p-4 border-destructive/50 bg-destructive/10 text-destructive" role="alert">
         <div className="flex items-center gap-2">
-          <AlertCircle className="size-5" />
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
           <p className="text-sm font-medium">{t('error')}</p>
         </div>
       </Card>

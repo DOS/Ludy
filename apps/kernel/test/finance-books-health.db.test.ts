@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { createOrg } from '@ludy/kernel/test/fixtures';
+import { createOrg } from '@ludy/kernel';
 import { runtime } from '@ludy/kernel-runtime';
 
 describe('finance.books_health.summary', () => {

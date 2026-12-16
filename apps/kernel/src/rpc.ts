@@ -7268,6 +7268,9 @@ export function createRpcHandler(
     financeHomeMoney: {
       get: os.financeHomeMoney.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceHomeMoney>('finance.home_money', input, { actor, orgId }))),
     },
+    financeBooksHealth: {
+      summary: os.financeBooksHealth.summary.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceBooksHealthResult>('finance.books_health.summary', input, { actor, orgId }))),
+    },
     financeOverview: {
       get: os.financeOverview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceOverview>('finance.overview', input, { actor, orgId }))),
       // The sentence is asked of the model outside any transaction, from the figures the overview read in the member's own one (their legal entities only).
