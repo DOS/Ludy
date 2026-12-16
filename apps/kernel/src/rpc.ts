@@ -2299,15 +2299,37 @@ export function createRpcHandler(
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inSign(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
+  // The analytics module (#9060, #9127): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const analytics = runtime.installed('analytics');
+  const inAnalytics = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!analytics) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Phân tích chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const analyticsCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const analyticsNoIdempotencyCommand =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  const analyticsQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inAnalytics(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
   const email = runtime.installed('email');
-  // The Analytics V1 module (#9060, #9128): answers 404 when the deployment leaves it out.
-  const analyticsInstalled = runtime.installed('analytics');
-  const inAnalytics = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
-    if (!analyticsInstalled) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Phân tích chưa được bật' });
-    return inOrg(context, fn);
-  };
   // The proposal request an ads change makes (kernel.proposal.request): the command it would run once approved, and what that
   // command's preparer takes.
   const adsRequestOf = (change: AdsChangeRequest) => {
@@ -13411,6 +13433,17 @@ export function createRpcHandler(
       },
     },
     analytics: {
+      overview: {
+        get: os.analytics.overview.get.handler(analyticsNoIdempotencyCommand('analytics.overview.get')),
+        series: os.analytics.overview.series.handler(analyticsQuery('analytics.overview.series')),
+      },
+      source: {
+        list: os.analytics.source.list.handler(analyticsNoIdempotencyCommand('analytics.source.list')),
+        create: os.analytics.source.create.handler(analyticsCommand('analytics.source.create')),
+      },
+      metric: {
+        importCsv: os.analytics.metric.importCsv.handler(analyticsCommand('analytics.metric.import_csv')),
+      },
       bigquery: {
         usage: os.analytics.bigquery.usage.handler(({ context, input }) =>
           inAnalytics(context, (orgId, actor) => runtime.execute('analytics.bigquery.usage', input, { actor, orgId })),

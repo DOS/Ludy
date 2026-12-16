@@ -11,12 +11,15 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  ANALYTICS_CSV_MAX_ROWS,
   ANALYTICS_DEFAULT_MAX_BYTES_PER_DAY,
   ANALYTICS_DEFAULT_MAX_BYTES_PER_QUERY,
   COWORKER_BY_MODULE,
   COWORKER_ROSTER,
   MODULE_CATALOG,
   ORG_KIND_APPS_OFF,
+  type AnalyticsMetricImportCsvResult,
+  type AnalyticsOverviewSeriesView,
   type AnalyticsOverviewView,
   type AnalyticsSourceListView,
   type AnalyticsSourceView,
@@ -187,5 +190,190 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     expect(overview.crm.pipelineAmount).toMatch(/^-?\d+(\.\d+)?$/);
     expect(overview.crm.wonAmount).toMatch(/^-?\d+(\.\d+)?$/);
     expect(overview.marketing.adSpend).toMatch(/^-?\d+(\.\d+)?$/);
+  });
+
+  it('imports CSV metrics idempotently with decimal precision, row cap, RBAC/tenant isolation, and ID/count-only audit (#9127)', async () => {
+    const db = createDb(pool);
+    const ownerA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-owner-a-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+    const memberA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-member-a-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+    const ownerB = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `csv-owner-b-${randomUUID().slice(0, 8)}@analytics.test`, name: null });
+
+    const orgA = await createOrg(rt, asUser(ownerA), `CSV Org A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB), `CSV Org B ${randomUUID().slice(0, 6)}`);
+
+    await withAdmin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgA.orgId, memberA]),
+    );
+
+    const sourceA = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'csv', layer: 'fallback', name: 'Shopee Daily CSV' },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const initialCsv = [
+      'date,metric,value,currency,sample_count,channel',
+      '2026-12-01,revenue,15000000.123456,VND,42,shopee',
+      '2026-12-01,revenue,5000000.500000,VND,15,tiktok',
+      '2026-12-02,orders,30,VND,30,shopee',
+    ].join('\n');
+
+    // Member is blocked (owner/admin only).
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: initialCsv },
+        { actor: asUser(memberA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Org B cannot import into Org A's source.
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: initialCsv },
+        { actor: asUser(ownerB), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Rejects > 500 rows per call.
+    const tooManyRows = ['date,metric,value'];
+    for (let i = 0; i < ANALYTICS_CSV_MAX_ROWS + 1; i += 1) {
+      tooManyRows.push(`2026-12-01,m_${i},10`);
+    }
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: tooManyRows.join('\n') },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // Rejects invalid decimal format (comma-grouped or non-numeric).
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: 'date,metric,value\n2026-12-01,revenue,"1,000"' },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // Owner A imports initial CSV.
+    const firstImport = await rt.execute<AnalyticsMetricImportCsvResult>(
+      'analytics.metric.import_csv',
+      { sourceId: sourceA.id, csv: initialCsv },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstImport).toEqual({
+      sourceId: sourceA.id,
+      rowsProcessed: 3,
+      rowsUpserted: 3,
+      metricKeys: ['orders', 'revenue'],
+      dateRange: { from: '2026-12-01', to: '2026-12-02' },
+    });
+
+    // Re-importing the same key updates value idempotently without duplicating rows.
+    const updateCsv = [
+      'date,metric,value,currency,sample_count,channel',
+      '2026-12-01,revenue,16000000.123456,VND,45,shopee',
+    ].join('\n');
+    const secondImport = await rt.execute<AnalyticsMetricImportCsvResult>(
+      'analytics.metric.import_csv',
+      { sourceId: sourceA.id, csv: updateCsv },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(secondImport.rowsUpserted).toBe(1);
+
+    // Audit detail keeps IDs and counts only (never raw CSV dimension values like "shopee").
+    const auditRow = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'analytics.metric.import_csv'
+         ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA.orgId],
+      );
+      return rows[0];
+    });
+    expect(auditRow?.detail).toMatchObject({
+      sourceId: sourceA.id,
+      rowsProcessed: 1,
+      rowsUpserted: 1,
+      metricKeyCount: 1,
+    });
+    expect(JSON.stringify(auditRow?.detail ?? {})).not.toContain('shopee');
+
+    // analytics.overview.series returns aggregated daily series with exact decimal precision.
+    const seriesA = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02' },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(seriesA.from).toBe('2026-12-01');
+    expect(seriesA.to).toBe('2026-12-02');
+    expect(seriesA.metricKeys).toEqual(['orders', 'revenue']);
+    expect(seriesA.series).toEqual([
+      {
+        date: '2026-12-01',
+        metricKey: 'revenue',
+        currencyCode: 'VND',
+        value: '21000000.623456',
+        sampleCount: 60,
+        rowCount: 2,
+      },
+      {
+        date: '2026-12-02',
+        metricKey: 'orders',
+        currencyCode: 'VND',
+        value: '30',
+        sampleCount: 30,
+        rowCount: 1,
+      },
+    ]);
+
+    // Filter by metricKey.
+    const filteredA = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02', metricKey: 'orders' },
+      { actor: asUser(memberA), orgId: orgA.orgId },
+    );
+    expect(filteredA.series.map((p) => p.metricKey)).toEqual(['orders']);
+
+    // Tenant isolation: Org B sees empty series.
+    const seriesB = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-02' },
+      { actor: asUser(ownerB), orgId: orgB.orgId },
+    );
+    expect(seriesB.series).toEqual([]);
+
+    // Series rejects > 366 days window.
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2025-01-01', to: '2026-01-02' },
+        { actor: asUser(ownerA), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
+
+    // MODULE_OFF gate blocks both import_csv and overview.series when analytics is switched off.
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'analytics', enabled: false },
+      { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'analytics.metric.import_csv',
+        { sourceId: sourceA.id, csv: updateCsv },
+        { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+    await expect(
+      rt.query(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-02' },
+        { actor: asUser(ownerA), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF' });
   });
 });
