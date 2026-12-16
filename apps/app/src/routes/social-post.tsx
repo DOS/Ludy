@@ -1,5 +1,6 @@
 // Compose a post and work on it: shared text, a variant per channel that inherits it or has its own text, live
 // channel rules and a preview, then review (owners and admins decide on what they see), schedule and cancel.
+import { isImeComposing } from '../lib/ime.ts';
 import { useIsMutating, useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -289,7 +290,7 @@ function PlaylistsField({ ids, onChange, disabled, connectionId }: { ids: readon
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (isImeComposing(e)) return;
               e.preventDefault();
               add();
             }

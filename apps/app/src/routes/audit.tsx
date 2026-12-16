@@ -243,7 +243,7 @@ function AuditLog({ search }: { search: AuditSearch }) {
         <>
           <DataTable head={[t('columns.at'), t('columns.actor'), t('columns.what'), t('columns.outcome'), t('columns.target'), t('columns.detail')]}>
             {rows.map((r) => (
-              <TableRow key={r.id} className="ludy-cv-row">
+              <TableRow key={r.id}>
                 <TableCell className="whitespace-nowrap text-muted-foreground tabular-nums">{f.dateTime(r.at)}</TableCell>
                 <TableCell className="text-foreground">
                   {actorOf(r)}

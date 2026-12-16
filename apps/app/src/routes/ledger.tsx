@@ -135,7 +135,7 @@ function PartyTable({
           </TableRow>
         }>
         {ledger.rows.map((row) => (
-          <TableRow key={row.partyId ?? 'none'} className="ludy-cv-row">
+          <TableRow key={row.partyId ?? 'none'}>
             <TableCell data-label={t('columns.taxCode')} className="font-mono text-xs text-muted-foreground">{row.partyTaxCode ?? ''}</TableCell>
             <TableCell className="text-foreground">
               {row.partyId === null ? (
@@ -257,7 +257,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
         </TableCell>
       </TableRow>
       {ledger.lines.map((line, i) => (
-        <TableRow key={`${line.entryId}-${i}`} className="ludy-cv-row">
+        <TableRow key={`${line.entryId}-${i}`}>
           <TableCell className="text-muted-foreground tabular-nums">{f.date(line.entryDate)}</TableCell>
           <TableCell className="font-mono text-xs text-foreground">{line.reference ?? ''}</TableCell>
           <TableCell className="text-foreground">
@@ -534,7 +534,7 @@ function B09MovementTable({
           </TableRow>
         }>
         {rows.map((r) => (
-          <TableRow key={r.accountCode} className="ludy-cv-row">
+          <TableRow key={r.accountCode}>
             <TableCell className="font-mono text-xs text-muted-foreground">{r.accountCode}</TableCell>
             <TableCell className="text-foreground">{r.label}</TableCell>
             <TableCell className={NUM}>{f.money(r.opening)}</TableCell>
@@ -562,7 +562,7 @@ function B09PartyTable({
   const t = useTranslations('ledger');
   const f = useFormat();
   return (
-    <div className="space-y-2">
+    <div className="ludy-cv-section space-y-2">
       <h3 className="text-sm font-medium text-foreground">{heading}</h3>
       {rows.length === 0 ? (
         <p className="text-xs text-subtle-foreground">{t('partiesEmpty')}</p>
@@ -593,7 +593,7 @@ function B09PartyTable({
             </TableRow>
           }>
           {rows.map((r) => (
-            <TableRow key={r.partyId ?? 'none'} className="ludy-cv-row">
+            <TableRow key={r.partyId ?? 'none'}>
               <TableCell className="font-mono text-xs text-muted-foreground">{r.partyTaxCode ?? ''}</TableCell>
               <TableCell className="text-foreground">{r.partyName ?? t('noParty')}</TableCell>
               <TableCell className={NUM}>{f.money(r.openingDebit)}</TableCell>
@@ -952,7 +952,7 @@ export function LedgerPage() {
                     </TableRow>
                   }>
                   {rows.map((row) => (
-                    <TableRow key={row.accountCode} className={row.level === 0 ? 'ludy-cv-row font-medium' : 'ludy-cv-row'}>
+                    <TableRow key={row.accountCode} className={row.level === 0 ? 'font-medium' : ''}>
                       <TableCell className="font-mono text-xs text-foreground">
                         {/* The account's own lines in the same period: the tab and the account are in the address, so Back returns here. */}
                         <button

@@ -2,6 +2,7 @@
 // Accessible in-app coworker chat drawer & panel (#5683, Refs #5673, #5682).
 // Consumes the kernel's authenticated SSE relay, treats all AI output as untrusted plain text (ADR-0018),
 // links directly to Ludy's human-approval Inbox, and degrades calmly when AI is off, unconfigured, or capped.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
@@ -455,7 +456,7 @@ export function CoworkerChatPanel({
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)) {
       event.preventDefault();
       void submitMessage();
     }

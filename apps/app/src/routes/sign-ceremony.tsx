@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile-first public signing ceremony (/-/sign#<token>, zero query tokens, zero CAPTCHA, OTP gate, PNG signature pad) (#3325).
+import { isImeComposing } from '../lib/ime.ts';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -3898,7 +3899,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
-                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (isImeComposing(e)) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
                           }
@@ -3923,7 +3924,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
-                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (isImeComposing(e)) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
                           }

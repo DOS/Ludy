@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 13 Slice 2 (#6620, Refs #6617): Project Custom Fields manager dialog, typed task editors,
 // Kanban card pills, filter popover, and safe decimal/URL formatting helpers.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_CUSTOM_FIELDS_MAX,
@@ -384,7 +385,7 @@ function OptionsEditor({
           onChange={(e) => setNewLabel(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (isImeComposing(e)) return;
               e.preventDefault();
               addOption();
             }

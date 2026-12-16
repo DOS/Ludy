@@ -64,20 +64,26 @@ body,
   }
 }
 
-/* Complex-layout containment (#9199): skip offscreen rendering for long data tables/lists while preserving sticky headers and scroll size. */
-.ludy-cv-row {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 44px;
-}
-
+/* Complex-layout containment (#9199): skip offscreen rendering for long list items, cards, and self-contained table sections without touching internal table-row boxes. */
 .ludy-cv-item {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 72px;
 }
 
+.ludy-cv-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
+
+.ludy-cv-section {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 360px;
+}
+
 @supports not (content-visibility: auto) {
-  .ludy-cv-row,
-  .ludy-cv-item {
+  .ludy-cv-item,
+  .ludy-cv-card,
+  .ludy-cv-section {
     contain: layout style paint;
   }
 }
@@ -113,8 +119,9 @@ body,
   .app-shell-main {
     view-transition-name: none;
   }
-  .ludy-cv-row,
-  .ludy-cv-item {
+  .ludy-cv-item,
+  .ludy-cv-card,
+  .ludy-cv-section {
     content-visibility: visible;
     contain: none;
   }

@@ -4,6 +4,7 @@
 // to-dos in the member's own order; done ones and the trash have their own tabs. Quick add at the top saves on Enter;
 // N, J, K, X and E work the to-dos from the keyboard (DESIGN.md §5.2). A to-do can be handed over to a position as a
 // team task, after the member confirms the text the team will read.
+import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -951,7 +952,7 @@ function ListEditDialog({
                 onChange={(e) => setNewSection(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (isImeComposing(e)) return;
                     e.preventDefault();
                     addSection();
                   }
