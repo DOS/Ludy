@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Button } from './ui.tsx';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { rpc } from '../lib/rpc';
+import { client } from '../lib/api.ts';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
@@ -13,7 +13,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
   const handlePrint = async () => {
     setLoading(true);
     try {
-      const payload = await rpc.finance.vouchers.printPayload({ id });
+      const payload = await client.vouchers.printPayload({ id });
       setData(payload);
       setTimeout(() => {
         window.print();
