@@ -25,7 +25,7 @@ function SheetOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
     <DialogPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-foreground/30",
+        "fixed inset-0 isolate z-50 bg-foreground/30 data-closed:pointer-events-none",
         className
       )}
       {...props}
@@ -54,7 +54,7 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "fixed z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none sm:max-w-md",
+          "fixed z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] ring-1 ring-foreground/10 outline-none overscroll-contain data-closed:pointer-events-none sm:max-w-md",
           sideClasses,
           className
         )}

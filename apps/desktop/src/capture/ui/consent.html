@@ -45,16 +45,19 @@
             <input id="title-input" name="title" type="text" required maxlength="200" placeholder="Ví dụ: Họp đồng bộ tuần" />
           </div>
 
-          <div>
-            <label for="summary-template-select">Mẫu biên bản</label>
-            <select id="summary-template-select" name="summaryTemplate">
-              <option value="general">Tóm tắt chung</option>
-              <option value="briefing">Họp giao ban</option>
-              <option value="customer">Họp khách hàng</option>
-              <option value="supplier">Họp với nhà cung cấp</option>
-              <option value="one_on_one">Họp 1:1</option>
-            </select>
-          </div>
+          <details class="template-disclosure" open>
+            <summary class="disclosure-summary">Tùy chọn mẫu biên bản</summary>
+            <div class="disclosure-content">
+              <label for="summary-template-select">Mẫu biên bản</label>
+              <select id="summary-template-select" name="summaryTemplate">
+                <option value="general">Tóm tắt chung</option>
+                <option value="briefing">Họp giao ban</option>
+                <option value="customer">Họp khách hàng</option>
+                <option value="supplier">Họp với nhà cung cấp</option>
+                <option value="one_on_one">Họp 1:1</option>
+              </select>
+            </div>
+          </details>
 
           <div id="link-targets-wrap" class="link-targets-group hidden">
             <div id="project-wrap" class="hidden">
@@ -93,7 +96,12 @@
                 <button type="button" id="copy-notice" class="home-inline-btn">Sao chép</button>
               </div>
             </div>
-            <p id="notice-text" class="notice-text"></p>
+            <details class="notice-disclosure" open>
+              <summary class="disclosure-summary">Nội dung thông báo mẫu</summary>
+              <div class="disclosure-content">
+                <p id="notice-text" class="notice-text"></p>
+              </div>
+            </details>
             <span id="copy-status" class="hint" aria-live="polite"></span>
           </div>
 

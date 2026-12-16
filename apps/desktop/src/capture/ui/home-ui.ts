@@ -608,6 +608,43 @@ export function createHomeApplier(
   };
 }
 
+export interface DisclosureElements {
+  readonly toggle: {
+    textContent: string | null;
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    addEventListener(type: string, cb: () => void): void;
+  };
+  readonly body: {
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    dataset?: Record<string, string | undefined>;
+  };
+  readonly label: string;
+}
+
+/** Wires a collapsible grid disclosure toggle, keeping aria-expanded and inert synchronized. */
+export function bindDisclosureToggle(opts: DisclosureElements): (open?: boolean) => boolean {
+  const { toggle, body, label } = opts;
+  let isOpen = toggle.getAttribute('aria-expanded') !== 'false';
+  const apply = (next = !isOpen): boolean => {
+    isOpen = next;
+    toggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+    toggle.textContent = next ? 'Thu gọn' : 'Mở rộng';
+    toggle.setAttribute('aria-label', `${next ? 'Thu gọn' : 'Mở rộng'} ${label}`);
+    if (body.dataset) body.dataset.open = next ? 'true' : 'false';
+    else body.setAttribute('data-open', next ? 'true' : 'false');
+    if (next) body.removeAttribute('inert');
+    else body.setAttribute('inert', '');
+    return isOpen;
+  };
+  apply(isOpen);
+  toggle.addEventListener('click', () => {
+    apply(!isOpen);
+  });
+  return apply;
+}
+
 export function bootHomeUi(): void {
   const bridge = (window as unknown as { ludyDesktopBridge?: HomeBridge }).ludyDesktopBridge;
   if (!bridge) return;
@@ -622,12 +659,28 @@ export function bootHomeUi(): void {
   const upcomingList = document.getElementById('home-upcoming-list');
   const upcomingEmpty = document.getElementById('home-upcoming-empty');
   const upcomingRefresh = document.getElementById('home-upcoming-refresh');
+  const upcomingToggle = document.getElementById('home-upcoming-toggle');
+  const upcomingBody = document.getElementById('home-upcoming-body');
   const recentSection = document.getElementById('home-recent');
   const recentList = document.getElementById('home-recent-list');
+  const recentToggle = document.getElementById('home-recent-toggle');
+  const recentBody = document.getElementById('home-recent-body');
   const macPermsSection = document.getElementById('home-mac-perms');
   const macPermsList = document.getElementById('home-mac-perms-list');
   const permsRefresh = document.getElementById('home-perms-refresh');
+  const permsToggle = document.getElementById('home-perms-toggle');
+  const macPermsBody = document.getElementById('home-mac-perms-body');
   if (!statusList || !primaryBox || !secondaryBox) return;
+
+  if (upcomingToggle && upcomingBody) {
+    bindDisclosureToggle({ toggle: upcomingToggle, body: upcomingBody, label: 'Cuộc họp sắp tới' });
+  }
+  if (recentToggle && recentBody) {
+    bindDisclosureToggle({ toggle: recentToggle, body: recentBody, label: 'Cuộc họp vừa ghi gần đây' });
+  }
+  if (permsToggle && macPermsBody) {
+    bindDisclosureToggle({ toggle: permsToggle, body: macPermsBody, label: 'Quyền ghi âm macOS' });
+  }
 
   const applyState = createHomeApplier(
     {

@@ -24,6 +24,7 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
+import { DealSettlementSummary } from './order-settlement-chip.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { Empty, MoneyText } from './ui.tsx';
 
@@ -91,6 +92,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
           <SheetDescription>
             {deal ? [deal.partyName, stageName, formatMoney(deal.amount, locale, deal.currency)].filter(Boolean).join(' · ') : t('sheet.newHint')}
           </SheetDescription>
+          {deal && <DealSettlementSummary dealId={deal.id} />}
         </SheetHeader>
         <SheetBody className="space-y-4">
           {deal === null ? (

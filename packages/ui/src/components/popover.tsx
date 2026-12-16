@@ -2,6 +2,7 @@
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { cn } from "cn"
+import { renderInertWhenClosed } from "./popup-motion.ts"
 
 // A small panel opened from a button (DESIGN.md 4.5, "Popover for small pickers"), on Base UI's Popover: the filters of a list sit
 // in one, behind a button that shows how many are on. Focus moves into the panel, Escape or a click outside closes it, and focus
@@ -28,11 +29,11 @@ function PopoverContent({
   Pick<PopoverPrimitive.Positioner.Props, "align" | "side" | "sideOffset">) {
   return (
     <PopoverPrimitive.Portal container={container}>
-      <PopoverPrimitive.Positioner className="isolate z-50 outline-none" positionMethod="fixed" align={align} side={side} sideOffset={sideOffset} collisionPadding={16}>
+      <PopoverPrimitive.Positioner className="isolate z-50 outline-none" render={renderInertWhenClosed} positionMethod="fixed" align={align} side={side} sideOffset={sideOffset} collisionPadding={16}>
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           className={cn(
-            "max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)] origin-(--transform-origin) overflow-y-auto rounded-lg border bg-popover p-4 text-sm text-popover-foreground shadow-sm outline-none",
+            "max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)] origin-(--transform-origin) overflow-y-auto rounded-lg border bg-popover p-4 text-sm text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] outline-none data-closed:pointer-events-none",
             className
           )}
           {...props}

@@ -8755,6 +8755,8 @@ export interface SocialChannelSetTable {
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  queue_time_zone: string | null;
+  queue_slots: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_social.chat_alert */
@@ -9194,6 +9196,7 @@ export interface SocialQueueTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   low_days: number | null;
   low_alerted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  inherit_set_id: string | null;
 }
 
 /** ludy_social.report_branding */
