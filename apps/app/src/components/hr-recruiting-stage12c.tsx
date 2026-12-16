@@ -18,15 +18,17 @@ import {
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const refreshHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
@@ -147,6 +149,8 @@ export function CandidateEmailPanel({
   initialOpen?: boolean;
 }) {
   const t = useTranslations('hrRecruiting.stage12c.email');
+  const tRecruit = useTranslations('hrRecruiting');
+  const tCommon = useTranslations('common');
   const locale = useLocale();
   const f = useFormat();
 
@@ -246,10 +250,17 @@ export function CandidateEmailPanel({
         lang,
         withAi: true,
       }),
-    onSuccess: (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setDraftMeta(res);
       setSubject(res.subjectPreview);
       setBody(res.bodyPreview);
+      toast(tRecruit('toast.emailDraftReady'), 'success');
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -266,9 +277,16 @@ export function CandidateEmailPanel({
           : {}),
         lang,
       }),
-    onSuccess: async (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setSentNotice(res);
+      toast(t('sentNotice', { status: t(`statuses.${res.status}`) }), 'success');
       await refreshHr();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -309,6 +327,7 @@ export function CandidateEmailPanel({
             size="sm"
             variant="outline"
             className="min-h-11"
+            aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
             data-testid="hr-candidate-email-toggle"
           >
@@ -318,7 +337,7 @@ export function CandidateEmailPanel({
       </div>
 
       {open && candidate.erasedAt === null && (
-        <Card className="mt-3 space-y-3 p-3" data-testid="hr-candidate-email-drawer">
+        <div className="mt-3 space-y-3 rounded-md bg-muted/30 p-3" data-testid="hr-candidate-email-drawer">
           {!hasCandidateEmail && (
             <Alert data-testid="hr-candidate-email-missing">{t('missingCandidateEmail')}</Alert>
           )}
@@ -366,7 +385,7 @@ export function CandidateEmailPanel({
           </div>
 
           {templateKind === 'interview_invite' && (
-            <div className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5">
+            <div className="space-y-2 rounded-md bg-background/60 p-2.5">
               <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
                 <Checkbox
                   checked={includeBookingLink}
@@ -444,7 +463,7 @@ export function CandidateEmailPanel({
           </div>
 
           <div
-            className="min-w-0 space-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs"
+            className="min-w-0 space-y-1.5 rounded-md bg-background/60 p-3 text-xs"
             data-testid="hr-candidate-email-preview"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -480,16 +499,27 @@ export function CandidateEmailPanel({
               {t('sendButton')}
             </Button>
           </div>
-        </Card>
+        </div>
       )}
 
       {deliveriesQuery.error && <ErrorText>{errorMessage(deliveriesQuery.error)}</ErrorText>}
+      {open && deliveriesQuery.isPending && !deliveriesQuery.error && (
+        <div
+          className="mt-3 space-y-2 rounded-md bg-muted/30 p-2.5"
+          aria-busy="true"
+          data-testid="hr-candidate-email-log-skeleton"
+        >
+          <span className="sr-only">{tCommon('loading')}</span>
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-3.5 w-60 max-w-full" />
+        </div>
+      )}
       {deliveries.length > 0 && (
-        <ul className="mt-3 space-y-2" data-testid="hr-candidate-email-log">
+        <ul className="mt-3 divide-y divide-border rounded-md bg-muted/30" data-testid="hr-candidate-email-log">
           {deliveries.map((item) => (
             <li
               key={item.id}
-              className="rounded-md border border-border bg-card p-2.5 text-xs"
+              className="p-2.5 text-xs"
               data-testid="hr-candidate-email-log-item"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">

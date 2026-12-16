@@ -25,11 +25,15 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { DataTable, ErrorText, TableSkeleton } from './ui.tsx';
+import { HrDataTableSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, extractRecruitingCv, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right tabular-nums';
@@ -82,6 +86,12 @@ export function CvIntakePanel({
         lang: locale,
         signal: controller.signal,
       });
+    },
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
     onSettled: () => {
       extractAbortRef.current = null;
@@ -140,7 +150,15 @@ export function CvIntakePanel({
           className="max-md:min-h-11"
           loading={extract.isPending}
           disabled={!selectedFile || extract.isPending}
-          onClick={() => extract.mutate(undefined, { onSuccess: (draft) => onDraftReady(draft) })}
+          onClick={() =>
+            extract.mutate(undefined, {
+              onSuccess: (draft, _vars, context) => {
+                if (context && context.startedOrg !== getCurrentOrg()) return;
+                toast(t('toast.cvExtracted'), 'success');
+                onDraftReady(draft);
+              },
+            })
+          }
           data-testid="hr-cv-extract-submit"
         >
           {extract.isPending ? t('cvExtract.extracting') : t('cvExtract.extractButton')}
@@ -177,7 +195,7 @@ export function FunnelAnalyticsSection({
   }
 
   return (
-    <section className="mb-6 min-w-0" data-testid="hr-recruiting-analytics">
+    <section className="min-w-0" data-testid="hr-recruiting-analytics">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -189,7 +207,38 @@ export function FunnelAnalyticsSection({
       </div>
 
       {analyticsOverride === undefined && query.isPending ? (
-        <TableSkeleton columns={4} />
+        <div
+          className="min-w-0 space-y-4"
+          aria-busy="true"
+          data-testid="hr-recruiting-analytics-skeleton"
+        >
+          <span className="sr-only">{t('loading')}</span>
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {Array.from({ length: 6 }, (_, idx) => (
+              <div key={idx} className="space-y-2 rounded-xl border border-border bg-card p-3">
+                <Skeleton className="h-3.5 w-24" />
+                <Skeleton className="h-6 w-14" />
+              </div>
+            ))}
+          </div>
+          <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+            <HrDataTableSkeleton
+              columns={6}
+              rows={3}
+              testId="hr-recruiting-analytics-funnel-skeleton"
+            />
+            <HrDataTableSkeleton
+              columns={5}
+              rows={3}
+              testId="hr-recruiting-analytics-sources-skeleton"
+            />
+          </div>
+          <HrDataTableSkeleton
+            columns={7}
+            rows={3}
+            testId="hr-recruiting-analytics-channels-skeleton"
+          />
+        </div>
       ) : analyticsOverride === undefined && query.error ? (
         <ErrorText>{errorMessage(query.error)}</ErrorText>
       ) : !data ? null : (
@@ -237,6 +286,7 @@ export function FunnelAnalyticsSection({
             <div className="min-w-0">
               <h3 className="mb-2 text-sm font-medium text-foreground">{t('analytics.funnelTitle')}</h3>
               <DataTable
+                scrollFade
                 head={[
                   t('analytics.fromStage'),
                   t('analytics.toStage'),
@@ -263,6 +313,7 @@ export function FunnelAnalyticsSection({
             <div className="min-w-0">
               <h3 className="mb-2 text-sm font-medium text-foreground">{t('analytics.sourcesTitle')}</h3>
               <DataTable
+                scrollFade
                 head={[
                   t('analytics.sourceName'),
                   t('analytics.totalCandidates'),
@@ -288,6 +339,7 @@ export function FunnelAnalyticsSection({
           <div className="min-w-0" data-testid="hr-analytics-channel-roi">
             <h3 className="mb-2 text-sm font-medium text-foreground">{t('analytics.channelsTitle')}</h3>
             <DataTable
+              scrollFade
               head={[
                 t('analytics.channelName'),
                 t('analytics.applicationsCount'),
@@ -456,6 +508,7 @@ export function EngageInvitePanel({
         ...(vars.interviewerUserId ? { interviewerUserId: vars.interviewerUserId } : {}),
         lang: vars.lang,
       }),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
   });
 
   const handleChannelChange = (nextChannel: HrEngageChannel) => {
@@ -498,7 +551,8 @@ export function EngageInvitePanel({
       requestSeq: nextSeq,
     };
     generate.mutate(vars, {
-      onSuccess: (res) => {
+      onSuccess: (res, _v, context) => {
+        if (context && context.startedOrg !== getCurrentOrg()) return;
         if (
           !shouldAcceptInviteDraftResponse(
             {
@@ -514,6 +568,23 @@ export function EngageInvitePanel({
         setDraft(res);
         setMessageText(res.message);
         setCopied(false);
+        toast(t('toast.engageDraftReady'), 'success');
+      },
+      onError: (err, _v, context) => {
+        if (context && context.startedOrg !== getCurrentOrg()) return;
+        if (
+          !shouldAcceptInviteDraftResponse(
+            {
+              mounted: mountedRef.current,
+              selectionKey: selectionKeyRef.current,
+              requestSeq: requestSeqRef.current,
+            },
+            vars,
+          )
+        ) {
+          return;
+        }
+        toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
       },
     });
   };
@@ -527,6 +598,7 @@ export function EngageInvitePanel({
     try {
       await navigator.clipboard.writeText(messageText);
       setCopied(true);
+      toast(t('engageInvite.copied'), 'success');
     } catch {
       setCopied(false);
     }
