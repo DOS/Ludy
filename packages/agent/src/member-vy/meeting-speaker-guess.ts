@@ -417,10 +417,13 @@ export function checkSpeakerGuesses(
       dropped += 1;
       continue;
     }
-    const sameSpeaker = segments.filter((s) => s.speakerLabel === label);
-    const citedSegment = sameSpeaker.find((s) => seconds >= Math.floor(s.startSeconds) && seconds <= Math.ceil(s.endSeconds));
-    // The lines of this speaker the guess cites (the ones that start at its second, else the ones that cover it) all read like an instruction to the model (#9323): a guess resting on them repeats an injected line.
-    if (!citedSegment || everyLineEchoes(citedLinesAt(sameSpeaker, seconds))) {
+    // The lines of this speaker the guess cites: the ones that start at its second, else the ones that cover it. The first of them grounds the reason (and the name checks below); when they all read like an instruction to the model (#9323) the guess repeats an injected line.
+    const cited = citedLinesAt(
+      segments.filter((s) => s.speakerLabel === label),
+      seconds,
+    );
+    const citedSegment = cited[0];
+    if (!citedSegment || everyLineEchoes(cited)) {
       dropped += 1;
       continue;
     }
