@@ -154,6 +154,19 @@ describe('checkSalesInsight: needs', () => {
     expect(out.dropped).toBe(1);
   });
 
+  it('drops the duplicates of another list before the cap of 5, so they never take the place of a real need', () => {
+    const dupes = [N1, N2, N4, N5, N1].map((id, i) => ({ text: `Cần số ${'a'.repeat(i + 1)} riêng biệt.`, lineIds: [id] }));
+    const out = checkSalesInsight(
+      json({
+        // Five concerns, and the same five as needs, then one real need on a later line.
+        concerns: dupes,
+        needs: [...dupes, { text: 'Cần kết nối với ngân hàng đang dùng.', lineIds: [N5] }],
+      }),
+      SEGMENTS,
+    );
+    expect(out.needs?.map((n) => n.text)).toEqual(['Cần kết nối với ngân hàng đang dùng.']);
+  });
+
   it('keeps the same text in two lists when the cited lines differ: that is not the same item', () => {
     const out = checkSalesInsight(
       json({

@@ -439,7 +439,10 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
   const allSpeakerLabels = segments.map((seg) => seg.speakerLabel).filter((label) => label.trim() !== '');
   let dropped = 0;
 
-  const validateEntries = <T extends boolean>(entries: unknown[], withOwner: T): Array<T extends true ? SalesInsightNextStepOut : SalesInsightItemOut> => {
+  // The same text with the same cited lines, however the lines are listed: one item whatever list it is in (#9278).
+  const itemKey = (text: string, lineIds: readonly string[]): string => `${text.toLowerCase()}\u0000${[...lineIds].sort().join(',')}`;
+
+  const validateEntries = <T extends boolean>(entries: unknown[], withOwner: T, elsewhere?: ReadonlySet<string>): Array<T extends true ? SalesInsightNextStepOut : SalesInsightItemOut> => {
     const kept: Array<{ item: T extends true ? SalesInsightNextStepOut : SalesInsightItemOut; firstOrder: number }> = [];
     const seen = new Set<string>();
 
@@ -518,6 +521,11 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
         continue;
       }
 
+      // An item another list already holds, with the same cited lines, is dropped before the cap so it never takes the place of a real one.
+      if (elsewhere?.has(itemKey(cleanText, citedEntries.map((c) => c.seg.id.trim())))) {
+        dropped += 1;
+        continue;
+      }
       const dedupeKey = cleanText.toLowerCase();
       if (seen.has(dedupeKey)) {
         dropped += 1;
@@ -551,15 +559,10 @@ export function checkSalesInsight(rawText: string, segments: readonly SalesInsig
   const nextSteps = Array.isArray(root.nextSteps) ? validateEntries(root.nextSteps, true) : [];
   if (!Array.isArray(root.needs)) return { concerns, buyingSignals, nextSteps, dropped: Math.min(dropped, 1000) };
 
-  // The needs go through the very same checks (citations, contact and link guards, figures, names, prompt markup, text limits). An item that says the same thing as one already in another list, with the same cited
-  // lines, is not a second item: it stays where it was and is dropped from the needs, so the lists that existed before keep what they had.
-  const itemKey = (item: { text: string; citations: ReadonlyArray<{ lineId: string }> }): string => `${item.text.toLowerCase()}\u0000${item.citations.map((c) => c.lineId).sort().join(',')}`;
-  const elsewhere = new Set([...concerns, ...buyingSignals, ...nextSteps].map(itemKey));
-  const needs = validateEntries(root.needs, false).filter((item) => {
-    if (!elsewhere.has(itemKey(item))) return true;
-    dropped += 1;
-    return false;
-  });
+  // The needs go through the very same checks (citations, contact and link guards, figures, names, prompt markup, text limits, the cap). An item that says the same thing as one already in another list, with the same
+  // cited lines, is not a second item: it stays where it was and is dropped from the needs (before the cap), so the lists that existed before keep what they had.
+  const elsewhere = new Set([...concerns, ...buyingSignals, ...nextSteps].map((item) => itemKey(item.text, item.citations.map((c) => c.lineId))));
+  const needs = validateEntries(root.needs, false, elsewhere);
 
   return { needs, concerns, buyingSignals, nextSteps, dropped: Math.min(dropped, 1000) };
 }
