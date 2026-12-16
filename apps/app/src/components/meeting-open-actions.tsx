@@ -6,9 +6,10 @@
 // personal Timebox scheduling (`MeetingActionTimebox`) on unassigned items when Notes is enabled (#8859).
 // Works 100% with AI off; optional human-clicked controls open the budget-metered `MeetingAsk` panel or
 // `{gm}` assignee suggestion when AI is available.
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import {
   ITEM_TITLE_MAX,
@@ -17,6 +18,7 @@ import {
   type AssigneeAnswer,
   type OpenActionItemRow,
   type OpenActionItemsInput,
+  type OpenActionItemsResponse,
   type OpenActionOwnerScope,
   type OpenFocusAsk,
 } from '@ludy/kernel-contract';
@@ -51,6 +53,7 @@ import { useModulesVersion } from '../lib/org-modules.ts';
 import { markMatches } from '../lib/search-fold.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import '../styles/meetings-open-actions-ux.css';
 
 export interface OpenActionsFilters {
   ownerScope: OpenActionOwnerScope;
@@ -282,6 +285,319 @@ function invalidateOpenActionQueries(): void {
   void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
 }
 
+export type OpenActionListSnapshot = Array<[QueryKey, OpenActionItemsResponse | undefined]>;
+
+/**
+ * Optimistically removes handled action item IDs from a cached `openList` response while keeping
+ * `totalOpen` and `overdueCount` consistent and clamped at 0 (#9220).
+ */
+export function removeActionItemsFromCache(
+  cache: OpenActionItemsResponse | undefined,
+  itemIds: ReadonlySet<string> | readonly string[],
+): OpenActionItemsResponse | undefined {
+  if (!cache) return cache;
+  const ids = itemIds instanceof Set ? itemIds : new Set(itemIds);
+  if (ids.size === 0) return cache;
+  let removedCount = 0;
+  let removedOverdueCount = 0;
+  const nextRows: OpenActionItemRow[] = [];
+  for (const row of cache.rows) {
+    if (ids.has(row.id)) {
+      removedCount += 1;
+      if (row.overdue) removedOverdueCount += 1;
+    } else {
+      nextRows.push(row);
+    }
+  }
+  if (removedCount === 0) return cache;
+  return {
+    ...cache,
+    rows: nextRows,
+    totalOpen: Math.max(0, cache.totalOpen - removedCount),
+    overdueCount: Math.max(0, cache.overdueCount - removedOverdueCount),
+  };
+}
+
+export function snapshotOpenActionCaches(
+  client: Pick<typeof queryClient, 'getQueriesData'> = queryClient,
+): OpenActionListSnapshot {
+  return client.getQueriesData<OpenActionItemsResponse>({
+    queryKey: orpc.meetings.actionItems.openList.key(),
+  });
+}
+
+export function restoreOpenActionCaches(
+  snapshot: OpenActionListSnapshot,
+  keepRemovedIds?: ReadonlySet<string>,
+  client: Pick<typeof queryClient, 'setQueryData'> = queryClient,
+): void {
+  for (const [key, prev] of snapshot) {
+    if (prev === undefined) continue;
+    const next =
+      keepRemovedIds && keepRemovedIds.size > 0
+        ? (removeActionItemsFromCache(prev, keepRemovedIds) ?? prev)
+        : prev;
+    client.setQueryData<OpenActionItemsResponse>(key, next);
+  }
+}
+
+function hashIdentSuffix(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+/** Produces a valid, unique CSS custom-ident `view-transition-name` per open-action row (#9220). */
+export function openActionViewTransitionName(itemId: string): string {
+  const trimmed = itemId.trim();
+  if (trimmed !== '' && /^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    return `open-action-${trimmed}`;
+  }
+  const sanitized = trimmed
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const prefix = sanitized !== '' ? sanitized : 'item';
+  return `open-action-${prefix}-${hashIdentSuffix(itemId)}`;
+}
+
+export function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Progressively runs a synchronous state/cache update inside `document.startViewTransition` when
+ * supported and reduced motion is off, falling back immediately to `update()` otherwise (#9220).
+ */
+export function runOpenActionsTransition(update: () => void): void {
+  if (
+    typeof document === 'undefined' ||
+    !('startViewTransition' in document) ||
+    prefersReducedMotion()
+  ) {
+    update();
+    return;
+  }
+  const start = (
+    document as Document & {
+      startViewTransition?: (cb: () => void) => { ready?: Promise<unknown> } | undefined;
+    }
+  ).startViewTransition;
+  if (typeof start !== 'function') {
+    update();
+    return;
+  }
+  let ran = false;
+  try {
+    const transition = start.call(document, () => {
+      ran = true;
+      flushSync(update);
+    });
+    void transition?.ready?.catch(() => {});
+  } catch {
+    if (!ran) update();
+  }
+}
+
+interface FocusableElementLike {
+  disabled?: boolean;
+  tabIndex?: number;
+  getAttribute(name: string): string | null;
+  contains?(node: unknown): boolean;
+  focus?: () => void;
+  querySelectorAll?(selector: string): ArrayLike<FocusableElementLike>;
+}
+
+function isFocusableControl(
+  el: FocusableElementLike | null | undefined,
+): el is FocusableElementLike & { focus: () => void } {
+  if (!el || typeof el.focus !== 'function') return false;
+  if (el.disabled === true) return false;
+  if (el.tabIndex === -1) return false;
+  if (el.getAttribute('aria-disabled') === 'true') return false;
+  if (el.getAttribute('tabindex') === '-1') return false;
+  return true;
+}
+
+function firstFocusableInCard(card: FocusableElementLike): (FocusableElementLike & { focus: () => void }) | null {
+  if (typeof card.querySelectorAll !== 'function') return null;
+  const candidates = card.querySelectorAll('button, [role="checkbox"], a[href], select, input');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (isFocusableControl(el)) return el;
+  }
+  return null;
+}
+
+/**
+ * Finds the nearest surviving row control (or section control) to receive focus before removing
+ * a row that currently contains `document.activeElement` (#9220).
+ */
+export function findOpenActionsFocusTarget(
+  sectionEl: FocusableElementLike | null,
+  listEl: FocusableElementLike | null,
+  activeEl: unknown,
+  removingIds: ReadonlySet<string>,
+): { focus: () => void } | null {
+  if (!listEl || !activeEl || removingIds.size === 0) return null;
+  if (typeof listEl.contains === 'function' && !listEl.contains(activeEl)) return null;
+  if (typeof listEl.querySelectorAll !== 'function') return null;
+
+  const cards = Array.from(listEl.querySelectorAll('[data-testid="open-action-card"]'));
+  const activeIndex = cards.findIndex((card) => typeof card.contains === 'function' && card.contains(activeEl));
+  if (activeIndex < 0) return null;
+
+  const activeId = cards[activeIndex]?.getAttribute('data-open-action-id') ?? '';
+  if (activeId === '' || !removingIds.has(activeId)) return null;
+
+  for (let i = activeIndex + 1; i < cards.length; i += 1) {
+    const card = cards[i];
+    if (!card) continue;
+    const id = card.getAttribute('data-open-action-id') ?? '';
+    if (removingIds.has(id)) continue;
+    const control = firstFocusableInCard(card);
+    if (control) return control;
+  }
+
+  for (let i = activeIndex - 1; i >= 0; i -= 1) {
+    const card = cards[i];
+    if (!card) continue;
+    const id = card.getAttribute('data-open-action-id') ?? '';
+    if (removingIds.has(id)) continue;
+    const control = firstFocusableInCard(card);
+    if (control) return control;
+  }
+
+  if (sectionEl && typeof sectionEl.querySelectorAll === 'function') {
+    const sectionControls = sectionEl.querySelectorAll(
+      '[data-testid="open-actions-clear"], #open-actions-group-by, [data-testid="open-actions-ask-toggle"], #open-actions-q',
+    );
+    for (let i = 0; i < sectionControls.length; i += 1) {
+      const ctrl = sectionControls[i];
+      if (!isFocusableControl(ctrl)) continue;
+      const insideRemovedCard = cards.some(
+        (card) =>
+          removingIds.has(card.getAttribute('data-open-action-id') ?? '') &&
+          typeof card.contains === 'function' &&
+          card.contains(ctrl),
+      );
+      if (!insideRemovedCard) return ctrl;
+    }
+  }
+
+  return typeof listEl.focus === 'function' ? (listEl as { focus: () => void }) : null;
+}
+
+interface OpenActionAcceptDraft {
+  title: string;
+  due: string;
+  seat: string;
+  basedOnUpdatedAt: string | undefined;
+}
+
+interface AcceptOpenActionVariables {
+  row: OpenActionItemRow;
+  title: string;
+  due: string | null;
+  positionId: string;
+  fromForm: boolean;
+  draft?: OpenActionAcceptDraft;
+}
+
+function SmoothDisclosure({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: ReactNode;
+}) {
+  const [rendered, setRendered] = useState(open);
+  const [settled, setSettled] = useState(open);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const ref = useRef<HTMLDivElement>(null);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setRendered(true);
+      setSettled(false);
+    } else {
+      setSettled(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!rendered) return;
+    const el = ref.current as (HTMLDivElement & { getAnimations?: () => Array<{ finished?: Promise<unknown> }> }) | null;
+    const noMotion =
+      prefersReducedMotion() ||
+      !el ||
+      typeof el.getAnimations !== 'function';
+    if (open) {
+      if (noMotion || el.getAnimations().length === 0) {
+        setSettled(true);
+        return;
+      }
+      let cancelled = false;
+      const finish = () => {
+        if (!cancelled) setSettled(true);
+      };
+      const onEnd = (event: Event) => {
+        const propertyName = (event as { propertyName?: unknown }).propertyName;
+        if (event.target === el && (typeof propertyName !== 'string' || propertyName === 'grid-template-rows')) {
+          finish();
+        }
+      };
+      el.addEventListener('transitionend', onEnd);
+      const timer = setTimeout(finish, 240);
+      return () => {
+        cancelled = true;
+        el.removeEventListener('transitionend', onEnd);
+        clearTimeout(timer);
+      };
+    }
+    if (noMotion || el.getAnimations().length === 0) {
+      setRendered(false);
+      return;
+    }
+    let cancelled = false;
+    const finishClose = () => {
+      if (!cancelled) setRendered(false);
+    };
+    const onEnd = (event: Event) => {
+      const propertyName = (event as { propertyName?: unknown }).propertyName;
+      if (event.target === el && (typeof propertyName !== 'string' || propertyName === 'grid-template-rows')) {
+        finishClose();
+      }
+    };
+    el.addEventListener('transitionend', onEnd);
+    const timer = setTimeout(finishClose, 240);
+    return () => {
+      cancelled = true;
+      el.removeEventListener('transitionend', onEnd);
+      clearTimeout(timer);
+    };
+  }, [open, rendered]);
+
+  if (!rendered) return null;
+  return (
+    <div
+      ref={ref}
+      className="meeting-open-action-disclosure"
+      data-open={open ? 'true' : 'false'}
+      data-settled={settled ? 'true' : 'false'}
+      inert={!open || undefined}
+    >
+      <div className="meeting-open-action-disclosure-inner">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function OpenActionAskAssignee({
   itemId,
   answer,
@@ -333,11 +649,17 @@ function OpenActionAskAssignee({
 function OpenActionAcceptForm({
   row,
   aiOff,
-  onAccepted,
+  acceptPending,
+  acceptError,
+  initialDraft,
+  onSubmitAccept,
 }: {
   row: OpenActionItemRow;
   aiOff: boolean;
-  onAccepted: () => void;
+  acceptPending: boolean;
+  acceptError: unknown;
+  initialDraft: OpenActionAcceptDraft | undefined;
+  onSubmitAccept: (vars: AcceptOpenActionVariables) => void;
 }) {
   const t = useTranslations('meetings.openActions.accept');
   const chart = useQuery({
@@ -346,9 +668,17 @@ function OpenActionAcceptForm({
     refetchOnWindowFocus: false,
   });
   const initialPositions = row.positions ?? [];
-  const [title, setTitle] = useState(row.title);
-  const [due, setDue] = useState(row.whenDate ?? '');
-  const [seat, setSeat] = useState(initialPositions.length === 1 ? (initialPositions[0] as { id: string }).id : '');
+  const matchingDraft =
+    initialDraft && initialDraft.basedOnUpdatedAt === row.updatedAt ? initialDraft : null;
+  const [title, setTitle] = useState(matchingDraft ? matchingDraft.title : row.title);
+  const [due, setDue] = useState(matchingDraft ? matchingDraft.due : (row.whenDate ?? ''));
+  const [seat, setSeat] = useState(
+    matchingDraft
+      ? matchingDraft.seat
+      : initialPositions.length === 1
+        ? (initialPositions[0] as { id: string }).id
+        : '',
+  );
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
 
   // Resynchronize form inputs whenever the server row changes (e.g. redaction or concurrent edit after DRAFT_STALE)
@@ -378,31 +708,18 @@ function OpenActionAcceptForm({
       ? [...activeChartSeats].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
       : offered;
 
-  const accept = useMutation({
-    mutationFn: () =>
-      orpc.meetings.actionItems.accept.call({
-        itemId: row.id,
-        confirmed: true,
-        title: title.trim(),
-        due: due || null,
-        positionId: seat,
-        ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
-      }),
-    onSuccess: () => {
-      onAccepted();
-      toast(t('created'), 'success');
-      invalidateOpenActionQueries();
-    },
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
-    },
-  });
-
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (hasInvalidDate(e.currentTarget)) return;
-    if (title.trim() === '' || seat === '' || accept.isPending) return;
-    accept.mutate();
+    if (title.trim() === '' || seat === '' || acceptPending) return;
+    onSubmitAccept({
+      row,
+      title: title.trim(),
+      due: due || null,
+      positionId: seat,
+      fromForm: true,
+      draft: { title, due, seat, basedOnUpdatedAt: row.updatedAt },
+    });
   };
 
   const titleId = `open-action-title-${row.id}`;
@@ -497,9 +814,9 @@ function OpenActionAcceptForm({
       )}
 
       {chart.error && <ErrorText>{errorMessage(chart.error)}</ErrorText>}
-      {accept.error && (
+      {acceptError !== null && acceptError !== undefined && (
         <div data-testid="open-action-accept-error">
-          <ErrorText>{errorMessage(accept.error)}</ErrorText>
+          <ErrorText>{errorMessage(acceptError)}</ErrorText>
         </div>
       )}
 
@@ -508,8 +825,8 @@ function OpenActionAcceptForm({
           type="submit"
           size="sm"
           className="max-md:min-h-11"
-          loading={accept.isPending}
-          disabled={title.trim() === '' || seat === '' || accept.isPending}
+          loading={acceptPending}
+          disabled={title.trim() === '' || seat === '' || acceptPending}
           data-testid="open-action-accept-submit"
         >
           {t('submit')}
@@ -531,10 +848,15 @@ function OpenActionCard({
   dismissedExternally,
   selected,
   bulkBusy,
+  formOpen,
+  acceptPending,
+  acceptError,
+  initialDraft,
   showMeetingMeta = true,
   showScheduleAction = false,
   onScheduleFollowup,
-  onAccepted,
+  onToggleForm,
+  onSubmitAccept,
   onToggleSelect,
 }: {
   slug: string;
@@ -548,50 +870,32 @@ function OpenActionCard({
   dismissedExternally: boolean;
   selected: boolean;
   bulkBusy: boolean;
+  formOpen: boolean;
+  acceptPending: boolean;
+  acceptError: unknown;
+  initialDraft: OpenActionAcceptDraft | undefined;
   showMeetingMeta?: boolean;
   showScheduleAction?: boolean;
   onScheduleFollowup?: ((target: { meetingId: string; meetingTitle: string }) => void) | undefined;
-  onAccepted: (itemId: string) => void;
+  onToggleForm: (itemId: string, nextOpen: boolean) => void;
+  onSubmitAccept: (vars: AcceptOpenActionVariables) => void;
   onToggleSelect: (itemId: string, next: boolean) => void;
 }) {
   const t = useTranslations('meetings.openActions');
   const tFilters = useTranslations('meetings.filters');
   const tSeries = useTranslations('meetings.series');
   const f = useFormat();
-  const [formOpen, setFormOpen] = useState(false);
-  const [acceptedLocal, setAcceptedLocal] = useState(false);
 
-  const isAssigned = row.assigned || acceptedLocal || acceptedExternally;
+  const isAssigned = row.assigned || acceptedExternally;
   const isClosed = isAssigned || dismissedExternally;
   const canSelectForDismiss = canAccept && !isClosed && isBulkDismissEligible(row);
   const singleSeat = row.positions?.length === 1 ? (row.positions[0] as { id: string; title: string }) : null;
   // The 1-click task only for a clean item (no flag, an attendee matched, a date parsed, one seat: the rule of accept_clean); a flagged or incomplete one goes through the form, where a person looks at it (#8857).
   const canQuickAccept = !isClosed && canAccept && row.clean && singleSeat !== null && row.title.trim() !== '';
   const formId = `open-action-accept-form-${row.id}`;
-
-  const quickAccept = useMutation({
-    mutationFn: () => {
-      if (!singleSeat) throw new Error('Missing seat');
-      return orpc.meetings.actionItems.accept.call({
-        itemId: row.id,
-        confirmed: true,
-        title: row.title.trim(),
-        due: row.whenDate,
-        positionId: singleSeat.id,
-        ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
-      });
-    },
-    onSuccess: () => {
-      setAcceptedLocal(true);
-      onAccepted(row.id);
-      setFormOpen(false);
-      toast(t('accept.created'), 'success');
-      invalidateOpenActionQueries();
-    },
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
-    },
-  });
+  const cardStyle = {
+    ['viewTransitionName' as string]: openActionViewTransitionName(row.id),
+  } as CSSProperties;
 
   const whoDisplay = row.whoUserId
     ? memberLabel(members, row.whoUserId, row.who)
@@ -600,8 +904,10 @@ function OpenActionCard({
 
   return (
     <li
-      className="space-y-2 p-4"
+      className="meeting-open-action-row space-y-2 p-4"
+      style={cardStyle}
       data-testid="open-action-card"
+      data-open-action-id={row.id}
       data-overdue={row.overdue ? 'true' : 'false'}
     >
       <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2">
@@ -729,9 +1035,18 @@ function OpenActionCard({
                 type="button"
                 size="sm"
                 className="max-md:min-h-11"
-                loading={quickAccept.isPending}
-                disabled={quickAccept.isPending || bulkBusy}
-                onClick={() => quickAccept.mutate()}
+                loading={acceptPending}
+                disabled={acceptPending || bulkBusy}
+                onClick={() => {
+                  if (!singleSeat) return;
+                  onSubmitAccept({
+                    row,
+                    title: row.title.trim(),
+                    due: row.whenDate,
+                    positionId: singleSeat.id,
+                    fromForm: false,
+                  });
+                }}
                 data-testid="open-action-quick-accept"
               >
                 {t('accept.quickCreate')}
@@ -744,11 +1059,8 @@ function OpenActionCard({
               className="max-md:min-h-11"
               aria-expanded={formOpen}
               aria-controls={formId}
-              disabled={quickAccept.isPending || bulkBusy}
-              onClick={() => {
-                quickAccept.reset();
-                setFormOpen((open) => !open);
-              }}
+              disabled={acceptPending || bulkBusy}
+              onClick={() => onToggleForm(row.id, !formOpen)}
               data-testid="open-action-accept-toggle"
             >
               {formOpen ? t('accept.cancel') : canQuickAccept ? t('accept.customize') : t('accept.createTask')}
@@ -766,22 +1078,21 @@ function OpenActionCard({
               />
             )}
           </div>
-          {quickAccept.error && !formOpen && (
+          {acceptError !== null && acceptError !== undefined && !formOpen && (
             <div data-testid="open-action-accept-error">
-              <ErrorText>{errorMessage(quickAccept.error)}</ErrorText>
+              <ErrorText>{errorMessage(acceptError)}</ErrorText>
             </div>
           )}
-          {formOpen && (
+          <SmoothDisclosure open={formOpen}>
             <OpenActionAcceptForm
               row={row}
               aiOff={aiOff}
-              onAccepted={() => {
-                setAcceptedLocal(true);
-                onAccepted(row.id);
-                setFormOpen(false);
-              }}
+              acceptPending={acceptPending}
+              acceptError={acceptError}
+              initialDraft={initialDraft}
+              onSubmitAccept={onSubmitAccept}
             />
-          )}
+          </SmoothDisclosure>
         </div>
       )}
     </li>
@@ -852,13 +1163,27 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [acceptedIds, setAcceptedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [openFormIds, setOpenFormIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingAcceptIds, setPendingAcceptIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [itemAcceptErrors, setItemAcceptErrors] = useState<ReadonlyMap<string, unknown>>(() => new Map());
+  const [, setOptimisticTick] = useState(0);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkAccepting, setBulkAccepting] = useState(false);
+  const [pendingBulkAcceptCount, setPendingBulkAcceptCount] = useState(0);
   const [dismissConfirmOpen, setDismissConfirmOpen] = useState(false);
   const [bulkDismissing, setBulkDismissing] = useState(false);
+  const [pendingBulkDismissCount, setPendingBulkDismissCount] = useState(0);
   const [bulkError, setBulkError] = useState<unknown>(null);
   const bulkRunningRef = useRef(false);
+  const inFlightOptimisticCountRef = useRef(0);
+  const baselineSnapshotRef = useRef<OpenActionListSnapshot | null>(null);
+  const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
+  const waveConfirmedIdsRef = useRef<Set<string>>(new Set());
+  const acceptedIdsRef = useRef<Set<string>>(new Set());
+  const dismissedIdsRef = useRef<Set<string>>(new Set());
+  const itemDraftsRef = useRef<Map<string, OpenActionAcceptDraft>>(new Map());
   const mountedRef = useRef(true);
+  const sectionRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -890,10 +1215,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
 
   const change = (patch: Partial<OpenActionsFilters>) => {
-    setFilters((current) => ({ ...current, ...patch }));
-    setPage(0);
-    setSelectedIds(new Set());
-    setBulkError(null);
+    runOpenActionsTransition(() => {
+      setFilters((current) => ({ ...current, ...patch }));
+      setPage(0);
+      setSelectedIds(new Set());
+      setBulkError(null);
+    });
   };
 
   const submit = (e: FormEvent) => {
@@ -902,11 +1229,13 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   };
 
   const clear = () => {
-    setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
-    setTyped('');
-    setPage(0);
-    setSelectedIds(new Set());
-    setBulkError(null);
+    runOpenActionsTransition(() => {
+      setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
+      setTyped('');
+      setPage(0);
+      setSelectedIds(new Set());
+      setBulkError(null);
+    });
   };
 
   const filtered =
@@ -918,8 +1247,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     filters.q.trim() !== '';
 
   const turn = (delta: -1 | 1) => {
-    setPage((p) => Math.max(0, p + delta));
-    setSelectedIds(new Set());
+    runOpenActionsTransition(() => {
+      setPage((p) => Math.max(0, p + delta));
+      setSelectedIds(new Set());
+    });
     listRef.current?.focus();
   };
 
@@ -937,7 +1268,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     dismissEligibleRows.length > 0 && selectedEligibleRows.length === dismissEligibleRows.length;
   const bulkBusy = bulkAccepting || bulkDismissing;
 
-  const markAccepted = (itemId: string) => {
+  const markAccepted = useCallback((itemId: string) => {
+    acceptedIdsRef.current.add(itemId);
     setAcceptedIds((prev) => {
       if (prev.has(itemId)) return prev;
       const next = new Set(prev);
@@ -950,6 +1282,177 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       next.delete(itemId);
       return next;
     });
+  }, []);
+
+  const applyOptimisticRemoval = (itemIds: readonly string[]): OpenActionListSnapshot => {
+    void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+    const currentSnapshot = snapshotOpenActionCaches();
+    if (!baselineSnapshotRef.current) {
+      baselineSnapshotRef.current = currentSnapshot;
+    } else {
+      const seenKeys = new Set(baselineSnapshotRef.current.map(([key]) => hashKey(key)));
+      for (const entry of currentSnapshot) {
+        if (!seenKeys.has(hashKey(entry[0]))) {
+          baselineSnapshotRef.current.push(entry);
+        }
+      }
+    }
+    const ids = new Set(itemIds);
+    inFlightOptimisticCountRef.current += 1;
+    for (const id of ids) pendingOptimisticIdsRef.current.add(id);
+    const focusTarget = findOpenActionsFocusTarget(
+      sectionRef.current,
+      listRef.current,
+      typeof document !== 'undefined' ? document.activeElement : null,
+      ids,
+    );
+    focusTarget?.focus();
+    runOpenActionsTransition(() => {
+      queryClient.setQueriesData<OpenActionItemsResponse>(
+        { queryKey: orpc.meetings.actionItems.openList.key() },
+        (old) => removeActionItemsFromCache(old, ids),
+      );
+      setSelectedIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of ids) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+      setOptimisticTick((n) => n + 1);
+    });
+    return baselineSnapshotRef.current;
+  };
+
+  const rollbackOptimisticRemoval = (
+    snapshot: OpenActionListSnapshot,
+    revertedIds: readonly string[],
+    keepConfirmedIds: readonly string[] = [],
+  ): void => {
+    const revertSet = new Set(revertedIds);
+    for (const id of revertSet) pendingOptimisticIdsRef.current.delete(id);
+    const keepRemoved = new Set<string>();
+    for (const id of pendingOptimisticIdsRef.current) keepRemoved.add(id);
+    for (const id of waveConfirmedIdsRef.current) keepRemoved.add(id);
+    for (const id of keepConfirmedIds) keepRemoved.add(id);
+    for (const id of revertSet) keepRemoved.delete(id);
+    const restoreSource = baselineSnapshotRef.current ?? snapshot;
+    runOpenActionsTransition(() => {
+      restoreOpenActionCaches(restoreSource, keepRemoved);
+      setOptimisticTick((n) => n + 1);
+    });
+  };
+
+  const completeOptimisticBatch = (settledIds: readonly string[]): void => {
+    for (const id of settledIds) pendingOptimisticIdsRef.current.delete(id);
+    inFlightOptimisticCountRef.current = Math.max(0, inFlightOptimisticCountRef.current - 1);
+    if (inFlightOptimisticCountRef.current === 0) {
+      baselineSnapshotRef.current = null;
+      waveConfirmedIdsRef.current.clear();
+      invalidateOpenActionQueries();
+    }
+  };
+
+  const toggleItemForm = (itemId: string, nextOpen: boolean) => {
+    if (!nextOpen) itemDraftsRef.current.delete(itemId);
+    setItemAcceptErrors((prev) => {
+      if (!prev.has(itemId)) return prev;
+      const next = new Map(prev);
+      next.delete(itemId);
+      return next;
+    });
+    setOpenFormIds((prev) => {
+      const has = prev.has(itemId);
+      if (has === nextOpen) return prev;
+      const next = new Set(prev);
+      if (nextOpen) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  };
+
+  const singleAccept = useMutation({
+    mutationFn: ({ row, title, due, positionId }: AcceptOpenActionVariables) =>
+      orpc.meetings.actionItems.accept.call({
+        itemId: row.id,
+        confirmed: true,
+        title,
+        due,
+        positionId,
+        ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
+      }),
+    onMutate: (vars) => {
+      if (vars.draft) itemDraftsRef.current.set(vars.row.id, vars.draft);
+      if (mountedRef.current) {
+        setPendingAcceptIds((prev) => {
+          const next = new Set(prev);
+          next.add(vars.row.id);
+          return next;
+        });
+        setItemAcceptErrors((prev) => {
+          if (!prev.has(vars.row.id)) return prev;
+          const next = new Map(prev);
+          next.delete(vars.row.id);
+          return next;
+        });
+      }
+      const snapshot = applyOptimisticRemoval([vars.row.id]);
+      return { snapshot };
+    },
+    onSuccess: (_data, vars) => {
+      itemDraftsRef.current.delete(vars.row.id);
+      waveConfirmedIdsRef.current.add(vars.row.id);
+      if (mountedRef.current) {
+        markAccepted(vars.row.id);
+        setOpenFormIds((prev) => {
+          if (!prev.has(vars.row.id)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.row.id);
+          return next;
+        });
+      } else {
+        acceptedIdsRef.current.add(vars.row.id);
+      }
+      toast(t('accept.created'), 'success');
+    },
+    onError: (error, vars, context) => {
+      if (context?.snapshot) {
+        rollbackOptimisticRemoval(context.snapshot, [vars.row.id]);
+      }
+      if (mountedRef.current) {
+        setItemAcceptErrors((prev) => {
+          const next = new Map(prev);
+          next.set(vars.row.id, error);
+          return next;
+        });
+        if (vars.fromForm) {
+          setOpenFormIds((prev) => {
+            if (prev.has(vars.row.id)) return prev;
+            const next = new Set(prev);
+            next.add(vars.row.id);
+            return next;
+          });
+        }
+      }
+      toast(errorMessage(error), 'error');
+    },
+    onSettled: (_data, _error, vars) => {
+      if (mountedRef.current) {
+        setPendingAcceptIds((prev) => {
+          if (!prev.has(vars.row.id)) return prev;
+          const next = new Set(prev);
+          next.delete(vars.row.id);
+          return next;
+        });
+      }
+      completeOptimisticBatch([vars.row.id]);
+    },
+  });
+
+  const handleSubmitAccept = (vars: AcceptOpenActionVariables) => {
+    if (pendingOptimisticIdsRef.current.has(vars.row.id)) return;
+    singleAccept.mutate(vars);
   };
 
   const toggleSelect = (itemId: string, nextChecked: boolean) => {
@@ -965,8 +1468,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     if (bulkRunningRef.current || rowsToAccept.length === 0) return;
     bulkRunningRef.current = true;
     setBulkAccepting(true);
+    setPendingBulkAcceptCount(rowsToAccept.length);
     setBulkConfirmOpen(false);
     setBulkError(null);
+    const targetIds = rowsToAccept.map((r) => r.id);
+    const snapshot = applyOptimisticRemoval(targetIds);
     const createdIds: string[] = [];
     let skipped = 0;
     let fatalError: unknown = null;
@@ -998,8 +1504,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       }
     } finally {
       bulkRunningRef.current = false;
+      for (const id of createdIds) {
+        acceptedIdsRef.current.add(id);
+        waveConfirmedIdsRef.current.add(id);
+      }
+      if (fatalError !== null || (createdIds.length === 0 && skipped > 0)) {
+        const revertedIds = targetIds.filter((id) => !createdIds.includes(id));
+        rollbackOptimisticRemoval(snapshot, revertedIds, createdIds);
+      }
       if (mountedRef.current) {
         setBulkAccepting(false);
+        setPendingBulkAcceptCount(0);
         if (createdIds.length > 0) {
           setAcceptedIds((prev) => {
             const next = new Set(prev);
@@ -1016,7 +1531,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           setBulkError(fatalError);
         }
       }
-      invalidateOpenActionQueries();
+      completeOptimisticBatch(targetIds);
       if (fatalError !== null) {
         if (createdIds.length > 0) {
           toast(t('bulk.createdStopped', { created: String(createdIds.length) }), 'error');
@@ -1037,8 +1552,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     if (bulkRunningRef.current || rowsToDismiss.length === 0) return;
     bulkRunningRef.current = true;
     setBulkDismissing(true);
+    setPendingBulkDismissCount(rowsToDismiss.length);
     setDismissConfirmOpen(false);
     setBulkError(null);
+    const targetIds = rowsToDismiss.map((r) => r.id);
+    const snapshot = applyOptimisticRemoval(targetIds);
     const dismissedNow: string[] = [];
     const skippedIds: string[] = [];
     let fatalError: unknown = null;
@@ -1061,8 +1579,17 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       }
     } finally {
       bulkRunningRef.current = false;
+      for (const id of dismissedNow) {
+        dismissedIdsRef.current.add(id);
+        waveConfirmedIdsRef.current.add(id);
+      }
+      if (fatalError !== null || (dismissedNow.length === 0 && skippedIds.length > 0)) {
+        const revertedIds = targetIds.filter((id) => !dismissedNow.includes(id));
+        rollbackOptimisticRemoval(snapshot, revertedIds, dismissedNow);
+      }
       if (mountedRef.current) {
         setBulkDismissing(false);
+        setPendingBulkDismissCount(0);
         const resolved = [...dismissedNow, ...skippedIds];
         if (dismissedNow.length > 0) {
           setDismissedIds((prev) => {
@@ -1082,7 +1609,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           setBulkError(fatalError);
         }
       }
-      invalidateOpenActionQueries();
+      completeOptimisticBatch(targetIds);
       if (fatalError !== null) {
         if (dismissedNow.length > 0) {
           toast(t('dismiss.stopped', { dismissed: dismissedNow.length }), 'error');
@@ -1121,10 +1648,15 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           dismissedExternally={dismissedIds.has(row.id)}
           selected={selectedIds.has(row.id)}
           bulkBusy={bulkBusy}
+          formOpen={openFormIds.has(row.id)}
+          acceptPending={pendingAcceptIds.has(row.id)}
+          acceptError={itemAcceptErrors.get(row.id) ?? null}
+          initialDraft={itemDraftsRef.current.get(row.id)}
           showMeetingMeta={opts.showMeetingMeta}
           showScheduleAction={opts.showScheduleAction}
           onScheduleFollowup={setScheduleTarget}
-          onAccepted={markAccepted}
+          onToggleForm={toggleItemForm}
+          onSubmitAccept={handleSubmitAccept}
           onToggleSelect={toggleSelect}
         />
       ))}
@@ -1132,7 +1664,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   );
 
   return (
-    <section className="space-y-4" aria-labelledby="open-actions-title" data-testid="meeting-open-actions">
+    <section
+      ref={sectionRef}
+      className="meeting-open-actions-root space-y-4"
+      aria-labelledby="open-actions-title"
+      data-testid="meeting-open-actions"
+    >
       <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h2 id="open-actions-title" className="text-base font-semibold text-foreground">
@@ -1172,7 +1709,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             )}
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-            {canAccept && eligibleCleanRows.length >= 2 && (
+            {canAccept && (eligibleCleanRows.length >= 2 || bulkAccepting) && (
               <ConfirmDialog
                 open={bulkConfirmOpen}
                 onOpenChange={(next) => {
@@ -1197,7 +1734,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                   void runBulkAccept(eligibleCleanRows);
                 }}
               >
-                {t('bulk.button', { count: String(eligibleCleanRows.length) })}
+                {t('bulk.button', { count: String(bulkAccepting ? pendingBulkAcceptCount : eligibleCleanRows.length) })}
               </ConfirmDialog>
             )}
             {canAccept && dismissEligibleRows.length >= 2 && (
@@ -1221,7 +1758,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                   : t('dismiss.selectAll', { count: dismissEligibleRows.length })}
               </Button>
             )}
-            {canAccept && selectedEligibleRows.length > 0 && (
+            {canAccept && (selectedEligibleRows.length > 0 || bulkDismissing) && (
               <ConfirmDialog
                 open={dismissConfirmOpen}
                 onOpenChange={(next) => {
@@ -1247,7 +1784,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
                   void runBulkDismiss(selectedEligibleRows);
                 }}
               >
-                {t('dismiss.button', { count: selectedEligibleRows.length })}
+                {t('dismiss.button', { count: bulkDismissing ? pendingBulkDismissCount : selectedEligibleRows.length })}
               </ConfirmDialog>
             )}
           </div>
@@ -1261,10 +1798,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         </div>
       )}
 
-      {showAiToggle && askOpen && (
-        <div id="open-actions-ask-panel" className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
-          <MeetingAsk slug={slug} />
-        </div>
+      {showAiToggle && (
+        <SmoothDisclosure open={askOpen}>
+          <div id="open-actions-ask-panel" className="rounded-lg border border-border bg-card p-4" data-testid="open-actions-ask-panel">
+            <MeetingAsk slug={slug} />
+          </div>
+        </SmoothDisclosure>
       )}
 
       <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={submit} role="search">
@@ -1397,7 +1936,10 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           <NativeSelect
             id="open-actions-group-by"
             value={groupBy}
-            onChange={(e) => setGroupBy(e.target.value as OpenActionsGroupMode)}
+            onChange={(e) => {
+              const nextMode = e.target.value as OpenActionsGroupMode;
+              runOpenActionsTransition(() => setGroupBy(nextMode));
+            }}
             className="w-full [&_select]:max-md:min-h-11"
             data-testid="open-actions-group-select"
           >

@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* AI Meeting Notes Open Actions UI/UX polish (#9220): progressive View Transition list reflow,
+   smooth inline disclosure animations, and content-visibility containment with graceful fallbacks. */
+
+::view-transition {
+  pointer-events: none;
+}
+
+.meeting-open-action-row {
+  view-transition-class: meeting-action-row;
+}
+
+@supports (content-visibility: auto) {
+  .meeting-open-action-row {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 136px;
+  }
+}
+
+@supports not (content-visibility: auto) {
+  .meeting-open-action-row {
+    contain: layout style paint;
+  }
+}
+
+.meeting-open-action-disclosure {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.meeting-open-action-disclosure[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.meeting-open-action-disclosure-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.meeting-open-action-disclosure[data-open='true'][data-settled='true'] > .meeting-open-action-disclosure-inner {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-group(.meeting-action-row) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+    animation-timing-function: linear(0, 0.36 12%, 0.63 26%, 0.81 42%, 0.92 60%, 0.975 78%, 1);
+  }
+
+  ::view-transition-old(.meeting-action-row):only-child {
+    animation-name: meeting-open-action-exit;
+    animation-duration: 150ms;
+    animation-timing-function: ease-out;
+  }
+
+  ::view-transition-new(.meeting-action-row):only-child {
+    animation-name: meeting-open-action-enter;
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+    animation-timing-function: linear(0, 0.36 12%, 0.63 26%, 0.81 42%, 0.92 60%, 0.975 78%, 1);
+  }
+
+  .meeting-open-action-disclosure {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    interpolate-size: allow-keywords;
+    transition:
+      grid-template-rows 180ms ease-out,
+      opacity 150ms ease-out;
+    transition-timing-function:
+      linear(0, 0.36 12%, 0.63 26%, 0.81 42%, 0.92 60%, 0.975 78%, 1),
+      ease-out;
+  }
+
+  .meeting-open-action-disclosure[data-open='true'] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  @starting-style {
+    .meeting-open-action-disclosure[data-open='true'] {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(.meeting-action-row),
+  ::view-transition-old(.meeting-action-row),
+  ::view-transition-new(.meeting-action-row) {
+    animation: none !important;
+  }
+
+  .meeting-open-action-disclosure {
+    transition: none !important;
+  }
+}
+
+@keyframes meeting-open-action-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes meeting-open-action-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

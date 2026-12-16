@@ -1,0 +1,996 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and mounted DOM tests for MeetingOpenActions UX polish (#9220):
+// 0ms optimistic cache removal + exact rollback across openList caches, non-negative count math,
+// progressive View Transition helper + reduced-motion/unsupported fallbacks, sanitized unique
+// view-transition-name generation, keyboard focus preservation, and disclosure/containment CSS rules.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, type ReactElement, type ReactNode } from 'react';
+import { IntlProvider } from 'use-intl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AskStatus,
+  AssigneeAnswer,
+  NextMeetingStatus,
+  OpenActionItemRow,
+  OpenActionItemsInput,
+  OpenActionItemsResponse,
+  OpenFocusAnswer,
+} from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+import { setOrgModules } from '../src/lib/org-modules.ts';
+import { currentToasts, dismissToast } from '../src/lib/toast.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const MEETING_ID_1 = '00000000-0000-4000-8000-0000000000c1';
+const USER_LAN = '11111111-1111-4111-8111-111111111111';
+const USER_NAM = '22222222-2222-4222-8222-222222222222';
+const SEAT_LAN = { id: '44444444-4444-4444-8444-444444444401', title: 'Kế toán trưởng' };
+const SEAT_NAM = { id: '44444444-4444-4444-8444-444444444402', title: 'Trưởng nhóm Kinh doanh' };
+
+type MockMeter = { aiOn: boolean; state: 'none' | 'ok' | 'warn' | 'stop'; percent: number | null; scope: string | null; resetAt: string };
+
+const state = vi.hoisted(() => ({
+  queryClient: null as unknown as QueryClient,
+  modules: ['kernel', 'crm', 'projects', 'meetings', 'notes'] as string[],
+  orgRole: 'member' as 'owner' | 'admin' | 'member' | 'viewer',
+  openCalls: [] as OpenActionItemsInput[],
+  openHandler: null as null | ((input: OpenActionItemsInput) => Promise<OpenActionItemsResponse>),
+  acceptCalls: [] as Array<Record<string, unknown>>,
+  acceptHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string; taskId: string }>),
+  dismissCalls: [] as Array<Record<string, unknown>>,
+  dismissHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string; dismissed: true }>),
+  askStatus: { enabled: true, reason: null, estimate: { inputTokens: 1000, outputTokens: 200, cost: '0.004' } } as AskStatus,
+  aiMeter: { aiOn: true, state: 'ok', percent: 15, scope: null, resetAt: '2026-12-31T00:00:00.000Z' } as MockMeter,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: state.modules, aiEnabled: true }),
+}));
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      createElement('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const DialogCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Dialog: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(DialogCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    DialogTrigger: ({
+      render,
+      disabled,
+      children,
+    }: {
+      render?: ReactElement;
+      disabled?: boolean;
+      children?: ReactNode;
+    }) => {
+      const ctx = useContext(DialogCtx);
+      const handleClick = () => {
+        if (!disabled) ctx.setOpen(true);
+      };
+      if (render && isValidElement(render)) {
+        const props = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          {
+            ...props,
+            disabled: Boolean(disabled || props.disabled),
+            'aria-haspopup': 'dialog',
+            'aria-expanded': ctx.open,
+            onClick: handleClick,
+          },
+          children,
+        );
+      }
+      return createElement('button', { type: 'button', disabled, onClick: handleClick }, children);
+    },
+    DialogContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(DialogCtx);
+      if (!ctx.open) return null;
+      return createElement(
+        'div',
+        { role: 'dialog', 'data-testid': (rest['data-testid'] as string | undefined) ?? 'confirm-dialog-content' },
+        children,
+      );
+    },
+    DialogHeader: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogTitle: ({ children }: { children?: ReactNode }) =>
+      createElement('h2', { 'data-testid': 'confirm-dialog-title' }, children),
+    DialogDescription: ({ children }: { children?: ReactNode }) =>
+      createElement('p', { 'data-testid': 'confirm-dialog-description' }, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogClose: ({
+      render,
+      onClick,
+      children,
+    }: {
+      render?: ReactElement;
+      onClick?: () => void;
+      children?: ReactNode;
+    }) => {
+      const ctx = useContext(DialogCtx);
+      const handleClick = () => {
+        onClick?.();
+        ctx.setOpen(false);
+      };
+      if (render && isValidElement(render)) {
+        const props = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          {
+            ...props,
+            onClick: handleClick,
+            'data-testid': (props['data-testid'] as string | undefined) ?? (onClick ? 'confirm-dialog-confirm' : 'confirm-dialog-cancel'),
+          },
+          children,
+        );
+      }
+      return createElement('button', { type: 'button', onClick: handleClick }, children);
+    },
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+  };
+});
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement } = await import('react');
+  return {
+    Link: ({
+      children,
+      to,
+      params,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+    } & Record<string, unknown>) =>
+      createElement('a', { href: to.replace('$slug', params?.slug ?? '').replace('$id', params?.id ?? ''), ...rest }, children),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.queryClient = new QC({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const makeApi = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: Record<string, unknown> }) => {
+            const route = path.join('.');
+            const key = opts?.input === undefined ? path : [...path, opts.input];
+            return {
+              queryKey: key,
+              queryFn: async () => {
+                if (route === 'meetings.actionItems.openList') {
+                  const input = (opts?.input ?? {}) as OpenActionItemsInput;
+                  state.openCalls.push(input);
+                  if (!state.openHandler) throw new Error('missing openHandler');
+                  return state.openHandler(input);
+                }
+                if (route === 'org.get') {
+                  return {
+                    role: state.orgRole,
+                    members: [
+                      { userId: USER_LAN, displayName: 'Chị Lan', email: 'lan@example.com' },
+                      { userId: USER_NAM, displayName: 'Anh Nam', email: 'nam@example.com' },
+                    ],
+                  };
+                }
+                if (route === 'chart.get') {
+                  return {
+                    root: [],
+                    positions: [
+                      { ...SEAT_LAN, status: 'active' },
+                      { ...SEAT_NAM, status: 'active' },
+                    ],
+                  };
+                }
+                if (route === 'meetings.assignee.status') return { enabled: false };
+                if (route === 'meetings.ask.status') return state.askStatus;
+                if (route === 'ai.meter') return state.aiMeter;
+                if (route === 'calendar.get' || route === 'meetings.agenda.list') return { events: [] };
+                if (route === 'notes.todos.list') return [];
+                if (route === 'meetings.next.status') {
+                  return {
+                    meetingId: MEETING_ID_1,
+                    candidates: [],
+                    suggestions: [],
+                    startMinute: 540,
+                    lengthMinutes: 60,
+                    title: 'Họp tiếp',
+                    agenda: [],
+                  } satisfies NextMeetingStatus;
+                }
+                return null;
+              },
+            };
+          };
+        }
+        if (prop === 'call') {
+          return async (input?: Record<string, unknown>) => {
+            const route = path.join('.');
+            if (route === 'meetings.actionItems.accept') {
+              const payload = input ?? {};
+              state.acceptCalls.push(payload);
+              if (state.acceptHandler) return state.acceptHandler(payload);
+              return { itemId: String(payload.itemId ?? ''), taskId: '55555555-5555-4555-8555-555555555555' };
+            }
+            if (route === 'meetings.actionItems.dismiss') {
+              const payload = input ?? {};
+              state.dismissCalls.push(payload);
+              if (state.dismissHandler) return state.dismissHandler(payload);
+              return { itemId: String(payload.itemId ?? ''), dismissed: true as const };
+            }
+            if (route === 'meetings.openFocus.pick') {
+              return { by: 'vy', why: null, picks: [], rows: 0, offered: 0, more: false, dropped: 0 } satisfies OpenFocusAnswer;
+            }
+            if (route === 'meetings.assignee.suggest') {
+              return { state: 'none', suggestion: null, errorCode: null } satisfies AssigneeAnswer;
+            }
+            return null;
+          };
+        }
+        if (prop === 'key') return () => path;
+        return makeApi([...path, prop]);
+      },
+    });
+  return {
+    orpc: makeApi([]),
+    queryClient: state.queryClient,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const {
+  MeetingOpenActions,
+  findOpenActionsFocusTarget,
+  openActionViewTransitionName,
+  prefersReducedMotion,
+  removeActionItemsFromCache,
+  restoreOpenActionCaches,
+  runOpenActionsTransition,
+  snapshotOpenActionCaches,
+} = await import('../src/components/meeting-open-actions.tsx');
+
+function makeRow(over: Partial<OpenActionItemRow> & { id: string; title: string }): OpenActionItemRow {
+  return {
+    meetingId: MEETING_ID_1,
+    meetingTitle: 'Họp giao ban tuần',
+    heldAt: '2026-12-01T02:00:00.000Z',
+    who: 'Lan',
+    whoUserId: USER_LAN,
+    assigneeSeat: null,
+    when: '20/12',
+    whenDate: '2026-12-20',
+    overdue: false,
+    assigned: false,
+    flags: [],
+    clean: true,
+    taskStatus: null,
+    links: [],
+    positions: [SEAT_LAN],
+    updatedAt: '2026-12-01T02:00:00.000Z',
+    savedTodo: null,
+    isRecorder: true,
+    ...over,
+  };
+}
+
+function makeResponse(rows: OpenActionItemRow[], overrides: Partial<OpenActionItemsResponse> = {}): OpenActionItemsResponse {
+  return {
+    rows,
+    hasMore: false,
+    totalOpen: rows.length,
+    overdueCount: rows.filter((r) => r.overdue).length,
+    partyOptions: [],
+    dealOptions: [],
+    projectOptions: [],
+    ...overrides,
+  };
+}
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  fakeValueSetter?.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.queryClient.clear();
+    state.modules = ['kernel', 'crm', 'projects', 'meetings', 'notes'];
+    setOrgModules(null);
+    for (const item of currentToasts()) dismissToast(item.id);
+    state.orgRole = 'member';
+    state.openCalls = [];
+    state.openHandler = null;
+    state.acceptCalls = [];
+    state.acceptHandler = null;
+    state.dismissCalls = [];
+    state.dismissHandler = null;
+  });
+
+  afterEach(async () => {
+    for (const item of currentToasts()) dismissToast(item.id);
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountOpenActions(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.queryClient}>
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+            <MeetingOpenActions slug="acme" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await flushAsync();
+    });
+    return container;
+  }
+
+  it('computes optimistic cache updates cleanly and clamps counts without negative values', () => {
+    const id1 = '00000000-0000-4000-8000-000000000001';
+    const id2 = '00000000-0000-4000-8000-000000000002';
+    const id3 = '00000000-0000-4000-8000-000000000003';
+    const rows = [
+      makeRow({ id: id1, title: 'Việc 1', overdue: true }),
+      makeRow({ id: id2, title: 'Việc 2', overdue: false }),
+      makeRow({ id: id3, title: 'Việc 3', overdue: true }),
+    ];
+    const base = makeResponse(rows, { totalOpen: 5, overdueCount: 2 });
+
+    expect(removeActionItemsFromCache(undefined, [id1])).toBeUndefined();
+    expect(removeActionItemsFromCache(base, [])).toBe(base);
+    expect(removeActionItemsFromCache(base, ['non-existent'])).toBe(base);
+
+    const afterSingle = removeActionItemsFromCache(base, [id1]);
+    expect(afterSingle?.rows.map((r) => r.id)).toEqual([id2, id3]);
+    expect(afterSingle?.totalOpen).toBe(4);
+    expect(afterSingle?.overdueCount).toBe(1);
+    expect(base.rows).toHaveLength(3);
+
+    const afterBulk = removeActionItemsFromCache(base, new Set([id1, id2]));
+    expect(afterBulk?.rows.map((r) => r.id)).toEqual([id3]);
+    expect(afterBulk?.totalOpen).toBe(3);
+    expect(afterBulk?.overdueCount).toBe(1);
+
+    const staleLow = makeResponse(rows, { totalOpen: 1, overdueCount: 0 });
+    const clamped = removeActionItemsFromCache(staleLow, [id1, id3]);
+    expect(clamped?.totalOpen).toBe(0);
+    expect(clamped?.overdueCount).toBe(0);
+  });
+
+  it('snapshots and rolls back matching openList caches while ignoring unrelated query keys', () => {
+    const id1 = '00000000-0000-4000-8000-000000000011';
+    const id2 = '00000000-0000-4000-8000-000000000012';
+    const mainKey = ['meetings', 'actionItems', 'openList', { limit: 30 }] as const;
+    const filteredKey = ['meetings', 'actionItems', 'openList', { ownerScope: 'mine', limit: 30 }] as const;
+    const otherKey = ['meetings', 'list'] as const;
+
+    const mainResp = makeResponse([
+      makeRow({ id: id1, title: 'Việc A', overdue: true }),
+      makeRow({ id: id2, title: 'Việc B', overdue: false }),
+    ]);
+    const filteredResp = makeResponse([makeRow({ id: id1, title: 'Việc A', overdue: true })]);
+    const otherResp = { rows: [{ id: 'm1' }] };
+
+    state.queryClient.setQueryData(mainKey, mainResp);
+    state.queryClient.setQueryData(filteredKey, filteredResp);
+    state.queryClient.setQueryData(otherKey, otherResp);
+
+    const snapshot = snapshotOpenActionCaches(state.queryClient);
+    expect(snapshot).toHaveLength(2);
+
+    state.queryClient.setQueriesData<OpenActionItemsResponse>(
+      { queryKey: ['meetings', 'actionItems', 'openList'] },
+      (old) => removeActionItemsFromCache(old, [id1]),
+    );
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)?.rows.map((r) => r.id)).toEqual([id2]);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(filteredKey)?.rows).toEqual([]);
+    expect(state.queryClient.getQueryData(otherKey)).toEqual(otherResp);
+
+    // Partial keepRemovedIds retains confirmed item id2 while restoring failed id1.
+    restoreOpenActionCaches(snapshot, new Set([id2]), state.queryClient);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)?.rows.map((r) => r.id)).toEqual([id1]);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)?.totalOpen).toBe(1);
+
+    // Full rollback restores original snapshot verbatim.
+    restoreOpenActionCaches(snapshot, undefined, state.queryClient);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)).toEqual(mainResp);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(filteredKey)).toEqual(filteredResp);
+    expect(state.queryClient.getQueryData(otherKey)).toEqual(otherResp);
+  });
+
+  it('generates valid, sanitized, collision-free CSS view-transition-names per row', () => {
+    const uuidName = openActionViewTransitionName('00000000-0000-4000-8000-000000000101');
+    expect(uuidName).toBe('open-action-00000000-0000-4000-8000-000000000101');
+    expect(uuidName).toMatch(/^open-action-[a-zA-Z0-9_-]+$/);
+
+    const colonName = openActionViewTransitionName('123:foo/bar baz!');
+    const slashName = openActionViewTransitionName('123/foo:bar baz!');
+    const emptyName = openActionViewTransitionName('');
+    const reservedNone = openActionViewTransitionName('none');
+
+    for (const name of [colonName, slashName, emptyName, reservedNone]) {
+      expect(name).toMatch(/^open-action-[a-zA-Z0-9_-]+$/);
+      expect(name).not.toBe('none');
+      expect(name).not.toBe('auto');
+    }
+    expect(colonName).not.toBe(slashName);
+  });
+
+  it('handles startViewTransition progressively with reduced-motion and unsupported-browser fallbacks', async () => {
+    const body = domHarness.installScopedDom();
+    expect(body).toBeDefined();
+
+    const win = globalThis.window as unknown as {
+      matchMedia?: (query: string) => { matches: boolean };
+    };
+    const hadMatchMedia = 'matchMedia' in win;
+    const prevMatchMedia = win.matchMedia;
+    try {
+      // 1. Unsupported browser (no document.startViewTransition): runs update synchronously.
+      let runs = 0;
+      runOpenActionsTransition(() => {
+        runs += 1;
+      });
+      expect(runs).toBe(1);
+
+      // 2. Supported browser with reduced-motion off: calls startViewTransition and swallows ready rejection.
+      const doc = globalThis.document as unknown as {
+        startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+      };
+      const transitionsStarted: number[] = [];
+      let rejectedReadyHandled = false;
+      doc.startViewTransition = (cb) => {
+        transitionsStarted.push(1);
+        cb();
+        const ready = Promise.reject(new Error('aborted'));
+        ready.catch(() => {
+          rejectedReadyHandled = true;
+        });
+        return { ready };
+      };
+      win.matchMedia = () => ({ matches: false });
+      expect(prefersReducedMotion()).toBe(false);
+
+      runOpenActionsTransition(() => {
+        runs += 1;
+      });
+      await flushAsync();
+      expect(transitionsStarted).toHaveLength(1);
+      expect(runs).toBe(2);
+      expect(rejectedReadyHandled).toBe(true);
+
+      // 3. Reduced motion active: skips startViewTransition and runs update directly.
+      win.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)' });
+      expect(prefersReducedMotion()).toBe(true);
+      runOpenActionsTransition(() => {
+        runs += 1;
+      });
+      expect(transitionsStarted).toHaveLength(1);
+      expect(runs).toBe(3);
+
+      // 4. Throwing startViewTransition before invoking callback falls back cleanly.
+      win.matchMedia = () => ({ matches: false });
+      doc.startViewTransition = () => {
+        throw new Error('transition failed');
+      };
+      runOpenActionsTransition(() => {
+        runs += 1;
+      });
+      expect(runs).toBe(4);
+    } finally {
+      if (hadMatchMedia) win.matchMedia = prevMatchMedia;
+      else delete win.matchMedia;
+    }
+  });
+
+  it('updates openList in 0ms on single quick-accept and inline form accept, and rolls back cleanly with toast on error', async () => {
+    const idQuick = '00000000-0000-4000-8000-000000000b01';
+    const idForm = '00000000-0000-4000-8000-000000000b02';
+    const initial = makeResponse(
+      [
+        makeRow({ id: idQuick, title: 'Việc tạo nhanh quá hạn', overdue: true }),
+        makeRow({ id: idForm, title: 'Việc sửa qua form', clean: false, positions: [SEAT_LAN, SEAT_NAM] }),
+      ],
+      { totalOpen: 2, overdueCount: 1 },
+    );
+
+    const quickGate: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.openHandler = async () => initial;
+    state.acceptHandler = () =>
+      new Promise((_resolve, reject) => {
+        quickGate.reject = reject;
+      });
+
+    // Seed an extra matching query (mirroring meetings.tsx tab badge cache).
+    const tabBadgeKey = ['meetings', 'actionItems', 'openList', { limit: 30, pageMirror: true }];
+    state.queryClient.setQueryData(tabBadgeKey, initial);
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 initial cards');
+
+    // Verify per-row CSS class & viewTransitionName style.
+    const cards = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(cards[0]?.className).toContain('meeting-open-action-row');
+    expect((cards[0]?.style as Record<string, unknown> | undefined)?.viewTransitionName).toBe(`open-action-${idQuick}`);
+    expect((cards[1]?.style as Record<string, unknown> | undefined)?.viewTransitionName).toBe(`open-action-${idForm}`);
+
+    // Focus quick-accept on row 1, then click it -> 0ms removal + focus moves to row 2 control!
+    const quickBtn = cards[0]?.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(quickBtn).not.toBeNull();
+    quickBtn?.focus();
+    await act(async () => {
+      if (quickBtn) clickNode(quickBtn);
+      await flushAsync();
+    });
+
+    // Immediately removed from DOM & both caches before RPC resolves.
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')).toBeNull();
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.totalOpen).toBe(1);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.overdueCount).toBe(0);
+    // Focus shifted to surviving adjacent card control (not lost to body).
+    const activeEl = (globalThis.document as unknown as { activeElement: FakeDomNode | null }).activeElement;
+    expect(activeEl).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')[0]?.contains(activeEl)).toBe(true);
+
+    // Reject RPC -> exact rollback + error toast + inline error.
+    await act(async () => {
+      quickGate.reject?.(new Error('SERVER_DOWN'));
+      await flushAsync();
+    });
+
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.totalOpen).toBe(2);
+    expect(container.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('SERVER_DOWN');
+    expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'SERVER_DOWN' });
+
+    // Now test inline form 0ms removal + rollback + draft preservation on error.
+    for (const t of currentToasts()) dismissToast(t.id);
+    const formGate: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.acceptHandler = () =>
+      new Promise((_resolve, reject) => {
+        formGate.reject = reject;
+      });
+    const formCard = container.querySelectorAll('[data-testid="open-action-card"]')[1];
+    const toggleBtn = formCard?.querySelector('[data-testid="open-action-accept-toggle"]');
+    await act(async () => {
+      if (toggleBtn) clickNode(toggleBtn);
+      await flushAsync();
+    });
+    const titleInput = container.querySelector(`#open-action-title-${idForm}`);
+    expect(titleInput).not.toBeNull();
+    await act(async () => {
+      if (titleInput) setInputValue(titleInput, 'Tiêu đề đã chỉnh tay');
+      const seatSelect = container.querySelector(`#open-action-seat-${idForm}`);
+      if (seatSelect) {
+        for (const opt of seatSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === SEAT_NAM.id;
+        }
+        seatSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    const formEl = container.querySelector(`#open-action-accept-form-${idForm}`);
+    await act(async () => {
+      formEl?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    // 0ms removed while form RPC is in flight.
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+
+    // Reject -> rolled back, form reopened with inline error, toast surfaced, and user's edited title preserved.
+    await act(async () => {
+      formGate.reject?.(new Error('ACCEPT_FAILED'));
+      await flushAsync();
+    });
+
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(container.querySelector(`#open-action-accept-form-${idForm}`)).not.toBeNull();
+    expect(container.querySelector(`#open-action-title-${idForm}`)?.value).toBe('Tiêu đề đã chỉnh tay');
+    expect(container.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('ACCEPT_FAILED');
+    expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ACCEPT_FAILED' });
+  });
+
+  it('preserves all rolled-back rows when overlapping concurrent optimistic mutations fail sequentially', async () => {
+    const idA = '00000000-0000-4000-8000-000000000b11';
+    const idB = '00000000-0000-4000-8000-000000000b12';
+    const idC = '00000000-0000-4000-8000-000000000b13';
+    const initial = makeResponse(
+      [
+        makeRow({ id: idA, title: 'Việc đồng thời A', overdue: true }),
+        makeRow({ id: idB, title: 'Việc đồng thời B', overdue: false }),
+        makeRow({ id: idC, title: 'Việc giữ lại C', overdue: false }),
+      ],
+      { totalOpen: 3, overdueCount: 1 },
+    );
+
+    const gates = new Map<string, { reject: (err: Error) => void }>();
+    let rejectNextRefetch = false;
+    state.openHandler = async () => {
+      if (rejectNextRefetch) throw new Error('OFFLINE');
+      return initial;
+    };
+    state.acceptHandler = (payload) =>
+      new Promise((_resolve, reject) => {
+        gates.set(String(payload.itemId), { reject });
+      });
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 3, '3 initial cards');
+
+    const btnA = container.querySelectorAll('[data-testid="open-action-card"]')[0]?.querySelector('[data-testid="open-action-quick-accept"]');
+    const btnB = container.querySelectorAll('[data-testid="open-action-card"]')[1]?.querySelector('[data-testid="open-action-quick-accept"]');
+    expect(btnA).not.toBeNull();
+    expect(btnB).not.toBeNull();
+
+    // Launch A and B concurrently before either settles -> only C remains in DOM.
+    await act(async () => {
+      if (btnA) clickNode(btnA);
+      await flushAsync();
+    });
+    await act(async () => {
+      if (btnB) clickNode(btnB);
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+
+    // Keep refetch failing so cache state proves rollback accuracy without relying on server refetch.
+    rejectNextRefetch = true;
+
+    // A fails first -> A restores while B stays hidden; C stays visible.
+    await act(async () => {
+      gates.get(idA)?.reject(new Error('FAIL_A'));
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idC]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+
+    // B fails second -> B restores WITHOUT wiping out previously restored A!
+    await act(async () => {
+      gates.get(idB)?.reject(new Error('FAIL_B'));
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idB, idC]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+  });
+
+  it('applies 0ms optimistic removal on single/bulk dismiss and bulk accept with partial-failure rollback', async () => {
+    const id1 = '00000000-0000-4000-8000-000000000c01';
+    const id2 = '00000000-0000-4000-8000-000000000c02';
+    const id3 = '00000000-0000-4000-8000-000000000c03';
+    const initial = makeResponse([
+      makeRow({ id: id1, title: 'Việc 1', overdue: true }),
+      makeRow({ id: id2, title: 'Việc 2', overdue: false }),
+      makeRow({ id: id3, title: 'Việc 3', overdue: false }),
+    ]);
+
+    // 1. Single dismiss (1 selected row) optimistic removal + fatal rollback.
+    state.openHandler = async () => initial;
+    const singleDismissGate: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.dismissHandler = () =>
+      new Promise((_resolve, reject) => {
+        singleDismissGate.reject = reject;
+      });
+    const container = await mountOpenActions('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-select"]').length === 3, '3 checkboxes');
+
+    const firstBox = container.querySelectorAll('[data-testid="open-action-select"]')[0];
+    await act(async () => {
+      if (firstBox) clickNode(firstBox);
+      await flushAsync();
+    });
+    const dismissTrigger = container.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+    expect(dismissTrigger?.textContent).toBe('Dismiss 1 item');
+    await act(async () => {
+      if (dismissTrigger) clickNode(dismissTrigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = container.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+
+    // 0ms removed before dismiss resolves, button stays disabled during flight.
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(container.querySelector('[data-testid="open-actions-bulk-dismiss"]')?.disabled).toBe(true);
+
+    await act(async () => {
+      singleDismissGate.reject?.(Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN' }));
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(3);
+    expect(container.querySelector('[data-testid="open-actions-bulk-error"]')).not.toBeNull();
+    expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'FORBIDDEN' });
+
+    // 2. Bulk accept: all 3 vanish at 0ms; item 1 succeeds, item 2 fails fatally -> item 1 stays gone while items 2 & 3 roll back.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    for (const t of currentToasts()) dismissToast(t.id);
+    const bulkGate: { release: null | (() => void) } = { release: null };
+    state.openHandler = async () => initial;
+    state.acceptHandler = async (payload) => {
+      if (payload.itemId === id1) {
+        await new Promise<void>((resolve) => {
+          bulkGate.release = resolve;
+        });
+        return { itemId: id1, taskId: 'task-1' };
+      }
+      throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
+    };
+
+    const bulkContainer = await mountOpenActions('en');
+    await waitUntil(() => bulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'bulk accept ready');
+    await act(async () => {
+      const trigger = bulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = bulkContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+
+    // 0ms removal of all 3 rows while item 1 is still in flight.
+    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('0');
+    expect(bulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]')?.disabled).toBe(true);
+
+    // Override openHandler for settle refetch to reflect server truth (only id1 accepted).
+    state.openHandler = async () => makeResponse([initial.rows[1]!, initial.rows[2]!]);
+    await act(async () => {
+      bulkGate.release?.();
+      await flushAsync();
+    });
+
+    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(bulkContainer.querySelector('[data-testid="open-actions-bulk-error"]')).not.toBeNull();
+    expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'Created 1 tasks; stopped on error.' });
+  });
+
+  it('finds adjacent row or section focus targets before removing a focused row', () => {
+    const id1 = '00000000-0000-4000-8000-000000000d01';
+    const id2 = '00000000-0000-4000-8000-000000000d02';
+
+    const section = new FakeDomNode(1, 'section');
+    const groupSelect = new FakeDomNode(1, 'select');
+    groupSelect.id = 'open-actions-group-by';
+    const list = new FakeDomNode(1, 'div');
+    const card1 = new FakeDomNode(1, 'li');
+    card1.setAttribute('data-testid', 'open-action-card');
+    card1.setAttribute('data-open-action-id', id1);
+    const btn1 = new FakeDomNode(1, 'button');
+    card1.appendChild(btn1);
+
+    const card2 = new FakeDomNode(1, 'li');
+    card2.setAttribute('data-testid', 'open-action-card');
+    card2.setAttribute('data-open-action-id', id2);
+    const skippedBtn = new FakeDomNode(1, 'button');
+    skippedBtn.tabIndex = -1;
+    const btn2 = new FakeDomNode(1, 'button');
+    card2.appendChild(skippedBtn);
+    card2.appendChild(btn2);
+
+    list.appendChild(card1);
+    list.appendChild(card2);
+    section.appendChild(groupSelect);
+    section.appendChild(list);
+
+    // Removing card 1 focuses card 2's first tabbable button (skipping tabIndex=-1).
+    expect(findOpenActionsFocusTarget(section, list, btn1, new Set([id1]))).toBe(btn2);
+    // Removing card 2 (last row) focuses card 1's button.
+    expect(findOpenActionsFocusTarget(section, list, btn2, new Set([id2]))).toBe(btn1);
+    // Removing all rows falls back to section control.
+    expect(findOpenActionsFocusTarget(section, list, btn1, new Set([id1, id2]))).toBe(groupSelect);
+    // Unrelated focus outside removed rows returns null.
+    expect(findOpenActionsFocusTarget(section, list, btn1, new Set([id2]))).toBeNull();
+  });
+
+  it('toggles smooth disclosure wrappers cleanly for ask panel and inline accept form', async () => {
+    const id1 = '00000000-0000-4000-8000-000000000e01';
+    state.openHandler = async () => makeResponse([makeRow({ id: id1, title: 'Việc thử disclosure' })]);
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-actions-ask-toggle"]') !== null, 'ask toggle');
+    expect(container.querySelector('[data-testid="open-actions-ask-panel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="open-action-accept-form"]')).toBeNull();
+
+    const askToggle = container.querySelector('[data-testid="open-actions-ask-toggle"]');
+    await act(async () => {
+      if (askToggle) clickNode(askToggle);
+      await flushAsync();
+    });
+    const askDisclosure = container.querySelector('.meeting-open-action-disclosure');
+    expect(askDisclosure).not.toBeNull();
+    expect(askDisclosure?.getAttribute('data-open')).toBe('true');
+    expect(container.querySelector('[data-testid="open-actions-ask-panel"]')).not.toBeNull();
+
+    // Closing collapses and unmounts cleanly under non-animated/test DOM.
+    await act(async () => {
+      if (askToggle) clickNode(askToggle);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="open-actions-ask-panel"]')).toBeNull();
+
+    // Inline accept form also uses SmoothDisclosure on expand and unmounts cleanly on cancel.
+    const formToggle = container.querySelector('[data-testid="open-action-accept-toggle"]');
+    await act(async () => {
+      if (formToggle) clickNode(formToggle);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="open-action-accept-form"]')).not.toBeNull();
+    expect(container.querySelector('.meeting-open-action-disclosure')?.getAttribute('data-open')).toBe('true');
+
+    await act(async () => {
+      if (formToggle) clickNode(formToggle);
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="open-action-accept-form"]')).toBeNull();
+  });
+
+  it('ships compliant CSS rules for View Transitions, disclosures, containment, and reduced motion', () => {
+    const cssPath = join(fileURLToPath(new URL('..', import.meta.url)), 'src/styles/meetings-open-actions-ux.css');
+    const css = readFileSync(cssPath, 'utf8');
+    expect(css.startsWith('/* SPDX-License-Identifier: AGPL-3.0-only */')).toBe(true);
+    expect(css).toContain('::view-transition');
+    expect(css).toContain('pointer-events: none');
+    expect(css).toContain('view-transition-class: meeting-action-row');
+    expect(css).toContain('::view-transition-group(.meeting-action-row)');
+    expect(css).toContain('ease-out');
+    expect(css).toContain('linear(');
+    expect(css).toContain('interpolate-size: allow-keywords');
+    expect(css).toContain('grid-template-rows: 0fr');
+    expect(css).toContain('grid-template-rows: 1fr');
+    expect(css).toContain('@starting-style');
+    expect(css).toContain('content-visibility: auto');
+    expect(css).toContain('contain-intrinsic-block-size');
+    expect(css).toContain('@supports not (content-visibility: auto)');
+    expect(css).toContain('contain: layout style paint');
+    expect(css).toContain('@media (prefers-reduced-motion: no-preference)');
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css).not.toMatch(/\b(?:rgb|rgba|hsl|hsla|oklch|oklab)\(/);
+  });
+});
