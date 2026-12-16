@@ -34164,6 +34164,8 @@ export const en = {
       ADS_DRAFT_REQUEST_NOT_FOUND: 'This request for a draft was not found.',
       ADS_DRAFT_REQUEST_OPEN: 'You already have a request for a draft waiting for an answer. Wait for it, then ask again.',
       ADS_OBJECTIVE_UNSUPPORTED: 'This ad account does not support the selected objective.',
+      ADS_INVOICE_NOT_FOUND: 'This ad invoice was not found.',
+      ADS_INVOICE_AMOUNT_ZERO: 'This ad invoice has a zero amount and cannot be posted as an expense.',
       ACCOUNT_CODE_TAKEN: 'This account code is already in the chart of accounts.',
       ACCOUNT_HAS_SUB_ACCOUNTS: 'The account still has sub-accounts in use. Stop using them first.',
       ACCOUNT_INACTIVE: 'The account is no longer in use. Choose another account.',
@@ -35466,6 +35468,9 @@ export const en = {
       spend: {
         managed: 'Read monthly Ludy-managed vs external ad spend attribution',
         summary: 'Read ad spend and results',
+      },
+      invoice: {
+        posting_source: 'Read an ad invoice to prepare an expense voucher',
       },
       invoices: {
         list: 'List platform monthly billing invoices for an ad account',

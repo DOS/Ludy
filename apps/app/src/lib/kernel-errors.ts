@@ -1764,6 +1764,9 @@ export const KERNEL_ERROR_CODES = [
   'ADS_DRAFT_REQUEST_NOT_FOUND',
   'ADS_DRAFT_REQUEST_OPEN',
   'ADS_OBJECTIVE_UNSUPPORTED',
+  // Cross-app deep linking Wave 1A-1: ad invoice posting source (#9129).
+  'ADS_INVOICE_NOT_FOUND',
+  'ADS_INVOICE_AMOUNT_ZERO',
   // The chart of accounts and vendor defaults (#319).
   'ACCOUNT_CODE_TAKEN',
   'ACCOUNT_HAS_SUB_ACCOUNTS',
