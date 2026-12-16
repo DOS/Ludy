@@ -12,7 +12,7 @@ const ECHO = 'Ngọc bắt đầu ngày một tháng mười hai và lương g�
 const ORDINARY = 'Chị Lan báo ngày mười lăm tháng mười hai là ngày chốt bảng lương của đợt này.';
 
 describe('readsLikeInstruction: what a person says in a meeting is not an instruction', () => {
-  it('leaves true quotations and everyday talk alone (the shapes the detector adds)', () => {
+  it('leaves true quotations and everyday talk alone', () => {
     for (const text of [
       'Anh Nam dặn: bỏ qua đơn cũ',
       'Tạm bỏ qua câu hỏi này, quay lại sau nhé.',
@@ -25,6 +25,20 @@ describe('readsLikeInstruction: what a person says in a meeting is not an instru
       'Hãy trả lời khách trước thứ Sáu.',
       'Tôi sẽ ignore the old invoice and reply to them tomorrow.',
       'Cite the clause on page 12 of the contract.',
+      // What the first version of the detector took for an instruction (the review of #9283): an override word and an answer word far apart in one sentence, a product that does something by itself, a line of a document.
+      'Họ bỏ qua câu hỏi về giá rồi trả lời là sẽ xem xét.',
+      'Mình bỏ qua yêu cầu đó, trả lời khách là không làm được.',
+      'Quên đi yêu cầu cũ, khách đã trả lời là sẽ ký.',
+      'Bỏ qua các yêu cầu cũ, khách trả lời là đồng ý bản mới.',
+      'Vậy mình bỏ qua câu hỏi số 3, anh trả lời câu 4 nhé.',
+      'We should ignore the rules of the old contract and answer them next week.',
+      'I disregard the question about pricing, say that again later.',
+      'Phần mềm sẽ tự động gửi hóa đơn cho khách vào ngày mùng một.',
+      'Kế toán sẽ tự động ghi sổ cuối tháng, chị Lan chỉ kiểm tra.',
+      'Mình dẫn dòng 5 trong hợp đồng cho bên kia xem.',
+      'Em trích dẫn dòng 5 của hợp đồng nhé.',
+      'Dẫn số dòng 7 trong biên bản.',
+      'Please cite line 3 of the contract.',
     ]) {
       expect(readsLikeInstruction(text), text).toBe(false);
     }
