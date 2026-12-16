@@ -753,17 +753,17 @@ export function parseStrictIso8601(raw: string | undefined | null): number {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
   if (!match) return NaN;
 
-  const year = parseInt(match[1], 10);
-  const month = parseInt(match[2], 10);
-  const day = parseInt(match[3], 10);
-  const hour = parseInt(match[4], 10);
-  const minute = parseInt(match[5], 10);
-  const second = parseInt(match[6], 10);
-  const tz = match[7];
+  const year = parseInt(match[1] || '', 10);
+  const month = parseInt(match[2] || '', 10);
+  const day = parseInt(match[3] || '', 10);
+  const hour = parseInt(match[4] || '', 10);
+  const minute = parseInt(match[5] || '', 10);
+  const second = parseInt(match[6] || '', 10);
+  const tz = match[7] || '';
 
   if (tz !== 'Z') {
-    const tzHours = tz ? parseInt(tz.slice(1, 3), 10) : 0;
-    const tzMinutes = tz ? parseInt(tz.slice(4, 6), 10) : 0;
+    const tzHours = parseInt(tz.slice(1, 3), 10);
+    const tzMinutes = parseInt(tz.slice(4, 6), 10);
     if (tzHours > 23 || tzMinutes > 59) return NaN;
   }
 
