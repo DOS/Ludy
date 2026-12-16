@@ -56,13 +56,21 @@ describe('UX-A (#9227): Tabs, SegmentedControl, DisclosureCard, Sheet/Dialog, an
     expect(lineTabs).toContain('forced-colors:after:bg-[CanvasText]');
   });
 
-  it('adds scroll-fade-y and overscroll-contain to SheetBody while keeping fixed-chrome scrolling classes', () => {
+  it('adds scroll-fade-y and overscroll-contain to SheetBody while avoiding perpetual ScrollTimeline animations', () => {
     const bodyHtml = renderToStaticMarkup(createElement(SheetBody, null, createElement('p', null, 'Fields')));
     expect(bodyHtml).toContain('data-slot="sheet-body"');
     expect(bodyHtml).toContain('scroll-fade-y');
     expect(bodyHtml).toContain('overscroll-contain');
     expect(bodyHtml).toContain('flex-1');
     expect(bodyHtml).toContain('overflow-y-auto');
+
+    const sheetSrc = read('../src/components/sheet.tsx');
+    expect(sheetSrc).toContain('data-scroll-top');
+    expect(sheetSrc).toContain('data-scroll-bottom');
+
+    const css = read('../src/styles/globals.css');
+    expect(css).toContain("[data-slot='sheet-body'].scroll-fade-y");
+    expect(css).toContain('animation: none;');
   });
 
   it('adds cross-browser DisclosureCard grid wrapper while preserving closed/keepMounted accessibility attributes', () => {

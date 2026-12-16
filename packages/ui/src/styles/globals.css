@@ -1010,3 +1010,20 @@
     }
   }
 }
+
+/* Override scroll-fade-y's ScrollTimeline keyframe animation on SheetBody so el.getAnimations({ subtree: true })
+   never returns perpetual scroll-timeline animations that hang Promise.allSettled(anims.map(a => a.finished)),
+   while keeping the exact same --scroll-fade-t/--scroll-fade-b mask across all browsers (#9227). */
+[data-slot='sheet-body'].scroll-fade-y {
+  animation: none;
+  --scroll-fade-t: 0px;
+  --scroll-fade-b: 0px;
+
+  &[data-scroll-top] {
+    --scroll-fade-t: var(--scroll-fade-t-size, var(--scroll-fade-size, min(12%, 2.5rem)));
+  }
+
+  &[data-scroll-bottom] {
+    --scroll-fade-b: var(--scroll-fade-b-size, var(--scroll-fade-size, min(12%, 2.5rem)));
+  }
+}
