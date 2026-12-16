@@ -70,7 +70,13 @@ const PROMOTABLE_STATUS_CODES = new Set([
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
 
+export interface CoworkerChatPanelHandle {
+  submitMessage: (text: string) => void;
+  isStreaming: boolean;
+}
+
 export interface CoworkerChatPanelProps {
+  hideComposer?: boolean;
   orgId: string;
   slug: string;
   open: boolean;
@@ -83,7 +89,7 @@ export interface CoworkerChatPanelProps {
   embedded?: boolean | undefined;
 }
 
-export function CoworkerChatPanel({
+export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
   orgId,
   slug,
   open,
@@ -94,13 +100,14 @@ export function CoworkerChatPanel({
   onClose,
   composerRef,
   embedded = false,
-}: CoworkerChatPanelProps) {
+, hideComposer = false}, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
   const coworkerNames = useCoworkerNames();
   const internalComposerRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = composerRef ?? internalComposerRef;
   const inputId = useId();
+  useImperativeHandle(ref, () => ({ submitMessage, isStreaming }));
   const statusId = useId();
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -163,8 +170,7 @@ export function CoworkerChatPanel({
     setIsStreaming(false);
     setActiveThreadId(null);
     setDraftNewThread(false);
-    setDraftText('');
-    setChatState(createInitialChatState());
+        setChatState(createInitialChatState());
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
@@ -370,11 +376,10 @@ export function CoworkerChatPanel({
     }
   };
 
-  const submitMessage = async () => {
-    const trimmed = draftText.trim();
-    if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
-    setDraftText('');
-    setActionError(null);
+  const submitMessage = async (overrideText?: string) => {
+    const trimmed = (overrideText ?? draftText).trim();
+    if (!overrideText)     if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
+        setActionError(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
     setIsStreaming(true);
@@ -681,7 +686,8 @@ export function CoworkerChatPanel({
             </div>
           )}
 
-          {/* Composer */}
+          {!hideComposer && (
+          <>
           <form onSubmit={handleSubmit} className="space-y-2" data-testid="coworker-chat-form">
             <label htmlFor={inputId} className="sr-only">
               {t('inputLabel', { name: selectedName })}
@@ -726,7 +732,10 @@ export function CoworkerChatPanel({
             </div>
           </form>
 
-          {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
+          </>
+        )}
+
+        {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
           <p
             data-testid="coworker-chat-disclaimer"
             className="text-xs leading-relaxed text-muted-foreground"
@@ -749,7 +758,7 @@ export function CoworkerChatPanel({
       )}
     </section>
   );
-}
+});
 
 export interface CoworkerChatDrawerProps {
   orgId: string;
