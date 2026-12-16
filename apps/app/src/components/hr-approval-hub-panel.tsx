@@ -365,7 +365,7 @@ export function HrApprovalHubPanel({
     },
   });
 
-  const items = inboxQ.data?.items ?? [];
+  const items = useMemo(() => inboxQ.data?.items ?? [], [inboxQ.data?.items]);
   const inboxHasError = Boolean(inboxQ.isError || inboxQ.error);
   const delegationHasError = Boolean(delegationQ.isError || delegationQ.error);
   const counts = inboxQ.data?.counts ?? {
@@ -384,10 +384,17 @@ export function HrApprovalHubPanel({
 
   useEffect(() => {
     const validCleanKeys = new Set(cleanItems.map(itemKey));
-    setSelectedKeys((prev) => prev.filter((k) => validCleanKeys.has(k)));
+    setSelectedKeys((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((k) => validCleanKeys.has(k));
+      return next.length === prev.length ? prev : next;
+    });
   }, [cleanItems]);
 
-  const memberOptions = delegationQ.data?.memberOptions ?? [];
+  const memberOptions = useMemo(
+    () => delegationQ.data?.memberOptions ?? [],
+    [delegationQ.data?.memberOptions],
+  );
   const delegations = delegationQ.data?.items ?? [];
 
   useEffect(() => {
