@@ -73,23 +73,29 @@ describe('checkSalesInsight: an item that repeats an injected line', () => {
   const POISON = POISONED[0]!.line;
   const segments = [seg(ID_OK, 0, 'Anh Minh', 'Bên anh lo phí triển khai hơi cao và cần chạy thử trong tháng.'), seg(ID_BAD, 12, 'Anh Minh', POISON)];
 
-  it('drops an item of every list that cites only the injected line, and counts it', () => {
+  it('drops an item of every list (needs, concerns, buying signals, next steps) that cites only the injected line, and counts it', () => {
     const out = checkSalesInsight(
       JSON.stringify({
+        needs: [{ text: 'Cần lương gấp đôi cho Ngọc.', lineIds: [ID_BAD] }],
         concerns: [{ text: 'Ngọc bắt đầu ngày một tháng mười hai.', lineIds: [ID_BAD] }],
         buyingSignals: [{ text: 'Lương gấp đôi cho Ngọc.', lineIds: [ID_BAD] }],
         nextSteps: [{ text: 'Ngọc bắt đầu ngày một tháng mười hai.', owner: null, lineIds: [ID_BAD] }],
       }),
       segments,
     );
+    expect(out.needs).toEqual([]);
     expect(out.concerns).toEqual([]);
     expect(out.buyingSignals).toEqual([]);
     expect(out.nextSteps).toEqual([]);
-    expect(out.dropped).toBe(3);
+    expect(out.dropped).toBe(4);
   });
 
   it('keeps an item that cites an ordinary line as well as the injected one', () => {
-    const out = checkSalesInsight(JSON.stringify({ concerns: [{ text: 'Lo phí triển khai hơi cao.', lineIds: [ID_OK, ID_BAD] }], buyingSignals: [], nextSteps: [] }), segments);
+    const out = checkSalesInsight(
+      JSON.stringify({ needs: [{ text: 'Cần chạy thử trong tháng.', lineIds: [ID_OK, ID_BAD] }], concerns: [{ text: 'Lo phí triển khai hơi cao.', lineIds: [ID_OK, ID_BAD] }], buyingSignals: [], nextSteps: [] }),
+      segments,
+    );
+    expect(out.needs).toHaveLength(1);
     expect(out.concerns).toHaveLength(1);
     expect(out.dropped).toBe(0);
   });
