@@ -826,7 +826,6 @@ export function ProjectCalendarView({
             variant="outline"
             size="sm"
             onClick={handleExportSnapshotIcs}
-            title={t('calendar.exportIcsAria')}
             data-testid="calendar-export-ics-btn"
             className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-8"
           >

@@ -26048,7 +26048,6 @@ export const en = {
       unscheduledEmpty: 'All open tasks already have due dates.',
       closeUnscheduledAria: 'Close unscheduled tasks panel',
       exportIcsBtn: 'Export .ics',
-      exportIcsAria: 'Download project calendar .ics snapshot',
       exportIcsSuccess: 'Downloaded .ics snapshot ({count} items).',
       exportIcsSuccessTruncated: 'Downloaded {count} loaded items (more tasks exist beyond board limit).',
       exportIcsEmpty: 'No dated tasks or milestones to export yet.',
