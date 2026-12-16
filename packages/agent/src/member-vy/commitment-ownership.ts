@@ -211,13 +211,19 @@ export function commitmentNotTheirs(cited: string, text: string, own: string, ot
   const mine = new Set(namesOf(own).map((name) => name.toLowerCase()));
   const theirs = others.flatMap(namesOf).filter((name) => !mine.has(name.toLowerCase()));
   // A short one-word name ("An", "Nam") must be written with a capital: "an toàn" and "Việt Nam" are not a speaker.
-  const startsWithOther = (sentence: string): boolean =>
-    theirs.some((name) => {
-      const found = new RegExp(`^\\s*(?:(?:anh|chị|bạn|ông|bà|cô|chú|bác|mr|ms|mrs)\\.?\\s+)?(${escapeRe(name)})${AFTER}(?!\\s*(?:,|ơi))`, 'iu').exec(sentence);
+  // The patterns are built once per call, on first use (the third review of #9320: one per name and clause was a cost of speakers times clauses on long segments).
+  let otherNames: { readonly re: RegExp; readonly shortWord: boolean }[] | null = null;
+  const startsWithOther = (sentence: string): boolean => {
+    const names = (otherNames ??= theirs.map((name) => ({
+      re: new RegExp(`^\\s*(?:(?:anh|chị|bạn|ông|bà|cô|chú|bác|mr|ms|mrs)\\.?\\s+)?(${escapeRe(name)})${AFTER}(?!\\s*(?:,|ơi))`, 'iu'),
+      shortWord: !name.includes(' ') && name.length <= 5,
+    })));
+    return names.some(({ re, shortWord }) => {
+      const found = re.exec(sentence);
       if (found === null) return false;
-      const shortWord = !name.includes(' ') && name.length <= 5;
       return !shortWord || /^\p{Lu}/u.test(found[1] ?? '');
     });
+  };
   if (theirs.length > 0 && sentences.every((sentence) => startsWithOther(sentence) && !FIRST_PERSON.test(normalize(sentence)))) return true;
   // What each clause that carries the promise says (#9320): it is no promise of the speaker's own when it starts with a kin word for the person spoken to, only receives ("gọi tui liền"), asks for oneself ("review dùm em"),
   // wishes ("em muốn"), waits ("đang chờ", "chờ ... rồi mới"), refuses with "khó" or counters the figure with another of the same unit; and a sentence that asks something is no promise whoever asks it. Every clause must read so.
