@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Button } from './ui.tsx';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { rpc } from '../lib/rpc.ts';
+import { rpc } from '../lib/rpc';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
