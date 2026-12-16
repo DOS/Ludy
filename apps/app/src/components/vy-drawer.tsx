@@ -321,6 +321,7 @@ export function VyDrawerBody({
             placeholder={t('composerPlaceholder', { name: gmName })}
             rows={2}
             disabled={chatIsStreaming}
+            data-testid="coworker-chat-input"
             className="min-h-16 resize-none"
           />
           <div className="flex flex-wrap items-center justify-end gap-2">
