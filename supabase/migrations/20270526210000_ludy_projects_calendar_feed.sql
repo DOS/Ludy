@@ -196,6 +196,60 @@ CREATE TRIGGER project_calendar_feed_revoke_on_member_remove_tr
   AFTER DELETE ON ludy_projects.project_member
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_calendar_feed_revoke_on_member_remove();
 
+-- Immediately revoke excluded non-members' active calendar feeds when an org project becomes private.
+CREATE OR REPLACE FUNCTION ludy_projects.project_calendar_feed_revoke_on_private()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.visibility IS DISTINCT FROM NEW.visibility AND NEW.visibility = 'private' THEN
+    UPDATE ludy_projects.project_calendar_feed f
+    SET revoked_at = pg_catalog.now(),
+        updated_at = pg_catalog.now()
+    WHERE f.org_id = NEW.org_id
+      AND f.project_id = NEW.id
+      AND f.revoked_at IS NULL
+      AND f.member_id IS DISTINCT FROM NEW.owner_user_id
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.tenant_member tm
+        WHERE tm.org_id = f.org_id
+          AND tm.user_id = f.member_id
+          AND tm.role IN ('owner', 'admin')
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_projects.project_member pm
+        WHERE pm.org_id = f.org_id
+          AND pm.project_id = f.project_id
+          AND pm.user_id = f.member_id
+      );
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_projects.project_calendar_feed_revoke_on_private()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\')
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_projects.project_calendar_feed_revoke_on_private() FROM %I', r.rolname);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS project_calendar_feed_revoke_on_private_tr ON ludy_projects.project;
+CREATE TRIGGER project_calendar_feed_revoke_on_private_tr
+  AFTER UPDATE OF visibility ON ludy_projects.project
+  FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_calendar_feed_revoke_on_private();
+
 -- Extend public_page_org with 'project_calendar_feed' while preserving 'portal_link' and 'project_intake_form'.
 CREATE OR REPLACE FUNCTION ludy_projects.public_page_org(p_kind text, p_key text)
 RETURNS uuid
@@ -461,7 +515,7 @@ BEGIN
   IF v_project.id IS NULL THEN
     RETURN NULL;
   END IF;
-  IF NOT (
+  IF NOT COALESCE(
     v_project.visibility = 'org'
     OR v_member.role IN ('owner', 'admin')
     OR v_project.owner_user_id = v_feed.member_id
@@ -471,7 +525,8 @@ BEGIN
       WHERE pm.org_id = v_project.org_id
         AND pm.project_id = v_project.id
         AND pm.user_id = v_feed.member_id
-    )
+    ),
+    false
   ) THEN
     RETURN NULL;
   END IF;
@@ -498,6 +553,7 @@ BEGIN
         k.id,
         k.due,
         k.status,
+        k.tainted,
         pt.priority,
         CASE WHEN v_feed.privacy_masked THEN NULL ELSE k.title END AS title
       FROM ludy_projects.project_task pt
@@ -553,6 +609,7 @@ BEGIN
           'due', ts.due,
           'status', ts.status,
           'priority', ts.priority,
+          'tainted', ts.tainted,
           'title', ts.title
         ) ORDER BY ts.due ASC, ts.id ASC)
         FROM ts

@@ -23,7 +23,6 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { cn } from '@ludy/ui/lib/utils';
 import { taskDueDay, taskDueFromDay } from '../../lib/agents.ts';
-import { serverOrigin } from '../../lib/api-base.ts';
 import { errorMessage } from '../../lib/api.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import { todayLocalDate } from '../../lib/note-editor-commands.ts';
@@ -55,6 +54,7 @@ export interface ProjectCalendarViewProps {
   projectId: string;
   projectName?: string | null | undefined;
   orgSlug?: string | null | undefined;
+  tasksTruncated?: boolean | undefined;
   tasks: readonly ProjectTaskCard[];
   milestones: readonly ProjectMilestone[];
   seats: readonly ProjectSeat[];
@@ -423,6 +423,7 @@ export function ProjectCalendarView({
   projectId,
   projectName,
   orgSlug,
+  tasksTruncated = false,
   tasks,
   milestones,
   seats,
@@ -621,6 +622,7 @@ export function ProjectCalendarView({
   };
 
   const handleExportSnapshotIcs = () => {
+    const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
     const result = downloadProjectCalendarIcs({
       projectId,
       projectName,
@@ -631,14 +633,19 @@ export function ProjectCalendarView({
       includeTasks: true,
       showCompleted: displayPrefs.showCompleted,
       privacyMasked: false,
-      origin: serverOrigin(),
+      origin: appOrigin,
       locale,
     });
     if (!result.exported) {
-      toast(t('calendar.exportIcsEmpty'), 'info');
+      toast(tasksTruncated ? t('detail.truncated', { count: String(tasks.length) }) : t('calendar.exportIcsEmpty'), 'info');
       return;
     }
-    toast(t('calendar.exportIcsSuccess', { count: String(result.count) }), 'success');
+    toast(
+      tasksTruncated
+        ? t('calendar.exportIcsSuccessTruncated', { count: String(result.count) })
+        : t('calendar.exportIcsSuccess', { count: String(result.count) }),
+      'success',
+    );
   };
 
   const renderUnscheduledPanel = (panelTestId: string, itemPrefix: string) => (
@@ -861,6 +868,12 @@ export function ProjectCalendarView({
 
       {saveError !== undefined && saveError !== null && (
         <ErrorText>{errorMessage(saveError)}</ErrorText>
+      )}
+
+      {tasksTruncated && (
+        <p data-testid="calendar-truncated-notice" className="text-xs text-muted-foreground">
+          {t('detail.truncated', { count: String(tasks.length) })}
+        </p>
       )}
 
       {/* @Vy Schedule & Deadline Risk Assist Panel */}

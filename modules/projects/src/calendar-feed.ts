@@ -105,7 +105,7 @@ export const projectCalendarFeedUpsert = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectCalendarFeedUpsertResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     await lockMemberProjectFeed(ctx, project.id, userId);
 
     const existing = await ctx.trx
@@ -228,7 +228,7 @@ export const projectCalendarFeedRotate = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectCalendarFeedRotateResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     await lockMemberProjectFeed(ctx, project.id, userId);
 
     const previous = await ctx.trx
@@ -306,7 +306,7 @@ export const projectCalendarFeedRevoke = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectCalendarFeedRevokeResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     await lockMemberProjectFeed(ctx, project.id, userId);
 
     const revokedRows = await ctx.trx

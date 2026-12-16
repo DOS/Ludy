@@ -148,7 +148,7 @@ test('Wave 23 Slice 2: Project Calendar .ics / webcal:// feed, 1-click export & 
      SELECT p.org_id, p.id, :'milestoneTitle', :'tomorrow'::date, 'open', 'a0'
        FROM ludy_projects.project p
       WHERE p.id = :'projectId'::uuid`,
-    { projectId: project.id, milestoneTitle },
+    { projectId: project.id, milestoneTitle, tomorrow },
   );
 
   await page.reload();

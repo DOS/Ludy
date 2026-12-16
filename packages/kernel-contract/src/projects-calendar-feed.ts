@@ -3,6 +3,7 @@
 // Includes pure RFC 5545 escaping, 75-octet UTF-8 line folding, deterministic UIDs, VALARM -PT10M, and privacy masking
 // shared across server feed rendering and browser 1-click .ics snapshot download.
 import { z } from 'zod';
+import { markHiddenText } from './invisible-chars.ts';
 import { addTodoLocalDays } from './notes.ts';
 import { zId } from './schemas.ts';
 
@@ -13,24 +14,12 @@ const MAX_SUMMARY_CHARS = 200;
 const TASK_EVENT_DURATION_MINUTES = 15;
 const UTF8_ENCODER = new TextEncoder();
 
-export interface ProjectCalendarFeedGetInput {
-  projectId: string;
-}
-export const zProjectCalendarFeedGetInput: z.ZodType<ProjectCalendarFeedGetInput, ProjectCalendarFeedGetInput> =
-  z.strictObject({
-    projectId: zId,
-  });
+export const zProjectCalendarFeedGetInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectCalendarFeedGetInput = z.infer<typeof zProjectCalendarFeedGetInput>;
 
-export interface ProjectCalendarFeedView {
-  id: string;
-  projectId: string;
-  privacyMasked: boolean;
-  includeMilestones: boolean;
-  includeTasks: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-export const zProjectCalendarFeedView: z.ZodType<ProjectCalendarFeedView, ProjectCalendarFeedView> = z.object({
+export const zProjectCalendarFeedView = z.object({
   id: zId,
   projectId: zId,
   privacyMasked: z.boolean(),
@@ -39,82 +28,45 @@ export const zProjectCalendarFeedView: z.ZodType<ProjectCalendarFeedView, Projec
   createdAt: z.string(),
   updatedAt: z.string(),
 });
+export type ProjectCalendarFeedView = z.infer<typeof zProjectCalendarFeedView>;
 
-export interface ProjectCalendarFeedUpsertInput {
-  projectId: string;
-  privacyMasked?: boolean | undefined;
-  includeMilestones?: boolean | undefined;
-  includeTasks?: boolean | undefined;
-}
-export const zProjectCalendarFeedUpsertInput: z.ZodType<
-  ProjectCalendarFeedUpsertInput,
-  ProjectCalendarFeedUpsertInput
-> = z.strictObject({
+export const zProjectCalendarFeedUpsertInput = z.strictObject({
   projectId: zId,
   privacyMasked: z.boolean().optional(),
   includeMilestones: z.boolean().optional(),
   includeTasks: z.boolean().optional(),
 });
+export type ProjectCalendarFeedUpsertInput = z.input<typeof zProjectCalendarFeedUpsertInput>;
 
-export interface ProjectCalendarFeedUpsertResult {
-  feed: ProjectCalendarFeedView;
-  token: string | null;
-}
-export const zProjectCalendarFeedUpsertResult: z.ZodType<
-  ProjectCalendarFeedUpsertResult,
-  ProjectCalendarFeedUpsertResult
-> = z.object({
+export const zProjectCalendarFeedUpsertResult = z.object({
   feed: zProjectCalendarFeedView,
   token: z.string().nullable(),
 });
+export type ProjectCalendarFeedUpsertResult = z.infer<typeof zProjectCalendarFeedUpsertResult>;
 
-export interface ProjectCalendarFeedRotateInput {
-  projectId: string;
-  privacyMasked?: boolean | undefined;
-  includeMilestones?: boolean | undefined;
-  includeTasks?: boolean | undefined;
-}
-export const zProjectCalendarFeedRotateInput: z.ZodType<
-  ProjectCalendarFeedRotateInput,
-  ProjectCalendarFeedRotateInput
-> = z.strictObject({
+export const zProjectCalendarFeedRotateInput = z.strictObject({
   projectId: zId,
   privacyMasked: z.boolean().optional(),
   includeMilestones: z.boolean().optional(),
   includeTasks: z.boolean().optional(),
 });
+export type ProjectCalendarFeedRotateInput = z.input<typeof zProjectCalendarFeedRotateInput>;
 
-export interface ProjectCalendarFeedRotateResult {
-  feed: ProjectCalendarFeedView;
-  token: string;
-}
-export const zProjectCalendarFeedRotateResult: z.ZodType<
-  ProjectCalendarFeedRotateResult,
-  ProjectCalendarFeedRotateResult
-> = z.object({
+export const zProjectCalendarFeedRotateResult = z.object({
   feed: zProjectCalendarFeedView,
   token: z.string(),
 });
+export type ProjectCalendarFeedRotateResult = z.infer<typeof zProjectCalendarFeedRotateResult>;
 
-export interface ProjectCalendarFeedRevokeInput {
-  projectId: string;
-}
-export const zProjectCalendarFeedRevokeInput: z.ZodType<
-  ProjectCalendarFeedRevokeInput,
-  ProjectCalendarFeedRevokeInput
-> = z.strictObject({
+export const zProjectCalendarFeedRevokeInput = z.strictObject({
   projectId: zId,
 });
+export type ProjectCalendarFeedRevokeInput = z.infer<typeof zProjectCalendarFeedRevokeInput>;
 
-export interface ProjectCalendarFeedRevokeResult {
-  revoked: boolean;
-}
-export const zProjectCalendarFeedRevokeResult: z.ZodType<
-  ProjectCalendarFeedRevokeResult,
-  ProjectCalendarFeedRevokeResult
-> = z.object({
+export const zProjectCalendarFeedRevokeResult = z.object({
   revoked: z.boolean(),
 });
+export type ProjectCalendarFeedRevokeResult = z.infer<typeof zProjectCalendarFeedRevokeResult>;
 
 export interface ProjectCalendarIcsMilestone {
   id: string;
@@ -128,6 +80,7 @@ export interface ProjectCalendarIcsTask {
   due: string;
   status: string;
   priority?: string | null | undefined;
+  tainted?: boolean | null | undefined;
   title: string | null;
 }
 
@@ -287,9 +240,13 @@ export function buildProjectCalendarIcs(
       const start = new Date(task.due);
       if (Number.isNaN(start.getTime())) continue;
       const end = new Date(start.getTime() + TASK_EVENT_DURATION_MINUTES * 60_000);
+      const rawTitle =
+        !input.privacyMasked && task.tainted
+          ? markHiddenText(task.title ?? '', { keepJoiners: true, open: '\u27e8', close: '\u27e9' })
+          : (task.title ?? '');
       const summary = input.privacyMasked
         ? maskedTaskSummary
-        : oneLine(task.title ?? '') || maskedTaskSummary;
+        : oneLine(rawTitle) || maskedTaskSummary;
       const escapedSummary = escapeProjectIcsText(summary);
       const descriptionLine =
         !input.privacyMasked && eventUrl

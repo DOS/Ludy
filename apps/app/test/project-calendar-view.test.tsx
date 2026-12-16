@@ -887,7 +887,22 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
 
     const origCreateObjectUrl = URL.createObjectURL;
     const origRevokeObjectUrl = URL.revokeObjectURL;
+    const origCreateElement = document.createElement.bind(document);
     const createdBlobs: Blob[] = [];
+    const clickedAnchors: Array<{ download?: string | undefined; href?: string | undefined }> = [];
+    document.createElement = ((tag: string) => {
+      const node = origCreateElement(tag) as unknown as FakeDomNode & {
+        click?: () => void;
+        download?: string;
+        href?: string;
+      };
+      if (tag.toLowerCase() === 'a') {
+        node.click = () => {
+          clickedAnchors.push({ download: node.download, href: node.href });
+        };
+      }
+      return node as unknown as HTMLElement;
+    }) as typeof document.createElement;
     URL.createObjectURL = ((obj: Blob) => {
       createdBlobs.push(obj);
       return 'blob:ludy-test-ics';
@@ -903,6 +918,7 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
               projectId={PROJECT_ID}
               projectName="Dự án Q4"
               orgSlug="acme"
+              tasksTruncated={true}
               tasks={[makeTask()]}
               milestones={[makeMilestone()]}
               seats={[SEAT]}
@@ -920,17 +936,25 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
         );
       });
 
-      // 1-click .ics snapshot download works even for read-only viewers.
+      expect(container.querySelector('[data-testid="calendar-truncated-notice"]')).not.toBeNull();
+
+      // 1-click .ics snapshot download works even for read-only viewers and uses FakeDom anchor click stub.
       const downloadDirect = downloadProjectCalendarIcs({
         projectId: PROJECT_ID,
+        projectName: 'Dự án Q4',
+        orgSlug: 'acme',
         tasks: [makeTask()],
         milestones: [makeMilestone()],
+        origin: 'https://web.ludy.test',
       });
       expect(downloadDirect).toEqual({ exported: true, count: 2 });
       expect(createdBlobs.length).toBeGreaterThanOrEqual(1);
+      expect(clickedAnchors).toHaveLength(1);
+      expect(clickedAnchors[0]?.download).toMatch(/^ludy-project-.*\.ics$/);
 
       await clickNode(container.querySelector('[data-testid="calendar-export-ics-btn"]'));
       expect(createdBlobs.length).toBeGreaterThanOrEqual(2);
+      expect(clickedAnchors).toHaveLength(2);
 
       // Open Đồng bộ lịch Popover -> privacy masking defaults ON.
       await clickNode(container.querySelector('[data-testid="calendar-sync-popover-trigger"]'));
@@ -944,22 +968,25 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
       expect(milestonesSwitch?.attrs.get('aria-checked')).toBe('true');
       expect(tasksSwitch?.attrs.get('aria-checked')).toBe('true');
 
-      // Toggle draft preferences -> Create webcal:// link -> verify links displayed.
+      // Toggle draft preferences -> Create webcal:// link -> verify Create button vanishes immediately & links display.
       await clickNode(milestonesSwitch);
       await clickNode(container.querySelector('[data-testid="calendar-sync-create-btn"]'));
       await act(async () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 10));
       });
 
+      expect(container.querySelector('[data-testid="calendar-sync-create-btn"]')).toBeNull();
       expect(container.querySelector('[data-testid="calendar-sync-links"]')).not.toBeNull();
       const webcalInput = container.querySelector('[data-testid="calendar-sync-webcal-input"]');
       expect(webcalInput?.value).toMatch(/^webcal:\/\/app\.ludy\.vn\/cal\/a{42}1\.ics$/);
 
-      // Toggle privacy masking on live feed -> calls upsert with privacyMasked=false.
+      // Toggle privacy masking on live feed -> sends ONLY changed privacyMasked field (no stale sibling fields).
       await clickNode(container.querySelector('[data-testid="calendar-sync-privacy-switch"]'));
       await act(async () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 10));
       });
+      const lastUpsert = [...testState.calendarFeedCalls].reverse().find((c) => c.op === 'upsert');
+      expect(lastUpsert?.input).toEqual({ projectId: PROJECT_ID, privacyMasked: false });
 
       // Rotate with confirmation -> issues new token.
       await clickNode(container.querySelector('[data-testid="calendar-sync-rotate-btn"]'));
@@ -982,6 +1009,7 @@ describe('ProjectCalendarView mounted DOM interactions & @Vy schedule assist', (
       expect(container.querySelector('[data-testid="calendar-sync-create-btn"]')).not.toBeNull();
       expect(testState.calendarFeedCalls.map((c) => c.op)).toContain('revoke');
     } finally {
+      document.createElement = origCreateElement;
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }

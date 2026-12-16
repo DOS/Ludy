@@ -3948,6 +3948,7 @@ export function ProjectDetailView({
           projectId={project.id}
           projectName={project.name}
           orgSlug={slug}
+          tasksTruncated={board.truncated}
           tasks={tasks}
           milestones={board.milestones ?? []}
           seats={seats}

@@ -133,4 +133,57 @@ describe('project calendar RFC 5545 helpers (#9409)', () => {
     expect(unfolded).toContain('SUMMARY:Kiểm tra\\, rà soát bảo mật\r\n');
     expect(unfolded).toContain('URL:https://app.ludy.vn/acme/projects/proj_123\r\n');
   });
+
+  it('marks hidden bidi/zero-width characters in unmasked tainted AI titles while keeping masked feeds opaque', () => {
+    const poisoned = 'Xem lại \u202ehopdong\u200B.pdf';
+    const unmaskedIcs = buildProjectCalendarIcs(
+      {
+        slug: 'acme',
+        projectId: 'proj_tainted',
+        projectName: 'Dự án AI',
+        privacyMasked: false,
+        includeMilestones: false,
+        includeTasks: true,
+        milestones: [],
+        tasks: [
+          {
+            id: 'tainted-1',
+            due: '2027-06-29T10:30:00.000Z',
+            status: 'todo',
+            tainted: true,
+            title: poisoned,
+          },
+        ],
+      },
+      { publicUrl: 'https://app.ludy.vn', now: new Date('2027-05-26T10:00:00Z'), locale: 'vi', uidPrefix: 'feed' },
+    );
+    const unfoldedUnmasked = unmaskedIcs.replace(/\r\n /g, '');
+    expect(unfoldedUnmasked).toContain('\u27e8U+202E\u27e9');
+    expect(unfoldedUnmasked).toContain('\u27e8U+200B\u27e9');
+    expect(unfoldedUnmasked).not.toContain('\u202e');
+
+    const maskedIcs = buildProjectCalendarIcs(
+      {
+        slug: 'acme',
+        projectId: 'proj_tainted',
+        projectName: 'Dự án AI',
+        privacyMasked: true,
+        includeMilestones: false,
+        includeTasks: true,
+        milestones: [],
+        tasks: [
+          {
+            id: 'tainted-1',
+            due: '2027-06-29T10:30:00.000Z',
+            status: 'todo',
+            tainted: true,
+            title: poisoned,
+          },
+        ],
+      },
+      { publicUrl: 'https://app.ludy.vn', now: new Date('2027-05-26T10:00:00Z'), locale: 'vi', uidPrefix: 'feed' },
+    );
+    expect(maskedIcs).toContain('SUMMARY:Ludy: Hạn dự án\r\n');
+    expect(maskedIcs).not.toContain('hopdong');
+  });
 });

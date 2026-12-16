@@ -44,8 +44,9 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
   const [draftIncludeMilestones, setDraftIncludeMilestones] = useState(true);
   const [draftIncludeTasks, setDraftIncludeTasks] = useState(true);
 
+  const feedQueryOptions = orpc.projects.calendarFeed.get.queryOptions({ input: { projectId } });
   const feedQuery = useQuery({
-    ...orpc.projects.calendarFeed.get.queryOptions({ input: { projectId } }),
+    ...feedQueryOptions,
     enabled: open,
   });
 
@@ -53,7 +54,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
 
   const invalidateFeed = () =>
     void queryClient.invalidateQueries({
-      queryKey: orpc.projects.calendarFeed.get.key({ input: { projectId } }),
+      queryKey: feedQueryOptions.queryKey,
     });
 
   const upsertMutation = useMutation({
@@ -65,9 +66,9 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
     }) =>
       client.projects.calendarFeed.upsert({
         projectId,
-        privacyMasked: input.privacyMasked,
-        includeMilestones: input.includeMilestones,
-        includeTasks: input.includeTasks,
+        ...(input.privacyMasked !== undefined ? { privacyMasked: input.privacyMasked } : {}),
+        ...(input.includeMilestones !== undefined ? { includeMilestones: input.includeMilestones } : {}),
+        ...(input.includeTasks !== undefined ? { includeTasks: input.includeTasks } : {}),
       }),
     onSuccess: (res, variables) => {
       if (res.token) {
@@ -78,6 +79,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       setDraftPrivacyMasked(res.feed.privacyMasked);
       setDraftIncludeMilestones(res.feed.includeMilestones);
       setDraftIncludeTasks(res.feed.includeTasks);
+      queryClient.setQueryData(feedQueryOptions.queryKey, res.feed);
       invalidateFeed();
       toast(
         variables.isPreferenceUpdate ? t('calendar.sync.updatedToast') : t('calendar.sync.createdToast'),
@@ -98,6 +100,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       setMadeToken(res.token);
       setCopiedMode(null);
       setConfirmAction(null);
+      queryClient.setQueryData(feedQueryOptions.queryKey, res.feed);
       invalidateFeed();
       toast(t('calendar.sync.rotatedToast'), 'success');
     },
@@ -116,6 +119,7 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
       setDraftPrivacyMasked(true);
       setDraftIncludeMilestones(true);
       setDraftIncludeTasks(true);
+      queryClient.setQueryData(feedQueryOptions.queryKey, null);
       invalidateFeed();
       toast(t('calendar.sync.revokedToast'), 'success');
     },
@@ -159,13 +163,8 @@ export function ProjectCalendarSyncPopover({ projectId }: ProjectCalendarSyncPop
     field: 'privacyMasked' | 'includeMilestones' | 'includeTasks',
     next: boolean,
   ) => {
-    const nextPrefs = {
-      privacyMasked: field === 'privacyMasked' ? next : privacyMasked,
-      includeMilestones: field === 'includeMilestones' ? next : includeMilestones,
-      includeTasks: field === 'includeTasks' ? next : includeTasks,
-    };
     if (live) {
-      upsertMutation.mutate({ ...nextPrefs, isPreferenceUpdate: true });
+      upsertMutation.mutate({ [field]: next, isPreferenceUpdate: true });
       return;
     }
     if (field === 'privacyMasked') setDraftPrivacyMasked(next);

@@ -34,11 +34,13 @@ export async function copyTextWithFallback(value: string): Promise<boolean> {
       area.style.left = '-9999px';
       area.style.top = '0';
       document.body.appendChild(area);
-      area.focus();
-      area.select();
-      const copied = document.execCommand('copy');
-      document.body.removeChild(area);
-      return copied;
+      try {
+        area.focus();
+        area.select();
+        return document.execCommand('copy');
+      } finally {
+        document.body.removeChild(area);
+      }
     }
   } catch {
     return false;
@@ -99,6 +101,7 @@ export function buildProjectSnapshotIcs(opts: ProjectCalendarSnapshotOptions): {
           due: t.due!,
           status: t.status,
           priority: t.priority,
+          tainted: t.tainted,
           title: t.title,
         }))
     : [];

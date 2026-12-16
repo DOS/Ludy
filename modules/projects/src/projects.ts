@@ -249,6 +249,7 @@ export const projectUpdate = defineCommand({
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id', 'created_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_calendar_feed', ['revoked_at', 'updated_at']),
     TIME_ENTRY_STOP_WRITE,
   ],
   target: projectTarget,
@@ -553,6 +554,7 @@ export const projectMemberRemove = defineCommand({
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_calendar_feed', ['revoked_at', 'updated_at']),
     TIME_ENTRY_STOP_WRITE,
   ],
   target: projectTarget,

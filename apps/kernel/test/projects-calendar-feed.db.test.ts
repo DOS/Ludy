@@ -96,9 +96,11 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
 
     const exec = <T>(userId: string, command: string, input: unknown) =>
       app.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
+    const execNoKey = <T>(userId: string, command: string, input: unknown) =>
+      app.execute<T>(command, input, { actor: asUser(userId), orgId });
     const query = <T>(userId: string, name: string, input: unknown) =>
       app.query<T>(name, input, { actor: asUser(userId), orgId });
-    return { orgId, slug, owner, memberA, memberB, viewer, exec, query };
+    return { orgId, slug, owner, memberA, memberB, viewer, exec, execNoKey, query };
   }
 
   beforeAll(async () => {
@@ -205,9 +207,12 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
     });
     await o.exec(o.owner, 'kernel.task.set_status', { id: cancelledTaskId, status: 'cancelled' });
 
-    // Viewer can subscribe read-only; no feed initially.
+    // Viewer can subscribe read-only; no feed initially. Passing idempotencyKey to noIdempotency commands is rejected.
     expect(await o.query<ProjectCalendarFeedView | null>(o.viewer, 'projects.calendar_feed.get', { projectId })).toBeNull();
-    const created = await o.exec<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
+    await expect(o.exec(o.viewer, 'projects.calendar_feed.upsert', { projectId })).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_UNSUPPORTED',
+    });
+    const created = await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
       projectId,
     });
     expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -249,7 +254,7 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
     expect(unfoldedMasked).not.toContain('đấu thầu');
 
     // Unmask titles and verify milestone/task filters work cleanly (returns token: null on live preference update).
-    const unmasked = await o.exec<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
+    const unmasked = await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
       projectId,
       privacyMasked: false,
       includeMilestones: true,
@@ -266,7 +271,7 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
     expect(unfoldedMilestonesOnly).toContain('SUMMARY:Ký hợp đồng chiến lược đối tác cấp cao\r\n');
     expect(unfoldedMilestonesOnly).not.toContain(`feed-proj-task-${taskId}`);
 
-    await o.exec<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
+    await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.viewer, 'projects.calendar_feed.upsert', {
       projectId,
       includeMilestones: false,
       includeTasks: true,
@@ -299,11 +304,11 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
 
     // Non-member of private project is refused; owner adds memberA then removes memberA.
     await expect(oA.query(oA.memberA, 'projects.calendar_feed.get', { projectId })).rejects.toMatchObject({ status: 404 });
-    await expect(oA.exec(oA.memberA, 'projects.calendar_feed.upsert', { projectId })).rejects.toMatchObject({ status: 404 });
+    await expect(oA.execNoKey(oA.memberA, 'projects.calendar_feed.upsert', { projectId })).rejects.toMatchObject({ status: 404 });
     await oA.exec(oA.owner, 'projects.member.add', { projectId, userId: oA.memberA });
 
-    const createdA = await oA.exec<ProjectCalendarFeedUpsertResult>(oA.memberA, 'projects.calendar_feed.upsert', { projectId });
-    const rotatedA = await oA.exec<ProjectCalendarFeedRotateResult>(oA.memberA, 'projects.calendar_feed.rotate', { projectId });
+    const createdA = await oA.execNoKey<ProjectCalendarFeedUpsertResult>(oA.memberA, 'projects.calendar_feed.upsert', { projectId });
+    const rotatedA = await oA.execNoKey<ProjectCalendarFeedRotateResult>(oA.memberA, 'projects.calendar_feed.rotate', { projectId });
     expect(rotatedA.token).not.toBe(createdA.token);
     expect(await projectCalendarFeed(app, createdA.token!)).toBeNull();
     expect((await http().request(`/cal/${createdA.token!}.ics`)).status).toBe(404);
@@ -311,7 +316,7 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
 
     // Cross-tenant isolation: Org B owner cannot read/mutate Org A project calendar feed.
     await expect(oB.query(oB.owner, 'projects.calendar_feed.get', { projectId })).rejects.toMatchObject({ status: 404 });
-    await expect(oB.exec(oB.owner, 'projects.calendar_feed.upsert', { projectId })).rejects.toMatchObject({ status: 404 });
+    await expect(oB.execNoKey(oB.owner, 'projects.calendar_feed.upsert', { projectId })).rejects.toMatchObject({ status: 404 });
 
     // Only SHA-256 hash in DB and zero plaintext tokens in audit_event.
     const dbHashes = await admin((c) =>
@@ -342,9 +347,25 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
       name: 'Mẫu dự án không tạo feed',
       tasks: [{ title: 'Việc mẫu' }],
     });
-    await expect(oA.exec(oA.owner, 'projects.calendar_feed.upsert', { projectId: tpl.templateId })).rejects.toMatchObject({
+    await expect(oA.execNoKey(oA.owner, 'projects.calendar_feed.upsert', { projectId: tpl.templateId })).rejects.toMatchObject({
       code: 'PROJECT_NOT_FOUND',
     });
+
+    // Org -> private transition revokes excluded members' feeds so re-adding later never revives them.
+    const { projectId: orgProjId } = await oA.exec<{ projectId: string }>(oA.owner, 'projects.project.create', {
+      name: 'Dự án chuyển riêng tư',
+      visibility: 'org',
+    });
+    const memberFeedBeforePrivate = await oA.execNoKey<ProjectCalendarFeedUpsertResult>(
+      oA.memberB,
+      'projects.calendar_feed.upsert',
+      { projectId: orgProjId },
+    );
+    expect(await projectCalendarFeed(app, memberFeedBeforePrivate.token!)).not.toBeNull();
+    await oA.exec(oA.owner, 'projects.project.update', { projectId: orgProjId, visibility: 'private' });
+    expect(await projectCalendarFeed(app, memberFeedBeforePrivate.token!)).toBeNull();
+    await oA.exec(oA.owner, 'projects.member.add', { projectId: orgProjId, userId: oA.memberB });
+    expect(await projectCalendarFeed(app, memberFeedBeforePrivate.token!)).toBeNull();
   });
 
   it('enforces legal-entity task filtering, module/entitlement gates, runsWhenOff revoke, disabled users, deleted projects, and SQL grants', async () => {
@@ -391,7 +412,7 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
     const branchTask = await addRawTask('Việc Chi nhánh HN', branchEntityId);
     const sharedTask = await addRawTask('Việc dùng chung toàn tổ chức', null);
 
-    const branchFeed = await o.exec<ProjectCalendarFeedUpsertResult>(o.memberA, 'projects.calendar_feed.upsert', {
+    const branchFeed = await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.memberA, 'projects.calendar_feed.upsert', {
       projectId,
       privacyMasked: false,
     });
@@ -426,16 +447,31 @@ suite('projects calendar ICS feed on PostgreSQL (#9409)', () => {
       { module: 'projects', enabled: true },
       { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    const ownerFeed = await o.exec<ProjectCalendarFeedUpsertResult>(o.owner, 'projects.calendar_feed.upsert', {
+    const ownerFeed = await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.owner, 'projects.calendar_feed.upsert', {
       projectId,
     });
+    const memberBFeed = await o.execNoKey<ProjectCalendarFeedUpsertResult>(o.memberB, 'projects.calendar_feed.upsert', {
+      projectId,
+    });
+    expect(await projectCalendarFeed(app, memberBFeed.token!)).not.toBeNull();
+
+    // Removing a member from the org stops their feed via ON DELETE CASCADE on tenant_member.
+    await app.execute(
+      'kernel.member.remove',
+      { userId: o.memberB },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await projectCalendarFeed(app, memberBFeed.token!)).toBeNull();
+
+    // Closing the org stops all feeds while leaving project intact; re-activating or deleting project handles cleanup.
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", [o.orgId]));
+    expect(await projectCalendarFeed(app, ownerFeed.token!)).toBeNull();
+    await admin((c) => c.query("UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1", [o.orgId]));
+
     expect(await projectCalendarFeed(app, ownerFeed.token!)).not.toBeNull();
     await admin((c) => c.query('DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [o.orgId, projectId]));
     expect(await projectCalendarFeed(app, ownerFeed.token!)).toBeNull();
     expect((await http().request(`/cal/${ownerFeed.token!}.ics`)).status).toBe(404);
-
-    // Org closed -> removed member using org removal cleanup & SQL grant lock-down check.
-    await app.execute('kernel.member.remove', { userId: o.memberB }, { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
 
     const fnGrants = await admin(async (c) =>
       (

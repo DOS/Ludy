@@ -26053,6 +26053,7 @@ export const vi = {
       exportIcsBtn: 'Xuất .ics',
       exportIcsAria: 'Tải tệp lịch .ics của dự án',
       exportIcsSuccess: 'Đã tải tệp .ics ({count} mục).',
+      exportIcsSuccessTruncated: 'Đã tải {count} mục đang hiển thị (dự án có thêm việc ngoài giới hạn bảng).',
       exportIcsEmpty: 'Chưa có hạn công việc hoặc cột mốc nào để xuất .ics.',
       sync: {
         button: 'Đồng bộ lịch',
