@@ -6,7 +6,10 @@ ALTER TABLE ludy_sign.envelope_anchor_receipt
   ADD COLUMN IF NOT EXISTS batch_id uuid,
   ADD COLUMN IF NOT EXISTS attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0 AND attempt_count <= 100);
 
-CREATE OR REPLACE FUNCTION ludy_sign.anchor_sweep_candidates(
+-- ludy:contract adr=0069
+DROP FUNCTION IF EXISTS ludy_sign.anchor_sweep_candidates(integer, uuid[]);
+
+CREATE FUNCTION ludy_sign.anchor_sweep_candidates(
   p_limit integer,
   p_skip_orgs uuid[] DEFAULT '{}'::uuid[]
 )
