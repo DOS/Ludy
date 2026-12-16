@@ -38,12 +38,41 @@ describe('the word that makes a number a service number stands next to it', () =
     }
   });
 
-  it('reads a hotline written with words between the word and the number, in the same clause', () => {
-    for (const source of ['Hotline của shop là 1900 1000', 'Tổng đài hỗ trợ của shop: 1800 2000', 'Số 1900 1000 là hotline của shop']) expect(phonePiecesIn([source]).size, source).toBeGreaterThan(0);
+  it('reads a hotline named anywhere in the source, with a digit, a comma or a full stop between the word and the number, or far from it (as on dev)', () => {
+    for (const source of [
+      'Hotline của shop là 1900 1000',
+      'Tổng đài hỗ trợ của shop: 1800 2000',
+      'Số 1900 1000 là hotline của shop',
+      'Tổng đài 24/7: 1900 1000',
+      'Hotline 24/7 1900 1000',
+      'Hotline bên em, 1900 1000',
+      'Bên em có tổng đài. Anh gọi 1900 1000 nhé',
+      'Số hotline của cửa hàng chúng tôi ở Hà Nội là 1900 1000',
+    ]) {
+      expect(phonePiecesIn([source]).size, source).toBeGreaterThan(0);
+    }
   });
 
-  it('does not read an amount as a service number because a word is somewhere else in the source', () => {
+  it('does not read an amount as a service number when a currency word follows it, whatever the source says', () => {
     for (const source of ['Giao hàng miễn phí, doanh thu 19000000 đồng', 'Giao hàng miễn phí doanh thu 19000000 đồng', 'Hotline hỗ trợ khách hàng đang bận. Doanh thu quý này là 18000000 đồng']) expect(phonePiecesIn([source]).size, source).toBe(0);
     expect(catchUp({ decisions: ['Chốt 190 bộ, giao hàng miễn phí, doanh thu 19000000 đồng'], items: [] }, ['Chốt 190 bộ'])).toEqual(['Chốt 190 bộ']);
+  });
+});
+
+describe('a currency word is a word: the check looks far enough to see what follows it', () => {
+  it('reads a number followed by spaces and a word that only starts like a currency as a number', () => {
+    for (const source of ['Gọi 1 090 123 456    đồngx', 'Gọi 1 090 123 456    đồng1', 'Gọi 1 090 123 456 usdt']) expect(phonePiecesIn([source]).has('123'), source).toBe(true);
+    expect(phonePiecesIn(['Tổng 1 090 123 456    đồng']).size).toBe(0);
+  });
+});
+
+describe('the work is linear in the text', () => {
+  it('takes a 60 KB source of runs the reading changes (a figure, a slash, a bracket or a letter O next to them) in a moment', () => {
+    for (const unit of ['5/6x ', 'O5x ', '(5)6x ', '5/6 x ', '1 050 123 456 1.500.000 đ ']) {
+      const source = unit.repeat(Math.ceil(60_000 / unit.length));
+      const started = Date.now();
+      phonePiecesIn([source]);
+      expect(Date.now() - started, unit).toBeLessThan(800);
+    }
   });
 });
