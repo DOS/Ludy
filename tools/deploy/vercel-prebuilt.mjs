@@ -629,11 +629,13 @@ function verifyTree(base) {
 }
 
 function readJson(file) {
+  let parsed;
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     return refuse(`${path.basename(file)} is not valid JSON`);
   }
+  return plainObject(parsed, path.basename(file));
 }
 
 // Stage 2's check before a deploy: the artifact is safe and was built for exactly this app, project, commit, branch and target.

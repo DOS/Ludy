@@ -21,7 +21,7 @@ import {
   safeExtract,
   tarBuffer,
   validateDeploy,
-} from '../deploy/vercel-prebuilt.mjs';
+} from '../../../tools/deploy/vercel-prebuilt.mjs';
 
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);

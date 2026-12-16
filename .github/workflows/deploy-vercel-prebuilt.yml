@@ -36,10 +36,7 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: vercel-prebuilt-${{ github.ref_name }}-${{ inputs.build_only || 'push' }}
-  # Queued, never cancelled: a push builds only the apps it changed, so cancelling it could leave an app undeployed.
-  cancel-in-progress: false
+
 
 jobs:
   plan:
