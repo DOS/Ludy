@@ -301,13 +301,27 @@ export async function stageDyBundleRow(
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
     }
     try {
-      const res = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
+      const live = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
         meetingIds: [params.sourceId],
       });
-      if (res.status !== 'ok' || !res.value.visibleIds.includes(params.sourceId)) {
+      if (live.status !== 'ok' || !live.value.visibleIds.includes(params.sourceId)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
-      resolvedSourceVersion = res.value.versionsById?.[params.sourceId] ?? null;
+      const prefetched = ctx.prefetchedQuery?.<{ visibleIds: string[]; versionsById?: Record<string, string> }>(
+        'meetings.mcp.visible_ids',
+        { meetingIds: [params.sourceId] },
+      );
+      if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(params.sourceId))) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      const version =
+        live.value.versionsById?.[params.sourceId] ??
+        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[params.sourceId] : undefined) ??
+        null;
+      if (!version) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      resolvedSourceVersion = version;
     } catch (error) {
       if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') throw error;
       if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {

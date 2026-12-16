@@ -1595,6 +1595,28 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: o.engageActor, orgId: o.orgId },
     );
 
+    // Grant token lacking `ludy.read` scope fails closed (never stages a meeting bundle with NULL source_version).
+    const writeOnlyActor: UserActor = {
+      ...o.engageActor,
+      mcp: {
+        ...o.engageActor.mcp!,
+        scopes: ['ludy.engage.write'],
+      },
+    };
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealPub.id,
+          sourceKind: 'meeting_published',
+          sourceId: mRepub,
+          idempotencyKey: 'inv-repub-write-only-refused',
+          dealNote: { summary: 'Must refuse without minutesVersion', nextStep: null, dueOn: null },
+        },
+        { actor: writeOnlyActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'MEETING_NOT_FOUND' });
+
     // Accepting a published action item does NOT invalidate valid pending bundles.
     await o.exec(o.member, 'meetings.action_item.accept', {
       itemId: aiItem.itemId,
@@ -1606,6 +1628,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const preRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id });
     expect(preRepubList.bundles).toHaveLength(2);
     const v1BuiltinId = preRepubList.bundles.find((b) => b.origin === 'builtin')!.id;
+    const v1Versions = await rows<{ id: string; source_version: string | null }>(
+      `SELECT id, source_version FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [v1BuiltinId, mcpPubV1.id]],
+    );
+    const mcpV1Row = v1Versions.find((r) => r.id === mcpPubV1.id);
+    const builtinV1Row = v1Versions.find((r) => r.id === v1BuiltinId);
+    expect(mcpV1Row?.source_version).toMatch(/^[0-9a-f]{64}$/);
+    expect(mcpV1Row?.source_version).toBe(builtinV1Row?.source_version);
 
     // Recorder republishes corrected minutes -> list hides stale pending bundles at 0ms and approve throws CONTENT_CHANGED.
     await o.exec(o.owner, 'meetings.summary.save', {

@@ -46,6 +46,10 @@ export const mcpDyBundleStage = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   mcp: { scope: SCOPE },
+  mcpPrefetch: (input) =>
+    input.sourceKind === 'meeting_published'
+      ? [{ query: 'meetings.mcp.visible_ids', input: { meetingIds: [input.sourceId] } }]
+      : [],
   target: (input) => ({ type: 'crm.deal', id: input.dealId }),
   handler: async (ctx, input) => {
     const { grantId } = requireMcpGrant(ctx, { companyOnly: true, scope: SCOPE });

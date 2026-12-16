@@ -437,9 +437,9 @@ export const mcpSearch = defineQuery({
 });
 
 /**
- * Internal company-grant batch visibility check called by projects.mcp.triage_summary and crm.mcp.dy_bundle_stage via ctx.query;
- * never exposed as a public MCP tool (#4493, #9313). Works in both read and staged-write company grant contexts for org-visible
- * published in-retention meetings without expanding modules/meetings/src/mcp.ts table references.
+ * Internal company-grant batch visibility and published-version lookup called by `projects.mcp.triage_summary` and
+ * `crm.mcp.dy_bundle_stage` (`mcpPrefetch` in `mcp_company` read context for `versionsById`, plus live in-tx check via
+ * `is_org_minutes_meeting`); never exposed as a public MCP tool (#4493, #9313).
  */
 export const mcpMeetingVisibleIds = defineQuery({
   name: 'meetings.mcp.visible_ids',
