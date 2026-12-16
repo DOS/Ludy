@@ -33,7 +33,7 @@ export const vi = {
       btnAll: 'Xem tất cả sản phẩm',
       cta: 'Tìm hiểu thêm',
       footer: [
-        { icon: 'ai' as const, title: 'Đội ngũ đồng nghiệp AI', desc: 'Vy điều phối xuyên suốt, Ly/Dy/Uy xử lý nghiệp vụ nền.', link: 'Xem đội ngũ AI', target: '#agents' },
+        { icon: 'ai' as const, title: 'Đội ngũ đồng nghiệp AI', desc: `${N.gm} điều phối xuyên suốt, ${N.finance}/${N.sales}/${N.marketing} xử lý nghiệp vụ nền.`, link: 'Xem đội ngũ AI', target: '#agents' },
         { icon: 'docker' as const, title: 'Mã nguồn mở tự cài (AGPL)', desc: 'Chạy riêng trên máy chủ của bạn với 1 lệnh Docker.', link: 'Xem trên GitHub', target: '#oss' },
         { icon: 'price' as const, title: 'Bảng giá cho OPC & SME', desc: 'Bắt đầu miễn phí, chỉ mở rộng khi đội ngũ cần.', link: 'Xem bảng giá', target: '#pricing' }
       ]
@@ -274,7 +274,7 @@ export const vi = {
         short: 'Việc của tôi, dự án nhóm, ghi chú và biên bản cuộc họp.',
         bullets: [
           'Theo dõi việc cá nhân, tiến độ dự án và ghi chú chung trong một chỗ.',
-          'Ghi nhận cuộc họp và để Vy tự tổng hợp đầu việc cần làm tiếp theo.'
+          `Ghi nhận cuộc họp và để ${N.gm} tự tổng hợp đầu việc cần làm tiếp theo.`
         ]
       },
       {

@@ -38,7 +38,7 @@ describe('landing component design rules (DESIGN.md 3.5, 3.7, 10)', () => {
       const source = readFileSync(join(LANDING, file), 'utf8');
       expect(source, file).not.toMatch(/size-(?:11|12)\b[^"]*rounded-xl|rounded-xl[^"]*size-(?:11|12)\b/);
       expect(source, file).not.toContain('size-6');
-      expect(source, file).toMatch(/<h3[^>]*>[\s\S]*?<Icon[^>]*className=["{`][^"}]*\bsize-5\b/);
+      expect(source, file).toContain('<Logo className="size-7" />');
     }
   });
 

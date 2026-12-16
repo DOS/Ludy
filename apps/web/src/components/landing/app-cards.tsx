@@ -28,7 +28,7 @@ export function AppCards({ dict }: { dict: Dictionary }) {
                 <ul className="space-y-3 text-sm leading-relaxed text-muted">
                   {app.bullets.map((b, idx) => (
                     <li key={idx} className="flex items-start gap-2.5">
-                      <Check className="mt-0.5 size-4 shrink-0 text-accent" strokeWidth={2} aria-hidden="true" />
+                      <Check className="mt-0.5 size-4 shrink-0 text-accent" strokeWidth={2.5} aria-hidden="true" />
                       <span>{b}</span>
                     </li>
                   ))}

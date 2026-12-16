@@ -33,7 +33,7 @@ export const en: Dictionary = {
       btnAll: 'Overview of all products',
       cta: 'Learn more',
       footer: [
-        { icon: 'ai' as const, title: 'AI Coworker Team', desc: 'Vy coordinates across apps while Ly, Dy and Uy run domain work.', link: 'Explore AI team', target: '#agents' },
+        { icon: 'ai' as const, title: 'AI Coworker Team', desc: `${N.gm} coordinates across apps while ${N.finance}, ${N.sales} and ${N.marketing} run domain work.`, link: 'Explore AI team', target: '#agents' },
         { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: '#oss' },
         { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#pricing' }
       ]
@@ -274,7 +274,7 @@ export const en: Dictionary = {
         short: 'My work, team projects, shared notes and meeting briefs.',
         bullets: [
           'Keep personal tasks, team projects, and shared notes in one calm space.',
-          'Capture meetings and let Vy turn discussions into clear action items.'
+          `Capture meetings and let ${N.gm} turn discussions into clear action items.`
         ]
       },
       {
