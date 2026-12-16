@@ -12592,6 +12592,10 @@ export const en = {
       colRetention: 'Audio kept until',
       readersCount: '{count, plural, one {# reader} other {# readers}}',
       openActionsCount: '{count, plural, one {# open action} other {# open actions}}',
+      moreBadgesAria: 'Show {count} more labels and links for {title}',
+      moreBadgesTitle: 'More labels & links',
+      moreLabelsHeading: 'Labels',
+      moreLinksHeading: 'Linked records',
     },
     openFocus: {
       submit: '{gm} picks what to do first',
