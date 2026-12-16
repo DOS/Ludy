@@ -141,8 +141,10 @@ function VyDrawerBodyWrapper(props: any) {
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
   const [draftText, setDraftText] = useState(props.prompt ?? '');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
+  const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatIsStreaming, setChatIsStreaming] = useState(false);
 
-  return <VyDrawerBody {...props} activeTab={activeTab} setActiveTab={setActiveTab} taskFilter={taskFilter} setTaskFilter={setTaskFilter} draftText={draftText} setDraftText={setDraftText} submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt} />;
+  return <VyDrawerBody {...props} chatIsReady={chatIsReady} setChatIsReady={setChatIsReady} chatIsStreaming={chatIsStreaming} setChatIsStreaming={setChatIsStreaming} activeTab={activeTab} setActiveTab={setActiveTab} taskFilter={taskFilter} setTaskFilter={setTaskFilter} draftText={draftText} setDraftText={setDraftText} submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt} />;
 }
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');

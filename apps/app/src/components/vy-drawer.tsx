@@ -113,6 +113,10 @@ export function VyDrawerBody({
   setDraftText: (text: string) => void;
   submittedPrompt: string | null;
   setSubmittedPrompt: (text: string | null) => void;
+  chatIsReady: boolean;
+  setChatIsReady: (isReady: boolean) => void;
+  chatIsStreaming: boolean;
+  setChatIsStreaming: (isStreaming: boolean) => void;
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tChat = useTranslations('coworkerChat');
@@ -129,7 +133,7 @@ export function VyDrawerBody({
       setDraftText(prompt);
       composerRef.current?.focus();
       // Auto-submit the initial prompt if ready and it hasn't been submitted yet
-      if (status === 'ready' && chatPanelRef.current && chatPanelRef.current.isReady && !chatPanelRef.current.isStreaming) {
+      if (status === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
         chatPanelRef.current.submitMessage(prompt);
         setSubmittedPrompt(prompt);
         setDraftText('');
@@ -146,7 +150,7 @@ export function VyDrawerBody({
       if (!draftText.trim()) return;
       
       if (status === 'ready' && chatPanelRef.current) {
-        if (chatPanelRef.current.isReady && !chatPanelRef.current.isStreaming) {
+        if (chatIsReady && !chatIsStreaming) {
           // If the panel is ready but its internal submitMessage returns early (e.g. coworkersQuery not enabled),
           // it won't actually stream, but we still clear our draft because we've passed the input to it.
           chatPanelRef.current.submitMessage(draftText);
@@ -255,6 +259,8 @@ export function VyDrawerBody({
                 onClose={onClose}
                 embedded
                 hideComposer
+                onReadyChange={setChatIsReady}
+                onStreamingChange={setChatIsStreaming}
               />
             )}
           </div>
@@ -320,11 +326,11 @@ export function VyDrawerBody({
             onKeyDown={handleComposerKeyDown}
             placeholder={t('composerPlaceholder', { name: gmName })}
             rows={2}
-            disabled={chatPanelRef.current?.isStreaming}
+            disabled={chatIsStreaming}
             className="min-h-16 resize-none"
           />
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {chatPanelRef.current?.isStreaming ? (
+            {chatIsStreaming ? (
               <Button
                 type="button"
                 variant="outline"
@@ -339,9 +345,9 @@ export function VyDrawerBody({
               <Button
                 type="button"
                 size="sm"
-                disabled={!draftText.trim() || !chatPanelRef.current?.isReady}
+                disabled={!draftText.trim() || !chatIsReady}
                 onClick={() => {
-                  if (chatPanelRef.current?.isReady) {
+                  if (chatIsReady && chatPanelRef.current) {
                     chatPanelRef.current.submitMessage(draftText);
                     setDraftText('');
                   }
@@ -397,6 +403,8 @@ export function VyDrawer({
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
   const [draftText, setDraftText] = useState(prompt ?? '');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
+  const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatIsStreaming, setChatIsStreaming] = useState(false);
 
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
@@ -509,6 +517,8 @@ export function VyDrawer({
               taskFilter={taskFilter} setTaskFilter={setTaskFilter}
               draftText={draftText} setDraftText={setDraftText}
               submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt}
+              chatIsReady={chatIsReady} setChatIsReady={setChatIsReady}
+              chatIsStreaming={chatIsStreaming} setChatIsStreaming={setChatIsStreaming}
             />
           </div>
         ) : null}
