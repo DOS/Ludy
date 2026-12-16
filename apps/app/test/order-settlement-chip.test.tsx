@@ -32,7 +32,7 @@ const ORDER_2 = '00000000-0000-4000-8000-000000000102';
 const testState = vi.hoisted(() => ({
   qc: null as unknown as QueryClient,
   modules: ['kernel', 'crm', 'finance'] as string[],
-  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 10 },
+  aiMeter: { aiOn: true, state: 'ok', resetAt: null as string | null, percent: 10 as number | null },
   dealOrders: [] as SalesOrderSummary[],
   dealOrdersHasMore: false,
   contactOrders: [] as SalesOrderSummary[],
@@ -137,6 +137,8 @@ vi.mock('../src/lib/api.ts', async () => {
                   if (testState.settlementError) throw testState.settlementError;
                   return testState.settlementResult;
                 }
+                if (route === 'crm.salesOrders.get') return { lines: [], deliveries: [] };
+                if (route === 'crm.salesOrders.handoff') return { lines: [] };
                 if (route === 'einvoice.drafts.orderLines') return { orders: [] };
                 if (route === 'sign.app.status') return { enabled: false };
                 if (route === 'sign.envelope.by_source') return { items: [] };
@@ -587,11 +589,19 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(exactCapPaidContainer.querySelector('[data-testid="order-settlement-badge"]')?.textContent).toBe('Đã thu');
     expect(exactCapPaidContainer.querySelector('[data-testid="order-settlement-truncated"]')).toBeNull();
 
+    // Never display bare "Đã thu" when crm.salesOrders.list confirms older rows exist beyond byDeal's 100-row cap.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.dealOrdersHasMore = true;
+    const cappedPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
+    await waitUntil(() => cappedPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'capped deal paid rendered');
+    expect(cappedPaidContainer.textContent).toContain('Đã thu 100 đơn gần nhất');
+    testState.dealOrdersHasMore = false;
+
     // Mixed 95 confirmed + 5 cancelled orders hitting byDeal's 100-row cap with next === null
     // renders clean "Đã thu" without false truncation.
     await domHarness.teardownScopedDom();
     testState.qc.clear();
-    testState.dealOrdersHasMore = false;
     testState.dealOrders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX }, (_, idx) =>
       makeOrder(`00000000-0000-4000-8000-${String(idx + 2000).padStart(12, '0')}`, `DH-M-${idx + 1}`, idx >= 95 ? 'cancelled' : 'confirmed'),
     );
@@ -602,15 +612,6 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     await waitUntil(() => mixedCapPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'mixed 100 deal paid rendered');
     expect(mixedCapPaidContainer.querySelector('[data-testid="order-settlement-badge"]')?.textContent).toBe('Đã thu');
     expect(mixedCapPaidContainer.querySelector('[data-testid="order-settlement-truncated"]')).toBeNull();
-
-    // Never display bare "Đã thu" when crm.salesOrders.list confirms older rows exist beyond byDeal's 100-row cap.
-    await domHarness.teardownScopedDom();
-    testState.qc.clear();
-    testState.dealOrdersHasMore = true;
-    const cappedPaidContainer = await mountNode(<DealSettlementSummary dealId={DEAL_ID} />);
-    await waitUntil(() => cappedPaidContainer.querySelector('[data-testid="deal-settlement-chip"]') !== null, 'capped deal paid rendered');
-    expect(cappedPaidContainer.textContent).toContain('Đã thu 100 đơn gần nhất');
-    testState.dealOrdersHasMore = false;
   });
 
   it('drafts polite payment reminder in CS Inbox via finance.payment_reminder.draft with AI off, inserts into reply on person click, and never auto-sends', async () => {
