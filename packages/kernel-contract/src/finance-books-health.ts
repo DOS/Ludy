@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { z } from 'zod';
-import { zId, zMonth } from './schemas.ts';
+import { zId } from './schemas.ts';
+
+const zMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 
 export const zFinanceBooksHealthInput = z.object({
   month: zMonth.optional(),
