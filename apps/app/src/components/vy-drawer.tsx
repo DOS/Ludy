@@ -400,8 +400,6 @@ export function VyDrawer({
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
   const [draftText, setDraftText] = useState(prompt ?? '');
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
-  const [chatIsReady, setChatIsReady] = useState(false);
-  const [chatIsStreaming, setChatIsStreaming] = useState(false);
 
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
