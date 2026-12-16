@@ -10,7 +10,6 @@ import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
@@ -756,89 +755,3 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   );
 });
 
-export interface CoworkerChatDrawerProps {
-  orgId: string;
-  slug: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  canUseVy: boolean;
-  permissionsLoaded: boolean;
-  aiMeter: AiMeterData | undefined;
-  initialPrompt?: string | null | undefined;
-  returnFocusRef?: RefObject<HTMLElement | null> | undefined;
-}
-
-export function CoworkerChatDrawer({
-  orgId,
-  slug,
-  open,
-  onOpenChange,
-  canUseVy,
-  permissionsLoaded,
-  aiMeter,
-  initialPrompt = null,
-  returnFocusRef,
-}: CoworkerChatDrawerProps) {
-  const t = useTranslations('coworkerChat');
-  const coworkerNames = useCoworkerNames();
-  const titleId = useId();
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const wasOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (wasOpenRef.current && !open) {
-      returnFocusRef?.current?.focus({ preventScroll: true });
-    }
-    wasOpenRef.current = open;
-  }, [open, returnFocusRef]);
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    onOpenChange(nextOpen);
-    if (!nextOpen) {
-      globalThis.setTimeout(() => {
-        returnFocusRef?.current?.focus({ preventScroll: true });
-      }, 0);
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      handleOpenChange(false);
-    }
-  };
-
-  return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        closeLabel={t('close')}
-        className="sm:max-w-lg"
-        data-testid="coworker-chat-drawer"
-        onKeyDown={handleKeyDown}
-      >
-        <SheetHeader>
-          <CoworkerAttribution coworker="gm" name={coworkerNames.gm} />
-          <SheetTitle id={titleId}>{t('title', { name: coworkerNames.gm })}</SheetTitle>
-          <SheetDescription>{t('subtitle')}</SheetDescription>
-        </SheetHeader>
-        <SheetBody className="space-y-4">
-          <CoworkerChatPanel
-            key={orgId}
-            orgId={orgId}
-            slug={slug}
-            open={open}
-            canUseVy={canUseVy}
-            permissionsLoaded={permissionsLoaded}
-            aiMeter={aiMeter}
-            initialPrompt={initialPrompt}
-            onClose={() => handleOpenChange(false)}
-            composerRef={composerRef}
-          />
-        </SheetBody>
-      </SheetContent>
-    </Sheet>
-  );
-}
