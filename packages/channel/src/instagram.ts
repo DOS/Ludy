@@ -36,7 +36,7 @@ import { commentResult } from './comment.ts';
 import { graphTime, pagingCursor, platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { videoCoverOf } from './cover.ts';
 import { postTypeOf } from './post-type.ts';
-import { Graph, GraphError, graphPublishResult, MetaLogin, safeHttpsMetaUrl, type MetaAppConfig } from './meta.ts';
+import { fetchMetaPages, Graph, GraphError, graphPublishResult, MetaLogin, safeHttpsMetaUrl, type MetaAppConfig } from './meta.ts';
 import { InstagramConversations, platformUserHash } from './meta-conversation.ts';
 import type { AuthorizeInput, ExchangeInput, Fetch, OAuthConnector } from './oauth.ts';
 
@@ -74,6 +74,48 @@ function secretOf(secret: string): InstagramSecret | null {
   }
 }
 
+export interface DiscoveredInstagramAccount {
+  id: string;
+  displayName: string;
+  pageId: string;
+  pageAccessToken: string;
+  avatarUrl?: string;
+}
+
+/** Discovers Instagram Business accounts linked to Facebook Pages with `CREATE_CONTENT`. */
+export async function discoverInstagramAccounts(graph: Graph, token: string): Promise<DiscoveredInstagramAccount[]> {
+  const accounts: DiscoveredInstagramAccount[] = [];
+  for (const row of await fetchMetaPages(graph, token, 'id,name,access_token,tasks,instagram_business_account{id,username,name,profile_picture_url}')) {
+    const ig = row.instagram_business_account;
+    const tasks = Array.isArray(row.tasks) ? row.tasks : [];
+    if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
+    if (!ig || typeof ig.id !== 'string' || !NUMERIC_ID.test(ig.id) || !tasks.includes('CREATE_CONTENT')) continue;
+    const handle = typeof ig.username === 'string' && ig.username ? `@${ig.username}` : typeof ig.name === 'string' && ig.name ? ig.name : `Instagram ${ig.id}`;
+    const avatarUrl = safeHttpsMetaUrl(ig.profile_picture_url);
+    accounts.push({
+      id: ig.id,
+      displayName: handle.slice(0, 200),
+      pageId: row.id,
+      pageAccessToken: row.access_token,
+      ...(avatarUrl ? { avatarUrl } : {}),
+    });
+  }
+  return accounts;
+}
+
+/** Subscribes a linked Facebook Page to Instagram webhook fields permitted by the connection's scopes. */
+export async function subscribeInstagramPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
+  if (!NUMERIC_ID.test(pageId)) return;
+  const subscribedFields = [
+    ...(scopes.includes('instagram_manage_comments') ? ['feed'] : []),
+    ...(scopes.includes('instagram_manage_messages') ? ['messages', 'message_echoes'] : []),
+  ].join(',');
+  if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+  await graph
+    .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
+    .catch(() => undefined);
+}
+
 export class InstagramConnector implements OAuthConnector {
   readonly provider = 'instagram' as const;
   readonly pkce = false;
@@ -90,14 +132,7 @@ export class InstagramConnector implements OAuthConnector {
   }
 
   private async subscribePage(pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
-    const subscribedFields = [
-      ...(scopes.includes('instagram_manage_comments') ? ['feed'] : []),
-      ...(scopes.includes('instagram_manage_messages') ? ['messages', 'message_echoes'] : []),
-    ].join(',');
-    if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
-    await this.login.graph
-      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
-      .catch(() => undefined);
+    await subscribeInstagramPageWebhooks(this.login.graph, pageId, pageAccessToken, scopes);
   }
 
   async subscribe(account: ConnectedAccount): Promise<void> {
@@ -113,25 +148,19 @@ export class InstagramConnector implements OAuthConnector {
     const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
     const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
     const accounts: ConnectedAccount[] = [];
-    for (const row of await this.login.pages(token, 'id,name,access_token,tasks,instagram_business_account{id,username,name,profile_picture_url}')) {
-      const ig = row.instagram_business_account;
-      const tasks = Array.isArray(row.tasks) ? row.tasks : [];
-      if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
-      if (!ig || typeof ig.id !== 'string' || !NUMERIC_ID.test(ig.id) || !tasks.includes('CREATE_CONTENT')) continue;
+    for (const item of await discoverInstagramAccounts(this.login.graph, token)) {
       if (!input.deferSubscribe) {
-        await this.subscribePage(row.id, row.access_token, scopes);
+        await this.subscribePage(item.pageId, item.pageAccessToken, scopes);
       }
-      const handle = typeof ig.username === 'string' && ig.username ? `@${ig.username}` : typeof ig.name === 'string' && ig.name ? ig.name : `Instagram ${ig.id}`;
-      const avatarUrl = safeHttpsMetaUrl(ig.profile_picture_url);
       accounts.push({
         provider: 'instagram',
-        externalAccountId: ig.id,
-        displayName: handle.slice(0, 200),
+        externalAccountId: item.id,
+        displayName: item.displayName,
         scopes: [...scopes],
         expiresAt: null,
-        secret: JSON.stringify({ accessToken: row.access_token, pageId: row.id } satisfies InstagramSecret),
+        secret: JSON.stringify({ accessToken: item.pageAccessToken, pageId: item.pageId } satisfies InstagramSecret),
         ...(grantedByHash ? { grantedByHash } : {}),
-        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(item.avatarUrl ? { avatarUrl: item.avatarUrl } : {}),
       });
     }
     return accounts;
@@ -249,9 +278,9 @@ export class InstagramPublisher implements Publisher {
   private readonly waitMs: number;
   private readonly pollMs: number;
 
-  constructor(app: Pick<MetaAppConfig, 'appSecret' | 'graphVersion'>, fetchImpl?: Fetch, timing: { waitMs?: number; pollMs?: number } = {}) {
-    if (!app.appSecret) throw new Error('missing Meta app secret');
-    this.graph = new Graph(app.appSecret, app.graphVersion, fetchImpl);
+  constructor(app: { appSecret?: string; graphVersion?: string; hubBacked?: boolean }, fetchImpl?: Fetch, timing: { waitMs?: number; pollMs?: number } = {}) {
+    if (!app.hubBacked && !app.appSecret) throw new Error('missing Meta app secret');
+    this.graph = new Graph(app.hubBacked ? '' : (app.appSecret ?? ''), app.graphVersion, fetchImpl);
     this.conversations = new InstagramConversations(this.graph);
     this.waitMs = timing.waitMs ?? WAIT_MS;
     this.pollMs = timing.pollMs ?? POLL_MS;

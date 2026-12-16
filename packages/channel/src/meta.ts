@@ -7,6 +7,7 @@
 // `/me/accounts` lists the Pages the user granted in Meta's dialog, each with its own Page token. A Page token from a
 // long-lived user token has no expiry timer, so it is sealed as is; the user token is dropped.
 import { createHmac } from 'node:crypto';
+import { OAuthHubError } from './oauth-hub.ts';
 import type {
   CommentInput,
   CommentResult,
@@ -318,21 +319,26 @@ export class MetaLogin {
   }
 
   // Every Page the user token manages, by cursor (never Meta's `next` URL, which carries the token).
-  async pages(token: string, fields: string): Promise<MetaPageRow[]> {
-    const out: MetaPageRow[] = [];
-    let after: string | null = null;
-    while (out.length < MAX_PAGES_LISTED) {
-      const params: Record<string, string> = { fields, limit: '100' };
-      if (after) params.after = after;
-      const page = await this.graph.call<AccountsAnswer>('GET', 'me/accounts', { token, params }).catch(asProviderErrorThrow);
-      const rows = page.data ?? [];
-      out.push(...rows);
-      const cursor = page.paging?.cursors?.after;
-      if (rows.length === 0 || typeof page.paging?.next !== 'string' || typeof cursor !== 'string') break;
-      after = cursor;
-    }
-    return out;
+  pages(token: string, fields: string): Promise<MetaPageRow[]> {
+    return fetchMetaPages(this.graph, token, fields);
   }
+}
+
+// Every Page the user token manages, by cursor (never Meta's `next` URL, which carries the token).
+export async function fetchMetaPages(graph: Graph, token: string, fields: string): Promise<MetaPageRow[]> {
+  const out: MetaPageRow[] = [];
+  let after: string | null = null;
+  while (out.length < MAX_PAGES_LISTED) {
+    const params: Record<string, string> = { fields, limit: '100' };
+    if (after) params.after = after;
+    const page = await graph.call<AccountsAnswer>('GET', 'me/accounts', { token, params }).catch(asProviderErrorThrow);
+    const rows = page.data ?? [];
+    out.push(...rows);
+    const cursor = page.paging?.cursors?.after;
+    if (rows.length === 0 || typeof page.paging?.next !== 'string' || typeof cursor !== 'string') break;
+    after = cursor;
+  }
+  return out;
 }
 
 const NUMERIC_ID = /^\d{1,32}$/;
@@ -383,6 +389,108 @@ export async function fetchFacebookPageAvatarUrl(
 // How much alt text this adapter sends; ALT_TEXT_LIMITS of the Social module follows it (alt-text-limits.test.ts, #1126).
 export const FACEBOOK_ALT_TEXT_MAX = 1000;
 
+export interface DiscoveredFacebookPage {
+  id: string;
+  displayName: string;
+  accessToken: string;
+  avatarUrl?: string;
+}
+
+/** Discovers Facebook Pages that the granted token can publish to (`CREATE_CONTENT`). */
+export async function discoverFacebookPages(graph: Graph, token: string): Promise<DiscoveredFacebookPage[]> {
+  const pages: DiscoveredFacebookPage[] = [];
+  for (const row of await fetchMetaPages(graph, token, 'id,name,access_token,tasks,picture.width(160).height(160){url,is_silhouette}')) {
+    const tasks = Array.isArray(row.tasks) ? row.tasks : [];
+    if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
+    if (!tasks.includes('CREATE_CONTENT')) continue;
+    const displayName = typeof row.name === 'string' && row.name.trim() ? row.name.trim().slice(0, 200) : `Facebook Page ${row.id}`;
+    const avatarUrl = facebookPagePictureUrl(row);
+    pages.push({ id: row.id, displayName, accessToken: row.access_token, ...(avatarUrl ? { avatarUrl } : {}) });
+  }
+  return pages;
+}
+
+/** Subscribes a Facebook Page to webhook events permitted by the connection's scopes. */
+export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
+  if (!NUMERIC_ID.test(pageId)) return;
+  const baseSubscribedFields = [
+    ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
+    ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
+  ];
+  const subscribedFieldsList = [
+    ...baseSubscribedFields,
+    ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
+  ];
+  const subscribedFields = subscribedFieldsList.join(',');
+  if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+  const subErr = await graph
+    .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
+    .then(() => null, (err: unknown) => err);
+  if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
+    await graph
+      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
+      .catch(() => undefined);
+  }
+}
+
+// Graph error codes (developers.facebook.com/docs/graph-api/guides/error-handling).
+const TOKEN_CODES = new Set([102, 190, 463, 467]);
+const PERMISSION_CODES = new Set([3, 10]);
+const RATE_CODES = new Set([4, 17, 32, 613, 80001]);
+// 1 and 2: Meta's "unknown error" and "service unavailable". 506, a duplicate, is unclear too (graphPublishResult).
+const UNCLEAR_CODES = new Set([1, 2]);
+
+/** Resolves a Meta Page access token from an OAuth hub credential (Page token as-is, account metadata, or `GET /{pageId}?fields=access_token`). */
+export async function resolveMetaPageAccessToken(
+  graph: Graph,
+  pageId: string,
+  token: string,
+  metadata?: Readonly<Record<string, unknown>>,
+): Promise<string> {
+  if (!NUMERIC_ID.test(pageId)) {
+    throw new OAuthHubError('bad_request', 'BAD_PAGE_ID');
+  }
+  if (metadata?.token_type === 'page' || metadata?.is_page_token === true) return token;
+  if (Array.isArray(metadata?.accounts)) {
+    for (const entry of metadata.accounts) {
+      if (!entry || typeof entry !== 'object') continue;
+      const row = entry as Record<string, unknown>;
+      const rowId = typeof row.id === 'string' ? row.id : typeof row.pageId === 'string' ? row.pageId : typeof row.page_id === 'string' ? row.page_id : null;
+      const ig = row.instagram_business_account && typeof row.instagram_business_account === 'object' ? (row.instagram_business_account as Record<string, unknown>) : null;
+      const igId = ig && typeof ig.id === 'string' ? ig.id : null;
+      if ((rowId === pageId || igId === pageId) && typeof row.access_token === 'string' && row.access_token) {
+        return row.access_token;
+      }
+    }
+  }
+  try {
+    const res = await graph.call<TokenAnswer>('GET', pageId, { token, params: { fields: 'access_token' } });
+    if (typeof res.access_token === 'string' && res.access_token) return res.access_token;
+    throw new OAuthHubError('permission', 'NO_PAGE_TOKEN');
+  } catch (error) {
+    if (error instanceof OAuthHubError) throw error;
+    if (error instanceof GraphError) {
+      const code = error.code;
+      const rawCode = String(code ?? error.status);
+      if (error.status === 401 || (code !== undefined && TOKEN_CODES.has(code))) {
+        throw new OAuthHubError('token_expired', rawCode);
+      }
+      if (error.status === 429 || (code !== undefined && RATE_CODES.has(code))) {
+        const retryAt = error.retryAfterMs !== undefined ? new Date(Date.now() + error.retryAfterMs) : undefined;
+        throw new OAuthHubError('rate_limited', rawCode, retryAt);
+      }
+      if (error.status === 403 || (code !== undefined && (PERMISSION_CODES.has(code) || (code >= 200 && code <= 299)))) {
+        throw new OAuthHubError('permission', rawCode);
+      }
+      if (error.status >= 500 || (code !== undefined && UNCLEAR_CODES.has(code))) {
+        throw new OAuthHubError('transient', rawCode);
+      }
+      throw new OAuthHubError('bad_request', rawCode);
+    }
+    throw new OAuthHubError('transient', 'META_NETWORK');
+  }
+}
+
 export class FacebookPageConnector implements OAuthConnector {
   readonly provider = 'facebook_page' as const;
   readonly pkce = false;
@@ -399,24 +507,7 @@ export class FacebookPageConnector implements OAuthConnector {
   }
 
   private async subscribePage(pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
-    const baseSubscribedFields = [
-      ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
-      ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
-    ];
-    const subscribedFieldsList = [
-      ...baseSubscribedFields,
-      ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
-    ];
-    const subscribedFields = subscribedFieldsList.join(',');
-    if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
-    const subErr = await this.login.graph
-      .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
-      .then(() => null, (err: unknown) => err);
-    if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
-      await this.login.graph
-        .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
-        .catch(() => undefined);
-    }
+    await subscribeFacebookPageWebhooks(this.login.graph, pageId, pageAccessToken, scopes);
   }
 
   async subscribe(account: ConnectedAccount): Promise<void> {
@@ -431,25 +522,19 @@ export class FacebookPageConnector implements OAuthConnector {
     const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
     const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
     const accounts: ConnectedAccount[] = [];
-    for (const row of await this.login.pages(token, 'id,name,access_token,tasks,picture.width(160).height(160){url,is_silhouette}')) {
-      // Posting needs the CREATE_CONTENT task on the Page; a Page the user only moderates cannot be connected.
-      const tasks = Array.isArray(row.tasks) ? row.tasks : [];
-      if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
-      if (!tasks.includes('CREATE_CONTENT')) continue;
+    for (const page of await discoverFacebookPages(this.login.graph, token)) {
       if (!input.deferSubscribe) {
-        await this.subscribePage(row.id, row.access_token, scopes);
+        await this.subscribePage(page.id, page.accessToken, scopes);
       }
-      const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim().slice(0, 200) : `Facebook Page ${row.id}`;
-      const avatarUrl = facebookPagePictureUrl(row);
       accounts.push({
         provider: 'facebook_page',
-        externalAccountId: row.id,
-        displayName: name,
+        externalAccountId: page.id,
+        displayName: page.displayName,
         scopes: [...scopes],
         expiresAt: null,
-        secret: JSON.stringify({ accessToken: row.access_token }),
+        secret: JSON.stringify({ accessToken: page.accessToken }),
         ...(grantedByHash ? { grantedByHash } : {}),
-        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(page.avatarUrl ? { avatarUrl: page.avatarUrl } : {}),
       });
     }
     return accounts;
@@ -478,12 +563,7 @@ function asProviderErrorThrow(error: unknown): never {
 // reconciles by listing the Page's posts in the window and matching the message. A 4xx with a known code means nothing
 // was posted.
 
-// Graph error codes (developers.facebook.com/docs/graph-api/guides/error-handling).
-const TOKEN_CODES = new Set([102, 190, 463, 467]);
-const PERMISSION_CODES = new Set([3, 10]);
-const RATE_CODES = new Set([4, 17, 32, 613, 80001]);
-// 1 and 2: Meta's "unknown error" and "service unavailable". 506, a duplicate, is unclear too (graphPublishResult).
-const UNCLEAR_CODES = new Set([1, 2]);
+// What a Page connection's text post sends.
 
 interface FeedAnswer {
   id?: unknown;
@@ -552,9 +632,9 @@ export class FacebookPagePublisher implements Publisher {
   readonly conversations: ConversationAdapter;
   private readonly graph: Graph;
 
-  constructor(app: Pick<MetaAppConfig, 'appSecret' | 'graphVersion'>, fetchImpl?: Fetch) {
-    if (!app.appSecret) throw new Error('missing Meta app secret');
-    this.graph = new Graph(app.appSecret, app.graphVersion, fetchImpl);
+  constructor(app: { appSecret?: string; graphVersion?: string; hubBacked?: boolean }, fetchImpl?: Fetch) {
+    if (!app.hubBacked && !app.appSecret) throw new Error('missing Meta app secret');
+    this.graph = new Graph(app.hubBacked ? '' : (app.appSecret ?? ''), app.graphVersion, fetchImpl);
     this.conversations = new FacebookPageConversations(this.graph);
   }
 

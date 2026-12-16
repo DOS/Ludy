@@ -9,6 +9,9 @@ import type { DailyPerformance } from './performance.ts';
 import { SandboxConversations, type ConversationAdapter } from './conversation.ts';
 
 export * from './oauth.ts';
+export * from './oauth-hub.ts';
+export * from './oauth-hub-connector.ts';
+export * from './oauth-hub-adapters.ts';
 export * from './calendar-google.ts';
 export * from './calendar-microsoft.ts';
 export * from './calendar-caldav.ts';

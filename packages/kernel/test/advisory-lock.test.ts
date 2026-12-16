@@ -7,8 +7,10 @@ import {
   acquireAdvisoryXactLockShared,
   acquireChannelLocks,
   acquireChannelLocksForStoredRow,
+  acquireHubGrantLock,
   acquireNoteVyLock,
   advisoryLockKey,
+  hubGrantLockKey,
   noteVyLockKey,
 } from '../src/advisory-lock.ts';
 
@@ -80,6 +82,7 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
     await acquireChannelLocks(trx, ' org-1 ', ' whatsapp ', ' 10400000001000 ');
     await acquireChannelLocks(trx, ' org-1 ', ' github_app ', ' 777123 ');
     await acquireChannelLocks(trx, 'org-2', 'facebook_page', 'page-99');
+    await acquireChannelLocks(trx, 'org-2', 'meta_ads', 'act_123');
     await db.destroy();
 
     expect(executed.map((q) => q.parameters)).toEqual([
@@ -87,7 +90,9 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
       ['crove.channel:org-1:whatsapp:10400000001000'],
       ['ludy.github_app_handover:777123'],
       ['crove.channel:org-1:github_app:777123'],
+      ['ludy.org_channel_hub:org-2'],
       ['crove.channel:org-2:facebook_page:page-99'],
+      ['crove.channel:org-2:meta_ads:act_123'],
     ]);
   });
 
@@ -111,6 +116,7 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
       ['crove.channel:org-1:whatsapp:'],
       ['ludy.github_app_handover:'],
       ['crove.channel:org-1:github_app:'],
+      ['ludy.org_channel_hub:org-2'],
       ['crove.channel:org-2:facebook_page:'],
       ['ludy.whatsapp_handover:10400000009999'],
       ['crove.channel:org-3:whatsapp:10400000009999'],
@@ -169,5 +175,18 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
     });
     expect(executed).toHaveLength(3);
     await db.destroy();
+  });
+
+  it('builds canonical lowercase hubGrantLockKey and acquires xact lock via acquireHubGrantLock (#9255)', async () => {
+    const { db, executed } = createCapturingDb();
+    const upperConnId = '11111111-2222-4333-8444-AAAAAAAAAAAA';
+    expect(hubGrantLockKey(' Facebook-Page ', ` ${upperConnId} `)).toBe(`ludy.hub_grant:facebook-page:${upperConnId.toLowerCase()}`);
+
+    await acquireHubGrantLock(db as unknown as CommandContext['trx'], ' Facebook-Page ', upperConnId);
+    await db.destroy();
+
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.sql).toBe('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))');
+    expect(executed[0]?.parameters).toEqual([`ludy.hub_grant:facebook-page:${upperConnId.toLowerCase()}`]);
   });
 });
