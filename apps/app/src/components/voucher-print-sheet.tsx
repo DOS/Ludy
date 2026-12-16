@@ -70,7 +70,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
           <div className="text-center mb-4">
             <h1 className="text-2xl font-bold">{data.template}</h1>
             {data.draftWatermark && (
-              <p className="text-destructive font-bold uppercase text-lg border border-destructive inline-block px-2 py-1 mt-2">
+              <p className="text-destructive font-bold text-lg border border-destructive inline-block px-2 py-1 mt-2">
                 {data.watermarkKind === 'reversed' ? t('reversed') : (data.watermarkKind === 'voided' ? t('voided') : t('draft'))}
               </p>
             )}
