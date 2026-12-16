@@ -19,7 +19,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   const vndAmount = money(source.amount)
     .times(rate ?? 1)
     .toDecimalPlaces(0, money.ROUND_HALF_UP)
-    .toNumber();
+    .toString();
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
   // I need to look up the legal entity regime to determine default account.
@@ -37,13 +37,13 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debitAmount: vndAmount, creditAmount: 0, partyId: source.adAccount.partyId, description: `Credit memo ${source.externalInvoiceId}` },
-      { account: expenseAccount, debitAmount: 0, creditAmount: vndAmount, description: `Credit memo ${source.externalInvoiceId}` },
+      { account: '331', debit: vndAmount, credit: '0', partyId: source.adAccount.partyId, memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
-      { account: expenseAccount, debitAmount: vndAmount, creditAmount: 0, description: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debitAmount: 0, creditAmount: vndAmount, partyId: source.adAccount.partyId, description: `Invoice ${source.externalInvoiceId}` },
+      { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
+      { account: '331', debit: '0', credit: vndAmount, partyId: source.adAccount.partyId, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 
@@ -86,6 +86,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   };
 }
 
+import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { zFinanceAdInvoicePostingStatusRequest, type FinanceAdInvoicePostingStatusResult } from '@ludy/kernel-contract';
 
@@ -116,26 +117,17 @@ export const adInvoicePostingStatus = defineQuery({
       // Find proposing
       const proposingRows = await ctx.trx
         .selectFrom('ludy_kernel.proposal')
-        .select(['id', 'payload'])
+        .select(['id', sql<string>`payload->'adInvoicePosting'->>'adInvoiceId'`.as('ad_invoice_id')])
         .where('org_id', '=', ctx.orgId)
         .where('command', '=', 'finance.journal_voucher.record')
         .where('status', 'in', ['pending', 'approved', 'executed'])
-        .execute(); // fetch active proposals and filter in memory, or use JSONB operations if we can't filter correctly
+        .where(sql`payload->'adInvoicePosting'->>'adInvoiceId'`, 'in', Array.from(unpostedIds))
+        .execute();
 
-      // It's better to filter in db, but payload filtering might need jsonb array ops if it's deeply nested. 
-      // The payload structure is { adInvoicePosting: { adInvoiceId } }.
-      // Can we use jsonb_path_query or similar? Or just fetch them all? 
-      // There are usually few active proposals.
       for (const row of proposingRows) {
-        if (row.payload && typeof row.payload === 'object' && 'adInvoicePosting' in row.payload) {
-          const payload = row.payload as any;
-          if (payload.adInvoicePosting && payload.adInvoicePosting.adInvoiceId) {
-            const adInvoiceId = payload.adInvoicePosting.adInvoiceId;
-            if (unpostedIds.has(adInvoiceId)) {
-              result[adInvoiceId] = { status: 'proposing', proposalId: row.id };
-              unpostedIds.delete(adInvoiceId);
-            }
-          }
+        if (row.ad_invoice_id && unpostedIds.has(row.ad_invoice_id)) {
+          result[row.ad_invoice_id] = { status: 'proposing', proposalId: row.id };
+          unpostedIds.delete(row.ad_invoice_id);
         }
       }
     }

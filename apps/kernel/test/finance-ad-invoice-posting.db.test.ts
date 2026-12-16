@@ -40,7 +40,7 @@ describe('Ad Invoice Posting Builder (Unit)', () => {
     const req = await adInvoicePostingVoucherRequest(mockCtx, { adInvoicePosting: { adInvoiceId: randomUUID(), rate: 25432.1 } });
     
     // 10.5 * 25432.1 = 267037.05 -> rounded to 267037
-    expect(req.lines[0].debitAmount).toBe(267037);
+    expect(req.lines[0].debit).toBe('267037');
   });
 
   test('credit memo reversing lines and regime defaults', async () => {
@@ -60,9 +60,9 @@ describe('Ad Invoice Posting Builder (Unit)', () => {
     const req = await adInvoicePostingVoucherRequest(mockCtx, { adInvoicePosting: { adInvoiceId: randomUUID() } });
 
     expect(req.lines[0].account).toBe('331');
-    expect(req.lines[0].debitAmount).toBe(500000);
+    expect(req.lines[0].debit).toBe('500000');
     expect(req.lines[1].account).toBe('6418');
-    expect(req.lines[1].creditAmount).toBe(500000);
+    expect(req.lines[1].credit).toBe('500000');
   });
 });
 
