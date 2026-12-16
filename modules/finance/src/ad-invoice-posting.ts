@@ -96,7 +96,7 @@ import { zFinanceAdInvoicePostingStatusRequest, type FinanceAdInvoicePostingStat
 export const adInvoicePostingStatus = defineQuery({
   name: 'finance.ad_invoice.posting_status',
   input: zFinanceAdInvoicePostingStatusRequest,
-  access: 'staff',
+  access: ['owner', 'admin', 'accountant', 'member', 'viewer'],
   risk: 'R0',
   handler: async (ctx, input): Promise<FinanceAdInvoicePostingStatusResult> => {
     if (input.adInvoiceIds.length === 0) return {};
