@@ -142,7 +142,7 @@ export function OwnerTaxBriefCardContent({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" data-testid="owner-tax-brief-risk-level">
+          <Badge variant="ghost" data-testid="owner-tax-brief-risk-level">
             {requiresR3 ? t('riskLevelR3') : t('riskLevelR2')}
           </Badge>
           {isOwner && (
@@ -344,7 +344,7 @@ export function OwnerTaxBriefCardContent({
               {!periodArchive && (
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
                   className="min-h-11"
                   disabled={archiveBuildPending || isPeriodUnlocked !== false}
@@ -359,7 +359,7 @@ export function OwnerTaxBriefCardContent({
                 <>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     className="min-h-11"
                     disabled={archiveDownloadPending}
@@ -374,7 +374,7 @@ export function OwnerTaxBriefCardContent({
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     className="min-h-11"
                     disabled={archiveVerifyPending}

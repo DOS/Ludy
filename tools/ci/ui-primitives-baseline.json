@@ -1,7 +1,7 @@
 {
   "_comment": "Ratchet baseline for tools/ci/ui-primitives-ratchet.mjs (#7771). Shrink via --update-baseline as screens migrate to @ludy/ui primitives; never increase.",
   "totals": {
-    "native-title": 178,
+    "native-title": 150,
     "raw-checkbox": 7,
     "raw-details": 10,
     "raw-select": 1,
@@ -9,9 +9,6 @@
     "raw-textarea": 1
   },
   "files": {
-    "apps/app/src/components/ads-campaign-builder.tsx": {
-      "native-title": 3
-    },
     "apps/app/src/components/ads-manage.tsx": {
       "native-title": 2
     },
@@ -65,9 +62,6 @@
     },
     "apps/app/src/components/deal-quotes.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/components/email-campaigns-panel.tsx": {
-      "native-title": 8
     },
     "apps/app/src/components/email-templates-panel.tsx": {
       "native-title": 2
@@ -222,9 +216,6 @@
     "apps/app/src/components/social-best-time.tsx": {
       "native-title": 2
     },
-    "apps/app/src/components/social-board.tsx": {
-      "native-title": 1
-    },
     "apps/app/src/components/social-bulk-drafts.tsx": {
       "native-title": 2
     },
@@ -236,9 +227,6 @@
     },
     "apps/app/src/components/social-calendar-notes.tsx": {
       "native-title": 3
-    },
-    "apps/app/src/components/social-calendar.tsx": {
-      "native-title": 6
     },
     "apps/app/src/components/social-comment-pins.tsx": {
       "native-title": 1
@@ -300,9 +288,6 @@
     "apps/app/src/components/view-tabs.tsx": {
       "native-title": 3
     },
-    "apps/app/src/routes/ads.tsx": {
-      "native-title": 2
-    },
     "apps/app/src/routes/books-regime.tsx": {
       "raw-details": 1
     },
@@ -313,9 +298,6 @@
       "raw-checkbox": 1
     },
     "apps/app/src/routes/documents.tsx": {
-      "native-title": 1
-    },
-    "apps/app/src/routes/email.tsx": {
       "native-title": 1
     },
     "apps/app/src/routes/fixed-assets.tsx": {
@@ -354,9 +336,6 @@
     "apps/app/src/routes/sales-invoices.tsx": {
       "native-title": 1
     },
-    "apps/app/src/routes/social-channels.tsx": {
-      "native-title": 3
-    },
     "apps/app/src/routes/social-feeds.tsx": {
       "native-title": 1
     },
@@ -371,9 +350,6 @@
     },
     "apps/app/src/routes/social-snippets.tsx": {
       "native-title": 1
-    },
-    "apps/app/src/routes/social.tsx": {
-      "native-title": 4
     },
     "apps/app/src/routes/stock.tsx": {
       "native-title": 1

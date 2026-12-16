@@ -3,6 +3,7 @@ import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "cn"
 import { CheckIcon } from "lucide-react"
+import { renderInertWhenClosed } from "./popup-motion.ts"
 
 // A menu of actions or choices opened from a button (the org menu at the top of the sidebar, #3579), on Base UI's Menu:
 // the arrow keys move between items, Enter or Space picks one, Escape or a click outside closes it, and focus goes back
@@ -29,11 +30,11 @@ function DropdownMenuContent({
   Pick<MenuPrimitive.Positioner.Props, "align" | "side" | "sideOffset">) {
   return (
     <MenuPrimitive.Portal container={container}>
-      <MenuPrimitive.Positioner className="isolate z-50 outline-none" positionMethod="fixed" align={align} side={side} sideOffset={sideOffset}>
+      <MenuPrimitive.Positioner className="isolate z-50 outline-none" render={renderInertWhenClosed} positionMethod="fixed" align={align} side={side} sideOffset={sideOffset}>
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
           className={cn(
-            "max-h-(--available-height) w-(--anchor-width) min-w-48 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm outline-none",
+            "max-h-(--available-height) w-(--anchor-width) min-w-48 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] outline-none data-closed:pointer-events-none",
             className
           )}
           {...props}

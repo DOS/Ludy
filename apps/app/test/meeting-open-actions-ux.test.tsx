@@ -274,8 +274,16 @@ vi.mock('../src/lib/api.ts', async () => {
                   return {
                     root: [],
                     positions: [
-                      { ...SEAT_LAN, status: 'active' },
-                      { ...SEAT_NAM, status: 'active' },
+                      {
+                        ...SEAT_LAN,
+                        status: 'active',
+                        holder: { type: 'user', userId: USER_LAN, email: 'lan@example.com', displayName: 'Chị Lan', ai: false },
+                      },
+                      {
+                        ...SEAT_NAM,
+                        status: 'active',
+                        holder: { type: 'user', userId: USER_NAM, email: 'nam@example.com', displayName: 'Anh Nam', ai: false },
+                      },
                     ],
                   };
                 }
@@ -344,6 +352,7 @@ await bootstrapDom.teardownScopedDom();
 
 const {
   MeetingOpenActions,
+  applyOptimisticOpenActionsToCache,
   findOpenActionsFocusTarget,
   openActionViewTransitionName,
   prefersReducedMotion,
@@ -530,6 +539,147 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(distinctPartyUntouched).toBe(page1Base);
   });
 
+  it('updates accepted rows in place for all/mine scopes and removes them only from unassigned/reassigned/non-overdue scopes (#9220, #9290)', () => {
+    const id1 = '00000000-0000-4000-8000-0000000000a1';
+    const id2 = '00000000-0000-4000-8000-0000000000a2';
+    const idUnassigned = '00000000-0000-4000-8000-0000000000a3';
+
+    const row1 = makeRow({ id: id1, title: 'Việc 1 quá hạn', overdue: true });
+    const row2 = makeRow({ id: id2, title: 'Việc 2 bình thường', overdue: false });
+    const rowUnassigned = makeRow({
+      id: idUnassigned,
+      title: 'Việc chưa có người',
+      who: 'Chưa rõ',
+      whoUserId: null,
+      overdue: true,
+      clean: false,
+      positions: [],
+    });
+
+    const allBase = makeResponse([row1, row2, rowUnassigned], { totalOpen: 5, overdueCount: 2 });
+    const unassignedBase = makeResponse([rowUnassigned], { totalOpen: 2, overdueCount: 1 });
+    const mineBase = makeResponse([row1, row2], { totalOpen: 2, overdueCount: 1 });
+
+    // 1. Accepting row1 in `all` keeps row visible with assigned=true, taskStatus='todo', strips positions/savedTodo, and preserves counts.
+    const acceptSameDue = new Map([
+      [
+        id1,
+        {
+          row: row1,
+          due: row1.whenDate,
+          assigneeSeat: SEAT_LAN.title,
+          whoUserId: USER_LAN,
+          overdue: true,
+          reassignedToOtherUser: false,
+        },
+      ],
+    ]);
+    const allAccepted = applyOptimisticOpenActionsToCache(allBase, {
+      acceptById: acceptSameDue,
+      queryInput: { limit: 30 },
+    });
+    expect(allAccepted?.rows.map((r) => r.id)).toEqual([id1, id2, idUnassigned]);
+    expect(allAccepted?.rows[0]).toMatchObject({
+      id: id1,
+      assigned: true,
+      taskStatus: 'todo',
+      clean: false,
+      assigneeSeat: SEAT_LAN.title,
+      whoUserId: USER_LAN,
+      overdue: true,
+    });
+    expect('positions' in (allAccepted?.rows[0] ?? {})).toBe(false);
+    expect('savedTodo' in (allAccepted?.rows[0] ?? {})).toBe(false);
+    expect(allAccepted?.totalOpen).toBe(5);
+    expect(allAccepted?.overdueCount).toBe(2);
+
+    // 2. Accepting rowUnassigned removes it from `unassigned` and decrements totalOpen/overdueCount, while keeping it in `all`.
+    const acceptUnassigned = new Map([
+      [
+        idUnassigned,
+        {
+          row: rowUnassigned,
+          due: rowUnassigned.whenDate,
+          assigneeSeat: SEAT_NAM.title,
+          whoUserId: USER_NAM,
+          overdue: true,
+          reassignedToOtherUser: false,
+        },
+      ],
+    ]);
+    const unassignedAfter = applyOptimisticOpenActionsToCache(unassignedBase, {
+      acceptById: acceptUnassigned,
+      queryInput: { ownerScope: 'unassigned', limit: 30 },
+    });
+    expect(unassignedAfter?.rows).toEqual([]);
+    expect(unassignedAfter?.totalOpen).toBe(1);
+    expect(unassignedAfter?.overdueCount).toBe(0);
+
+    // Cross-page unassigned cache (where row1 has whoUserId != null, and rowUnassigned has whoUserId == null) only decrements for rowUnassigned.
+    const unassignedCrossPage = applyOptimisticOpenActionsToCache(
+      makeResponse([], { totalOpen: 3, overdueCount: 2 }),
+      {
+        acceptById: new Map([...acceptSameDue, ...acceptUnassigned]),
+        queryInput: { ownerScope: 'unassigned', limit: 30, offset: 30 },
+      },
+    );
+    expect(unassignedCrossPage?.totalOpen).toBe(2);
+    expect(unassignedCrossPage?.overdueCount).toBe(1);
+
+    // 3. `mine` keeps rows when seat belongs to same user, and removes + decrements when reassigned to another user.
+    const mineSameUser = applyOptimisticOpenActionsToCache(mineBase, {
+      acceptById: acceptSameDue,
+      queryInput: { ownerScope: 'mine', limit: 30 },
+    });
+    expect(mineSameUser?.rows.map((r) => r.id)).toEqual([id1, id2]);
+    expect(mineSameUser?.rows[0]?.assigned).toBe(true);
+    expect(mineSameUser?.rows[0]?.taskStatus).toBe('todo');
+    expect(mineSameUser?.totalOpen).toBe(2);
+    expect(mineSameUser?.overdueCount).toBe(1);
+
+    const mineReassigned = applyOptimisticOpenActionsToCache(mineBase, {
+      acceptById: new Map([
+        [
+          id1,
+          {
+            row: row1,
+            due: row1.whenDate,
+            assigneeSeat: SEAT_NAM.title,
+            whoUserId: USER_NAM,
+            overdue: true,
+            reassignedToOtherUser: true,
+          },
+        ],
+      ]),
+      queryInput: { ownerScope: 'mine', limit: 30 },
+    });
+    expect(mineReassigned?.rows.map((r) => r.id)).toEqual([id2]);
+    expect(mineReassigned?.totalOpen).toBe(1);
+    expect(mineReassigned?.overdueCount).toBe(0);
+
+    // 4. Clearing overdue due date via form removes row from overdueOnly view and decrements overdueCount without changing totalOpen.
+    const overdueOnlyBase = makeResponse([row1], { totalOpen: 5, overdueCount: 2 });
+    const overdueCleared = applyOptimisticOpenActionsToCache(overdueOnlyBase, {
+      acceptById: new Map([
+        [
+          id1,
+          {
+            row: row1,
+            due: null,
+            assigneeSeat: SEAT_LAN.title,
+            whoUserId: USER_LAN,
+            overdue: false,
+            reassignedToOtherUser: false,
+          },
+        ],
+      ]),
+      queryInput: { overdueOnly: true, limit: 30 },
+    });
+    expect(overdueCleared?.rows).toEqual([]);
+    expect(overdueCleared?.totalOpen).toBe(5);
+    expect(overdueCleared?.overdueCount).toBe(1);
+  });
+
   it('snapshots and rolls back matching openList caches while ignoring unrelated query keys', () => {
     const id1 = '00000000-0000-4000-8000-000000000011';
     const id2 = '00000000-0000-4000-8000-000000000012';
@@ -684,16 +834,12 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     }
   });
 
-  it('updates openList in 0ms on single quick-accept and inline form accept, and rolls back cleanly with toast on error', async () => {
+  it('updates openList status optimistically in 0ms on single quick-accept and inline form accept in all view, prevents flicker, and rolls back cleanly with toast on error', async () => {
     const idQuick = '00000000-0000-4000-8000-000000000b01';
     const idForm = '00000000-0000-4000-8000-000000000b02';
-    const initial = makeResponse(
-      [
-        makeRow({ id: idQuick, title: 'Việc tạo nhanh quá hạn', overdue: true }),
-        makeRow({ id: idForm, title: 'Việc sửa qua form', clean: false, positions: [SEAT_LAN, SEAT_NAM] }),
-      ],
-      { totalOpen: 2, overdueCount: 1 },
-    );
+    const rowQuick = makeRow({ id: idQuick, title: 'Việc tạo nhanh quá hạn', overdue: true });
+    const rowForm = makeRow({ id: idForm, title: 'Việc sửa qua form', clean: false, positions: [SEAT_LAN, SEAT_NAM] });
+    const initial = makeResponse([rowQuick, rowForm], { totalOpen: 2, overdueCount: 1 });
 
     const quickGate: { reject: null | ((err: Error) => void) } = { reject: null };
     state.openHandler = async () => initial;
@@ -702,7 +848,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
         quickGate.reject = reject;
       });
 
-    // Seed an extra matching query (mirroring meetings.tsx tab badge cache).
+    // Seed an extra matching query (mirroring meetings.tsx tab badge cache) AND a cached unassigned view.
     const tabBadgeKey = ['meetings', 'actionItems', 'openList', { limit: 30, pageMirror: true }];
     state.queryClient.setQueryData(tabBadgeKey, initial);
 
@@ -720,7 +866,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect((cards[0]?.style as Record<string, unknown> | undefined)?.viewTransitionName).toBe(`open-action-${idQuick}`);
     expect((cards[1]?.style as Record<string, unknown> | undefined)?.viewTransitionName).toBe(`open-action-${idForm}`);
 
-    // Focus quick-accept on row 1, then click it -> 0ms removal + focus moves to row 2 control!
+    // Focus quick-accept on row 1, then click it -> 0ms status update (row stays visible in `all` with todo badge, counts stay 2/1, focus moves to surviving control on card 1).
     const quickBtn = cards[0]?.querySelector('[data-testid="open-action-quick-accept"]');
     expect(quickBtn).not.toBeNull();
     quickBtn?.focus();
@@ -729,31 +875,44 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
 
-    // Immediately removed from DOM & both caches before RPC resolves.
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
-    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')).toBeNull();
-    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.totalOpen).toBe(1);
-    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.overdueCount).toBe(0);
-    // Focus shifted to surviving adjacent card control (not lost to body).
+    const cardsAfterQuick = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(cardsAfterQuick).toHaveLength(2);
+    expect(cardsAfterQuick[0]?.querySelector('[data-testid="open-action-task-status"]')?.textContent).toBe(
+      catalog('vi').meetings.series.status.todo,
+    );
+    expect(cardsAfterQuick[0]?.querySelector('[data-testid="open-action-unassigned"]')).toBeNull();
+    expect(cardsAfterQuick[0]?.querySelector('[data-testid="open-action-accept-controls"]')).toBeNull();
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.totalOpen).toBe(2);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.overdueCount).toBe(1);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.rows[0]).toMatchObject({
+      id: idQuick,
+      assigned: true,
+      taskStatus: 'todo',
+    });
+    // Focus shifted to surviving control inside card 1 (meeting link), not lost to body.
     const activeEl = (globalThis.document as unknown as { activeElement: FakeDomNode | null }).activeElement;
     expect(activeEl).not.toBeNull();
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')[0]?.contains(activeEl)).toBe(true);
+    expect(cardsAfterQuick[0]?.contains(activeEl)).toBe(true);
 
-    // Reject RPC -> exact rollback + error toast + inline error.
+    // Reject RPC -> exact rollback to unassigned + error toast + inline error.
     await act(async () => {
       quickGate.reject?.(new Error('SERVER_DOWN'));
       await flushAsync();
     });
 
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    const cardsAfterRollback = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(cardsAfterRollback).toHaveLength(2);
+    expect(cardsAfterRollback[0]?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(cardsAfterRollback[0]?.querySelector('[data-testid="open-action-quick-accept"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
     expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
-    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.totalOpen).toBe(2);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(tabBadgeKey)?.rows[0]?.assigned).toBe(false);
     expect(container.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('SERVER_DOWN');
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'SERVER_DOWN' });
 
-    // Now test inline form 0ms removal + rollback + draft preservation on error.
+    // Inline form 0ms optimistic status update + rollback + draft preservation on error.
     for (const t of currentToasts()) dismissToast(t.id);
     const formGate: { reject: null | ((err: Error) => void) } = { reject: null };
     state.acceptHandler = () =>
@@ -785,11 +944,17 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
 
-    // 0ms removed while form RPC is in flight.
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    // 0ms status updated in `all` while form RPC is in flight (row stays visible with todo badge & new assignee, form closes).
+    const cardsDuringFormFlight = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(cardsDuringFormFlight).toHaveLength(2);
+    expect(cardsDuringFormFlight[1]?.querySelector('[data-testid="open-action-task-status"]')?.textContent).toBe(
+      catalog('vi').meetings.series.status.todo,
+    );
+    expect(cardsDuringFormFlight[1]?.querySelector('[data-testid="open-action-owner"]')?.textContent).toBe('Anh Nam');
+    expect(container.querySelector(`#open-action-accept-form-${idForm}`)).toBeNull();
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
 
-    // Reject -> rolled back, form reopened with inline error, toast surfaced, and user's edited title preserved.
+    // Reject -> rolled back to unassigned, form reopened with inline error, toast surfaced, and user's edited title preserved.
     await act(async () => {
       formGate.reject?.(new Error('ACCEPT_FAILED'));
       await flushAsync();
@@ -801,9 +966,25 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     const secondCard = container.querySelectorAll('[data-testid="open-action-card"]')[1];
     expect(secondCard?.querySelector('[data-testid="open-action-accept-error"]')?.textContent).toContain('ACCEPT_FAILED');
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ACCEPT_FAILED' });
+
+    // On success, even if post-accept refetch fails, the accepted row stays visible in `all` with todo badge (zero missing row).
+    state.acceptHandler = async () => ({ itemId: idQuick, taskId: 'task-quick-ok' });
+    state.openHandler = async () => {
+      throw new Error('REFETCH_FAILED');
+    };
+    const quickBtnRetry = container.querySelectorAll('[data-testid="open-action-card"]')[0]?.querySelector('[data-testid="open-action-quick-accept"]');
+    await act(async () => {
+      if (quickBtnRetry) clickNode(quickBtnRetry);
+      await flushAsync();
+    });
+    const afterSuccessRefetchFail = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(afterSuccessRefetchFail).toHaveLength(2);
+    expect(afterSuccessRefetchFail[0]?.querySelector('[data-testid="open-action-task-status"]')?.textContent).toBe(
+      catalog('vi').meetings.series.status.todo,
+    );
   });
 
-  it('preserves all rolled-back rows when overlapping concurrent optimistic mutations fail sequentially', async () => {
+  it('preserves all rolled-back rows when overlapping concurrent optimistic accepts fail sequentially in all view', async () => {
     const idA = '00000000-0000-4000-8000-000000000b11';
     const idB = '00000000-0000-4000-8000-000000000b12';
     const idC = '00000000-0000-4000-8000-000000000b13';
@@ -835,7 +1016,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(btnA).not.toBeNull();
     expect(btnB).not.toBeNull();
 
-    // Launch A and B concurrently before either settles -> only C remains in DOM.
+    // Launch A and B concurrently before either settles -> A & B show todo badge while C remains unassigned (all 3 rows stay in DOM).
     await act(async () => {
       if (btnA) clickNode(btnA);
       await flushAsync();
@@ -844,26 +1025,31 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (btnB) clickNode(btnB);
       await flushAsync();
     });
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(1);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
 
     // Keep refetch failing so cache state proves rollback accuracy without relying on server refetch.
     rejectNextRefetch = true;
 
-    // A fails first -> A restores while B stays hidden; C stays visible.
+    // A fails first -> A restores to unassigned while B stays accepted; C stays unassigned.
     await act(async () => {
       gates.get(idA)?.reject(new Error('FAIL_A'));
       await flushAsync();
     });
-    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idC]);
-    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    const cardsAfterA = container.querySelectorAll('[data-testid="open-action-card"]');
+    expect(cardsAfterA[0]?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(cardsAfterA[1]?.querySelector('[data-testid="open-action-task-status"]')).not.toBeNull();
+    expect(cardsAfterA[2]?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
 
-    // B fails second -> B restores WITHOUT wiping out previously restored A!
+    // B fails second -> B restores to unassigned WITHOUT wiping out previously restored A!
     await act(async () => {
       gates.get(idB)?.reject(new Error('FAIL_B'));
       await flushAsync();
     });
-    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idB, idC]);
+    expect(container.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(0);
     expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
     expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
   });
@@ -892,7 +1078,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
         gates.set(String(payload.itemId), { reject });
       });
 
-    // Mount #1: accept A (0ms removal), then unmount while A is still in flight.
+    // Mount #1: accept A (0ms status update), then unmount while A is still in flight.
     const mount1 = await mountOpenActions('vi');
     await waitUntil(() => mount1.querySelectorAll('[data-testid="open-action-quick-accept"]').length === 3, 'mount1 initial');
     const btnA = mount1.querySelector(`[data-open-action-id="${idA}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
@@ -901,11 +1087,12 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (btnA) clickNode(btnA);
       await flushAsync();
     });
-    expect(mount1.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idB, idC]);
+    expect(mount1.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
+    expect(mount1.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(2);
 
     await domHarness.teardownScopedDom();
 
-    // Mount #2 (same org, same QueryClient without clear): reads cached [B, C], accepts B before A settles.
+    // Mount #2 (same org, same QueryClient without clear): reads cached [A(accepted), B, C], accepts B before A settles.
     const mount2 = await mountOpenActions('vi');
     await waitUntil(() => mount2.querySelectorAll('[data-testid="open-action-quick-accept"]').length === 2, 'mount2 cached');
     const btnB = mount2.querySelector(`[data-open-action-id="${idB}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
@@ -914,26 +1101,28 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (btnB) clickNode(btnB);
       await flushAsync();
     });
-    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idC]);
-    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    expect(mount2.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(3);
+    expect(mount2.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(2);
+    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
 
     // Keep refetch failing so only wave coordination restores rows cleanly.
     rejectNextRefetch = true;
 
-    // A fails on unmounted Mount #1 -> A restores while B (still in flight on Mount #2) stays removed.
+    // A fails on unmounted Mount #1 -> A restores to unassigned while B (still in flight on Mount #2) stays accepted.
     await act(async () => {
       gates.get(idA)?.reject(new Error('FAIL_MOUNT1_A'));
       await flushAsync();
     });
-    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idC]);
-    expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(mount2.querySelector(`[data-open-action-id="${idA}"]`)?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(mount2.querySelector(`[data-open-action-id="${idB}"]`)?.querySelector('[data-testid="open-action-task-status"]')).not.toBeNull();
 
-    // B fails on Mount #2 -> B restores WITHOUT wiping out A restored from Mount #1!
+    // B fails on Mount #2 -> B restores to unassigned WITHOUT wiping out A restored from Mount #1!
     await act(async () => {
       gates.get(idB)?.reject(new Error('FAIL_MOUNT2_B'));
       await flushAsync();
     });
-    expect(mount2.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idB, idC]);
+    expect(mount2.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(3);
+    expect(mount2.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(0);
     expect(mount2.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
     expect(mount2.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
   });
@@ -961,7 +1150,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (quickBtn) clickNode(quickBtn);
       await flushAsync();
     });
-    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
 
     // Simulate enterOrg('org-b'): unmount/clear cache and seed Org B's openList under the same query key.
     await domHarness.teardownScopedDom();
@@ -1021,21 +1210,21 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       if (freshBtn) clickNode(freshBtn);
       await flushAsync();
     });
-    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
 
     // Stale failure from old wave must be ignored; fresh wave still rolls back cleanly on its own error.
     await act(async () => {
       gates.get(oldId)?.reject(new Error('OLD_WAVE_FAIL'));
       await flushAsync();
     });
-    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
     expect(currentToasts()).toHaveLength(0);
 
     await act(async () => {
       gates.get(freshId)?.reject(new Error('FRESH_WAVE_FAIL'));
       await flushAsync();
     });
-    expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([freshId]);
+    expect(liveContainer.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(1);
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'FRESH_WAVE_FAIL' });
 
     // Deferred startViewTransition callback guard: if enterOrg() clears & seeds Org B before
@@ -1135,7 +1324,8 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
         queuedCallbacks.shift()?.();
         await flushAsync();
       });
-      expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+      expect(container.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(0);
 
       // Fail mutation and force refetch failure BEFORE invoking the queued rollback View Transition callback.
       rejectNextRefetch = true;
@@ -1144,14 +1334,15 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
         await flushAsync();
       });
       expect(queuedCallbacks).toHaveLength(1);
-      expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+      expect(container.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(1);
 
-      // Even though onSettled / completeOptimisticBatch already ran, executing the deferred callback must restore the card.
+      // Even though onSettled / completeOptimisticBatch already ran, executing the deferred callback must restore the unassigned state.
       await act(async () => {
         queuedCallbacks.shift()?.();
         await flushAsync();
       });
-      expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idAsync]);
+      expect(container.querySelectorAll('[data-testid="open-action-unassigned"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="open-action-quick-accept"]')).toHaveLength(1);
       expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
       expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
       expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ASYNC_VT_FAIL' });
@@ -1161,7 +1352,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     }
   });
 
-  it('restores skipped DRAFT_STALE items during partial bulk accept success while keeping created items removed', async () => {
+  it('restores skipped DRAFT_STALE items during partial bulk accept success while keeping created items accepted in all view', async () => {
     const idOk = '00000000-0000-4000-8000-000000000b31';
     const idStale = '00000000-0000-4000-8000-000000000b32';
     const initial = makeResponse([
@@ -1195,12 +1386,15 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
 
-    // Even with refetch failing, idStale is restored immediately while idOk stays removed.
-    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idStale]);
-    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    // Even with refetch failing, idOk stays accepted (todo) and idStale rolls back to unassigned.
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(container.querySelector(`[data-open-action-id="${idOk}"]`)?.querySelector('[data-testid="open-action-task-status"]')).not.toBeNull();
+    expect(container.querySelector(`[data-open-action-id="${idStale}"]`)?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(container.querySelector(`[data-open-action-id="${idStale}"]`)?.querySelector('[data-testid="open-action-quick-accept"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
   });
 
-  it('applies 0ms optimistic removal on single/bulk dismiss and bulk accept with partial-failure rollback', async () => {
+  it('applies 0ms optimistic removal on single/bulk dismiss and 0ms optimistic accept + partial-failure rollback in all view', async () => {
     const id1 = '00000000-0000-4000-8000-000000000c01';
     const id2 = '00000000-0000-4000-8000-000000000c02';
     const id3 = '00000000-0000-4000-8000-000000000c03';
@@ -1249,7 +1443,7 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(container.querySelector('[data-testid="open-actions-bulk-error"]')).not.toBeNull();
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'FORBIDDEN' });
 
-    // 2. Bulk accept: all 3 vanish at 0ms; item 1 succeeds, item 2 fails fatally -> item 1 stays gone while items 2 & 3 roll back.
+    // 2. Bulk accept in `all`: all 3 become todo at 0ms; item 1 succeeds, item 2 fails fatally -> item 1 stays accepted while items 2 & 3 roll back.
     await domHarness.teardownScopedDom();
     state.queryClient.clear();
     for (const t of currentToasts()) dismissToast(t.id);
@@ -1278,22 +1472,265 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
       await flushAsync();
     });
 
-    // 0ms removal of all 3 rows while item 1 is still in flight.
-    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
-    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('0');
+    // 0ms optimistic update of all 3 rows while item 1 is still in flight; totalOpen remains 3.
+    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(3);
+    expect(bulkContainer.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(3);
+    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
     expect(bulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]')?.disabled).toBe(true);
 
-    // Override openHandler for settle refetch to reflect server truth (only id1 accepted).
-    state.openHandler = async () => makeResponse([initial.rows[1]!, initial.rows[2]!]);
+    // Override openHandler for settle refetch to reflect server truth (item 1 accepted with todo, items 2 & 3 unassigned).
+    state.openHandler = async () =>
+      makeResponse([
+        {
+          ...initial.rows[0]!,
+          assigned: true,
+          taskStatus: 'todo',
+          clean: false,
+          assigneeSeat: SEAT_LAN.title,
+        },
+        initial.rows[1]!,
+        initial.rows[2]!,
+      ]);
     await act(async () => {
       bulkGate.release?.();
       await flushAsync();
     });
 
-    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
-    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(bulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(3);
+    expect(bulkContainer.querySelector(`[data-open-action-id="${id1}"]`)?.querySelector('[data-testid="open-action-task-status"]')?.textContent).toBe('To do');
+    expect(bulkContainer.querySelector(`[data-open-action-id="${id2}"]`)?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(bulkContainer.querySelector(`[data-open-action-id="${id3}"]`)?.querySelector('[data-testid="open-action-unassigned"]')).not.toBeNull();
+    expect(bulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
     expect(bulkContainer.querySelector('[data-testid="open-actions-bulk-error"]')).not.toBeNull();
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'Created 1 tasks; stopped on error.' });
+  });
+
+  it('removes accepted rows optimistically in unassigned view and when reassigning out of mine view, with clean rollback', async () => {
+    const idUn1 = '00000000-0000-4000-8000-000000000f01';
+    const idUn2 = '00000000-0000-4000-8000-000000000f02';
+    const idMine1 = '00000000-0000-4000-8000-000000000f03';
+    const idMine2 = '00000000-0000-4000-8000-000000000f04';
+
+    const rowUn1 = makeRow({
+      id: idUn1,
+      title: 'Việc chưa giao 1',
+      who: '',
+      whoUserId: null,
+      overdue: true,
+      clean: false,
+      positions: [],
+    });
+    const rowUn2 = makeRow({
+      id: idUn2,
+      title: 'Việc chưa giao 2',
+      who: '',
+      whoUserId: null,
+      overdue: false,
+      clean: false,
+      positions: [],
+    });
+    const rowMine1 = makeRow({ id: idMine1, title: 'Việc của tôi 1', overdue: true });
+    const rowMine2 = makeRow({ id: idMine2, title: 'Việc của tôi 2', overdue: false });
+
+    const allResp = makeResponse([rowUn1, rowUn2, rowMine1, rowMine2], { totalOpen: 4, overdueCount: 2 });
+    const unassignedResp = makeResponse([rowUn1, rowUn2], { totalOpen: 2, overdueCount: 1 });
+    const mineResp = makeResponse([rowMine1, rowMine2], { totalOpen: 2, overdueCount: 1 });
+
+    let rejectRefetch = false;
+    state.openHandler = async (input) => {
+      if (rejectRefetch) throw new Error('OFFLINE');
+      if (input.ownerScope === 'unassigned') return unassignedResp;
+      if (input.ownerScope === 'mine') return mineResp;
+      return allResp;
+    };
+
+    const unGate: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.acceptHandler = () =>
+      new Promise((_resolve, reject) => {
+        unGate.reject = reject;
+      });
+
+    const container = await mountOpenActions('en');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 4, 'initial all view');
+
+    // Switch to `unassigned` view.
+    const ownerSelect = container.querySelector('#open-actions-owner');
+    expect(ownerSelect).not.toBeNull();
+    await act(async () => {
+      if (ownerSelect) {
+        for (const opt of ownerSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === 'unassigned';
+        }
+        ownerSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 unassigned cards');
+
+    // Open form on rowUn1, pick SEAT_NAM, submit -> 0ms removed from `unassigned` (totalOpen 2->1, overdue 1->0) while `all` cache keeps rowUn1 as todo!
+    const toggleBtn = container.querySelector(`[data-open-action-id="${idUn1}"]`)?.querySelector('[data-testid="open-action-accept-toggle"]');
+    await act(async () => {
+      if (toggleBtn) clickNode(toggleBtn);
+      await flushAsync();
+    });
+    await waitUntil(
+      () => (container.querySelector(`#open-action-seat-${idUn1}`)?.querySelectorAll('option').length ?? 0) >= 3,
+      'chart seats loaded',
+    );
+    await act(async () => {
+      const seatSelect = container.querySelector(`#open-action-seat-${idUn1}`);
+      if (seatSelect) {
+        for (const opt of seatSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === SEAT_NAM.id;
+        }
+        seatSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector(`#open-action-accept-form-${idUn1}`)?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idUn2]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')).toBeNull();
+    const allKey = ['meetings', 'actionItems', 'openList', { limit: 30 }] as const;
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(allKey)?.totalOpen).toBe(4);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(allKey)?.rows[0]).toMatchObject({
+      id: idUn1,
+      assigned: true,
+      taskStatus: 'todo',
+      whoUserId: USER_NAM,
+    });
+
+    // Reject with refetch failing -> both `unassigned` and `all` caches roll back cleanly.
+    rejectRefetch = true;
+    await act(async () => {
+      unGate.reject?.(new Error('UNASSIGNED_ACCEPT_FAIL'));
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idUn1, idUn2]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+    expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(allKey)?.rows[0]?.assigned).toBe(false);
+
+    // Switch to `mine` view: quick-accept keeps rowMine1 visible with To do; reassigning rowMine2 to SEAT_NAM removes it from `mine`.
+    rejectRefetch = false;
+    await act(async () => {
+      if (ownerSelect) {
+        for (const opt of ownerSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === 'mine';
+        }
+        ownerSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 2, '2 mine cards');
+
+    state.acceptHandler = async (payload) => ({ itemId: String(payload.itemId), taskId: 'task-mine-ok' });
+    rejectRefetch = true;
+    const mineQuickBtn = container.querySelector(`[data-open-action-id="${idMine1}"]`)?.querySelector('[data-testid="open-action-quick-accept"]');
+    await act(async () => {
+      if (mineQuickBtn) clickNode(mineQuickBtn);
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(container.querySelector(`[data-open-action-id="${idMine1}"]`)?.querySelector('[data-testid="open-action-task-status"]')?.textContent).toBe('To do');
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
+
+    // Reassign rowMine2 to USER_NAM via form -> leaves `mine` immediately (1 card left, totalOpen 2->1).
+    const mine2Toggle = container.querySelector(`[data-open-action-id="${idMine2}"]`)?.querySelector('[data-testid="open-action-accept-toggle"]');
+    await act(async () => {
+      if (mine2Toggle) clickNode(mine2Toggle);
+      await flushAsync();
+    });
+    await act(async () => {
+      const seatSelect = container.querySelector(`#open-action-seat-${idMine2}`);
+      if (seatSelect) {
+        for (const opt of seatSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === SEAT_NAM.id;
+        }
+        seatSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await act(async () => {
+      container.querySelector(`#open-action-accept-form-${idMine2}`)?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idMine1]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+
+    // Dismiss rowMine2 would also remove in `mine`; test dismiss removal on `mine` via remaining unassigned row? Reset to unassigned & dismiss rowUn2!
+    rejectRefetch = false;
+    state.dismissHandler = async (payload) => ({ itemId: String(payload.itemId), dismissed: true });
+    await act(async () => {
+      if (ownerSelect) {
+        for (const opt of ownerSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === 'unassigned';
+        }
+        ownerSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-select"]').length === 2, '2 unassigned dismiss checkboxes');
+    const unBox = container.querySelector(`[data-open-action-id="${idUn2}"]`)?.querySelector('[data-testid="open-action-select"]');
+    await act(async () => {
+      if (unBox) clickNode(unBox);
+      await flushAsync();
+    });
+    await act(async () => {
+      const trigger = container.querySelector('[data-testid="open-actions-bulk-dismiss"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    rejectRefetch = true;
+    await act(async () => {
+      const confirmBtn = container.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idUn1]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+
+    // Bulk accept in `mine` view keeps all clean mine items visible with To do status and unchanged counts even when refetch fails.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    rejectRefetch = false;
+    state.openHandler = async (input) => {
+      if (rejectRefetch) throw new Error('OFFLINE');
+      if (input.ownerScope === 'mine') return mineResp;
+      return allResp;
+    };
+    state.acceptHandler = async (payload) => ({ itemId: String(payload.itemId), taskId: `task-${String(payload.itemId)}` });
+    const mineBulkContainer = await mountOpenActions('en');
+    await waitUntil(() => mineBulkContainer.querySelectorAll('[data-testid="open-action-card"]').length === 4, 'initial all for mine bulk');
+    const mineBulkSelect = mineBulkContainer.querySelector('#open-actions-owner');
+    await act(async () => {
+      if (mineBulkSelect) {
+        for (const opt of mineBulkSelect.querySelectorAll('option')) {
+          opt.selected = opt.value === 'mine';
+        }
+        mineBulkSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      }
+      await flushAsync();
+    });
+    await waitUntil(() => mineBulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'mine bulk accept');
+    await act(async () => {
+      const trigger = mineBulkContainer.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    rejectRefetch = true;
+    await act(async () => {
+      const confirmBtn = mineBulkContainer.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+    expect(mineBulkContainer.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(2);
+    expect(mineBulkContainer.querySelectorAll('[data-testid="open-action-task-status"]')).toHaveLength(2);
+    expect(mineBulkContainer.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('2');
   });
 
   it('finds adjacent row or section focus targets before removing a focused row', () => {
@@ -1332,6 +1769,25 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(findOpenActionsFocusTarget(section, list, btn1, new Set([id1, id2]))).toBe(groupSelect);
     // Unrelated focus outside removed rows returns null.
     expect(findOpenActionsFocusTarget(section, list, btn1, new Set([id2]))).toBeNull();
+
+    // Accepting a card in place moves focus from disappearing accept controls to a surviving card link, or next card if none.
+    const cardWithLink = new FakeDomNode(1, 'li');
+    cardWithLink.setAttribute('data-testid', 'open-action-card');
+    cardWithLink.setAttribute('data-open-action-id', id1);
+    const link1 = new FakeDomNode(1, 'a');
+    link1.setAttribute('href', '/acme/meetings/m1');
+    const acceptControls = new FakeDomNode(1, 'div');
+    acceptControls.setAttribute('data-testid', 'open-action-accept-controls');
+    const quickAcceptBtn = new FakeDomNode(1, 'button');
+    acceptControls.appendChild(quickAcceptBtn);
+    cardWithLink.appendChild(link1);
+    cardWithLink.appendChild(acceptControls);
+
+    const listInPlace = new FakeDomNode(1, 'div');
+    listInPlace.appendChild(cardWithLink);
+    listInPlace.appendChild(card2);
+    expect(findOpenActionsFocusTarget(section, listInPlace, quickAcceptBtn, new Set(), new Set([id1]))).toBe(link1);
+    expect(findOpenActionsFocusTarget(section, listInPlace, link1, new Set(), new Set([id1]))).toBeNull();
   });
 
   it('toggles smooth disclosure wrappers cleanly for ask panel and inline accept form', async () => {

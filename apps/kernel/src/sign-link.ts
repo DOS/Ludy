@@ -8,6 +8,7 @@ import { sql } from 'kysely';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import { Decimal, bankByCode, vietQrBinOf } from '@ludy/l10n-vn';
+import { formatSafeExplorerUrl, verifyMerkleProof, type MerkleProofStep } from '@ludy/sign';
 import {
   SIGN_DEPOSIT_DUE_DAYS_MAX,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
@@ -1347,6 +1348,17 @@ export async function runSignVerify(
         completedAt: string;
         signerCount: number;
         sealedSha256: string;
+        anchorReceipt?: {
+          providerId: string;
+          providerKind: 'none' | 'opentimestamps' | 'rfc3161_tsa' | 'evm_json_rpc' | 'custom';
+          status: 'pending' | 'anchored' | 'failed' | 'skipped';
+          txId: string | null;
+          blockRef: string | null;
+          merkleRoot: string;
+          merkleProof?: MerkleProofStep[] | null;
+          anchoredAt: string | null;
+          explorerUrlTemplate: string | null;
+        } | null;
       } | null;
     }>`
       SELECT ludy_sign.public_verify_certificate(${parsed.data.certificateCode}, ${parsed.data.fileSha256}) AS verified
@@ -1355,12 +1367,33 @@ export async function runSignVerify(
   });
   if (!verified) return null;
   if (!(await isEntitled(billing, verified.orgId))) return null;
+  const rawAnchor = verified.anchorReceipt;
+  const proofValid =
+    rawAnchor !== null &&
+    rawAnchor !== undefined &&
+    rawAnchor.providerKind !== 'none' &&
+    rawAnchor.status === 'anchored' &&
+    verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot);
+  const anchorReceipt =
+    rawAnchor && proofValid
+      ? {
+          providerId: rawAnchor.providerId,
+          providerKind: rawAnchor.providerKind,
+          status: rawAnchor.status,
+          txId: rawAnchor.txId ?? null,
+          blockRef: rawAnchor.blockRef ?? null,
+          merkleRoot: rawAnchor.merkleRoot,
+          anchoredAt: rawAnchor.anchoredAt ?? null,
+          explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
+        }
+      : undefined;
   return {
     matched: true,
     envelopeStatus: verified.envelopeStatus,
     completedAt: verified.completedAt,
     signerCount: verified.signerCount,
     sealedSha256: verified.sealedSha256,
+    ...(anchorReceipt ? { anchorReceipt } : {}),
   };
 }
 

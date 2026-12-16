@@ -75,6 +75,25 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'updated_at',
 ]);
 
+export const SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'sealed_sha256',
+  'provider_id',
+  'provider_kind',
+  'status',
+  'tx_id',
+  'block_ref',
+  'merkle_root',
+  'merkle_proof_json',
+  'explorer_url_template',
+  'anchored_at',
+  'error_message',
+  'created_at',
+  'updated_at',
+]);
+
 export const SIGN_ENVELOPE_APPROVAL_STEP_TABLE = columns(
   [
     'org_id',
@@ -622,6 +641,7 @@ export const signManifest = defineModule({
       ]),
       deposit_profile: SIGN_DEPOSIT_PROFILE_TABLE,
       envelope: SIGN_ENVELOPE_TABLE,
+      envelope_anchor_receipt: SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE,
       envelope_approval_step: SIGN_ENVELOPE_APPROVAL_STEP_TABLE,
       envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
@@ -883,6 +903,7 @@ export const signManifest = defineModule({
     { type: 'sign.clause_snippet', table: 'clause_snippet', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.deposit_profile', table: 'deposit_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope', table: 'envelope', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.envelope_anchor_receipt', table: 'envelope_anchor_receipt', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_comment', table: 'envelope_comment', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_deposit', table: 'envelope_deposit', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.envelope_obligation', table: 'envelope_obligation', legalEntityScoped: false, audit: 'command' },

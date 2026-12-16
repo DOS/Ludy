@@ -1,6 +1,7 @@
 /* Theme tokens, base styles and the component classes come from the design system; Tailwind finds the app's own
    class names from the app root. */
 @import '@ludy/ui/globals.css';
+@import './styles/accounting-motion.css';
 
 html,
 body,

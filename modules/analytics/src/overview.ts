@@ -36,16 +36,14 @@ interface FinanceOverviewShape {
 
 interface CrmDealPageShape {
   items?: Array<{
-    status?: string;
+    stageKind?: string;
     amount?: string | null;
   }>;
 }
 
-interface AdsAccountListShape {
-  accounts?: Array<{
-    id: string;
-    currency?: string | null;
-  }>;
+interface AdsAccountItemShape {
+  id: string;
+  currency?: string | null;
 }
 
 interface AdsSpendSummaryShape {
@@ -164,10 +162,10 @@ async function loadCrossAppKpis(
   if (crmRes?.items) {
     for (const deal of crmRes.items) {
       const amount = deal.amount ?? '0';
-      if (deal.status === 'open') {
+      if (deal.stageKind === 'open') {
         openDealsCount += 1;
         pipelineAmounts.push(amount);
-      } else if (deal.status === 'won') {
+      } else if (deal.stageKind === 'won') {
         wonDealsCount += 1;
         wonAmounts.push(amount);
       }
@@ -181,10 +179,14 @@ async function loadCrossAppKpis(
     wonAmount: toMoney(sum(wonAmounts)),
   };
 
-  const adsAccountsRes = await safeQuery<AdsAccountListShape>(ctx, 'ads.account.list', {});
-  const adAccounts = adsAccountsRes?.accounts?.slice(0, MAX_ADS_ACCOUNTS_SAMPLE) ?? [];
+  const adsAccountsRes = await safeQuery<AdsAccountItemShape[]>(ctx, 'ads.account.list', {});
+  const allAdAccounts = Array.isArray(adsAccountsRes) ? adsAccountsRes : [];
+  const adAccounts = allAdAccounts.slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
   const adSpendParts: string[] = [];
   for (const account of adAccounts) {
+    // Overview reports totals in DEFAULT_CURRENCY (VND); skip non-VND accounts rather than mixing raw currencies.
+    const accountCurrency = (account.currency ?? DEFAULT_CURRENCY).trim().toUpperCase();
+    if (accountCurrency !== DEFAULT_CURRENCY) continue;
     const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
       adAccountId: account.id,
       from: range.from,
@@ -202,7 +204,7 @@ async function loadCrossAppKpis(
 
   const marketing = {
     available: adsAccountsRes !== null,
-    adAccountsCount: adAccounts.length,
+    adAccountsCount: allAdAccounts.length,
     adSpend,
     blendedRoas,
   };

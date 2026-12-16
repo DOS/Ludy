@@ -2,17 +2,21 @@
 // Nuelink 3-column empty-state grid, and per-channel settings in a right-side Sheet (#6957).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { ChannelAvatar } from '../components/channel-avatar.tsx';
 import {
@@ -43,14 +47,15 @@ import { PublishHoldCard } from '../components/social-publish-hold.tsx';
 import { BannedWordsCard } from '../components/social-banned-words.tsx';
 import { ReviewChecklistCard } from '../components/social-review-checklist.tsx';
 import { ChannelAccessCard, useChannelScope } from '../components/social-channel-access.tsx';
-import { ChannelSetsCard } from '../components/social-channel-sets.tsx';
+import { ChannelSetsCard, QueueFollow } from '../components/social-channel-sets.tsx';
 import { TelegramChats } from '../components/social-telegram-chats.tsx';
 import { SignatureEditor } from '../components/social-signature.tsx';
 import { QueueCopy, QueueSuggestButton } from '../components/social-queue-tools.tsx';
-import { queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
+import { QUEUE_ZONES as ZONES, WEEKDAYS, dayKeyOf, queueRoom, slotsToAdd } from '../lib/social-queue-slots.ts';
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isSameOrgForCache } from '../lib/optimistic-session.ts';
 import { isAdOAuthProvider } from '../lib/ads.ts';
 import { getConfig } from '../lib/auth.ts';
 import { YoutubeCommentsPanel } from '../components/youtube-comments-panel.tsx';
@@ -70,11 +75,6 @@ const CHANNEL_TONE = { active: 'success', expired: 'warning', error: 'destructiv
 // Platforms whose tokens Ludy cannot renew: the member reconnects before the date, and is warned two weeks ahead.
 const NO_RENEWAL: readonly string[] = ['linkedin', 'linkedin_page'];
 const WARN_BEFORE_MS = 14 * 86_400_000;
-// The time zones most Ludy orgs post in; the queue keeps any IANA zone it already has.
-const ZONES = ['Asia/Ho_Chi_Minh', 'Asia/Bangkok', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'UTC'];
-const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
-const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
-const dayKeyOf = (weekday: number) => DAY_KEYS[(weekday - 1) % 7] ?? 'mon';
 // The windows the low-queue warning offers (#1079); a queue keeps any other value it already has (1 to 30).
 const LOW_DAYS = [1, 2, 3, 5, 7, 10, 14, 21, 30];
 
@@ -177,7 +177,17 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
   const locale = useLocale();
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const queue = useQuery(orpc.social.queues.get.queryOptions({ input: { connectionId: channel.id } }));
+  const queueQueryOpts = orpc.social.queues.get.queryOptions({ input: { connectionId: channel.id } });
+  const queue = useQuery(queueQueryOpts);
+  const queueQueryKey = queueQueryOpts.queryKey;
+  const activeSessionRef = useRef({ slug, mounted: true });
+  activeSessionRef.current.slug = slug;
+  useEffect(() => {
+    activeSessionRef.current.mounted = true;
+    return () => {
+      activeSessionRef.current.mounted = false;
+    };
+  }, []);
   const [draft, setDraft] = useState<{ timeZone: string; slots: Slot[] } | null>(null);
   const [weekday, setWeekday] = useState(1);
   const [time, setTime] = useState('09:00');
@@ -190,14 +200,46 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
   const current = draft ?? (queue.data ? { timeZone: queue.data.timeZone ?? 'Asia/Ho_Chi_Minh', slots: queue.data.slots.map((s) => ({ weekday: s.weekday, minute: s.minute, ...(s.label ? { label: s.label } : {}), ...(s.labelId ? { labelId: s.labelId } : {}) })) } : null);
   const save = useMutation({
     mutationFn: (next: { timeZone: string; slots: Slot[]; paused?: boolean; lowDays?: number | null }) => client.social.queues.set({ connectionId: channel.id, ...next }),
+    onMutate: async (next) => {
+      const sessionSlug = activeSessionRef.current.slug;
+      await queryClient.cancelQueries({ queryKey: queueQueryKey });
+      const previousQueue = queryClient.getQueryData(queueQueryKey);
+      if (next.paused !== undefined || next.lowDays !== undefined) {
+        queryClient.setQueryData(queueQueryKey, (old: typeof queue.data) =>
+          old
+            ? {
+                ...old,
+                ...(next.paused !== undefined ? { paused: next.paused } : {}),
+                ...(next.lowDays !== undefined ? { lowDays: next.lowDays } : {}),
+              }
+            : old,
+        );
+      }
+      return { sessionSlug, previousQueue };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      if (ctx?.previousQueue !== undefined) {
+        queryClient.setQueryData(queueQueryKey, (currentData: unknown) =>
+          currentData === undefined ? currentData : ctx.previousQueue,
+        );
+      }
+    },
     onSuccess: () => {
+      if (!activeSessionRef.current.mounted) return;
       setDraft(null);
       setSuggested(new Map());
-      void queryClient.invalidateQueries();
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      if (!isSameOrgForCache(activeSessionRef.current, ctx?.sessionSlug)) return;
+      void queryClient.invalidateQueries({ queryKey: queueQueryKey });
+      void queryClient.invalidateQueries({ queryKey: orpc.social.queues.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
     },
   });
   if (queue.isLoading || !current) return <Spinner />;
   const sorted = current.slots.toSorted((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  const followsSet = queue.data?.followsSet ?? null;
   // The server's limit (#1172): the helpers add only as many slots as the queue has room for, and say why at the limit.
   const full = queueRoom(current.slots.length) === 0;
   const fullHint = `queue-full-${channel.id}`;
@@ -225,6 +267,7 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
   const lowDays = queue.data?.lowDays ?? null;
   return (
     <div className="space-y-3">
+      <QueueFollow connectionId={channel.id} followsSet={followsSet} canEdit={canEdit} unsaved={Boolean(draft)} />
       {paused && <p className="text-xs text-warning">{t('queuePausedNote')}</p>}
       {!paused && queue.data?.low && lowDays !== null && (
         <p className="text-xs text-warning">
@@ -234,12 +277,32 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
           </Link>
         </p>
       )}
-      {canEdit && queue.data?.queueId && (
-        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground" title={draft ? t('saveQueueFirst') : undefined}>
-          <Checkbox checked={paused} disabled={Boolean(draft) || save.isPending} onCheckedChange={(checked) => save.mutate({ ...current, paused: checked === true })} />
-          {t('pauseQueue')}
-        </label>
-      )}
+      {canEdit && queue.data?.queueId && (() => {
+        const disabled = Boolean(draft) || save.isPending;
+        const pauseLabel = (
+          <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
+            <Checkbox checked={paused} disabled={disabled} onCheckedChange={(checked) => save.mutate({ ...current, paused: checked === true })} />
+            {t('pauseQueue')}
+          </label>
+        );
+        return draft ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  tabIndex={0}
+                  className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                />
+              }
+            >
+              {pauseLabel}
+            </TooltipTrigger>
+            <TooltipContent>{t('saveQueueFirst')}</TooltipContent>
+          </Tooltip>
+        ) : (
+          pauseLabel
+        );
+      })()}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div className="space-y-1">
           <Label className="text-xs" htmlFor={`queue-tz-${channel.id}`}>
@@ -255,16 +318,20 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
         </div>
         {queue.data?.queueId && (
           <div className="space-y-1">
-            <Label className="text-xs" htmlFor={`queue-low-${channel.id}`}>
-              {t('queueLowLabel')}
-            </Label>
+            <div className="flex items-center gap-1">
+              <Label className="text-xs" htmlFor={`queue-low-${channel.id}`}>
+                {t('queueLowLabel')}
+              </Label>
+              <InfoPopover label={t('queueLowLabel')} side="top" align="start">
+                <p>{draft ? t('saveQueueFirst') : t('queueLowHint')}</p>
+              </InfoPopover>
+            </div>
             <NativeSelect
               id={`queue-low-${channel.id}`}
               size="sm"
               className="w-full"
               value={lowDays === null ? '' : String(lowDays)}
               disabled={!canEdit || Boolean(draft) || save.isPending}
-              title={draft ? t('saveQueueFirst') : t('queueLowHint')}
               onChange={(e) => save.mutate({ ...current, lowDays: e.target.value === '' ? null : Number(e.target.value) })}
             >
               <NativeSelectOption value="">{t('queueLowOff')}</NativeSelectOption>
@@ -279,7 +346,6 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
           </div>
         )}
       </div>
-      {queue.data?.queueId && (canEdit || lowDays !== null) && <p className="text-xs text-subtle-foreground">{t('queueLowHint')}</p>}
       {sorted.length === 0 ? (
         <p className="text-xs text-subtle-foreground">{t('noSlots')}</p>
       ) : (
@@ -287,11 +353,12 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
           {sorted.map((s) => {
             // A slot from the suggestions, until the draft is saved: dashed, with why it was suggested.
             const hint = draft ? suggested.get(keyOf(s)) : undefined;
-            return (
+            const slotChip = (
               <span
-                key={keyOf(s)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border bg-background px-2 py-1 text-xs text-foreground${hint ? ' border-dashed border-primary' : ''}`}
-                title={hint ? t('queueTools.suggestedSlot', { engagement: f.number(Math.round(hint.engagement)), posts: String(hint.posts) }) : undefined}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-lg border bg-background px-2 py-1 text-xs text-foreground',
+                  hint && 'border-dashed border-primary',
+                )}
               >
                 {t(`weekday.${dayKeyOf(s.weekday)}`)} <span className="font-mono tabular-nums">{minuteLabel(s.minute)}</span>
                 {s.labelId && <span className="text-subtle-foreground">· {labelName.get(s.labelId) ?? t('queueCategoryGone')}</span>}
@@ -299,13 +366,20 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
                   <button
                     type="button"
                     aria-label={t('removeSlot')}
-                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-subtle-foreground hover:text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:min-h-11 max-sm:min-w-11"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-subtle-foreground hover:text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11 max-md:min-w-11"
                     onClick={() => setDraft({ ...current, slots: current.slots.filter((x) => !(x.weekday === s.weekday && x.minute === s.minute)) })}
                   >
-                    ×
+                    <ProjectIcon name="remove" className="size-3.5" />
                   </button>
                 )}
               </span>
+            );
+            if (!hint) return <span key={keyOf(s)}>{slotChip}</span>;
+            return (
+              <Tooltip key={keyOf(s)}>
+                <TooltipTrigger render={slotChip} />
+                <TooltipContent>{t('queueTools.suggestedSlot', { engagement: f.number(Math.round(hint.engagement)), posts: String(hint.posts) })}</TooltipContent>
+              </Tooltip>
             );
           })}
         </div>
@@ -327,14 +401,19 @@ function QueueEditor({ channel, canEdit, copyTargets }: { channel: Channel; canE
             </NativeSelect>
             <TimeInput value={time} onChange={setTime} className="w-28" inputClassName="h-7" aria-label={t('timeLabel')} />
             {(labels.data?.length ?? 0) > 0 && (
-              <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')} title={t('queueCategoryHint')}>
-                <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
-                {(labels.data ?? []).map((l) => (
-                  <NativeSelectOption key={l.id} value={l.id}>
-                    {t('queueCategoryFor', { label: l.name })}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+              <div className="flex items-center gap-1">
+                <NativeSelect size="sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label={t('queueCategory')}>
+                  <NativeSelectOption value="">{t('queueCategoryOpen')}</NativeSelectOption>
+                  {(labels.data ?? []).map((l) => (
+                    <NativeSelectOption key={l.id} value={l.id}>
+                      {t('queueCategoryFor', { label: l.name })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <InfoPopover label={t('queueCategory')} side="top" align="start">
+                  <p>{t('queueCategoryHint')}</p>
+                </InfoPopover>
+              </div>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -397,9 +476,30 @@ function QueueShuffle({ connectionId, timeZone, unsaved }: { connectionId: strin
           </Label>
           <DateInput id={`shuffle-to-${connectionId}`} value={to} min={from || undefined} onChange={setTo} className="w-36" inputClassName="h-7" />
         </div>
-        <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={unsaved || !range || shuffle.isPending} title={unsaved ? t('saveQueueFirst') : undefined} onClick={() => shuffle.mutate()}>
-          {t('shuffleQueue')}
-        </Button>
+        {(() => {
+          const shuffleButton = (
+            <Button variant="outline" size="sm" className="max-md:min-h-11" disabled={unsaved || !range || shuffle.isPending} onClick={() => shuffle.mutate()}>
+              {t('shuffleQueue')}
+            </Button>
+          );
+          return unsaved ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    tabIndex={0}
+                    className="inline-flex rounded-md focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  />
+                }
+              >
+                {shuffleButton}
+              </TooltipTrigger>
+              <TooltipContent>{t('saveQueueFirst')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            shuffleButton
+          );
+        })()}
       </div>
       <p className="text-xs text-subtle-foreground">{t('shuffleHint')}</p>
       {!range && <ErrorText>{t('shuffleRangeInvalid')}</ErrorText>}
@@ -409,39 +509,6 @@ function QueueShuffle({ connectionId, timeZone, unsaved }: { connectionId: strin
         </p>
       )}
       {shuffle.error && <ErrorText>{errorMessage(shuffle.error)}</ErrorText>}
-    </div>
-  );
-}
-
-// Compact 1-line disclosure row for org-wide publishing settings (#6957): collapsed by default so Tab 2 scans in 2 seconds.
-// Children stay mounted while folded so half-typed values are kept.
-function SettingDisclosureRow({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
-  const t = useTranslations('social');
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  return (
-    <div className="rounded-xl border border-border bg-card">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((v) => !v)}
-        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-      >
-        <span className="min-w-0">
-          <span className="block text-sm font-medium text-foreground">{title}</span>
-          <span className="block truncate text-xs text-subtle-foreground">{hint}</span>
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
-          <span>{t(open ? 'settingsGroups.close' : 'settingsGroups.configure')}</span>
-          <svg aria-hidden="true" viewBox="0 0 16 16" className={cn('size-4 transition-transform', open && 'rotate-180')} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M4 6l4 4 4-4" />
-          </svg>
-        </span>
-      </button>
-      <div id={id} hidden={!open} className="border-t border-border p-4">
-        {children}
-      </div>
     </div>
   );
 }
@@ -641,15 +708,17 @@ export function SocialChannelsPage() {
       />
 
       <Tabs defaultValue="channels" className="gap-5">
-        <TabsList variant="line" className="w-full justify-start border-b border-border">
-          <TabsTrigger value="channels" className="flex-none px-3">
-            {t('channelsTab.channels')}
-            {connectedCount > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs text-muted-foreground">{connectedCount}</span>}
-          </TabsTrigger>
-          <TabsTrigger value="settings" className="flex-none px-3">
-            {t('channelsTab.settings')}
-          </TabsTrigger>
-        </TabsList>
+        <div className="scroll-fade-x overflow-x-auto border-b border-border [scroll-padding-inline:0.75rem]">
+          <TabsList variant="line" className="min-w-max flex-nowrap justify-start">
+            <TabsTrigger value="channels" className="flex-none px-3 whitespace-nowrap max-md:min-h-11">
+              {t('channelsTab.channels')}
+              {connectedCount > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">{connectedCount}</span>}
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="flex-none px-3 whitespace-nowrap max-md:min-h-11">
+              {t('channelsTab.settings')}
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
         <TabsContent value="channels" className="space-y-4">
           {start.error && <ErrorText>{errorMessage(start.error)}</ErrorText>}
@@ -723,7 +792,7 @@ export function SocialChannelsPage() {
                   )}
                   {syncAvatars.error && <ErrorText>{errorMessage(syncAvatars.error)}</ErrorText>}
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="connected-channels-list">
-                    {visibleChannels.map((c) => {
+                    {visibleChannels.map((c, idx) => {
                 const needsReconnect =
                   c.status !== 'active' || (c.expiresAt !== null && NO_RENEWAL.includes(c.provider) && Date.parse(c.expiresAt) - Date.now() < WARN_BEFORE_MS);
                 const fbHasComments =
@@ -740,7 +809,7 @@ export function SocialChannelsPage() {
                 const hasSettings = !isMessagingOnly(c.provider);
 
                 return (
-                  <Card key={c.id} className="flex flex-col justify-between gap-3 p-4">
+                  <Card key={c.id} className={cn('flex flex-col justify-between gap-3 p-4', idx >= 6 && '[content-visibility:auto] [contain-intrinsic-size:auto_12rem]')}>
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-3">
@@ -803,11 +872,7 @@ export function SocialChannelsPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                         {hasSettings ? (
                           <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setSettingsChannelId(c.id)}>
-                            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7" />
-                              <circle cx="11" cy="5" r="1.5" />
-                              <circle cx="5" cy="11" r="1.5" />
-                            </svg>
+                            <ProjectIcon name="filters" className="size-3.5" />
                             <span>{t('channelSettings')}</span>
                           </Button>
                         ) : (
@@ -834,34 +899,34 @@ export function SocialChannelsPage() {
         <TabsContent value="settings" keepMounted className="space-y-6">
           <section className="space-y-2.5">
             <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.brand')}</h2>
-            <SettingDisclosureRow title={t('voice.orgTitle')} hint={t('voice.orgHint')}>
+            <DisclosureCard title={t('voice.orgTitle')} summary={t('voice.orgHint')} keepMounted>
               {!voices.isLoading && <VoiceEditor key={orgVoice?.updatedAt ?? 'none'} connectionId={null} voice={orgVoice} canEdit={isAdmin} />}
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('watermark.title')} hint={t('watermark.hint')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('watermark.title')} summary={t('watermark.hint')} keepMounted>
               <WatermarkCard canEdit={isAdmin} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('reportBranding.title')} hint={t('reportBranding.hint')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('reportBranding.title')} summary={t('reportBranding.hint')} keepMounted>
               <ReportBrandingCard canEdit={isAdmin} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('occasions.settings.title')} hint={t(aiOn ? 'occasions.settings.hint' : 'occasions.settings.hintNoAi')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('occasions.settings.title')} summary={t(aiOn ? 'occasions.settings.hint' : 'occasions.settings.hintNoAi')} keepMounted>
               <OccasionsCard canEdit={isAdmin} />
-            </SettingDisclosureRow>
+            </DisclosureCard>
           </section>
 
           <section className="space-y-2.5">
             <h2 className="text-xs font-semibold text-muted-foreground">{t('settingsGroups.safety')}</h2>
-            <SettingDisclosureRow title={t('publishHold.title')} hint={t('settingsHints.publishHold')}>
+            <DisclosureCard title={t('publishHold.title')} summary={t('settingsHints.publishHold')} keepMounted>
               <PublishHoldCard key={slug} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('bannedWords.title')} hint={t('settingsHints.bannedWords')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('bannedWords.title')} summary={t('settingsHints.bannedWords')} keepMounted>
               <BannedWordsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('reviewChecklist.title')} hint={t('settingsHints.reviewChecklist')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('reviewChecklist.title')} summary={t('settingsHints.reviewChecklist')} keepMounted>
               <ReviewChecklistCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('chatAlert.title')} hint={t('chatAlert.hint')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('chatAlert.title')} summary={t('chatAlert.hint')} keepMounted>
               <ChatAlertCard canEdit={isAdmin} />
-            </SettingDisclosureRow>
+            </DisclosureCard>
           </section>
 
           <section className="space-y-2.5">
@@ -882,25 +947,25 @@ export function SocialChannelsPage() {
               </Link>
             </Card>
             {channels.data && (
-              <SettingDisclosureRow title={t('channelAccess.title')} hint={t('settingsHints.channelAccess')}>
+              <DisclosureCard title={t('channelAccess.title')} summary={t('settingsHints.channelAccess')} keepMounted>
                 <ChannelAccessCard channels={channels.data} canEdit={isAdmin} />
-              </SettingDisclosureRow>
+              </DisclosureCard>
             )}
             {channels.data && (
-              <SettingDisclosureRow title={t('planReview.title')} hint={t('settingsHints.planReview')}>
+              <DisclosureCard title={t('planReview.title')} summary={t('settingsHints.planReview')} keepMounted>
                 <PlanReviewCard channels={channels.data} canManage={isAdmin} />
-              </SettingDisclosureRow>
+              </DisclosureCard>
             )}
-            <SettingDisclosureRow title={t('calendarFeed.title')} hint={t('settingsHints.calendarFeed')}>
+            <DisclosureCard title={t('calendarFeed.title')} summary={t('settingsHints.calendarFeed')} keepMounted>
               <CalendarFeedCard canManage={isAdmin} />
-            </SettingDisclosureRow>
-            <SettingDisclosureRow title={t('share.cardTitle')} hint={t('settingsHints.share')}>
+            </DisclosureCard>
+            <DisclosureCard title={t('share.cardTitle')} summary={t('settingsHints.share')} keepMounted>
               <ShareCard />
-            </SettingDisclosureRow>
+            </DisclosureCard>
             {channels.data && (
-              <SettingDisclosureRow title={t('channelSets.title')} hint={t('settingsHints.channelSets')}>
+              <DisclosureCard title={t('channelSets.title')} summary={t('settingsHints.channelSets')} keepMounted>
                 <ChannelSetsCard channels={publishing.filter((c) => c.status !== 'revoked')} canEdit={isAdmin} />
-              </SettingDisclosureRow>
+              </DisclosureCard>
             )}
           </section>
         </TabsContent>

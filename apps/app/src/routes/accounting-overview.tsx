@@ -70,7 +70,7 @@ export function FigureCard({ card, figure, slug, comparison }: { card: OverviewC
         ? t(`change.${direction}`, { percent: f.decimal(percent, 1), against })
         : t(`change.${direction}New`, { amount: f.money(figure.change.replace(/^-/, '')), was });
   return (
-    <Card className="flex h-full flex-col gap-1.5 p-4" data-testid={`overview-card-${card}`}>
+    <Card className="flex h-full flex-col gap-1.5 p-4 accounting-card-hover" data-testid={`overview-card-${card}`}>
       <span className="text-sm font-medium text-muted-foreground">{t(`cards.${card}.label`)}</span>
       <span className="text-2xl font-semibold tabular-nums whitespace-nowrap text-foreground">{f.money(figure.amount)}</span>
       <span className={cn('text-xs tabular-nums', tone)}>
@@ -290,7 +290,7 @@ export function AccountingOverviewPage() {
         actions={
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
             <span className="whitespace-nowrap">{t('range.label')}</span>
-            <NativeSelect className="w-44" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+            <NativeSelect className="w-36 text-xs" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
               {OVERVIEW_RANGES.map((r) => (
                 <NativeSelectOption key={r} value={r}>
                   {t(`range.${r}`)}
@@ -330,7 +330,7 @@ export function AccountingOverviewPage() {
                   </TabsTrigger>
                 </TabsList>
               </div>
-              <TabsContent value="overview" className="pt-2">
+              <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <CashForecastCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
@@ -340,7 +340,7 @@ export function AccountingOverviewPage() {
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <FrequentReportsCard slug={slug} />
               </TabsContent>
-              <TabsContent value="books" className="pt-2">
+              <TabsContent value="books" className="pt-2 accounting-entry-reveal">
                 <MonthCloseCard slug={slug} />
                 <YearEndCard slug={slug} />
               {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}

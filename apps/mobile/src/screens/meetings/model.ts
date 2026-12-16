@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure data model, minutes formatting, action-item acceptance state, and safe error classification for mobile Meetings (issue #4889, Slice 3a).
 
+import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
+import {
+  normalizeServerUrl,
+  resolveWebAppOrigin,
+  serverAllowed,
+  type ServerPolicy,
+} from '../../config.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
@@ -28,6 +35,16 @@ export type OpenActionItemsResult = Awaited<ReturnType<LudyClient['meetings']['a
 export type OpenActionItemRow = OpenActionItemsResult['rows'][number];
 export type OpenActionOwnerScope = NonNullable<OpenActionItemsInput['ownerScope']>;
 export type OpenActionItemDismissed = Awaited<ReturnType<LudyClient['meetings']['actionItems']['dismiss']>>;
+export type MeetingSearchInput = Parameters<LudyClient['meetings']['search']>[0];
+export type MeetingSearchResult = Awaited<ReturnType<LudyClient['meetings']['search']>>;
+export type MeetingSearchHit = MeetingSearchResult['hits'][number];
+export type MeetingTranscript = Awaited<ReturnType<LudyClient['meetings']['transcript']['get']>>;
+export type MeetingTranscriptSegment = MeetingTranscript['segments'][number];
+export type MinutesLinkItems = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['list']>>;
+export type MinutesLinkItem = MinutesLinkItems['items'][number];
+export type MinutesLinkCreated = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['create']>>;
+export type MinutesLinkRevoked = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['revoke']>>;
+export type MinutesLinkSwitch = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['switch']['get']>>;
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;
 export type ChartPosition = ChartResult['positions'][number];
 export type MeetingVisibility = MeetingListItem['visibility'];
@@ -35,7 +52,18 @@ export type MeetingStatus = MeetingListItem['status'];
 export type MeetingSeatOption = { id: string; title: string };
 
 export const MEETINGS_PAGE_LIMIT = 20;
+export const MEETING_SEARCH_MIN = 2;
 export const MEETING_SEARCH_MAX = 200;
+export const MEETING_SEARCH_HITS_MAX = 200;
+export const MEETING_SEARCH_PAGE_MAX = 50;
+export const MEETING_SEARCH_PAGE_LIMIT = 20;
+export const TRANSCRIPT_WINDOW_DEFAULT = 80;
+export const TRANSCRIPT_WINDOW_STEP = 60;
+export const MINUTES_PAGE_PATH = '/-/minutes';
+export const MINUTES_LINK_DAYS = 30;
+export const MINUTES_LINKS_MAX = 10;
+export const MINUTES_LINK_STATES = ['live', 'expired', 'revoked'] as const;
+export const MINUTES_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const ACTION_ITEM_TITLE_MAX = 300;
 export const MAX_BULK_ACCEPT_ITEMS = 100;
 export const AGENDA_PREP_MAX_ITEMS = 5;
@@ -45,8 +73,237 @@ export const AGENDA_PREP_LINE_MAX = 140;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
 
+function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  let end = maxLength;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 export function normalizeMeetingSearchQuery(raw: string): string {
-  return raw.replaceAll('\u0000', '').trim().slice(0, MEETING_SEARCH_MAX).trim();
+  return sliceUtf16Safe(raw.replaceAll('\u0000', '').trim(), MEETING_SEARCH_MAX).trim();
+}
+
+export interface MeetingDebounceTimerPort {
+  setTimeout(fn: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(id: ReturnType<typeof setTimeout>): void;
+}
+
+export interface MeetingSearchDebouncer {
+  schedule(rawQuery: string, onFire: (normalizedQuery: string) => void): void;
+  flush(): void;
+  cancel(): void;
+  pending(): boolean;
+}
+
+export const MEETING_SEARCH_DEBOUNCE_MS = 300;
+
+/**
+ * Debouncer for meeting title and transcript search preserving the full 200-char server limit.
+ */
+export function createMeetingSearchDebouncer(
+  delayMs: number = MEETING_SEARCH_DEBOUNCE_MS,
+  timers?: MeetingDebounceTimerPort,
+): MeetingSearchDebouncer {
+  const setTimer = timers?.setTimeout ?? ((fn: () => void, ms: number) => globalThis.setTimeout(fn, ms));
+  const clearTimer = timers?.clearTimeout ?? ((id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id));
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let latestCallback: (() => void) | null = null;
+
+  return {
+    schedule(rawQuery, onFire) {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      const normalized = normalizeMeetingSearchQuery(rawQuery);
+      const run = () => {
+        timerId = null;
+        latestCallback = null;
+        onFire(normalized);
+      };
+      latestCallback = run;
+      if (delayMs <= 0) {
+        run();
+        return;
+      }
+      timerId = setTimer(run, delayMs);
+    },
+    flush() {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      const fn = latestCallback;
+      latestCallback = null;
+      fn?.();
+    },
+    cancel() {
+      if (timerId !== null) {
+        clearTimer(timerId);
+        timerId = null;
+      }
+      latestCallback = null;
+    },
+    pending() {
+      return timerId !== null;
+    },
+  };
+}
+
+export function canRunTranscriptSearch(raw: string): boolean {
+  return normalizeMeetingSearchQuery(raw).length >= MEETING_SEARCH_MIN;
+}
+
+export function buildTranscriptSearchInput(options: {
+  q: string;
+  limit?: number;
+  offset?: number;
+}): MeetingSearchInput | null {
+  const q = normalizeMeetingSearchQuery(options.q);
+  if (q.length < MEETING_SEARCH_MIN) return null;
+  const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? MEETING_SEARCH_PAGE_LIMIT)), MEETING_SEARCH_PAGE_MAX);
+  const offset = Math.min(Math.max(0, Math.trunc(options.offset ?? 0)), MEETING_SEARCH_HITS_MAX);
+  return { q, limit, offset };
+}
+
+export function nextTranscriptSearchOffset(
+  currentOffset: number,
+  lastPage: Pick<MeetingSearchResult, 'hits' | 'hasMore' | 'capped'>,
+): number | undefined {
+  if (!lastPage.hasMore || lastPage.capped || lastPage.hits.length === 0) return undefined;
+  const next = currentOffset + lastPage.hits.length;
+  if (next >= MEETING_SEARCH_HITS_MAX) return undefined;
+  return next;
+}
+
+export function mergeSearchHitPages(pages: readonly (readonly MeetingSearchHit[])[]): MeetingSearchHit[] {
+  const seen = new Set<string>();
+  const merged: MeetingSearchHit[] = [];
+  for (const page of pages) {
+    for (const hit of page) {
+      if (seen.has(hit.segmentId)) continue;
+      seen.add(hit.segmentId);
+      merged.push(hit);
+    }
+  }
+  return merged;
+}
+
+const SEARCH_WORD_RE = /[\p{L}\p{N}]+/gu;
+
+export interface HighlightedTextPart {
+  text: string;
+  mark: boolean;
+}
+
+export function foldSearchWord(word: string): string {
+  return word
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase();
+}
+
+/**
+ * Splits a transcript hit or line into plain and matched word runs using the same Vietnamese
+ * diacritic folding as server search (`ludy_kernel.search_fold`). Display-only helper.
+ */
+export function splitMatchedSnippetParts(line: string, typed: string): HighlightedTextPart[] {
+  const wanted = (typed.match(SEARCH_WORD_RE) ?? []).slice(0, 8).map(foldSearchWord).filter((w) => w !== '');
+  if (wanted.length === 0 || line.length === 0) return [{ text: line, mark: false }];
+  const parts: HighlightedTextPart[] = [];
+  let at = 0;
+  for (const match of line.matchAll(SEARCH_WORD_RE)) {
+    const start = match.index ?? 0;
+    const folded = foldSearchWord(match[0]);
+    if (!wanted.some((w) => folded.startsWith(w))) continue;
+    if (start > at) parts.push({ text: line.slice(at, start), mark: false });
+    parts.push({ text: match[0], mark: true });
+    at = start + match[0].length;
+  }
+  if (at < line.length) parts.push({ text: line.slice(at), mark: false });
+  return parts;
+}
+
+export function resolveFocusedSegmentId(
+  segments: readonly Pick<MeetingTranscriptSegment, 'id'>[],
+  targetSegmentId: string | null | undefined,
+): string | null {
+  if (!isValidUuid(targetSegmentId)) return null;
+  const target = targetSegmentId.toLowerCase();
+  const matched = segments.find((segment) => segment.id.toLowerCase() === target);
+  return matched ? matched.id : null;
+}
+
+export interface TranscriptWindowResult {
+  items: MeetingTranscriptSegment[];
+  startIndex: number;
+  endIndex: number;
+  hiddenBefore: number;
+  hiddenAfter: number;
+  total: number;
+  focusedIndex: number;
+}
+
+/**
+ * Keeps large transcripts fast inside mobile ScrollView while guaranteeing any jumped segment
+ * is immediately inside the initial rendered window.
+ */
+export function buildTranscriptWindow(
+  segments: readonly MeetingTranscriptSegment[],
+  options?: {
+    focusedSegmentId?: string | null;
+    windowSize?: number;
+    extraBefore?: number;
+    extraAfter?: number;
+  },
+): TranscriptWindowResult {
+  const total = segments.length;
+  const windowSize = Math.max(20, Math.trunc(options?.windowSize ?? TRANSCRIPT_WINDOW_DEFAULT));
+  const extraBefore = Math.max(0, Math.trunc(options?.extraBefore ?? 0));
+  const extraAfter = Math.max(0, Math.trunc(options?.extraAfter ?? 0));
+  const focusedId = resolveFocusedSegmentId(segments, options?.focusedSegmentId);
+  const focusedIndex = focusedId ? segments.findIndex((s) => s.id === focusedId) : -1;
+
+  if (total <= windowSize) {
+    return {
+      items: [...segments],
+      startIndex: 0,
+      endIndex: total,
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+      total,
+      focusedIndex,
+    };
+  }
+
+  let baseStart = 0;
+  let baseEnd = windowSize;
+  if (focusedIndex >= 0) {
+    const beforeLead = Math.floor(windowSize * 0.35);
+    baseStart = Math.max(0, focusedIndex - beforeLead);
+    baseEnd = Math.min(total, baseStart + windowSize);
+    if (baseEnd - baseStart < windowSize) {
+      baseStart = Math.max(0, baseEnd - windowSize);
+    }
+  }
+
+  const startIndex = Math.max(0, baseStart - extraBefore);
+  const endIndex = Math.min(total, baseEnd + extraAfter);
+  return {
+    items: segments.slice(startIndex, endIndex),
+    startIndex,
+    endIndex,
+    hiddenBefore: startIndex,
+    hiddenAfter: total - endIndex,
+    total,
+    focusedIndex,
+  };
 }
 
 export function buildMeetingListInput(options?: {
@@ -164,6 +421,105 @@ export function buildMeetingsListWebPath(): string {
 export function buildMeetingWebPath(meetingId: string | null | undefined): string | null {
   if (!isValidUuid(meetingId)) return null;
   return `/meetings/${encodeURIComponent(meetingId)}`;
+}
+
+/**
+ * Builds and strictly validates the public read-only published-minutes link (`/-/minutes#<token>`)
+ * against the resolved web SPA origin (`https://app.ludy.vn` on Cloud, or the self-hosted origin).
+ * Keeps the secret token in the URL fragment only and rejects malformed paths, tokens, or origins.
+ */
+export function buildMinutesShareUrl(
+  serverUrl: string,
+  target: { path?: string | null; token?: string | null },
+  options?: { policy?: ServerPolicy; explicitAppUrl?: string | null },
+): string | null {
+  const apiOrigin = normalizeServerUrl(serverUrl);
+  if (!apiOrigin) return null;
+  if (options?.policy && !serverAllowed(options.policy, apiOrigin)) return null;
+
+  const webOrigin = resolveWebAppOrigin(apiOrigin, options?.explicitAppUrl);
+  if (!webOrigin) return null;
+
+  let pathToken: string | null = null;
+  if (typeof target.path === 'string') {
+    const trimmedPath = target.path.trim();
+    const expectedPrefix = `${MINUTES_PAGE_PATH}#`;
+    if (!trimmedPath.startsWith(expectedPrefix)) return null;
+    const candidate = trimmedPath.slice(expectedPrefix.length);
+    if (!MINUTES_TOKEN_PATTERN.test(candidate)) return null;
+    pathToken = candidate;
+  }
+
+  let explicitToken: string | null = null;
+  if (typeof target.token === 'string') {
+    const candidate = target.token.trim();
+    if (!MINUTES_TOKEN_PATTERN.test(candidate)) return null;
+    explicitToken = candidate;
+  }
+
+  if (pathToken && explicitToken && pathToken !== explicitToken) return null;
+  const resolvedToken = pathToken ?? explicitToken;
+  if (!resolvedToken) return null;
+
+  const candidateUrl = `${webOrigin}${MINUTES_PAGE_PATH}#${resolvedToken}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidateUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== webOrigin) return null;
+  if (parsed.pathname !== MINUTES_PAGE_PATH) return null;
+  if (parsed.search !== '' || parsed.hash !== `#${resolvedToken}`) return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  return parsed.toString();
+}
+
+export function canManageMeetingMinutesLinks(options: { isRecorder: boolean; role: OrgRole }): boolean {
+  return options.role !== 'viewer' && (options.isRecorder || options.role === 'owner' || options.role === 'admin');
+}
+
+export interface MinutesLinkPermissions {
+  canManage: boolean;
+  canViewCard: boolean;
+  canCreate: boolean;
+  canRevoke: boolean;
+  liveCount: number;
+  limitReached: boolean;
+  disabledByOrg: boolean;
+}
+
+export function resolveMinutesLinkPermissions(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasPublishedMinutes: boolean;
+  orgSwitchEnabled: boolean;
+  items: readonly Pick<MinutesLinkItem, 'state'>[];
+}): MinutesLinkPermissions {
+  const canManage = canManageMeetingMinutesLinks({ isRecorder: options.isRecorder, role: options.role });
+  const liveCount = options.items.filter((item) => item.state === 'live').length;
+  const limitReached = liveCount >= MINUTES_LINKS_MAX;
+  const disabledByOrg = !options.orgSwitchEnabled;
+  const canViewCard = options.hasPublishedMinutes && canManage && (options.isRecorder || options.items.length > 0);
+  const canCreate = options.hasPublishedMinutes && options.isRecorder && options.role !== 'viewer' && options.orgSwitchEnabled && !limitReached;
+  const canRevoke = options.hasPublishedMinutes && canManage;
+  return {
+    canManage,
+    canViewCard,
+    canCreate,
+    canRevoke,
+    liveCount,
+    limitReached,
+    disabledByOrg,
+  };
+}
+
+export function minutesLinkStateLabelKey(
+  state: MinutesLinkItem['state'],
+): 'meetings.minutesLink.state.live' | 'meetings.minutesLink.state.expired' | 'meetings.minutesLink.state.revoked' {
+  if (state === 'revoked') return 'meetings.minutesLink.state.revoked';
+  if (state === 'expired') return 'meetings.minutesLink.state.expired';
+  return 'meetings.minutesLink.state.live';
 }
 
 export function isMeetingsModuleUnavailableError(error: unknown): boolean {
@@ -633,6 +989,10 @@ export function safeMeetingErrorKey(
     | 'already-accepted'
     | 'already-dismissed'
     | 'no-clean-items'
+    | 'minutes-link-off'
+    | 'minutes-not-published'
+    | 'minutes-link-limit'
+    | 'minutes-link-not-found'
     | 'invalid-input'
     | 'stale'
     | 'rate-limited'
@@ -647,6 +1007,10 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.alreadyAccepted'
   | 'meetings.openActions.alreadyDismissed'
   | 'meetings.detail.bulkAcceptNoneLeft'
+  | 'meetings.minutesLink.error.disabledByOrg'
+  | 'meetings.minutesLink.error.notPublished'
+  | 'meetings.minutesLink.error.limitReached'
+  | 'meetings.minutesLink.error.notFound'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
@@ -668,6 +1032,14 @@ export function safeMeetingErrorKey(
       return 'meetings.openActions.alreadyDismissed';
     case 'no-clean-items':
       return 'meetings.detail.bulkAcceptNoneLeft';
+    case 'minutes-link-off':
+      return 'meetings.minutesLink.error.disabledByOrg';
+    case 'minutes-not-published':
+      return 'meetings.minutesLink.error.notPublished';
+    case 'minutes-link-limit':
+      return 'meetings.minutesLink.error.limitReached';
+    case 'minutes-link-not-found':
+      return 'meetings.minutesLink.error.notFound';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
     case 'stale':
@@ -681,6 +1053,78 @@ export function safeMeetingErrorKey(
     case 'refused':
       return 'meetings.detail.error.refused';
   }
+}
+
+export interface MeetingsListAccessState {
+  isModuleDisabled: boolean;
+  isForbidden: boolean;
+  isBlocked: boolean;
+  isOffline: boolean;
+  searchIsOffline: boolean;
+  showSubTabs: boolean;
+  showOpenActionsView: boolean;
+  showSearchControls: boolean;
+  showRecordButton: boolean;
+  showPrepCard: boolean;
+}
+
+/**
+ * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
+ * tenants never expose Open Actions, search controls, or cached list data (#9217, #9290).
+ */
+export function resolveMeetingsListAccessState(input: {
+  meetingsErrorReason: string | null;
+  searchErrorReason: string | null;
+  childRevocationReason?: 'module-disabled' | 'auth' | null;
+  isReadOnly: boolean;
+  role: OrgRole;
+  subTab: 'meetings' | 'actions';
+}): MeetingsListAccessState {
+  const isModuleDisabled =
+    input.meetingsErrorReason === 'module-disabled' ||
+    input.searchErrorReason === 'module-disabled' ||
+    input.childRevocationReason === 'module-disabled';
+  const isForbidden =
+    input.meetingsErrorReason === 'auth' ||
+    input.searchErrorReason === 'auth' ||
+    input.childRevocationReason === 'auth';
+  const isBlocked = isModuleDisabled || isForbidden;
+  const isOffline = input.isReadOnly || input.meetingsErrorReason === 'offline';
+  const searchIsOffline = isOffline || input.searchErrorReason === 'offline';
+  return {
+    isModuleDisabled,
+    isForbidden,
+    isBlocked,
+    isOffline,
+    searchIsOffline,
+    showSubTabs: !isBlocked,
+    showOpenActionsView: input.subTab === 'actions' && !isBlocked,
+    showSearchControls: !isBlocked,
+    showRecordButton: input.role !== 'viewer' && !isBlocked,
+    showPrepCard: input.role !== 'viewer' && !isBlocked,
+  };
+}
+
+/**
+ * Removes all React Query caches for a revoked or disabled `(serverUrl, orgSlug)` Meetings scope
+ * (detail, open-actions, transcript-search, prep, list, transcript, minutes-link, recording targets),
+ * optionally preserving the currently failing query key so its error state remains observable (#9217, #9290).
+ */
+export function clearRevokedMeetingsQueries(
+  qc: Pick<QueryClient, 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string; preserveQueryKey?: QueryKey },
+): void {
+  const preserveHash = scope.preserveQueryKey ? hashKey(scope.preserveQueryKey) : null;
+  qc.removeQueries({
+    queryKey: ['meetings'],
+    predicate: (query) => {
+      const key = query.queryKey;
+      if (key[0] !== 'meetings' || key[2] !== scope.serverUrl || key[3] !== scope.orgSlug) {
+        return false;
+      }
+      return preserveHash === null || hashKey(key) !== preserveHash;
+    },
+  });
 }
 
 export { isLikelyNetworkError };

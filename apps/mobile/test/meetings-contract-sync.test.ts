@@ -13,7 +13,16 @@ import {
   AGENDA_PREP_DECISIONS_MAX,
   AGENDA_PREP_LINE_MAX,
   AGENDA_PREP_MAX_ITEMS,
+  buildMinutesShareUrl,
+  buildTranscriptSearchInput,
+  MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
+  MEETING_SEARCH_PAGE_MAX,
+  MINUTES_LINK_DAYS,
+  MINUTES_LINK_STATES,
+  MINUTES_LINKS_MAX,
+  MINUTES_PAGE_PATH,
+  MINUTES_TOKEN_PATTERN,
   OPEN_ACTIONS_OFFSET_MAX,
 } from '../src/screens/meetings/model.ts';
 import {
@@ -62,8 +71,16 @@ interface ContractExports {
   LIVE_CONSENT_METHODS: readonly string[];
   MAX_MEETING_AUDIO_BYTES: number;
   MEETING_AUDIO_TYPES: readonly string[];
+  MEETING_SEARCH_HITS_MAX: number;
+  MEETING_SEARCH_PAGE_MAX: number;
+  MEETING_SEARCH_QUERY_MAX: number;
   MEETING_SUMMARY_TEMPLATES: readonly string[];
   MEETING_TITLE_MAX: number;
+  MINUTES_LINK_DAYS: number;
+  MINUTES_LINK_STATES: readonly string[];
+  MINUTES_LINKS_MAX: number;
+  MINUTES_PAGE_PATH: string;
+  MINUTES_TOKEN_PATTERN: RegExp;
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
   OPEN_ACTIONS_OFFSET_MAX: number;
@@ -75,6 +92,12 @@ interface ContractExports {
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zMeetingSearchInput: ContractSchema;
+  zMinutesLinkCreate: ContractSchema;
+  zMinutesLinkCreated: ContractSchema;
+  zMinutesLinkList: ContractSchema;
+  zMinutesLinkRevoke: ContractSchema;
+  zMinutesLinkSwitchGet: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
 }
@@ -305,6 +328,39 @@ describe('mobile meetings constants and notice sync with contract', () => {
         confirmed: true,
       }).success,
     ).toBe(true);
+
+    expect(MEETING_SEARCH_MAX).toBe(contract.MEETING_SEARCH_QUERY_MAX);
+    expect(MEETING_SEARCH_HITS_MAX).toBe(contract.MEETING_SEARCH_HITS_MAX);
+    expect(MEETING_SEARCH_PAGE_MAX).toBe(contract.MEETING_SEARCH_PAGE_MAX);
+    expect(MINUTES_PAGE_PATH).toBe(contract.MINUTES_PAGE_PATH);
+    expect(MINUTES_LINK_DAYS).toBe(contract.MINUTES_LINK_DAYS);
+    expect(MINUTES_LINKS_MAX).toBe(contract.MINUTES_LINKS_MAX);
+    expect([...MINUTES_LINK_STATES]).toEqual([...contract.MINUTES_LINK_STATES]);
+    expect(MINUTES_TOKEN_PATTERN.source).toBe(contract.MINUTES_TOKEN_PATTERN.source);
+
+    const searchPayload = buildTranscriptSearchInput({ q: '  chiết khấu ', limit: 20, offset: 0 });
+    expect(searchPayload).not.toBeNull();
+    expect(contract.zMeetingSearchInput.safeParse(searchPayload).success).toBe(true);
+    expect(contract.zMeetingSearchInput.safeParse({ q: 'a' }).success).toBe(false);
+
+    expect(contract.zMinutesLinkSwitchGet.safeParse({}).success).toBe(true);
+    expect(contract.zMinutesLinkList.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(contract.zMinutesLinkCreate.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zMinutesLinkRevoke.safeParse({ meetingId: MEETING_ID, linkId: FILE_ID }).success,
+    ).toBe(true);
+
+    const token = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_';
+    const createdSample = {
+      linkId: FILE_ID,
+      token,
+      expiresAt: '2027-01-09T08:00:00.000Z',
+      path: `${MINUTES_PAGE_PATH}#${token}`,
+    };
+    expect(contract.zMinutesLinkCreated.safeParse(createdSample).success).toBe(true);
+    expect(buildMinutesShareUrl(SERVER, { path: createdSample.path, token: createdSample.token })).toBe(
+      `${SERVER}${MINUTES_PAGE_PATH}#${token}`,
+    );
   });
 });
 
