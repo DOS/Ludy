@@ -43,5 +43,7 @@ describe.skipIf(!config)('sales call insights gold set (live)', () => {
     // Only that every case ran is asserted (a call that threw is `failed`; a reply that could not be read scores as no items). The quality numbers are reported and not enforced on the first runs.
     expect(summary.cases).toBe(SALES_GOLD_CASES.length);
     expect(summary.failed, 'a case could not run: see the report').toBe(0);
+    // A wrong endpoint, or a model that answers in prose, gives replies that cannot be read: they score as no items and are not `failed`, so a run where nothing could be read has measured nothing.
+    expect(summary.empty, 'no reply could be read as an answer: the run measured nothing, see the report').toBeLessThan(summary.cases);
   }, 900_000);
 });

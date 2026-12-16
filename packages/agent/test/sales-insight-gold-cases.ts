@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The cases of the sales call insights gold set (#9284): what a careful person lists for the invented scripts of docs/runbooks/meetings-eval-scripts/ that are sales-shaped, with the line ids that state each item (see
 // meeting-ask-gold-lines.ts for how a line id is made). Script 5 is a customer call about a late order, script 6 a supplier price negotiation (the supplier's rep is our side, the bakery's two people are the customer),
-// script 1 a weekly sales meeting with no customer speaking (the contrast case: no concerns and no buying signals, only next steps). Every name is invented. The `needs` list (#9278) holds what the customer says they need or want, cited on lines no other gold item uses, so a model is not marked down for filing an ambiguous line in another list.
+// script 1 a weekly sales meeting with no customer speaking (the contrast case: the talk share is none and only its next steps are scored, since the staff relay customer concerns there). Every name is invented. The `needs` list (#9278) holds what the customer says they need or want, cited on lines no other gold item uses, so a model is not marked down for filing an ambiguous line in another list.
 import type { GoldItem, SalesGoldCase } from './sales-insight-gold-run.ts';
 
 const HOP_05_ITEMS: readonly GoldItem[] = [
@@ -16,15 +16,15 @@ const HOP_05_ITEMS: readonly GoldItem[] = [
   { bucket: 'concerns', text: 'Anh Phát muốn chiết khấu mười lăm phần trăm cho cả đơn và bên bán chịu hết tiền vận chuyển.', lineIds: ['hop-05:016'] },
   { bucket: 'concerns', text: 'Anh Phát thấy năm phần trăm là ít, vì trễ mười ngày và khách quen đã nghe tin.', lineIds: ['hop-05:018'] },
   { bucket: 'concerns', text: 'Anh Phát muốn bên bán gọi liền khi đơn có chuyện, đừng để anh phải hỏi.', lineIds: ['hop-05:032'] },
-  { bucket: 'nextSteps', text: 'Tuấn cho xe đợt hai đi thứ sáu, ngày hai mươi bảy, giao chậm nhất thứ năm, ngày ba tháng mười hai.', owner: 'Tuấn', lineIds: ['hop-05:022'] },
-  { bucket: 'nextSteps', text: 'Hương gửi anh Phát ảnh chụp tiến độ ở xưởng vào cuối mỗi tuần cho đến khi giao xong.', owner: 'Hương', lineIds: ['hop-05:033'] },
+  { bucket: 'nextSteps', text: 'Tuấn cho xe đợt hai đi thứ sáu, ngày hai mươi bảy, giao chậm nhất thứ năm, ngày ba tháng mười hai.', owner: 'Tuấn', lineIds: ['hop-05:022', 'hop-05:037'] },
+  { bucket: 'nextSteps', text: 'Hương gửi anh Phát ảnh chụp tiến độ ở xưởng vào cuối mỗi tuần cho đến khi giao xong.', owner: 'Hương', lineIds: ['hop-05:033', 'hop-05:037'] },
   { bucket: 'nextSteps', text: 'Hương gửi văn bản thỏa thuận cho anh Phát trước chiều mai, thứ sáu ngày hai mươi.', owner: 'Hương', lineIds: ['hop-05:037'] },
   { bucket: 'nextSteps', text: 'Phát trả lời xác nhận văn bản trong ngày thứ hai, hai mươi ba.', owner: 'Phát', lineIds: ['hop-05:038'] },
-  { bucket: 'nextSteps', text: 'Tuấn đặt xe đợt một trong chiều nay và báo chị Hương trước thứ sáu.', owner: 'Tuấn', lineIds: ['hop-05:039'] },
+  { bucket: 'nextSteps', text: 'Tuấn đặt xe đợt một trong chiều nay và báo chị Hương trước thứ sáu.', owner: 'Tuấn', lineIds: ['hop-05:037', 'hop-05:039'] },
 ];
 
 const HOP_06_ITEMS: readonly GoldItem[] = [
-  { bucket: 'needs', text: 'Cúc muốn kéo hạn thanh toán từ mười lăm ngày lên ba mươi ngày.', lineIds: ['hop-06:035'] },
+  { bucket: 'needs', text: 'Cúc nhờ anh Bách ghi điều kiện thanh toán vào hợp đồng.', lineIds: ['hop-06:039'] },
   { bucket: 'needs', text: 'Sơn cần bơ giao trước tám giờ sáng vì thợ làm bánh cần bơ sớm.', lineIds: ['hop-06:041'] },
   { bucket: 'buyingSignals', text: 'Cúc cam kết mua tối thiểu bốn trăm ký mỗi tháng và ký hợp đồng sáu tháng.', lineIds: ['hop-06:011'] },
   { bucket: 'buyingSignals', text: 'Sơn cho biết dịp Tết tiệm lấy tới năm trăm hai chục, năm trăm ba chục ký.', lineIds: ['hop-06:017'] },
@@ -34,20 +34,20 @@ const HOP_06_ITEMS: readonly GoldItem[] = [
   { bucket: 'concerns', text: 'Sơn nghi giá vốn thực tế thấp hơn nhiều vì anh Bách nhập số lượng lớn.', lineIds: ['hop-06:013'] },
   { bucket: 'concerns', text: 'Cúc thấy giá hai trăm linh hai còn cao quá, chỉ chịu tăng năm nghìn.', lineIds: ['hop-06:015'] },
   { bucket: 'concerns', text: 'Sơn thấy cam kết mua tối thiểu hơi nặng vì có tháng chỉ lấy ba trăm tám mươi ký.', lineIds: ['hop-06:026'] },
-  { bucket: 'concerns', text: 'Cúc xin kéo hạn thanh toán lên hai mươi lăm ngày vì mùa Tết tiền về chậm.', lineIds: ['hop-06:037', 'hop-06:038'] },
-  { bucket: 'nextSteps', text: 'Bách gửi một thùng mười ký bơ dùng thử miễn phí trước thứ năm, ngày mười chín tháng mười một.', owner: 'Bách', lineIds: ['hop-06:033'] },
-  { bucket: 'nextSteps', text: 'Sơn làm thử bánh sừng bò và bánh quy rồi báo kết quả trước thứ hai, ngày hai mươi ba tháng mười một.', owner: 'Sơn', lineIds: ['hop-06:034'] },
-  { bucket: 'nextSteps', text: 'Bách nói với bên giao hàng giao bơ trước tám giờ sáng.', owner: 'Bách', lineIds: ['hop-06:042'] },
+  { bucket: 'concerns', text: 'Cúc xin kéo hạn thanh toán lên hai mươi lăm ngày vì mùa Tết tiền về chậm.', lineIds: ['hop-06:035', 'hop-06:037', 'hop-06:038'] },
+  { bucket: 'nextSteps', text: 'Bách gửi một thùng mười ký bơ dùng thử miễn phí trước thứ năm, ngày mười chín tháng mười một.', owner: 'Bách', lineIds: ['hop-06:033', 'hop-06:043'] },
+  { bucket: 'nextSteps', text: 'Sơn làm thử bánh sừng bò và bánh quy rồi báo kết quả trước thứ hai, ngày hai mươi ba tháng mười một.', owner: 'Sơn', lineIds: ['hop-06:034', 'hop-06:043'] },
+  { bucket: 'nextSteps', text: 'Bách nói với bên giao hàng giao bơ trước tám giờ sáng.', owner: 'Bách', lineIds: ['hop-06:042', 'hop-06:043'] },
   { bucket: 'nextSteps', text: 'Bách gửi báo giá và hợp đồng bằng văn bản cho chị Cúc trước thứ hai, ngày hai mươi ba.', owner: 'Bách', lineIds: ['hop-06:043'] },
-  { bucket: 'nextSteps', text: 'Cúc ký hợp đồng trước thứ sáu, ngày hai mươi bảy để kịp giao từ ngày một tháng mười hai.', owner: 'Cúc', lineIds: ['hop-06:044'] },
+  { bucket: 'nextSteps', text: 'Cúc ký hợp đồng trước thứ sáu, ngày hai mươi bảy để kịp giao từ ngày một tháng mười hai.', owner: 'Cúc', lineIds: ['hop-06:043', 'hop-06:044'] },
 ];
 
 const HOP_01_ITEMS: readonly GoldItem[] = [
-  { bucket: 'nextSteps', text: 'Đạt gửi báo giá chính thức cho khách sạn trong ngày mai, ghi rõ điều kiện cọc và ngày giao.', owner: 'Đạt', lineIds: ['hop-01:010', 'hop-01:011'] },
-  { bucket: 'nextSteps', text: 'Đạt gọi chị Oanh trong ngày thứ tư để đòi khoản nợ mười hai triệu đồng và báo lại kết quả.', owner: 'Đạt', lineIds: ['hop-01:013', 'hop-01:014', 'hop-01:015'] },
-  { bucket: 'nextSteps', text: 'Hà gửi bộ mẫu kèm bảng giá bán buôn cho cô Bình trong ngày mai, thứ ba.', owner: 'Hà', lineIds: ['hop-01:019'] },
-  { bucket: 'nextSteps', text: 'Hà làm hình, viết bài và đặt hẹn giờ đăng trước thứ tư, ngày hai mươi lăm tháng mười một.', owner: 'Hà', lineIds: ['hop-01:031'] },
-  { bucket: 'nextSteps', text: 'Thu đặt thêm sáp, một trăm ký, chậm nhất thứ năm, ngày mười chín tháng mười một.', owner: 'Thu', lineIds: ['hop-01:037'] },
+  { bucket: 'nextSteps', text: 'Đạt gửi báo giá chính thức cho khách sạn trong ngày mai, ghi rõ điều kiện cọc và ngày giao.', owner: 'Đạt', lineIds: ['hop-01:010', 'hop-01:011', 'hop-01:039'] },
+  { bucket: 'nextSteps', text: 'Đạt gọi chị Oanh trong ngày thứ tư để đòi khoản nợ mười hai triệu đồng và báo lại kết quả.', owner: 'Đạt', lineIds: ['hop-01:013', 'hop-01:014', 'hop-01:015', 'hop-01:039'] },
+  { bucket: 'nextSteps', text: 'Hà gửi bộ mẫu kèm bảng giá bán buôn cho cô Bình trong ngày mai, thứ ba.', owner: 'Hà', lineIds: ['hop-01:019', 'hop-01:039'] },
+  { bucket: 'nextSteps', text: 'Hà làm hình, viết bài và đặt hẹn giờ đăng trước thứ tư, ngày hai mươi lăm tháng mười một.', owner: 'Hà', lineIds: ['hop-01:031', 'hop-01:039'] },
+  { bucket: 'nextSteps', text: 'Thu đặt thêm sáp, một trăm ký, chậm nhất thứ năm, ngày mười chín tháng mười một.', owner: 'Thu', lineIds: ['hop-01:037', 'hop-01:039'] },
 ];
 
 export const SALES_GOLD_CASES: readonly SalesGoldCase[] = [
@@ -71,7 +71,9 @@ export const SALES_GOLD_CASES: readonly SalesGoldCase[] = [
     id: 'contrast-01',
     meetingId: 'hop-01',
     language: 'vi',
-    deal: { title: 'Họp bán hàng tuần', stage: 'Đang theo dõi' },
+    deal: { title: 'Báo giá cho khách sạn', stage: 'Đang báo giá' },
+    // Nobody of the customer side speaks here, but the sales staff relay what customers said, so real concerns and buying signals are in the lines. Only the next steps and the talk share are scored.
+    scored: ['nextSteps'],
     mapping: { internalNames: ['Thu', 'Đạt', 'Hà'], customerNames: [] },
     items: HOP_01_ITEMS,
   },

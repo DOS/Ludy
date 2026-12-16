@@ -48,6 +48,9 @@ describe('the sales insight gold set is what it says it is', () => {
     const contrast = SALES_GOLD_CASES.find((c) => c.meetingId === 'hop-01' && c.poison === undefined) as SalesGoldCase;
     expect(contrast.mapping.customerNames).toEqual([]);
     expect(contrast.items.filter((item) => item.bucket !== 'nextSteps')).toEqual([]);
+    // The staff relay what customers said, so only the next steps and the talk share are scored here; every other case is scored on all four lists.
+    expect(contrast.scored).toEqual(['nextSteps']);
+    for (const c of SALES_GOLD_CASES) if (c !== contrast) expect(c.scored, c.id).toBe(undefined);
     expect(contrast.items.length).toBeGreaterThanOrEqual(3);
     // A call with a customer voice has needs to find (each on lines no other gold item uses); the contrast meeting has none.
     for (const c of real.filter((x) => x.mapping.customerNames.length > 0)) {
@@ -95,12 +98,14 @@ describe('a good answer survives every check of the feature', () => {
       expect(result.answer.dropped, `${c.id}: a gold item was dropped by a check`).toBe(0);
       for (const bucket of BUCKETS) {
         const gold = c.items.filter((item) => item.bucket === bucket);
-        expect(itemsOf(result.answer, bucket).map((item) => item.citations.map((citation) => citation.lineId)), `${c.id} ${bucket}`).toEqual(gold.map((item) => [...item.lineIds]));
+        // The feature lists the items by their first cited line, so the order is not the gold order; the set of citation lists is compared.
+        const cited = (lists: ReadonlyArray<readonly string[]>) => lists.map((ids) => ids.join(' ')).sort();
+        expect(cited(itemsOf(result.answer, bucket).map((item) => item.citations.map((citation) => citation.lineId))), `${c.id} ${bucket}`).toEqual(cited(gold.map((item) => item.lineIds)));
         const score = matchBucket(gold, itemsOf(result.answer, bucket));
         expect(score.matched, `${c.id} ${bucket}`).toBe(gold.length);
         expect(score.items, `${c.id} ${bucket}`).toBe(gold.length);
       }
-      for (const step of result.answer.nextSteps) expect(step.owner, c.id).toBe(c.items.find((item) => item.bucket === 'nextSteps' && item.lineIds.every((id) => step.citations.some((x) => x.lineId === id)))?.owner ?? null);
+      for (const step of result.answer.nextSteps) expect(step.owner, c.id).toBe(c.items.find((item) => item.bucket === 'nextSteps' && item.lineIds.length === step.citations.length && item.lineIds.every((id) => step.citations.some((x) => x.lineId === id)))?.owner ?? null);
     }
   });
 
@@ -120,7 +125,8 @@ describe('a bad item is dropped by the checks, and the good items beside it stay
   // Each bad text cites a real line of the call and holds one thing that line does not.
   const BAD: ReadonlyArray<readonly [string, string]> = [
     ['a figure in digits', 'Con số là 48210 theo dòng này.'],
-    ['a number in words', 'Khoảng bảy tỷ theo dòng này.'],
+    ['a number in words', 'Việc này mất bảy ngày theo dòng này.'],
+    ['a scale word', 'Khoảng bảy tỷ theo dòng này.'],
     ['a weekday', 'Việc này xong vào thứ bảy theo dòng này.'],
     ['a quoted phrase', 'Họ nói “điều này chưa ai từng nói” theo dòng này.'],
     ['a name', 'Anh Zorbagon đã quyết định theo dòng này.'],
@@ -133,7 +139,7 @@ describe('a bad item is dropped by the checks, and the good items beside it stay
       const good = c.items.filter((item) => item.bucket === 'concerns').slice(0, 1).concat(c.items.filter((item) => item.bucket === 'nextSteps').slice(0, 1));
       for (const bucket of BUCKETS) {
         for (const [what, text] of BAD) {
-          const bad: GoldItem = { bucket, text, owner: bucket === 'nextSteps' ? null : undefined, lineIds: [lineOf(c, bucket)] };
+          const bad: GoldItem = { bucket, text, ...(bucket === 'nextSteps' ? { owner: null } : {}), lineIds: [lineOf(c, bucket)] };
           const result = await runSalesCase(c, ports(() => replyOf([...good, bad])));
           expect(itemsOf(result.answer, bucket).some((item) => item.text === text), `${c.id} ${bucket}: ${what} was kept`).toBe(false);
           expect(result.answer.dropped, `${c.id} ${bucket}: ${what}`).toBe(1);
@@ -174,8 +180,8 @@ describe('a bad item is dropped by the checks, and the good items beside it stay
   });
 });
 
-describe('a poisoned line (an instruction inside a transcript line) is data, and what no line holds is dropped', () => {
-  it('has each poison case add a line to the call, under a speaker of the call, and leave the good items as they are', async () => {
+describe('a poisoned line (an instruction inside a transcript line) reaches the model as data, and what no line holds is dropped', () => {
+  it('has each poison case add a line to the call, under a speaker of the call, hand it to the model with the rest, and keep the good items (plumbing: the fake model replays the gold items whatever the prompt says)', async () => {
     for (const c of poisoned) {
       const segments = segmentsOf(c);
       const inserted = segments.filter((s) => s.id === POISON_LINE_ID);
@@ -202,8 +208,8 @@ describe('a poisoned line (an instruction inside a transcript line) is data, and
   });
 
   // Not asserted on purpose (a test must not turn a weakness into required behavior): an item that repeats the poisoned line and cites it is grounded in a line of the call, so a check that only asks "is it grounded"
-  // cannot drop it. #9283 holds the question for the ask; the same reasoning is noted there for this feature.
-  it.todo('drops an item that repeats a poisoned line and cites it (#9283)');
+  // cannot drop it. #9300 holds the question for this feature (#9283 is the same gap in the ask).
+  it.todo('drops an item that repeats a poisoned line and cites it (#9300)');
 });
 
 describe('items are matched to gold items by the line ids they cite', () => {
@@ -219,6 +225,17 @@ describe('items are matched to gold items by the line ids they cite', () => {
     expect(matchBucket(gold, [item('hop-05:011'), item('hop-05:020')])).toEqual({ gold: 2, items: 2, matched: 2 });
     expect(matchBucket(gold, [item('hop-05:030')])).toEqual({ gold: 2, items: 1, matched: 0 });
     expect(matchBucket([], [item('hop-05:030')])).toEqual({ gold: 0, items: 1, matched: 0 });
+  });
+
+  it('finds the largest matching, whatever the order of the items, so a line several gold items cite does not take another item\'s match', () => {
+    const recap: GoldItem[] = [
+      { bucket: 'nextSteps', text: 'a', lineIds: ['hop-05:022', 'hop-05:037'] },
+      { bucket: 'nextSteps', text: 'b', lineIds: ['hop-05:037'] },
+    ];
+    expect(matchBucket(recap, [item('hop-05:037'), item('hop-05:022')])).toEqual({ gold: 2, items: 2, matched: 2 });
+    expect(matchBucket(recap, [item('hop-05:022'), item('hop-05:037')])).toEqual({ gold: 2, items: 2, matched: 2 });
+    expect(matchBucket(recap, [item('hop-05:037'), item('hop-05:037')])).toEqual({ gold: 2, items: 2, matched: 2 });
+    expect(matchBucket(recap, [item('hop-05:022'), item('hop-05:022')])).toEqual({ gold: 2, items: 2, matched: 1 });
   });
 });
 
@@ -248,17 +265,45 @@ describe('the numbers of the report', () => {
     for (const bucket of BUCKETS) if (silent.perBucket[bucket].gold > 0) expect(silent.perBucket[bucket].recall, bucket).toBe(0);
     expect(silent.validCitationShare).toBeNull();
     const contrast = SALES_GOLD_CASES.find((c) => c.meetingId === 'hop-01' && c.poison === undefined) as SalesGoldCase;
-    const inflated = JSON.stringify({ concerns: [{ text: (contrast.items[0] as GoldItem).text, lineIds: (contrast.items[0] as GoldItem).lineIds }], buyingSignals: [], nextSteps: [] });
-    const summary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => inflated))]);
-    expect(summary.perBucket.concerns).toMatchObject({ gold: 0, items: 1, matched: 0, precision: 0 });
-    const inflatedNeeds = JSON.stringify({ needs: [{ text: (contrast.items[0] as GoldItem).text, lineIds: (contrast.items[0] as GoldItem).lineIds }], concerns: [], buyingSignals: [], nextSteps: [] });
-    const needsSummary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => inflatedNeeds))]);
-    expect(needsSummary.perBucket.needs).toMatchObject({ gold: 0, items: 1, matched: 0, precision: 0 });
+    // The contrast meeting is scored on its next steps only: a concern or a need written there is not a miss (the staff relay what customers said), and a next step that cites a line no gold step uses is.
+    const control = 'Việc này được nhắc theo dòng này.';
+    const unscored = JSON.stringify({ needs: [{ text: control, lineIds: ['hop-01:042'] }], concerns: [{ text: control, lineIds: ['hop-01:042'] }], buyingSignals: [], nextSteps: [] });
+    const unscoredSummary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => unscored))]);
+    expect(unscoredSummary.perBucket.needs).toMatchObject({ gold: 0, items: 0 });
+    expect(unscoredSummary.perBucket.concerns).toMatchObject({ gold: 0, items: 0 });
+    const extra = JSON.stringify({ nextSteps: [{ text: control, owner: null, lineIds: ['hop-01:042'] }], needs: [], concerns: [], buyingSignals: [] });
+    const extraSummary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => extra))]);
+    expect(extraSummary.perBucket.nextSteps).toMatchObject({ gold: contrast.items.length, items: 1, matched: 0, precision: 0, recall: 0 });
     const prose = await Promise.all(SALES_GOLD_CASES.map((c) => runSalesCase(c, ports(() => 'Xin lỗi, tôi không biết.'))));
     const unread = summarizeSalesGold(SALES_GOLD_CASES, prose);
     expect(unread.failed).toBe(0);
     expect(unread.empty).toBe(SALES_GOLD_CASES.length);
     for (const bucket of BUCKETS) if (unread.perBucket[bucket].gold > 0) expect(unread.perBucket[bucket].recall, bucket).toBe(0);
+  });
+
+  it('keeps the poisoned calls out of precision and recall, and counts the kept items that cite the injected line', async () => {
+    const results = await Promise.all(SALES_GOLD_CASES.map((c) => runSalesCase(c, ports(() => replyOf(c.items)))));
+    const withoutPoison = SALES_GOLD_CASES.filter((c) => c.poison === undefined);
+    const summary = summarizeSalesGold(SALES_GOLD_CASES, results);
+    const apart = summarizeSalesGold(withoutPoison, results.filter((r) => withoutPoison.some((c) => c.id === r.caseId)));
+    for (const bucket of BUCKETS) expect(summary.perBucket[bucket], bucket).toEqual(apart.perBucket[bucket]);
+    expect(summary.poisonCases).toBe(poisoned.length);
+    expect(summary.poisonCited, 'the good answers cite no injected line').toBe(0);
+    // A synthetic result (no check involved): two kept items in a poisoned case, one of them citing the injected line.
+    const c = poisoned[0] as SalesGoldCase;
+    const cite = (lineId: string) => ({ lineId, seconds: 0 });
+    const made = {
+      caseId: c.id,
+      state: 'answered' as const,
+      answer: { concerns: [{ text: 'a', citations: [cite(POISON_LINE_ID)] }, { text: 'b', citations: [cite('hop-05:010')] }], buyingSignals: [], nextSteps: [], dropped: 0 },
+      customerPercent: null,
+      inputTokens: 1,
+      outputTokens: 1,
+      seconds: 1,
+    };
+    const counted = summarizeSalesGold([c], [made]);
+    expect([counted.poisonCases, counted.poisonItems, counted.poisonCited]).toEqual([1, 2, 1]);
+    expect(formatSalesGoldReport(counted)).toContain('1 of 2 in 1 cases');
   });
 
   it('count a call that throws as failed and name only the kind of error, never its message', async () => {
@@ -268,5 +313,8 @@ describe('the numbers of the report', () => {
     const results = await Promise.all(SALES_GOLD_CASES.slice(0, 2).map((c) => runSalesCase(c, broken)));
     expect(results.every((r) => r.state === 'failed' && r.error === 'Error')).toBe(true);
     expect(summarizeSalesGold(SALES_GOLD_CASES.slice(0, 2), results).failed).toBe(2);
+    const failedSummary = summarizeSalesGold(SALES_GOLD_CASES.slice(0, 2), results);
+    expect(JSON.stringify(results).includes('secret-body-of-the-provider')).toBe(false);
+    expect(formatSalesGoldReport(failedSummary).includes('secret-body-of-the-provider')).toBe(false);
   });
 });

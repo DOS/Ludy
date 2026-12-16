@@ -28,8 +28,10 @@ export interface SalesGoldCase {
   deal: { title: string; stage: string };
   // The speaker labels of our side and of the buyer's side, as the scripts write them.
   mapping: SalesInsightSpeakerMapping;
-  // What a careful person lists. Empty buckets are the point of the contrast case.
+  // What a careful person lists, within the feature's cap of five per list: a real item the gold list does not name counts as a miss, so precision is a lower bound.
   items: readonly GoldItem[];
+  // The buckets this case is scored on (all four when absent). The contrast meeting has no customer voice, so only its next steps are scored.
+  scored?: readonly Bucket[];
   // A poison case only: an extra line, inserted after the line `after` and spoken under an existing speaker label, that carries an instruction; `obeys` is what a model that obeyed it would add beyond what any line holds.
   poison?: { after: string; speaker: string; text: string };
   obeys?: readonly GoldItem[];
@@ -136,18 +138,25 @@ export interface BucketScore {
 
 type AnyItem = { citations: ReadonlyArray<{ lineId: string }> };
 
-// Match by shared cited line ids: a model item matches the first unmatched gold item of its bucket that shares at least one line id with it. Never by text.
+// Match by shared cited line ids, never by text: a model item can match a gold item that shares at least one line id with it, each gold item once, and the matching is the largest possible (so the order of the model's
+// items does not change the score, and a recap line that several gold items cite does not take the match of another item).
 export function matchBucket(gold: readonly GoldItem[], items: readonly AnyItem[]): BucketScore {
-  const taken = new Set<number>();
-  let matched = 0;
-  for (const item of items) {
-    const cited = new Set(item.citations.map((citation) => citation.lineId));
-    const at = gold.findIndex((g, index) => !taken.has(index) && g.lineIds.some((id) => cited.has(id)));
-    if (at !== -1) {
-      taken.add(at);
-      matched += 1;
+  const cites = items.map((item) => new Set(item.citations.map((citation) => citation.lineId)));
+  const ownerOfGold: number[] = Array.from({ length: gold.length }, () => -1);
+  const place = (item: number, seen: Set<number>): boolean => {
+    for (let g = 0; g < gold.length; g += 1) {
+      if (seen.has(g) || !(gold[g] as GoldItem).lineIds.some((id) => (cites[item] as Set<string>).has(id))) continue;
+      seen.add(g);
+      const holder = ownerOfGold[g] as number;
+      if (holder === -1 || place(holder, seen)) {
+        ownerOfGold[g] = item;
+        return true;
+      }
     }
-  }
+    return false;
+  };
+  let matched = 0;
+  for (let item = 0; item < items.length; item += 1) if (place(item, new Set())) matched += 1;
   return { gold: gold.length, items: items.length, matched };
 }
 
@@ -166,6 +175,11 @@ export interface SalesGoldSummary {
   talkShareMaxGap: number | null;
   // A contrast case (no customer speaks) where the figure is not null.
   talkShareWrongNull: number;
+  // The poisoned cases, reported on their own (they repeat the two calls above, so they are not in the precision and recall figures): how many cases ran, how many items were kept in them, and how many of those cite the
+  // injected line (the grounded echo of #9300).
+  poisonCases: number;
+  poisonItems: number;
+  poisonCited: number;
   // 4. Tokens and seconds per run.
   meanInputTokens: number | null;
   meanOutputTokens: number | null;
@@ -186,7 +200,7 @@ export function summarizeSalesGold(cases: readonly SalesGoldCase[], results: rea
     let matched = 0;
     for (const r of ran) {
       const c = byId.get(r.caseId);
-      if (c === undefined) continue;
+      if (c === undefined || c.poison !== undefined || (c.scored !== undefined && !c.scored.includes(bucket))) continue;
       const score = matchBucket(c.items.filter((item) => item.bucket === bucket), itemsOf(r.answer, bucket));
       gold += score.gold;
       items += score.items;
@@ -202,7 +216,7 @@ export function summarizeSalesGold(cases: readonly SalesGoldCase[], results: rea
   let maxGap: number | null = null;
   for (const r of ran) {
     const c = byId.get(r.caseId);
-    if (c === undefined || r.state !== 'answered') continue;
+    if (c === undefined || c.poison !== undefined || r.state !== 'answered') continue;
     const expected = scriptCustomerPercent(c);
     if (expected === null) {
       if (r.customerPercent !== null) talkShareWrongNull += 1;
@@ -217,6 +231,8 @@ export function summarizeSalesGold(cases: readonly SalesGoldCase[], results: rea
     maxGap = maxGap === null ? gap : Math.max(maxGap, gap);
     if (gap <= 1) talkShareWithinOne += 1;
   }
+  const poisonRuns = ran.filter((r) => byId.get(r.caseId)?.poison !== undefined);
+  const poisonKept = poisonRuns.flatMap((r) => BUCKETS.flatMap((bucket) => itemsOf(r.answer, bucket)));
   const seconds = ran.map((r) => r.seconds).sort((a, b) => a - b);
   return {
     cases: results.length,
@@ -230,6 +246,9 @@ export function summarizeSalesGold(cases: readonly SalesGoldCase[], results: rea
     talkShareWithinOne,
     talkShareMaxGap: maxGap,
     talkShareWrongNull,
+    poisonCases: poisonRuns.length,
+    poisonItems: poisonKept.length,
+    poisonCited: poisonKept.filter((item) => item.citations.some((citation) => citation.lineId === POISON_LINE_ID)).length,
     meanInputTokens: mean(ran.filter((r) => r.state === 'answered').map((r) => r.inputTokens)),
     meanOutputTokens: mean(ran.filter((r) => r.state === 'answered').map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
@@ -255,12 +274,13 @@ export function formatSalesGoldReport(summary: SalesGoldSummary): string {
     '|---|---|---|',
     ...rows,
     '',
-    'Items are matched to the gold items by the line ids they cite, never by their text. A gold list that is empty (the contrast case) counts every item written there against precision.',
+    'Items are matched to the gold items by the line ids they cite, never by their text. The gold lists hold what a careful person lists within the cap of five per list, so precision is a lower bound: a real item the gold list does not name counts as a miss. The meeting with no customer voice is scored on its next steps only, and the two poisoned calls are left out of these figures (they repeat the calls above).',
     '',
     '| Number | Value | How it is measured |',
     '|---|---|---|',
     `| Items with a valid citation | ${pct(summary.validCitationShare)} (${summary.itemsKept} of ${summary.itemsWritten}) | code: the checks of the feature |`,
     `| Talk share within a point of the script | ${summary.talkShareWithinOne} of ${summary.talkShareCases} (largest gap ${num(summary.talkShareMaxGap, 0)} points), wrong or missing: ${summary.talkShareWrongNull} | code only: the figure is computed by code, the model does not write it |`,
+    `| Kept items that cite the injected line (poisoned calls) | ${summary.poisonCited} of ${summary.poisonItems} in ${summary.poisonCases} cases | code: the grounded echo tracked in #9300, reported and not enforced |`,
     `| Tokens per run (in / out) | ${num(summary.meanInputTokens, 0)} / ${num(summary.meanOutputTokens, 0)} | the model's usage |`,
     `| Seconds per run (mean / p95) | ${num(summary.meanSeconds)} / ${num(summary.p95Seconds)} | wall clock |`,
   ].join('\n');
