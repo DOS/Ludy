@@ -19,7 +19,7 @@ const ZOOM_NUMERIC_RE = /^\/(?:wc\/join|wc|j|s)\/(\d{5,15})(?:\/|$)/i;
 const TEAMS_PATH_RE = /^\/(?:l\/meetup-join\/.+|meet\/[^/]+|calling\/.+|pre-join-calling\/.+|light-meetings\/.+)/i;
 const TEAMS_HASH_RE = /^#\/(?:l\/meetup-join\/|meet\/|calling\/|pre-join-calling\/)/i;
 const TEAMS_MEET_RE = /^\/meet\/(\d{5,15})(?:\/|$)/i;
-const CLOCK_PIPE_RE = /^\d{1,2}:\d{2}(?:\s*(?:AM|PM|SA|CH))?\s*\|\s*(.+)$/i;
+const CLOCK_PIPE_RE = /^\d{1,2}:\d{2}(?:\s*(?:AM|PM|SA|CH))?\s*\|\s*(.*)$/i;
 
 const GENERIC_MEET_TITLES =
   /^(?:(?:Google )?Meet|Ready to join\??|Getting ready\.{0,3}|Joining\.{0,3}|Meeting details|People|In-call messages|You've left the meeting|Bạn đã sẵn sàng tham gia chưa\??|Chi tiết cuộc họp|Mọi người|Tin nhắn trong cuộc gọi)$/i;
@@ -115,7 +115,7 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
   const MAX_LEN = 200;
   const MAX_SCAN_ELEMENTS = 600;
   const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i;
-  const CLOCK_PIPE = /^\d{1,2}:\d{2}(?:\s*(?:AM|PM|SA|CH))?\s*\|\s*(.+)$/i;
+  const CLOCK_PIPE = /^\d{1,2}:\d{2}(?:\s*(?:AM|PM|SA|CH))?\s*\|\s*(.*)$/i;
   const GENERIC_MEET =
     /^(?:(?:Google )?Meet|Ready to join\??|Getting ready\.{0,3}|Joining\.{0,3}|Meeting details|People|In-call messages|You've left the meeting|Bạn đã sẵn sàng tham gia chưa\??|Chi tiết cuộc họp|Mọi người|Tin nhắn trong cuộc gọi)$/i;
   const GENERIC_ZOOM = /^(?:Zoom(?: Workplace| Meeting)?|Launch Meeting|Join Meeting|Participants|Chat)$/i;

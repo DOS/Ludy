@@ -121,6 +121,7 @@ describe('detectActiveMeetingTab & platform labels', () => {
 describe('room title sanitization, DOM scraping & banner detail', () => {
   it('sanitizes platform noise, clock prefixes, raw codes, control characters, and caps at 200 chars', () => {
     expect(cleanExtractedRoomTitle('google_meet', '7:59 PM | BD Meeting')).toBe('BD Meeting');
+    expect(cleanExtractedRoomTitle('google_meet', '7:59 PM |')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', '19:59 |   BD\u0000\u001f   Meeting  ')).toBe('BD Meeting');
     expect(cleanExtractedRoomTitle('google_meet', 'Meet - upq-uhaz-ibm')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', '7:59 PM | upq-uhaz-ibm')).toBeNull();
@@ -210,6 +211,7 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
         makeEl({ text: '7:59 PM | Chat Secret', noise: true }),
         makeEl({
           text: '7:59 PM | Private Descendant Chat',
+          children: [makeEl({ text: 'Private Descendant Chat', noise: true })],
           childNodes: [
             { nodeType: 3, textContent: '7:59 PM | ' },
             {
@@ -923,6 +925,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     expect(ui.idMap.get('meeting-visibility-hint')?.textContentValue()).toBe(VIETNAMESE.meetingVisibilityHint);
     expect(ui.getExecuteScriptCalls()).toBe(1);
 
+    const preStartLangEl = ui.idMap.get('meeting-language')!;
     ui.idMap.get('meeting-language')!.selectOption('en');
     ui.idMap.get('meeting-visibility')!.selectOption('org');
     ui.idMap.get('method')!.selectOption('in_call_chat');
@@ -939,11 +942,11 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
       visibility: 'org',
     });
 
-    // After start succeeds, language & visibility reset to defaults ('vi' & 'attendees').
+    // Wait for post-start render() to commit fresh DOM before checking reset state and executeScript cache.
     await vi.waitFor(() => {
-      expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
+      expect(ui.idMap.get('meeting-language')).not.toBe(preStartLangEl);
+      expect(ui.idMap.get('agreed')?.checked).toBe(false);
     });
-    // Re-rendering without changing tabId/url reuses the cached extracted room title without re-running executeScript.
     expect(ui.getExecuteScriptCalls()).toBe(1);
     expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
     const langOpts = ui.idMap.get('meeting-language')!.children as FakeEl[];
