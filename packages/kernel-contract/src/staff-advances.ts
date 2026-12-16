@@ -137,5 +137,9 @@ export const zAdvanceSettlePrepareInput = z.strictObject({
   legalEntityId: zId.optional(),
   selectedIds: z.array(zId).max(ADVANCE_SETTLE_SELECTED_MAX),
   refundAmount: zMoney.optional(),
+}).superRefine((val, ctx) => {
+  if (val.selectedIds.length === 0 && (!val.refundAmount || val.refundAmount === "0")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Phiếu quyết toán không được rỗng (cần ít nhất 1 chứng từ hoặc có hoàn tiền)" });
+  }
 });
 export type AdvanceSettlePrepareInput = z.infer<typeof zAdvanceSettlePrepareInput>;

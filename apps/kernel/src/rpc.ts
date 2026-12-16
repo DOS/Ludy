@@ -7666,7 +7666,7 @@ export function createRpcHandler(
         }),
       ),
     },
-        financeDebtOffset: {
+    financeDebtOffset: {
       candidates: os.financeDebtOffset.candidates.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.candidates", input, { actor, orgId }))),
       propose: os.financeDebtOffset.propose.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query("finance.debt_offset.propose", input, { actor, orgId }))),
     },

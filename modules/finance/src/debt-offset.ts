@@ -5,6 +5,7 @@ import {
   DEBT_OFFSET_CANDIDATES_MAX,
   zDebtOffsetCandidates,
   zDebtOffsetCandidatesInput,
+  type DebtOffsetCandidatesInput,
   type DebtOffsetCandidate,
   type DebtOffsetCandidates,
   type DebtOffsetProposeInput,
@@ -12,7 +13,8 @@ import {
   type JournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, canonical } from '@ludy/l10n-vn';
+import { Decimal } from "@ludy/l10n-vn";
+import { canonical } from "./domain/money.ts";
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';

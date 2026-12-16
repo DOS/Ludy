@@ -341,7 +341,8 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           </Link>
         </div>
       </Card>
-      <DebtOffsetAdvancePanel slug={slug} legalEntityId={legalEntityId} />
+      <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})}
+          ready={ready} />
     </section>
   );
 }
