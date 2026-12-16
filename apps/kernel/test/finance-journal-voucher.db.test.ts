@@ -227,6 +227,7 @@ suite('general journal vouchers (#888)', () => {
       currency: 'VND',
       amount: '500000',
       legalEntityId: null,
+      supplierPartyId: vendor,
       expenseAccountCode: '6421',
       externalInvoiceId: 'INV-9174',
       month: '2026-10',

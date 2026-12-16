@@ -45,13 +45,13 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debit: vndAmount, credit: '0', memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: '331', debit: vndAmount, credit: '0', partyId: (source as any).supplierPartyId ?? null, memo: `Credit memo ${source.externalInvoiceId}` },
       { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
       { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debit: '0', credit: vndAmount, memo: `Invoice ${source.externalInvoiceId}` },
+      { account: '331', debit: '0', credit: vndAmount, partyId: (source as any).supplierPartyId ?? null, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 
@@ -63,7 +63,7 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('command', '=', 'finance.journal_voucher.record')
-    .where('status', 'in', ['pending', 'approved', 'executed'])
+    .where('status', 'in', ['pending', 'approved'])
     .where('payload', '@>', { adInvoicePosting: { adInvoiceId } })
     .limit(1)
     .executeTakeFirst();
@@ -128,7 +128,7 @@ export const adInvoicePostingStatus = defineQuery({
         .select(['id', sql<string>`payload->'adInvoicePosting'->>'adInvoiceId'`.as('ad_invoice_id')])
         .where('org_id', '=', ctx.orgId)
         .where('command', '=', 'finance.journal_voucher.record')
-        .where('status', 'in', ['pending', 'approved', 'executed'])
+        .where('status', 'in', ['pending', 'approved'])
         .where(sql`payload->'adInvoicePosting'->>'adInvoiceId'`, 'in', Array.from(unpostedIds))
         .execute();
 
