@@ -134,7 +134,7 @@ export const printPayload = defineQuery({
       const lines: FinanceVoucherPrintPayloadLine[] = [];
       const plines = await ctx.trx
         .selectFrom('ludy_finance.purchase_line')
-        .select(['debit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
+        .select(['debit_account', 'credit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
         .where('org_id', '=', ctx.orgId)
         .where('document_id', '=', input.id)
         .orderBy('line_no')

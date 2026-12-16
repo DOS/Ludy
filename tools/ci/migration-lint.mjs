@@ -177,8 +177,8 @@ export function lex(sql, firstLine = 1, comments = undefined, afterCode = false)
       let depth = 1;
       let k = i + 2;
       while (k < n && depth > 0) {
-        if (sql[k] === '/' && sql[k + 1] === '*') { depth++; k += 2; };
-        else if (sql[k] === '*' && sql[k + 1] === '/') { depth--; k += 2; };
+        if (sql[k] === '/' && sql[k + 1] === '*') { depth++; k += 2; }
+        else if (sql[k] === '*' && sql[k + 1] === '/') { depth--; k += 2; }
         else k++;
       }
       advance(k);
