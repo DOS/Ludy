@@ -475,7 +475,6 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     if (typeof status.error === 'string' && status.error.trim().length > 0) {
       if (
         /\b401\b|\bunauthorized\b|\bforbidden\b/i.test(status.error) &&
-        activeTempUri === null &&
         activeTarget &&
         !tokenRecoveryAttempted
       ) {
@@ -636,6 +635,12 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       return false;
     }
     return true;
+  }
+
+  function clearInFlightLoad(myEpoch: number): void {
+    if (inFlightLoad?.epoch === myEpoch) {
+      inFlightLoad = null;
+    }
   }
 
   async function loadInternal(
@@ -838,9 +843,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
         return { ok: true };
       } finally {
-        if (inFlightLoad?.epoch === myEpoch) {
-          inFlightLoad = null;
-        }
+        clearInFlightLoad(myEpoch);
       }
     })();
 

@@ -126,6 +126,10 @@ function ActionItemCard(props: {
   }, [state.preselectedSeatId, state.selectableSeats]);
 
   const clockLabel = formatTranscriptClock(item.transcriptSeconds);
+  const seekTargetSeconds =
+    typeof item.transcriptSeconds === 'number' && Number.isFinite(item.transcriptSeconds)
+      ? item.transcriptSeconds
+      : null;
   const dueLabel = formatActionItemDue(item, locale);
   const preselectedSeat =
     state.preselectedSeatId
@@ -148,11 +152,11 @@ function ActionItemCard(props: {
           {item.tainted ? <Badge label={t('meetings.detail.taintedBadge')} tone="warn" /> : null}
           {state.isAccepted ? <Badge label={t('meetings.detail.acceptedBadge')} tone="success" /> : null}
           {clockLabel ? (
-            onSeekTo && item.transcriptSeconds !== null ? (
+            onSeekTo && seekTargetSeconds !== null ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('meetings.detail.audio.seekToA11y', { time: clockLabel })}
-                onPress={() => onSeekTo(item.transcriptSeconds as number)}
+                onPress={() => onSeekTo(seekTargetSeconds)}
                 style={{
                   minHeight: 48,
                   minWidth: 48,
@@ -755,11 +759,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }, [transcriptWindow.items]);
 
+  const mustStopAudio =
+    isNotFound ||
+    isAuthError ||
+    isModuleDisabled ||
+    effectiveReadOnly ||
+    (meeting !== null && (!meeting.hasAudio || role === 'viewer'));
+
   useEffect(() => {
-    if (!canPlayAudio) {
+    if (mustStopAudio) {
       void activeAudioPort.dispose();
     }
-  }, [canPlayAudio, activeAudioPort]);
+  }, [mustStopAudio, activeAudioPort]);
 
   function maybeScrollToSegmentId(segmentId: string) {
     const cardY = transcriptCardYRef.current;
