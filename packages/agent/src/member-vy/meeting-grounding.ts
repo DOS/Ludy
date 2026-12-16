@@ -70,10 +70,37 @@ const PIECE_DIGITS_MIN = 3;
 // A toll-free or service number has eight to ten digits and a prefix `contactsIn` does not take ("1900 6600", "1800 1234"): 1800 or 1900, then four to six digits. A plain amount looks the same ("19000000"), so a rest
 // that is all zeros or ends in three zeros is a service number only where the text says what it is ("tổng đài 1900 1000"), or it would make the piece "000" and drop every line with ".000" in it.
 const SERVICE_NUMBER_RE = /(?<![0-9])1[89]00[ .-]?[0-9]{4,6}(?![0-9])/g;
+// The words that say what a number is: anywhere in the source text, as before (a hotline is named in the sentence around it in many ways: "Số hotline của cửa hàng ở Hà Nội là 1900 1000", "Tổng đài 24/7: 1900 1000").
+// The only thing added is that a number with a currency word right after it is an amount whatever the source says ("Giao hàng miễn phí, doanh thu 19000000 đồng": the Codex review of #9163).
 const SERVICE_CONTEXT_RE = /t[oổ]ng\s*đ[aà]i|hotline|cskh|đư[oờ]ng\s*dây\s*n[oó]ng|miễn\s*phí|ch[aă]m\s*sóc\s*kh[aá]ch/iu;
-function isServiceNumber(match: string, text: string): boolean {
+// The longest a currency word can be after a number: up to four spaces, the word, and the character after it that must not be a letter or a digit.
+const CURRENCY_AFTER_RE = /^[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}])/iu;
+const CURRENCY_AFTER_SPAN = 16;
+// The 1800/1900 numbers of the text before any amount or date is blanked, in order, each with whether a currency word comes right after it: the blanking of a later amount or date leaves its currency word right after the
+// number in the reading ("Tổng đài 1900 1000 1.500.000 đ"), which must not make the hotline an amount. A number of the reading is matched to the next one of this list with the same digits.
+interface FlatService {
+  text: string;
+  currency: boolean;
+}
+function flatServicesIn(text: string): FlatService[] {
+  const flat = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
+  return [...flat.matchAll(SERVICE_NUMBER_RE)].map((match) => ({ text: match[0], currency: CURRENCY_AFTER_RE.test(flat.slice(match.index + match[0].length, match.index + match[0].length + CURRENCY_AFTER_SPAN)) }));
+}
+// How many entries of a list of the source are looked at for one number or run of the reading: the work stays linear in the text, and one that is not found has no flag (it is read as a number, the stricter side).
+const FLAT_LOOKAHEAD = 8;
+function isServiceNumber(match: string, text: string, flatServices: readonly FlatService[], from: number): { service: boolean; next: number } {
+  let next = from;
+  let currency = false;
+  for (let k = from; k < Math.min(flatServices.length, from + FLAT_LOOKAHEAD); k += 1) {
+    if ((flatServices[k] as FlatService).text !== match) continue;
+    currency = (flatServices[k] as FlatService).currency;
+    next = k + 1;
+    break;
+  }
   const rest = match.replace(/[^0-9]/g, '').slice(4);
-  return (!/^0+$/.test(rest) && !rest.endsWith('000')) || SERVICE_CONTEXT_RE.test(text.normalize('NFKC'));
+  if (!/^0+$/.test(rest) && !rest.endsWith('000')) return { service: true, next };
+  if (currency) return { service: false, next };
+  return { service: SERVICE_CONTEXT_RE.test(text.normalize('NFKC')), next };
 }
 
 // What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
@@ -117,18 +144,43 @@ function sourceReadings(text: string): string[] {
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
 // number, however many groups come after it (at most six groups are put together, and a phone has at most twelve digits).
 const AMOUNT_RUN_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}$/;
-// The amounts written with spaces and a currency word right after them, read in the text before any amount is blanked (the blanking of a later amount leaves its currency word behind, which must not count for this run).
-const CURRENCY_RUN_RE = /(?<![0-9])[1-9]\d{0,2}(?: \d{3}){2,}(?=[ \t]{0,4}(?:đồng|vnđ|vnd|usd|eur|đ|₫)(?![\p{L}\p{N}]))/giu;
-function currencyRunsIn(text: string): ReadonlySet<string> {
-  return new Set(stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ')).match(CURRENCY_RUN_RE) ?? []);
+// The runs of digit groups of the text before any amount or date is blanked, in order, each with whether a currency word comes right after it (the blanking of a later amount leaves its currency word behind, which must not
+// count for this run; and the same run written twice is two runs, only one of which may have the currency: the Codex review of #9163). A run of the reading is matched to the next run of this list that holds it: when the
+// blanking merged it with a neighbour or took a run away, the run has no flag of its own (it is not taken for an amount) and the runs after it are still matched to their own.
+interface FlatRun {
+  text: string;
+  currency: boolean;
 }
-function phoneShapedRuns(reading: string, currencyRuns: ReadonlySet<string>): string[] {
+// Only a run that starts like an amount (one to three digits, then two groups of three at least) can hold an amount-shaped run of the reading, so only those are listed: the list is short, and a run that starts like an
+// amount is compared with a run of the reading in the time of the run of the reading (a crafted source of long runs cannot make the comparison slow).
+const AMOUNT_PREFIX_RE = /^[1-9]\d{0,2}(?: \d{3}){2,}(?: |$)/;
+function flatRunsIn(text: string): FlatRun[] {
+  const flat = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
+  const runs: FlatRun[] = [];
+  for (const match of flat.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
+    if (!AMOUNT_PREFIX_RE.test(match[0])) continue;
+    runs.push({ text: match[0], currency: CURRENCY_AFTER_RE.test(flat.slice(match.index + match[0].length, match.index + match[0].length + CURRENCY_AFTER_SPAN)) });
+  }
+  return runs;
+}
+function phoneShapedRuns(reading: string, flatRuns: readonly FlatRun[]): string[] {
   const phones: string[] = [];
+  let next = 0;
   for (const match of reading.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
     const run = match[0];
     // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word right after it) has no number inside it: only the run as a whole is looked at
     // (the Codex review of #9158). Any other run is scanned from every group, since a number may follow a small figure ("Phòng 12 0901 234 567") and a number may look like an amount ("84 912 345 678", "3 090 123 456").
-    const amount = AMOUNT_RUN_RE.test(run) && currencyRuns.has(run);
+    let amount = false;
+    if (AMOUNT_RUN_RE.test(run)) {
+      for (let k = next; k < Math.min(flatRuns.length, next + FLAT_LOOKAHEAD); k += 1) {
+        const own = flatRuns[k] as FlatRun;
+        // The same run, or a run that the blanking of a date or an amount cut short (the source's run goes on after it): only the first has a flag of its own.
+        if (own.text !== run && !own.text.startsWith(`${run} `)) continue;
+        amount = own.text === run && own.currency;
+        next = k + 1;
+        break;
+      }
+    }
     const groups = run.split(' ');
     for (let from = 0; from < (amount ? 1 : groups.length); from += 1) {
       if (!/^(?:0|84)/.test(groups[from] as string)) continue;
@@ -166,15 +218,21 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
     }
   };
   for (const text of texts) {
-    const currencyRuns = currencyRunsIn(text);
+    const flatRuns = flatRunsIn(text);
+    const flatServices = flatServicesIn(text);
     for (const reading of sourceReadings(text)) {
       for (const contact of contactsIn(reading)) {
         if (!contact.startsWith('tel:')) continue;
         const phone = contact.slice(4);
         if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
       }
-      for (const match of reading.match(SERVICE_NUMBER_RE) ?? []) if (isServiceNumber(match, text)) addPieces(match.replace(/[^0-9]/g, ''));
-      for (const phone of phoneShapedRuns(reading, currencyRuns)) addPieces(phone);
+      let nextService = 0;
+      for (const match of reading.matchAll(SERVICE_NUMBER_RE)) {
+        const found = isServiceNumber(match[0], text, flatServices, nextService);
+        nextService = found.next;
+        if (found.service) addPieces(match[0].replace(/[^0-9]/g, ''));
+      }
+      for (const phone of phoneShapedRuns(reading, flatRuns)) addPieces(phone);
     }
   }
   return pieces;

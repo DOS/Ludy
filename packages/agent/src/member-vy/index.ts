@@ -38,6 +38,7 @@ export * from './meeting-followup-reply.ts';
 export * from './meeting-quote-check.ts';
 export * from './tasks-from-note.ts';
 export * from './tasks-from-source.ts';
+export * from './kickoff-from-note.ts';
 export * from './note-ai.ts';
 export * from './note-knowledge-qa.ts';
 export * from './note-selection-ai.ts';

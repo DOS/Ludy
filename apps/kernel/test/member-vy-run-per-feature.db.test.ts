@@ -45,7 +45,8 @@ suite('one live Vy run per member per feature (#3029)', () => {
       feature === 'notes.summary' ||
       feature === 'notes.todo_suggest' ||
       feature === 'projects.tasks_from_note' ||
-      feature === 'projects.tasks_from_source';
+      feature === 'projects.tasks_from_source' ||
+      feature === 'projects.kickoff_from_note';
     return exec<{ runId: string; resultId: string; expiresAt: string }>(who, 'kernel.member_vy.run.start', {
       feature,
       subjectType: feature.startsWith('meetings.') ? 'meeting' : isNoteFeature ? 'notes.note' : 'member',
@@ -171,7 +172,7 @@ suite('one live Vy run per member per feature (#3029)', () => {
       }
     }
     expect(await liveOf(users.carol)).toEqual([...FEATURES].sort());
-    expect(FEATURES.length, 'the declared member-mode features, and no per-member cap beyond them (ADR-0049 decision 1)').toBe(40);
+    expect(FEATURES.length, 'the declared member-mode features, and no per-member cap beyond them (ADR-0049 decision 1)').toBe(41);
   });
 
   it('ends every live run of the member, whichever the feature, when vy.use is denied, a kill switch is engaged and the member is removed', async () => {
