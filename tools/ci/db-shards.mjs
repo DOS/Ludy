@@ -64,7 +64,14 @@ const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + 
 // `fallback` is the weight of a file with no time (default: the median of the times); `overhead` is added to every file;
 // `share(f)` is the part of the file's time its shard pays (default 1): a file of the `db` project runs beside another one
 // (#9386), so its shard pays about half its time, while a `db-serial` file runs alone.
-export function assignShards(files, times, count, { fallback = median(Object.values(times)), overhead = 0, share = () => 1 } = {}) {
+/**
+ * @param {string[]} files
+ * @param {Record<string, number>} times
+ * @param {number} count
+ * @param {{ fallback?: number; overhead?: number; share?: (file: string) => number }} [options]
+ * @returns {{ files: string[]; seconds: number }[]}
+ */
+export function assignShards(files, times, count, { fallback = median(Object.values(times)), overhead = 0, share = (_file) => 1 } = {}) {
   if (!Number.isInteger(count) || count < 1) throw new Error(`bad shard count ${count}`);
   const weight = (f) => ((times[f] ?? fallback) + overhead) * share(f);
   const shards = Array.from({ length: count }, () => ({ files: [], seconds: 0 }));

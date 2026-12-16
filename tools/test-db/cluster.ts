@@ -4,10 +4,13 @@
 // role password runs under the cluster lock (template.ts, withClusterLock), and a file of that project may only set the
 // shared test passwords (serial-files.mjs, STANDARD_TEST_PASSWORDS; the files that set others run in `db-serial`).
 import { expect, inject } from 'vitest';
-import { STANDARD_TEST_PASSWORDS } from './serial-files.mjs';
-import { parallelPasswordRefusal, withClusterLock } from './template.ts';
+import { parallelPasswordRefusal, STANDARD_TEST_PASSWORDS } from './serial-files.mjs';
+import { withClusterLock } from './template.ts';
 
-export const testRootUrl = (): string | undefined => process.env['LUDY_TEST_ADMIN_URL']?.trim() || undefined;
+// The server the tests run on, the legacy variable as the tests themselves still accept it, so the lock is never skipped
+// while the tests run.
+export const testRootUrl = (): string | undefined =>
+  process.env['LUDY_TEST_ADMIN_URL']?.trim() || process.env['CROVE_TEST_ADMIN_URL']?.trim() || undefined;
 
 // True in the `db` project when it runs files at once (vitest.config.ts provides it).
 const runsBesideOthers = (): boolean => inject('ludyDbParallel') === true;

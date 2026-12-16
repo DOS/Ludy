@@ -48,13 +48,21 @@ export const PASSWORD_HELPERS = Object.freeze([
   'modules/sign/test/invariant/fixtures/db-identifiers.ts',
 ]);
 
+// A computed key naming a role (`[ids.role('app')]`, `[roleName]`); other computed keys are left to the run-time check.
+const COMPUTED_KEY_ENTRY = /\[[^\[\]\n]*role[^\[\]\n]*\]\s*:\s*[^,}\n]+/i;
 const PASSWORD_ENTRY = /\b((?:ludy|crove)_[a-z_]+)['"]?\s*:\s*([^,}\n]+)/g;
 
 // Why this source cannot share the cluster with another file at the same time, or [] when it can.
+/**
+ * @param {string} source
+ * @returns {string[]}
+ */
 export function serialReasons(source) {
   const reasons = [];
   for (const [why, re] of SERIAL_PATTERNS) if (re.test(source)) reasons.push(why);
   if (/\b(?:setRolePasswords|applyRolePasswords|setActiveRolePasswords)\b/.test(source)) {
+    // A role name computed in the key (`[ids.role('app')]: ...`) is not known to get the shared password.
+    if (COMPUTED_KEY_ENTRY.test(source)) reasons.push('role password under a computed name');
     for (const m of source.matchAll(PASSWORD_ENTRY)) {
       const standard = STANDARD_TEST_PASSWORDS[m[1]];
       const value = m[2].trim();
@@ -114,12 +122,23 @@ function fileReasons(absFile, cache, depth = 0) {
 }
 
 // Whether the given repository-relative database test file runs in the `db-serial` project, and why.
+/**
+ * @param {string} file
+ * @param {string} [root]
+ * @param {Map<string, string[]>} [cache]
+ * @returns {string[]}
+ */
 export function serialReasonsOf(file, root = ROOT, cache = new Map()) {
   if (migratesDirectly(file)) return ['migrates for real'];
   return fileReasons(resolve(root, file), cache);
 }
 
 // The files of `files` (repository-relative) that run one at a time, sorted.
+/**
+ * @param {string[]} files
+ * @param {string} [root]
+ * @returns {string[]}
+ */
 export function serialDbFiles(files, root = ROOT) {
   const cache = new Map();
   return files.filter((f) => serialReasonsOf(f, root, cache).length > 0).sort();
@@ -129,4 +148,24 @@ export function serialDbFiles(files, root = ROOT) {
 // migrations take privileges back from roles across the cluster), and not with LUDY_DB_FILE_PARALLEL=off (a way back to one file at a time without a code change).
 export function dbFileParallelism(env = process.env) {
   return !sharedModeRequested(env) && env['LUDY_DB_FILE_PARALLEL']?.trim().toLowerCase() !== 'off';
+}
+
+// The password a file running beside others may set for a role, or why it may not (the files that set other passwords run
+// in the `db-serial` project; setup.ts checks this at run time as the backstop of the list above).
+/**
+ * @param {Record<string, string | undefined>} passwords
+ * @param {Readonly<Record<string, string>>} standard
+ * @param {(role: string) => string} [roleName]
+ * @returns {string | null}
+ */
+export function parallelPasswordRefusal(passwords, standard, roleName = (r) => r) {
+  for (const [raw, value] of Object.entries(passwords)) {
+    if (!value) continue;
+    const role = roleName(raw);
+    if (standard[role] !== value) {
+      const use = standard[role] === undefined ? 'no password for that role' : `'${standard[role]}'`;
+      return `a database test running beside another file set the password of ${role} to a value other than the shared test password; other files' connections as ${role} would fail. Use ${use} or let tools/test-db/serial-files.mjs run the file in the db-serial project (#9386)`;
+    }
+  }
+  return null;
 }

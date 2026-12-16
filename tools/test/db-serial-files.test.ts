@@ -7,8 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { dbTestFiles } from '../ci/db-shards.mjs';
 import { DIRECT_MIGRATE_FILES } from '../test-db/direct-migrate.ts';
-import { dbFileParallelism, PASSWORD_HELPERS, serialDbFiles, serialReasons, serialReasonsOf, STANDARD_TEST_PASSWORDS } from '../test-db/serial-files.mjs';
-import { parallelPasswordRefusal } from '../test-db/template.ts';
+import {
+  dbFileParallelism,
+  parallelPasswordRefusal,
+  PASSWORD_HELPERS,
+  serialDbFiles,
+  serialReasons,
+  serialReasonsOf,
+  STANDARD_TEST_PASSWORDS,
+} from '../test-db/serial-files.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -39,6 +46,7 @@ describe('serial database test files', () => {
     expect(serialReasons("await setRolePasswords(url, { ludy_app: 'app_pw' });")).toEqual(['role password ludy_app']);
     expect(serialReasons('await setRolePasswords(url, { ludy_worker: workerPw });')).toEqual(['role password ludy_worker']);
     expect(serialReasons("await setRolePasswords(url, { ludy_kernel: 'test-kernel-pw' });")).toEqual(['role password ludy_kernel']);
+    expect(serialReasons("await setActiveRolePasswords(url, { [ids.role('app')]: 'ads-app-pw' }, ids);")).toEqual(['role password under a computed name']);
   });
 
   it('runs the files that migrate for real serially, and follows the test helpers a file imports', () => {
@@ -50,9 +58,12 @@ describe('serial database test files', () => {
 
   it('splits the real files: every file in one project, a large share running beside others', () => {
     const all = dbTestFiles(ROOT);
-    const serial = serialDbFiles(all, ROOT);
+    const serial: string[] = serialDbFiles(all, ROOT);
     expect(serial.every((f) => all.includes(f))).toBe(true);
     for (const f of DIRECT_MIGRATE_FILES) expect(serial).toContain(f);
+    // Two files that set their own passwords under computed role names (codex review).
+    expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-attribution.db.test.ts');
+    expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-drafts.db.test.ts');
     expect(serial.length).toBeLessThan(all.length / 2);
   });
 

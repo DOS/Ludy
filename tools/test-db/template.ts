@@ -302,19 +302,3 @@ export async function withClusterLock<T>(rootUrl: string | undefined, fn: () => 
   }
 }
 
-// The password a parallel file may set for a role, or a reason it may not (serial-files.mjs keeps the files that set other
-// passwords in the `db-serial` project; this is the run-time check of that list).
-export function parallelPasswordRefusal(
-  passwords: Record<string, string | undefined>,
-  standard: Readonly<Record<string, string>>,
-  roleName: (role: string) => string = (r) => r,
-): string | null {
-  for (const [raw, value] of Object.entries(passwords)) {
-    if (!value) continue;
-    const role = roleName(raw);
-    if (standard[role] !== value) {
-      return `a database test running beside another file set the password of ${role} to a value other than the shared test password; other files' connections as ${role} would fail. Use ${standard[role] === undefined ? 'no password for that role' : `'${standard[role]}'`} or let tools/test-db/serial-files.mjs run the file in the db-serial project (#9386)`;
-    }
-  }
-  return null;
-}
