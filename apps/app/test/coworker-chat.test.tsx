@@ -816,10 +816,13 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
               slug="acme"
               open={open}
               onOpenChange={setOpen}
+              gmName={COWORKER_ROSTER.gm}
               canUseVy
               permissionsLoaded
               aiMeter={METER_OK}
-              returnFocusRef={triggerRef}
+              todayItems={[]}
+              role="owner"
+              modules={[]}
             />
           </I18nProvider>
         </QueryClientProvider>
