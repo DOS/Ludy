@@ -256,6 +256,170 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    Popover: ({
+      open: controlledOpen,
+      onOpenChange,
+      defaultOpen = false,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      defaultOpen?: boolean;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(defaultOpen);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  };
+});
+
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const MenuCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => {
+      const [open, setOpen] = useState(false);
+      return <MenuCtx.Provider value={{ open, setOpen }}>{children}</MenuCtx.Provider>;
+    },
+    DropdownMenuTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        const rProps = render.props as Record<string, unknown>;
+        return cloneElement(
+          render as ReactElement<Record<string, unknown>>,
+          { ...rest, onClick },
+          children ?? (rProps.children as ReactNode),
+        );
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return ctx.open ? <div role="menu" {...rest}>{children}</div> : null;
+    },
+    DropdownMenuItem: ({ children, onClick, ...rest }: { children?: ReactNode; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuRadioGroup: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="radiogroup" {...rest}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({ children, value, onClick, ...rest }: { children?: ReactNode; value: string; onClick?: () => void } & Record<string, unknown>) => {
+      const ctx = useContext(MenuCtx);
+      return (
+        <button
+          type="button"
+          role="menuitemradio"
+          data-value={value}
+          onClick={() => {
+            onClick?.();
+            ctx.setOpen(false);
+          }}
+          {...rest}
+        >
+          {children}
+        </button>
+      );
+    },
+    DropdownMenuSeparator: () => <hr />,
+  };
+});
+
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  return {
+    Tabs: ({ value, defaultValue, onValueChange, children }: { value?: string; defaultValue?: string; onValueChange?: (v: string) => void; children?: ReactNode }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      return (
+        <TabsCtx.Provider
+          value={{
+            value: current,
+            onValueChange: (next) => {
+              if (value === undefined) setInternal(next);
+              onValueChange?.(next);
+            },
+          }}
+        >
+          <div data-slot="tabs">{children}</div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div role="tablist" {...rest}>{children}</div>
+    ),
+    TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return (
+        <button type="button" role="tab" aria-selected={ctx.value === value} onClick={() => ctx.onValueChange?.(value)} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    TabsContent: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return ctx.value === value ? <div role="tabpanel" {...rest}>{children}</div> : null;
+    },
+  };
+});
+
+// Bootstrap FakeDom with oninput/onchange before react-dom/client initializes its cached event support check.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { NoteProjectKickoffDialog } = await import('../src/components/notes/note-project-kickoff-dialog.tsx');
 const { NoteInspectorPane } = await import('../src/components/note-inspector-pane.tsx');
 const { NotesPage } = await import('../src/routes/notes.tsx');
@@ -372,9 +536,11 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
 
   async function mountNode(locale: 'vi' | 'en', element: ReactNode): Promise<FakeDomNode> {
     const body = domHarness.installScopedDom();
+    const docRecord = globalThis.document as unknown as Record<string, unknown>;
+    docRecord.oninput = null;
+    docRecord.onchange = null;
     const container = document.createElement('div');
     body.appendChild(container);
-    const { createRoot } = await import('react-dom/client');
     const root = createRoot(container);
     domHarness.setMountedRoot(root);
     await act(async () => {
@@ -752,6 +918,8 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     testState.client.setQueryData(['notes', 'list', { view: 'mine' }], [summary]);
     testState.client.setQueryData(['notes', 'list', { view: 'shared' }], []);
     testState.client.setQueryData(['notes', 'get', { noteId: NOTE_ID }], note);
+    testState.client.setQueryData(['projects', 'tasksFromNoteStatus', {}], { available: false, reason: 'off', resetOn: null });
+    testState.client.setQueryData(['projects', 'list', {}], { projects: [], canWrite: true, truncated: false });
     testState.search = { list: 'mine', note: NOTE_ID };
     seedDialogQueries();
 
@@ -762,9 +930,24 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     const menuTrigger = container.querySelector('[data-testid="note-kickoff-project-menu-item"]');
     expect(menuTrigger).not.toBeNull();
 
-    // Clicking the menu item opens NoteProjectKickoffDialog.
+    // Clicking the menu item opens NoteProjectKickoffDialog; Cancel closes it cleanly.
     await act(async () => {
       clickNode(menuTrigger);
+    });
+    expect(container.querySelector('[data-testid="note-project-kickoff-dialog"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-kickoff-cancel-btn"]'));
+    });
+    expect(container.querySelector('[data-testid="note-project-kickoff-dialog"]')).toBeNull();
+
+    // Clicking @Vy doc bar button -> compact CTA in Inspector opens NoteProjectKickoffDialog.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="note-doc-vy-btn"]'));
+    });
+    const inspectorBtn = container.querySelector('[data-testid="note-inspector-kickoff-project-btn"]');
+    expect(inspectorBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(inspectorBtn);
     });
     expect(container.querySelector('[data-testid="note-project-kickoff-dialog"]')).not.toBeNull();
 

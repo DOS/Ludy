@@ -240,13 +240,15 @@ export function NoteProjectKickoffDialog({
       setValidationError(null);
       confirmKeyRef.current = null;
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, vars) => {
+      if (vars.sessionId !== activeSessionRef.current) return;
       setRefineError(errorMessage(err));
     },
   });
 
   const confirmMutation = useMutation({
     mutationFn: async (vars: {
+      sessionId: number;
       payload: ProjectKickoffConfirmInput;
       idempotencyKey: string;
       embedSnapshot: { enabled: boolean; body: string };
@@ -280,25 +282,27 @@ export function NoteProjectKickoffDialog({
         }
       }
 
-      return created;
+      return { created, sessionId: vars.sessionId };
     },
-    onSuccess: async (res) => {
-      confirmKeyRef.current = null;
+    onSuccess: async ({ created, sessionId }) => {
       await Promise.all([refreshProjectQueries(), refreshNotes()]);
-      onCreated?.(res);
-      onOpenChange(false);
+      onCreated?.(created);
+      if (sessionId === activeSessionRef.current) {
+        confirmKeyRef.current = null;
+        onOpenChange(false);
+      }
       toast(
         t('createdToast', {
-          name: res.projectName,
-          milestones: res.milestoneCount,
-          tasks: res.taskCount,
+          name: created.projectName,
+          milestones: created.milestoneCount,
+          tasks: created.taskCount,
         }),
         'success',
         {
           action: {
             label: t('openProjectAction'),
             run: () => {
-              void navigate({ to: '/$slug/projects/$id', params: { slug, id: res.projectId } });
+              void navigate({ to: '/$slug/projects/$id', params: { slug, id: created.projectId } });
             },
           },
         },
@@ -386,22 +390,27 @@ export function NoteProjectKickoffDialog({
 
   const handleRefineWithVy = async () => {
     if (proposeMutation.isPending || settlingRefine || confirmMutation.isPending) return;
+    const sessionId = activeSessionRef.current;
     setRefineError(null);
     setValidationError(null);
     if (editable && beforeAction) {
       setSettlingRefine(true);
       try {
         const savedOk = await beforeAction();
+        if (sessionId !== activeSessionRef.current) return;
         if (!savedOk) {
           setRefineError(t('errors.UNSAVED_NOTE'));
           return;
         }
       } finally {
-        setSettlingRefine(false);
+        if (sessionId === activeSessionRef.current) {
+          setSettlingRefine(false);
+        }
       }
     }
+    if (sessionId !== activeSessionRef.current) return;
     proposeMutation.mutate({
-      sessionId: activeSessionRef.current,
+      sessionId,
       targetSlug: slug,
       targetNoteId: note.id,
     });
@@ -530,6 +539,7 @@ export function NoteProjectKickoffDialog({
     confirmKeyRef.current = keyState;
     submittingRef.current = true;
     confirmMutation.mutate({
+      sessionId: activeSessionRef.current,
       payload,
       idempotencyKey: keyState.key,
       embedSnapshot: {
@@ -539,8 +549,13 @@ export function NoteProjectKickoffDialog({
     });
   };
 
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && confirmMutation.isPending) return;
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
         closeLabel={tCommon('close')}

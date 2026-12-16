@@ -209,7 +209,9 @@ test('Wave 21A Slice 4: 1-click project kickoff from notes (AI-off), ADR-0037 wa
     expect(boardText).toContain(task2);
     expect(boardText).toContain(task3);
 
-    // Verify 2 created milestones inside the project milestones dialog.
+    // Verify 2 created milestones inside the project milestones dialog (opened via more-tabs menu in default tabbed nav).
+    await page.getByTestId('project-tabs-more-trigger').click();
+    await expect(page.getByTestId('project-milestones-button')).toBeVisible();
     await page.getByTestId('project-milestones-button').click();
     const msDialog = page.getByTestId('project-milestones-dialog');
     await waitOpacitySettled(msDialog);
