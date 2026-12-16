@@ -95,6 +95,7 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
       // Khôi phục kết quả của yêu cầu chưa rõ trạng thái bằng khóa cũ
       for (let i = 0; i < remaining.length; i++) {
         const line = remaining[i];
+        if (!line) continue;
         const draft = draftsRef.current[line.id];
         if (!draft) continue;
         const key = keys[line.id] ?? crypto.randomUUID();

@@ -35972,6 +35972,7 @@ export const en = {
       bank: {
         import: 'Import a bank statement',
         ingest: 'Store the lines of a bank feed',
+        multi_match_candidates: 'List the open invoices of a party and a suggested allocation to match several statement lines or invoices',
         line_voucher: 'Read the voucher of a statement line',
         account_suggestion: 'Read the accounts a statement line with no party may be booked to',
         lines: 'List bank statement lines',

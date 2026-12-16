@@ -35976,6 +35976,7 @@ export const vi = {
       bank: {
         import: 'Nhập sao kê ngân hàng',
         ingest: 'Lưu các dòng từ nguồn giao dịch ngân hàng',
+        multi_match_candidates: 'Xem danh sách hóa đơn mở của đối tác cùng đề xuất phân bổ để ghép nhiều dòng sao kê hoặc hóa đơn',
         line_voucher: 'Xem chứng từ của dòng sao kê',
         account_suggestion: 'Xem tài khoản có thể dùng cho dòng sao kê chưa có đối tượng',
         lines: 'Xem các dòng sao kê',
