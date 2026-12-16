@@ -57,6 +57,15 @@ describe('a bracketed phone number is read whatever follows it (#9235)', () => {
     }
   });
 
+  it('stays linear on a long run of spaces or tabs with no bracket after it (the Codex review of #9239)', () => {
+    for (const filler of [' ', '\t', ' \t', '1 ', ' ) ']) {
+      const source = `${filler.repeat(Math.ceil(60_000 / filler.length))}x`;
+      const started = Date.now();
+      phonePiecesIn([source]);
+      expect(Date.now() - started, JSON.stringify(filler)).toBeLessThan(800);
+    }
+  });
+
   it('stays linear on a source of brackets and numbers', () => {
     const source = '(090) 123 4567. 70 ) ( '.repeat(3000);
     const started = Date.now();
