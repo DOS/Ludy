@@ -23,17 +23,22 @@ describe('Docker Hub mirror in CI (#9467)', () => {
   const e2e = read('.github/workflows/e2e.yml');
   const workflows = [ci, e2e, read('.github/workflows/protected.yml')];
 
-  it('names the mirror on every service image and docker run of a Docker Hub image', () => {
+  it('names the mirror, pinned by digest, on every service image', () => {
     for (const w of workflows) {
       expect(w).not.toMatch(/^\s+image: (postgres|supabase\/postgres|pgsty\/minio):/m);
-      expect(w).not.toMatch(/^\s+pgsty\/minio:/m);
-      for (const ref of w.match(/mirror\.gcr\.io\/\S+/g) ?? []) expect(ref).toMatch(/@sha256:[0-9a-f]{64}$/);
+      for (const ref of w.match(/image: mirror\.gcr\.io\/\S+/g) ?? []) expect(ref).toMatch(/@sha256:[0-9a-f]{64}$/);
     }
+  });
+
+  it('pulls MinIO in the database job from the mirror first and Docker Hub on a miss', () => {
+    const db = job(ci, 'db');
+    expect(db).toContain('if docker pull "mirror.gcr.io/$image"; then image="mirror.gcr.io/$image"; fi\n');
+    expect(db).toMatch(/\n {10}image=pgsty\/minio:\S+@sha256:[0-9a-f]{64}\n/);
   });
 
   it('points the daemon at the mirror before the first docker command, only in jobs without services', () => {
     const jobs: [string, string][] = [
-      ...['web', 'kernel-image', 'extract-image', 'media-image', 'bot-image', 'split-stack', 'mcp-conformance'].map((n): [string, string] => [n, job(ci, n)]),
+      ...['unit', 'web', 'kernel-image', 'extract-image', 'media-image', 'bot-image', 'split-stack', 'mcp-conformance', 'backup-drill'].map((n): [string, string] => [n, job(ci, n)]),
       ...['shard', 'ai'].map((n): [string, string] => [n, job(e2e, n)]),
     ];
     for (const [name, whole] of jobs) {

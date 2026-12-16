@@ -143,6 +143,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
@@ -159,7 +163,7 @@ jobs:
       - name: Start MinIO
         run: |
           docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=ludy-ci -e MINIO_ROOT_PASSWORD=ludy-ci-minio \
-            mirror.gcr.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
       # Cap workers at 2 on the 4-vCPU runner (#4072) so Vite transforms, MinIO and child-process-spawning suites
@@ -273,8 +277,11 @@ jobs:
 
       - name: Start MinIO
         run: |
+          # The job has service containers, so the daemon keeps its config (#9467): the mirror first, Docker Hub if it misses.
+          image=pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+          if docker pull "mirror.gcr.io/$image"; then image="mirror.gcr.io/$image"; fi
           docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=ludy-ci -e MINIO_ROOT_PASSWORD=ludy-ci-minio \
-            mirror.gcr.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
+            "$image" server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
       # One shard warns when the timing file is stale or the shards are too full (#5833). It runs before the tests, so the warning
@@ -1142,6 +1149,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
