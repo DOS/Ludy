@@ -21,7 +21,6 @@
 // running is refused and said so (#1044). The Social home keeps the month or week and its day in the address (#1300).
 import { useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
 import { useTranslations } from 'use-intl';
@@ -33,10 +32,12 @@ import { Dialog, DialogContent, DialogTitle } from '@ludy/ui/components/dialog';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { DateInput } from './date-input.tsx';
 import { TimeInput } from './time-input.tsx';
 import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx';
@@ -423,7 +424,7 @@ export function Chip({
             />
           }
         >
-          <MoreHorizontal aria-hidden="true" className="size-3.5" />
+          <MoreHorizontalIcon className="size-3.5" />
         </TooltipTrigger>
         <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
       </Tooltip>
@@ -1443,13 +1444,13 @@ export function SocialCalendar({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(-1)} aria-label={t('calendar.previous')}>
-          <ChevronLeft aria-hidden="true" className="size-4" />
+          <NavIcon name="chevronRight" className="rotate-180" />
         </Button>
         <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setAnchor(startOfDay(new Date()))}>
           {t('calendar.today')}
         </Button>
         <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(1)} aria-label={t('calendar.next')}>
-          <ChevronRight aria-hidden="true" className="size-4" />
+          <NavIcon name="chevronRight" />
         </Button>
         <h3 className="text-sm font-medium text-foreground first-letter:uppercase">{title}</h3>
         <Button

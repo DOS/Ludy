@@ -6,8 +6,8 @@
 // - Optional marketing coworker 3-step AI draft (always tainted draft, metered via AI budget; core works 100% with AI off)
 // - Sandboxed srcDoc preview iframe (sandbox="") with HTML escaping and http(s)-only CTA links
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { MoreHorizontal } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
@@ -1038,7 +1038,7 @@ export function EmailSequencesPanel({
                                 aria-label={t('stepMenuAria', { step: String(idx + 1) })}
                                 className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8 md:min-w-8"
                               >
-                                <MoreHorizontal aria-hidden="true" className="size-4" />
+                                <MoreHorizontalIcon className="size-4" />
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem disabled={idx === 0} onClick={() => moveStep(idx, -1)}>

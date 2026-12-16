@@ -3,7 +3,6 @@
 // - Left pane: subject/preheader, 1-click merge-field chips, visual block toolbar, drag/keyboard reorder, duplicate, delete.
 // - Right pane: Desktop / Mobile width toggle with live pure-React safe preview and server sandboxed iframe preview.
 // Renders strictly through React nodes under Trusted Types.
-import { GripVertical } from 'lucide-react';
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { EmailBlock, EmailTemplateKind, EmailTemplateLocale } from '@ludy/kernel-contract';
@@ -13,6 +12,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Field } from './ui.tsx';
@@ -724,7 +724,7 @@ export function EmailBlockComposer({
                       onDragEnd={handleDragEnd}
                       onKeyDown={(e) => handleDragHandleKeyDown(index, e)}
                     >
-                      <GripVertical aria-hidden="true" className="size-4" />
+                      <ProjectIcon name="grip" />
                     </Button>
                     <Badge variant="outline">{t(`blockTypes.${block.type}`)}</Badge>
                   </div>

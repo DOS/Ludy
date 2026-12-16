@@ -2,7 +2,6 @@
 // Nuelink 3-column empty-state grid, and per-channel settings in a right-side Sheet (#6957).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { SOCIAL_QUEUE_SLOTS_MAX } from '@ludy/kernel-contract';
@@ -14,6 +13,7 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
@@ -873,7 +873,7 @@ export function SocialChannelsPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                         {hasSettings ? (
                           <Button variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setSettingsChannelId(c.id)}>
-                            <SlidersHorizontal aria-hidden="true" className="size-3.5" />
+                            <ProjectIcon name="filters" className="size-3.5" />
                             <span>{t('channelSettings')}</span>
                           </Button>
                         ) : (

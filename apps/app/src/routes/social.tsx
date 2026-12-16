@@ -1,7 +1,6 @@
 // Ludy Social home: what goes out next (an agenda by day), what waits for review, drafts, and what went out.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Calendar, CheckCircle2, ChevronDown, PenLine, Send } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -12,6 +11,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuLinkItem, DropdownMenuSe
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
@@ -488,20 +489,20 @@ function SocialOnboardingCard({ slug, canConnect, showMemberNote }: { slug: stri
     {
       title: t('onboarding.stepComposeTitle'),
       hint: t('onboarding.stepComposeHint'),
-      icon: <PenLine aria-hidden="true" className="size-4 text-primary" />,
+      icon: <ProjectIcon name="edit" className="text-primary" />,
     },
     {
       title: t('onboarding.stepScheduleTitle'),
       hint: t('onboarding.stepScheduleHint'),
-      icon: <Calendar aria-hidden="true" className="size-4 text-primary" />,
+      icon: <ProjectIcon name="calendar" className="text-primary" />,
     },
     {
       title: t('onboarding.stepPublishTitle'),
       hint: t('onboarding.stepPublishHint'),
-      icon: <Send aria-hidden="true" className="size-4 text-primary" />,
+      icon: <NavIcon name="appSocial" className="text-primary" />,
     },
   ];
-  const checkIcon = <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-primary" />;
+  const checkIcon = <ProjectIcon name="check" className="shrink-0 text-primary" />;
   return (
     <Card className="block space-y-6 p-6 sm:p-8" data-testid="social-onboarding-card">
       <div className="max-w-xl space-y-3">
@@ -760,7 +761,7 @@ export function SocialPage() {
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" size="lg" className="max-md:min-h-11" />}>
                 {t('tools.open')}
-                <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground" />
+                <NavIcon name="expand" className="text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 {canWrite && !noChannels && (
