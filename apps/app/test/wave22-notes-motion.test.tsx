@@ -1950,10 +1950,15 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
       await flushAsyncMutation();
     });
 
+    // In FakeDomNode, React 19 initTextarea writes initial controlled <textarea> text to defaultValue
+    // and writes subsequent updates to value.
+    const readTextareaValue = (node: FakeDomNode | null): string =>
+      node ? node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '') : '';
+
     const titleInput = container.querySelector('#note-title');
     const bodyTextarea = container.querySelector('#note-body');
     expect(titleInput?.value).toBe('Ghi chú cold-load');
-    expect(bodyTextarea?.value).toBe('Nội dung cần sửa ngay');
+    expect(readTextareaValue(bodyTextarea)).toBe('Nội dung cần sửa ngay');
 
     // Manual Preview toggle MUST stick across subsequent renders/refetches until user switches back to Write!
     await act(async () => {
@@ -1997,7 +2002,7 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
         cancelable: true,
       });
     });
-    expect(container.querySelector('#note-body')?.value).toBe('Nội dung cập nhật nhẹ');
+    expect(readTextareaValue(container.querySelector('#note-body'))).toBe('Nội dung cập nhật nhẹ');
 
     // 2. Cold load via notes.list placeholder (loadingBody: true) while me.get is pending, then me.get resolves, then notes.get resolves.
     await domHarness.teardownScopedDom();
@@ -2046,7 +2051,7 @@ describe('Wave 22 Slice 4 (#9219): caret coordinates, transitions, zero-skeleton
       await flushAsyncMutation();
     });
     expect(mount2.container.querySelector('[data-testid="note-body-loading"]')).toBeNull();
-    expect(mount2.container.querySelector('#note-body')?.value).toBe('Thân bài B tải xong');
+    expect(readTextareaValue(mount2.container.querySelector('#note-body'))).toBe('Thân bài B tải xong');
 
     // 3. Viewer role and trashed notes stay locked in read-only preview even after me.get resolves.
     await domHarness.teardownScopedDom();
