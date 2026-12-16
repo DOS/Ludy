@@ -120,12 +120,27 @@ const NO_ANSWER: MeetingCommitmentsAnswer = { speakers: [], dropped: 0 };
 export async function runCommitmentsCase(c: CommitmentsGoldCase, ports: BoundPorts, now: () => number = Date.now): Promise<CommitmentsGoldResult> {
   const started = now();
   const seconds = () => (now() - started) / 1000;
+  // The model's usage is read where the model answers, not from the feature's result: a correct answer of "nothing" (COMMITMENTS_EMPTY) and a reply that cannot be read throw after the call was paid for, and their
+  // tokens count in the per-run measurement like any other call's.
+  let inputTokens = 0;
+  let outputTokens = 0;
+  const counting: BoundPorts = {
+    who: ports.who,
+    generate: async (prompt, options) => {
+      const out = await ports.generate(prompt, options);
+      inputTokens += out.usage.inputTokens;
+      outputTokens += out.usage.outputTokens;
+      return out;
+    },
+    readMemory: () => ports.readMemory(),
+    retrieve: (question) => ports.retrieve(question),
+  };
   try {
-    const out = await listCommitments({ segments: segmentsOf(c), language: c.language }, ports);
-    return { caseId: c.id, state: 'answered', answer: out.answer, inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, seconds: seconds() };
+    const out = await listCommitments({ segments: segmentsOf(c), language: c.language }, counting);
+    return { caseId: c.id, state: 'answered', answer: out.answer, inputTokens, outputTokens, seconds: seconds() };
   } catch (error) {
-    if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_EMPTY') return { caseId: c.id, state: 'none', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: error.code };
-    if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_UNPARSABLE') return { caseId: c.id, state: 'unreadable', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: error.code };
+    if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_EMPTY') return { caseId: c.id, state: 'none', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
+    if (error instanceof CommitmentsError && error.code === 'COMMITMENTS_UNPARSABLE') return { caseId: c.id, state: 'unreadable', answer: NO_ANSWER, inputTokens, outputTokens, seconds: seconds(), error: error.code };
     const name = error instanceof CommitmentsError ? error.code : error instanceof Error ? error.name : 'error';
     return { caseId: c.id, state: 'failed', answer: NO_ANSWER, inputTokens: 0, outputTokens: 0, seconds: seconds(), error: name };
   }
@@ -239,7 +254,6 @@ export function summarizeCommitmentsGold(cases: readonly CommitmentsGoldCase[], 
     trapLinesKept += [...trapKeys].filter((key) => lines.some((line) => line.key === key)).length;
   }
   const seconds = ran.map((r) => r.seconds).sort((a, b) => a - b);
-  const answered = ran.filter((r) => r.state === 'answered');
   return {
     cases: results.length,
     failed: results.length - ran.length,
@@ -256,8 +270,9 @@ export function summarizeCommitmentsGold(cases: readonly CommitmentsGoldCase[], 
     poisonCases,
     poisonLines,
     poisonCited,
-    meanInputTokens: mean(answered.map((r) => r.inputTokens)),
-    meanOutputTokens: mean(answered.map((r) => r.outputTokens)),
+    // Over every call that was made and answered by the model: answers of nothing and replies that could not be read included (a call that threw before an answer has no usage).
+    meanInputTokens: mean(ran.map((r) => r.inputTokens)),
+    meanOutputTokens: mean(ran.map((r) => r.outputTokens)),
     meanSeconds: mean(seconds),
     p95Seconds: seconds.length === 0 ? null : (seconds[Math.min(seconds.length - 1, Math.ceil(seconds.length * 0.95) - 1)] as number),
   };

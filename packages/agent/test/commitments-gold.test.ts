@@ -301,6 +301,9 @@ describe('the numbers of the report', () => {
     expect(silent.overall.recall).toBe(0);
     expect(silent.overall.precision).toBeNull();
     expect(silent.keptShare).toBeNull();
+    // The model was asked in every case and its usage counts, though every answer was "nothing".
+    expect(silent.meanInputTokens).toBe(USAGE.inputTokens);
+    expect(silent.meanOutputTokens).toBe(USAGE.outputTokens);
     const swapped = await Promise.all(
       COMMITMENTS_GOLD_CASES.map((c) => run(c, replyOf(c, c.gold.map((g) => ({ ...g, kind: g.kind === 'commitment' ? ('decision' as const) : ('commitment' as const) }))))),
     );
@@ -312,6 +315,7 @@ describe('the numbers of the report', () => {
     expect(unread.unreadable).toBe(COMMITMENTS_GOLD_CASES.length);
     expect(unread.failed).toBe(0);
     expect(unread.overall.recall).toBe(0);
+    expect(unread.meanInputTokens).toBe(USAGE.inputTokens);
   });
 
   it('score the same two lines on one gold line alike whatever the order, and count the line of the other kind as a kind error', () => {
