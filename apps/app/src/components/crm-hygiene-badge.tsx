@@ -12,8 +12,10 @@ import {
   type MstRiskWarning,
   type MxHealthStatus,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { FollowupDraftAction } from './followup-draft.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -127,104 +129,112 @@ export function HygieneRiskBanner({
   }
 
   const severe = hasSuppressed || hasMstRisk;
-  const containerClass = severe
-    ? 'space-y-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm'
-    : 'space-y-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm';
-
   const displayEmail = checkedEmail ?? emailRisk?.email ?? '';
   const partyLabel = emailRisk?.partyName ?? mstRisk?.partyName ?? displayEmail;
 
   return (
-    <div role="status" className={containerClass} data-testid="hygiene-risk-banner">
-      {hasEmailIssue && (
-        <div className="space-y-1.5" data-testid="hygiene-banner-email">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-foreground">
-              {t('bannerEmailTitle', { email: displayEmail })}
-            </span>
-            {hasSuppressed && emailRisk ? (
-              <Badge variant="destructive">
-                {t(`bouncedReason.${emailRisk.suppressionReason ?? 'unknown'}`)}
-              </Badge>
-            ) : (
-              <Badge variant="warning">{t('badgeMxRisk')}</Badge>
-            )}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {hasSuppressed
-              ? t('bouncedHint')
-              : mxStatus === 'invalid_domain'
-                ? t('mxInvalidDomainHint')
-                : t('mxNoMxHint')}
-          </p>
-          {!compact && canEdit && aiEnabled && hasSuppressed && (
-            <FollowupDraftAction
-              input={{
-                reason: 'customer_bounced',
-                partyId,
-                ...(dealId ? { dealId } : {}),
-              }}
-              label={partyLabel}
-              buttonLabel={t('askMessage')}
-              buttonAriaLabel={t('askMessageOf', { name: partyLabel })}
-            />
-          )}
-        </div>
-      )}
-
-      {hasMstIssue && mstRisk && (
-        <div className="space-y-1.5" data-testid="hygiene-banner-mst">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-foreground">
-              {t('bannerMstTitle', { taxCode: mstRisk.taxCode })}
-            </span>
-            <Badge variant={hasMstRisk ? 'destructive' : 'warning'}>
-              {t(`mstStatus.${mstRisk.mstStatus}`)}
-            </Badge>
-            {hasMstDrift && <Badge variant="warning">{t('addressDriftBadge')}</Badge>}
-          </div>
-          {hasMstDrift && (
-            <div className="space-y-0.5 text-xs text-muted-foreground">
-              {mstRisk.storedAddress && (
-                <p>{t('storedAddress', { value: mstRisk.storedAddress })}</p>
-              )}
-              {mstRisk.registeredAddress && (
-                <p className="font-medium text-foreground">
-                  {t('registeredAddress', { value: mstRisk.registeredAddress })}
-                </p>
+    <Alert
+      variant={severe ? 'destructive' : 'default'}
+      role={severe ? 'alert' : 'status'}
+      className={
+        severe
+          ? 'border-destructive/40 bg-destructive/10 p-3 text-sm text-foreground'
+          : 'border-warning/40 bg-warning/10 p-3 text-sm text-foreground'
+      }
+      data-testid="hygiene-risk-banner"
+    >
+      <ProjectIcon name="alertTriangle" className={severe ? 'text-destructive' : 'text-warning'} />
+      <AlertDescription className="col-start-2 space-y-2.5 [&_p]:mb-0">
+        {hasEmailIssue && (
+          <div className="space-y-1.5" data-testid="hygiene-banner-email">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">
+                {t('bannerEmailTitle', { email: displayEmail })}
+              </span>
+              {hasSuppressed && emailRisk ? (
+                <Badge variant="destructive">
+                  {t(`bouncedReason.${emailRisk.suppressionReason ?? 'unknown'}`)}
+                </Badge>
+              ) : (
+                <Badge variant="warning">{t('badgeMxRisk')}</Badge>
               )}
             </div>
-          )}
-          <p className="text-xs text-muted-foreground">{t('mstQuoteNotice')}</p>
-          {!compact && canEdit && aiEnabled && (
-            <FollowupDraftAction
-              input={{
-                reason: 'mst_status_changed',
-                partyId,
-                ...(dealId ? { dealId } : {}),
-              }}
-              label={mstRisk.partyName}
-              buttonLabel={t('askMessage')}
-              buttonAriaLabel={t('askMessageOf', { name: mstRisk.partyName })}
-            />
-          )}
-        </div>
-      )}
+            <p className="text-xs text-muted-foreground">
+              {hasSuppressed
+                ? t('bouncedHint')
+                : mxStatus === 'invalid_domain'
+                  ? t('mxInvalidDomainHint')
+                  : t('mxNoMxHint')}
+            </p>
+            {!compact && canEdit && aiEnabled && hasSuppressed && (
+              <FollowupDraftAction
+                input={{
+                  reason: 'customer_bounced',
+                  partyId,
+                  ...(dealId ? { dealId } : {}),
+                }}
+                label={partyLabel}
+                buttonLabel={t('askMessage')}
+                buttonAriaLabel={t('askMessageOf', { name: partyLabel })}
+              />
+            )}
+          </div>
+        )}
 
-      {canEdit && onEditContact && (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className={PHONE_TARGET}
-            onClick={onEditContact}
-            data-testid="hygiene-edit-contact"
-          >
-            {t('editContact')}
-          </Button>
-        </div>
-      )}
-    </div>
+        {hasMstIssue && mstRisk && (
+          <div className="space-y-1.5" data-testid="hygiene-banner-mst">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">
+                {t('bannerMstTitle', { taxCode: mstRisk.taxCode })}
+              </span>
+              <Badge variant={hasMstRisk ? 'destructive' : 'warning'}>
+                {t(`mstStatus.${mstRisk.mstStatus}`)}
+              </Badge>
+              {hasMstDrift && <Badge variant="warning">{t('addressDriftBadge')}</Badge>}
+            </div>
+            {hasMstDrift && (
+              <div className="space-y-0.5 text-xs text-muted-foreground">
+                {mstRisk.storedAddress && (
+                  <p>{t('storedAddress', { value: mstRisk.storedAddress })}</p>
+                )}
+                {mstRisk.registeredAddress && (
+                  <p className="font-medium text-foreground">
+                    {t('registeredAddress', { value: mstRisk.registeredAddress })}
+                  </p>
+                )}
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">{t('mstQuoteNotice')}</p>
+            {!compact && canEdit && aiEnabled && (
+              <FollowupDraftAction
+                input={{
+                  reason: 'mst_status_changed',
+                  partyId,
+                  ...(dealId ? { dealId } : {}),
+                }}
+                label={mstRisk.partyName}
+                buttonLabel={t('askMessage')}
+                buttonAriaLabel={t('askMessageOf', { name: mstRisk.partyName })}
+              />
+            )}
+          </div>
+        )}
+
+        {canEdit && onEditContact && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              onClick={onEditContact}
+              data-testid="hygiene-edit-contact"
+            >
+              {t('editContact')}
+            </Button>
+          </div>
+        )}
+      </AlertDescription>
+    </Alert>
   );
 }
