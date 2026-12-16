@@ -1510,7 +1510,6 @@ export function ProjectCommsWorkspace({
     setComposerPlusOpen(false);
     setSchedulePickerOpen(false);
     setScheduledPopoverOpen(false);
-    setScheduledForLocal('');
     setPendingReplyFiles([]);
     setAttachmentActionError(null);
     setDecisionNoteOpen(false);
@@ -3976,7 +3975,7 @@ export function ProjectCommsWorkspace({
                               <button
                                 type="button"
                                 aria-label={t('comms.scheduleClear')}
-                                onClick={() => setScheduledForLocal('')}
+                                onClick={() => setThreadScheduledForLocal(replyTargetThreadId, '')}
                                 className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-4 md:min-h-0 md:min-w-0"
                               >
                                 <ProjectIcon name="remove" className="size-2.5" />

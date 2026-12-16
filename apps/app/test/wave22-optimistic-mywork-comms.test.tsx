@@ -1654,7 +1654,11 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       optQuickPreset?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
-    const emptySlot09 = container4.querySelector('[data-testid^="timebox-slot-"][data-testid$="-09:00"]');
+    const emptySlot09 =
+      container4.querySelectorAll('button').find((btn) => {
+        const testId = btn.getAttribute('data-testid') ?? '';
+        return testId.startsWith('timebox-slot-') && testId.endsWith('-09:00');
+      }) ?? null;
     expect(emptySlot09).not.toBeNull();
     await act(async () => {
       emptySlot09!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
