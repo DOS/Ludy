@@ -217,7 +217,7 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
     expect(verified?.anchorReceipt).toBeUndefined();
   });
 
-  it('anchors end-to-end with SandboxHashAnchorProvider, blinds single-leaf Merkle root, and surfaces anchorReceipt on runSignVerify', async () => {
+  it('anchors end-to-end with SandboxHashAnchorProvider, blinds single-leaf Merkle root, and hides anchorReceipt on runSignVerify', async () => {
     const provider = new SandboxHashAnchorProvider({
       id: 'sandbox-e2e',
       explorerUrlTemplate: 'https://explorer.example.com/tx/{txId}',
@@ -266,21 +266,13 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
       verifyMerkleProof(sealedSha, receiptRow.rows[0]!.merkle_proof_json, receiptRow.rows[0]!.merkle_root),
     ).toBe(true);
 
-    // /api/sign/verify returns formatted safe explorerUrl and non-PII anchorReceipt.
+    // /api/sign/verify hides simulated sandbox anchorReceipts.
     const verified = await runSignVerify(
       runtime,
       { entitlements: async () => ['full'] },
       { certificateCode: certCode, fileSha256: sealedSha },
     );
-    expect(verified?.anchorReceipt).toMatchObject({
-      providerId: 'sandbox-e2e',
-      providerKind: 'custom',
-      status: 'anchored',
-      txId: receiptRow.rows[0]!.tx_id,
-      blockRef: receiptRow.rows[0]!.block_ref,
-      merkleRoot: job.merkleRoot,
-      explorerUrl: `https://explorer.example.com/tx/${receiptRow.rows[0]!.tx_id}`,
-    });
+    expect(verified?.anchorReceipt).toBeUndefined();
   });
 });
 

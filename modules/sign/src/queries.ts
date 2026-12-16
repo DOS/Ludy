@@ -1190,16 +1190,16 @@ export const envelopeVerify = defineQuery({
             merkleRoot: anchorRow.merkle_root,
             anchoredAt: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
             explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id),
-            anchorLines: buildAuditCertificateAnchorLines({
-              status: anchorRow.status as 'anchored' | 'failed' | 'skipped',
+            anchorLines: anchorRow.status === 'anchored' && anchorRow.provider_kind !== 'none' ? buildAuditCertificateAnchorLines({
+              status: anchorRow.status,
               providerId: anchorRow.provider_id,
-              providerKind: anchorRow.provider_kind,
+              providerKind: anchorRow.provider_kind as any,
               txId: anchorRow.tx_id,
               blockRef: anchorRow.block_ref,
               merkleRoot: anchorRow.merkle_root,
               anchoredAtIso: anchorRow.anchored_at ? new Date(anchorRow.anchored_at).toISOString() : null,
               explorerUrl: formatSafeAnchorExplorerUrl(anchorRow.explorer_url_template, anchorRow.tx_id)
-            }),
+            }) : undefined,
           }
         : undefined;
 
