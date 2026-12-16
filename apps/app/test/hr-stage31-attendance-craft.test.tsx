@@ -481,7 +481,7 @@ function makeCorrectionRows(): HrAttendanceCorrectionView[] {
       departmentId: null,
       departmentName: 'Vận hành',
       attendanceLogId: null,
-      kind: 'missing_checkout',
+      kind: 'missed_checkout',
       attendanceDate: '2026-12-15',
       requestedCheckIn: '2026-12-15T01:30:00.000Z',
       requestedCheckOut: '2026-12-15T10:30:00.000Z',
