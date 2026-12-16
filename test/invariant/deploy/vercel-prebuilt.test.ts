@@ -72,36 +72,36 @@ describe('plan', () => {
   const base = { sha: SHA, projects, files: ['apps/web/app/page.tsx', 'apps/app/src/main.tsx'] };
 
   it('deploys the landing page to Production from main and never builds the app there on a push', () => {
-    const out = plan({ ...base, event: 'push', ref: 'main', prodEnabled: 'true' });
+    const out = plan({ ...base, event: 'push', ref: 'refs/heads/main', prodEnabled: 'true' });
     expect(deploys(out)).toEqual([expect.objectContaining({ app: 'web', deploy_target: 'production', environment: 'vercel-production' })]);
     expect(builds(out).map((e) => e.app)).toEqual(['web']);
   });
 
   it('deploys the app to Production only from release', () => {
-    const out = plan({ ...base, event: 'push', ref: 'release', prodEnabled: 'true' });
+    const out = plan({ ...base, event: 'push', ref: 'refs/heads/release', prodEnabled: 'true' });
     expect(deploys(out)).toEqual([expect.objectContaining({ app: 'app', deploy_target: 'production' })]);
   });
 
   it('rebuilds the app on every move of release, even when only the backend changed', () => {
-    const out = plan({ ...base, files: ['apps/kernel/src/a.ts'], event: 'push', ref: 'release', prodEnabled: 'true' });
+    const out = plan({ ...base, files: ['apps/kernel/src/a.ts'], event: 'push', ref: 'refs/heads/release', prodEnabled: 'true' });
     expect(deploys(out).map((e) => e.app)).toEqual(['app']);
   });
 
   it('deploys both apps to preview from dev when the beta switch is on, and nothing when it is off', () => {
-    expect(deploys(plan({ ...base, event: 'push', ref: 'dev', betaEnabled: 'true' })).map((e) => e.app)).toEqual(['web', 'app']);
-    const off = plan({ ...base, event: 'push', ref: 'dev', prodEnabled: 'true' });
+    expect(deploys(plan({ ...base, event: 'push', ref: 'refs/heads/dev', betaEnabled: 'true' })).map((e) => e.app)).toEqual(['web', 'app']);
+    const off = plan({ ...base, event: 'push', ref: 'refs/heads/dev', prodEnabled: 'true' });
     expect(off.has_builds).toBe('false');
     expect(off.has_deploys).toBe('false');
   });
 
   it('keeps a Production deploy off while the production switch is off, even on a dispatch', () => {
-    const out = plan({ ...base, event: 'workflow_dispatch', ref: 'main', force: 'true', buildOnly: 'false', betaEnabled: 'true' });
+    const out = plan({ ...base, event: 'workflow_dispatch', ref: 'refs/heads/main', force: 'true', buildOnly: 'false', betaEnabled: 'true' });
     expect(out.has_deploys).toBe('false');
     expect(builds(out).every((e) => !e.deployable)).toBe(true);
   });
 
   it('dry-runs any branch on a dispatch with build_only', () => {
-    const out = plan({ ...base, event: 'workflow_dispatch', ref: 'feature/x', force: 'true', buildOnly: 'true', betaEnabled: 'true', prodEnabled: 'true' });
+    const out = plan({ ...base, event: 'workflow_dispatch', ref: 'refs/heads/feature/x', force: 'true', buildOnly: 'true', betaEnabled: 'true', prodEnabled: 'true' });
     expect(builds(out)).toHaveLength(2);
     expect(out.has_deploys).toBe('false');
   });
@@ -113,8 +113,14 @@ describe('plan', () => {
     expect(appsTouchedBy(['docs/a.md', 'apps/kernel/src/a.ts'], Object.values(APPS))).toEqual([]);
   });
 
+  it('refuses to deploy ambiguous or tag refs', () => {
+    const base = { sha: ZERO_SHA, projects, betaEnabled: 'true', prodEnabled: 'true' };
+    expect(deploys(plan({ ...base, event: 'push', ref: 'main' }))).toHaveLength(0);
+    expect(deploys(plan({ ...base, event: 'push', ref: 'refs/tags/main' }))).toHaveLength(0);
+  });
+
   it('refuses an unknown app', () => {
-    expect(() => plan({ ...base, event: 'workflow_dispatch', ref: 'dev', apps: 'kernel' })).toThrow(/unknown app/);
+    expect(() => plan({ ...base, event: 'workflow_dispatch', ref: 'refs/heads/dev', apps: 'kernel' })).toThrow(/unknown app/);
   });
 });
 
@@ -147,7 +153,7 @@ describe('public build variables', () => {
     const env = prepareBuild({
       root,
       app: 'app',
-      ref: 'release',
+      ref: 'refs/heads/release',
       sha: SHA,
       deployTarget: 'production',
       deployable: 'true',
@@ -157,7 +163,7 @@ describe('public build variables', () => {
     expect(env).toMatchObject({ VERCEL_ENV: 'production', VITE_BUILD: SHA, VERCEL_PROJECT_ID: 'prj_TESTAPP0001', VITE_API_URL: 'https://api.example.com' });
     const project = JSON.parse(readFileSync(join(root, '.vercel/project.json'), 'utf8')) as { settings: { rootDirectory: string } };
     expect(project.settings.rootDirectory).toBe('apps/app');
-    expect(() => prepareBuild({ root, app: 'app', ref: 'main', sha: SHA, deployTarget: 'production', deployable: 'true', projects, rawPublicEnv: '' })).toThrow(
+    expect(() => prepareBuild({ root, app: 'app', ref: 'refs/heads/main', sha: SHA, deployTarget: 'production', deployable: 'true', projects, rawPublicEnv: '' })).toThrow(
       /cannot deploy/,
     );
   });
@@ -225,7 +231,8 @@ describe('archive', () => {
 });
 
 describe('pack and validate-deploy', () => {
-  async function built(ref: string, target: string, deployable = 'true'): Promise<{ root: string; archive: string }> {
+  async function built(rawRef: string, target: string, deployable = 'true'): Promise<{ root: string; archive: string }> {
+    const ref = rawRef.startsWith('refs/') ? rawRef : `refs/heads/${rawRef}`;
     const root = tempRoot();
     const rawPublicEnv = '{"app":{"VITE_API_URL":"https://api.example.com"}}';
     prepareBuild({ root, app: 'app', ref, sha: SHA, deployTarget: target, deployable, projects, rawPublicEnv });
@@ -241,7 +248,7 @@ describe('pack and validate-deploy', () => {
   it('deploys an artifact built for this app, commit, branch and target', async () => {
     const { archive } = await built('release', 'production');
     const target = tempRoot();
-    expect(validateDeploy({ root: target, app: 'app', ref: 'release', sha: SHA, archive, projects })).toEqual({
+    expect(validateDeploy({ root: target, app: 'app', ref: 'refs/heads/release', sha: SHA, archive, projects })).toEqual({
       deploy_target: 'production',
       smoke_host: 'app.example.com',
       preview_alias: '',
@@ -251,17 +258,19 @@ describe('pack and validate-deploy', () => {
 
   it('refuses another commit, branch, app or a dry-run artifact', async () => {
     const { archive } = await built('release', 'production');
-    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'release', sha: OTHER_SHA, archive, projects })).toThrow(/sha/);
-    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'dev', sha: SHA, archive, projects })).toThrow(/ref/);
-    expect(() => validateDeploy({ root: tempRoot(), app: 'web', ref: 'main', sha: SHA, archive, projects })).toThrow(/project/);
-    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'main', sha: SHA, archive, projects })).toThrow(/does not deploy/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'refs/heads/release', sha: OTHER_SHA, archive, projects })).toThrow(/sha/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'refs/heads/dev', sha: SHA, archive, projects })).toThrow(/ref/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'web', ref: 'refs/heads/main', sha: SHA, archive, projects })).toThrow(/project/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'refs/heads/main', sha: SHA, archive, projects })).toThrow(/does not deploy/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'release', sha: SHA, archive, projects })).toThrow(/does not deploy/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'refs/tags/release', sha: SHA, archive, projects })).toThrow(/does not deploy/);
     const dry = await built('dev', 'preview', 'false');
-    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'dev', sha: SHA, archive: dry.archive, projects })).toThrow(/deployable/);
+    expect(() => validateDeploy({ root: tempRoot(), app: 'app', ref: 'refs/heads/dev', sha: SHA, archive: dry.archive, projects })).toThrow(/deployable/);
   });
 
   it('refuses to pack a dotenv file the build left behind', async () => {
     const root = tempRoot();
-    prepareBuild({ root, app: 'web', ref: 'dev', sha: SHA, deployTarget: 'preview', deployable: 'false', projects, rawPublicEnv: '' });
+    prepareBuild({ root, app: 'web', ref: 'refs/heads/dev', sha: SHA, deployTarget: 'preview', deployable: 'false', projects, rawPublicEnv: '' });
     mkdirSync(join(root, '.vercel/output'), { recursive: true });
     writeFileSync(join(root, '.vercel/output/config.json'), '{}');
     writeFileSync(join(root, '.vercel/.env.production.local'), 'SECRET=1');
