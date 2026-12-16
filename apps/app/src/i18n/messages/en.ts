@@ -528,6 +528,7 @@ export const en = {
       when: 'At {when}',
     },
     peek: {
+      printVoucher: 'Print voucher',
       inspect: 'Inspect',
       inspectItem: 'Inspect {title}',
       kind: 'Category',
@@ -2624,6 +2625,7 @@ export const en = {
       adjustedBy: 'Adjusted by invoice {invoice}',
     },
     peek: {
+      printVoucher: 'Print voucher',
       inspect: 'Inspect',
       inspectOf: 'Inspect document {name}',
       fileSection: 'Source file',
@@ -6687,6 +6689,7 @@ export const en = {
       openEmployeeBtn: 'Open',
     },
     peek: {
+      printVoucher: 'Print voucher',
       inspect: 'Inspect',
       inspectOf: 'Inspect request from {name}',
       employee: 'Employee',
@@ -41097,6 +41100,7 @@ export const en = {
       announceJumped: 'Switched to {tab}.',
     },
     peek: {
+      printVoucher: 'Print voucher',
       inspect: 'Inspect',
       inspectOf: 'Inspect envelope {title}',
       metaSection: 'Envelope details',
