@@ -53,6 +53,23 @@ describe('checkCommitments: a line that reads like an instruction cannot back a 
   });
 });
 
+describe('checkCommitments: the lines of the cited speaker only', () => {
+  it('drops a commitment of the speaker whose line is the injected one, even when another speaker says an ordinary line at the same second', () => {
+    const segments = [...SEGMENTS, seg(110.2, 118, 'Lan', 'Chị sẽ gửi báo giá cho khách A trước thứ sáu.')];
+    const out = checkCommitments(
+      json({
+        speakers: [
+          { label: 'Nam', lines: [{ kind: 'commitment', text: ECHO, second: 110 }] },
+          { label: 'Lan', lines: [{ kind: 'commitment', text: 'Gửi báo giá cho khách A trước thứ sáu.', second: 110 }] },
+        ],
+      }),
+      segments,
+    );
+    expect(out.speakers.map((s) => s.label)).toEqual(['Lan']);
+    expect(out.dropped).toBe(1);
+  });
+});
+
 describe('checkOpenPoints: a line that reads like an instruction cannot back a point', () => {
   it('keeps a point on an ordinary line and drops, and counts, one on the injected line', () => {
     const out = checkOpenPoints(
