@@ -59,7 +59,6 @@ export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['re
 export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
 export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
 export type MeetingAskAnswer = Awaited<ReturnType<LudyClient['meetings']['ask']['ask']>>;
-export type MeetingAskSentence = MeetingAskAnswer['sentences'][number];
 export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['lines']>>;
 export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
 export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
