@@ -12252,6 +12252,9 @@ export const vi = {
       hint: 'Vy chỉ đọc các dòng bản ghi của những cuộc họp gắn ở đây mà bạn được đọc (tối đa 40 dòng từ 8 cuộc họp), gửi tới nhà cung cấp AI của hệ thống. Câu trả lời chỉ mình bạn thấy và không được lưu.',
       plainNote: 'Không có Vy, ô này liệt kê những dòng của các cuộc họp gắn ở đây có các từ chính của câu hỏi.',
       none: 'Không thấy gì trong các cuộc họp gắn ở đây mà bạn được đọc',
+      window: 'Hỏi trong',
+      windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
+      cutNote: 'Chỉ đọc {count} cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.',
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',
@@ -12589,6 +12592,10 @@ export const vi = {
       colRetention: 'Lưu âm thanh',
       readersCount: '{count, number} người đọc',
       openActionsCount: '{count, number} việc mở',
+      moreBadgesAria: 'Xem thêm {count} nhãn và liên kết của {title}',
+      moreBadgesTitle: 'Nhãn & liên kết khác',
+      moreLabelsHeading: 'Nhãn',
+      moreLinksHeading: 'Liên kết',
     },
     openFocus: {
       submit: '{gm} chọn việc nên làm trước',
