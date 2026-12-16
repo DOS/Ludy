@@ -998,6 +998,20 @@ async function flushAsync(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 10));
 }
 
+function isBoardDataCacheEvent(event: {
+  type: string;
+  query?: { queryKey?: readonly unknown[] };
+  action?: { type?: string };
+}): boolean {
+  const key = event.query?.queryKey;
+  if (!Array.isArray(key) || key[0] !== 'projects' || key[1] !== 'board') return false;
+  if (event.type === 'added' || event.type === 'removed') return true;
+  return (
+    event.type === 'updated' &&
+    (event.action?.type === 'success' || event.action?.type === 'setState')
+  );
+}
+
 afterEach(async () => {
   await domHarness.teardownScopedDom();
   rpcControls.queryClient.clear();
@@ -1163,8 +1177,10 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
     function Harness() {
       const [, setTick] = useState(0);
       useEffect(() => {
-        const unsubscribe = rpcControls.queryClient.getQueryCache().subscribe(() => {
-          setTick((n) => n + 1);
+        const unsubscribe = rpcControls.queryClient.getQueryCache().subscribe((event) => {
+          if (isBoardDataCacheEvent(event)) {
+            setTick((n) => n + 1);
+          }
         });
         return unsubscribe;
       }, []);
@@ -1255,8 +1271,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
         milestoneId: MILESTONE_V2.id,
         labels: [],
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
 
     const midBoard = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)!;
@@ -1269,8 +1284,7 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
     // Chained Due Date update must see expectedRevision: 2 (from Assignee response) once serialized queue drains!
     await act(async () => {
       dueDeferred.resolve({ taskId: task.id, revision: 3 });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
 
     expect(rpcControls.tasksUpdateCalls[1]?.expectedRevision).toBe(2);
@@ -1305,13 +1319,11 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
         milestoneId: MILESTONE_V2.id,
         labels: [],
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
     await act(async () => {
       priUrgentDef.reject(new Error('urgent denied'));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.priority).toBe('high');
 
@@ -1341,14 +1353,11 @@ describe('Wave 22 Slice 3 (#9216): 0ms Optimistic UI & Rollback for Inline Edito
     });
     await act(async () => {
       directDue1.resolve({ taskId: task.id, revision: 5 });
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
     await act(async () => {
       directDue2.resolve({ taskId: task.id, revision: 6 });
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushAsync();
     });
     expect(rpcControls.tasksUpdateCalls[prevTasksUpdateCount + 1]?.expectedRevision).toBe(5);
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.revision).toBe(6);
@@ -1843,6 +1852,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
             tasks={boardTasks}
             seats={[SEAT_MINH]}
             milestones={[MILESTONE_V1]}
+            displayPrefs={{ ...DEFAULT_PROJECT_DISPLAY_PREFS, groupBy: 'none' }}
             canEdit
             includeCancelled={false}
             creatingTask={false}
@@ -2058,9 +2068,11 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
     invalidateSpy.mockClear();
     rpcControls.toastCalls.length = 0;
-    await rpcControls.queryClient.cancelQueries();
-    rpcControls.queryClient.clear();
-    rpcControls.currentOrg = 'org-b';
+    await act(async () => {
+      await rpcControls.queryClient.cancelQueries();
+      rpcControls.queryClient.clear();
+      rpcControls.currentOrg = 'org-b';
+    });
 
     // Settle failing Priority + resolving Assignee while in org-b:
     // - cleared cache entry MUST stay undefined (never recreated by rollback/revision update!)
@@ -2077,10 +2089,12 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(invalidateSpy).not.toHaveBeenCalled();
 
     // 3) Same org-switch test for createTask & removeTask inside ProjectDetailView when org-b seeds new cache.
-    rpcControls.currentOrg = 'org-a';
-    rpcControls.toastCalls.length = 0;
-    const detailTask = makeTask({ id: 'detail-a-1', title: 'Task A Detail', priority: 'low' });
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([detailTask]));
+    await act(async () => {
+      rpcControls.currentOrg = 'org-a';
+      rpcControls.toastCalls.length = 0;
+      const detailTask = makeTask({ id: 'detail-a-1', title: 'Task A Detail', priority: 'low' });
+      rpcControls.queryClient.setQueryData(boardKey, makeBoard([detailTask]));
+    });
 
     await act(async () => {
       root.render(wrap('vi', <ProjectDetailView initialView="board" />));
@@ -2119,12 +2133,14 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     });
 
     // Switch to org-b, clear cache, and populate org-b's own board under the same synthetic cache key.
-    await rpcControls.queryClient.cancelQueries();
-    rpcControls.queryClient.clear();
-    rpcControls.currentOrg = 'org-b';
-    const orgBTask = makeTask({ id: 'detail-b-1', title: 'Task Org B Clean', priority: 'high' });
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBTask]));
-    invalidateSpy.mockClear();
+    await act(async () => {
+      await rpcControls.queryClient.cancelQueries();
+      rpcControls.queryClient.clear();
+      rpcControls.currentOrg = 'org-b';
+      const orgBTask = makeTask({ id: 'detail-b-1', title: 'Task Org B Clean', priority: 'high' });
+      rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBTask]));
+      invalidateSpy.mockClear();
+    });
 
     await act(async () => {
       createDef.reject(new Error('org-a create failed'));
@@ -2138,10 +2154,12 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(invalidateSpy).not.toHaveBeenCalled();
 
     // 4) Calendar reschedule (onRescheduleTask) must not recreate cleared cache or leak toast after enterOrg().
-    rpcControls.currentOrg = 'org-a';
-    rpcControls.toastCalls.length = 0;
-    const calTask = makeTask({ id: 'detail-c-1', title: 'Unscheduled A', due: null });
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([calTask]));
+    await act(async () => {
+      rpcControls.currentOrg = 'org-a';
+      rpcControls.toastCalls.length = 0;
+      const calTask = makeTask({ id: 'detail-c-1', title: 'Unscheduled A', due: null });
+      rpcControls.queryClient.setQueryData(boardKey, makeBoard([calTask]));
+    });
     const setDatesDef = createDeferred<unknown>();
     rpcControls.setTaskDatesQueue.push(() => setDatesDef.promise);
 
@@ -2160,10 +2178,12 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(rpcControls.setTaskDatesCalls).toHaveLength(1);
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.due).not.toBeNull();
 
-    await rpcControls.queryClient.cancelQueries();
-    rpcControls.queryClient.clear();
-    rpcControls.currentOrg = 'org-b';
-    invalidateSpy.mockClear();
+    await act(async () => {
+      await rpcControls.queryClient.cancelQueries();
+      rpcControls.queryClient.clear();
+      rpcControls.currentOrg = 'org-b';
+      invalidateSpy.mockClear();
+    });
 
     await act(async () => {
       setDatesDef.reject(new Error('org-a reschedule failed'));
@@ -2175,24 +2195,26 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
 
     // 5) Verify helper rollback functions never recreate cleared snapshots when cache was wiped directly.
     const orgBCleanTask = makeTask({ id: 'detail-b-2', title: 'Task B Clean', priority: 'high' });
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBCleanTask]));
-    const fieldCtx = applyOptimisticTaskFieldPatch(rpcControls.queryClient, {
-      taskId: orgBCleanTask.id,
-      projectId: PROJECT_ID,
-      field: 'priority',
-      patch: { priority: 'urgent' },
-      originOrg: 'org-b',
+    await act(async () => {
+      rpcControls.queryClient.setQueryData(boardKey, makeBoard([orgBCleanTask]));
+      const fieldCtx = applyOptimisticTaskFieldPatch(rpcControls.queryClient, {
+        taskId: orgBCleanTask.id,
+        projectId: PROJECT_ID,
+        field: 'priority',
+        patch: { priority: 'urgent' },
+        originOrg: 'org-b',
+      });
+      const removedCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
+        projectId: PROJECT_ID,
+        taskId: orgBCleanTask.id,
+        beginWave: false,
+        originOrg: 'org-b',
+      });
+      rpcControls.queryClient.clear();
+      rollbackOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx);
+      finishOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx, () => undefined);
+      rollbackOptimisticTaskRemove(rpcControls.queryClient, removedCtx);
     });
-    const removedCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
-      projectId: PROJECT_ID,
-      taskId: orgBCleanTask.id,
-      beginWave: false,
-      originOrg: 'org-b',
-    });
-    rpcControls.queryClient.clear();
-    rollbackOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx);
-    finishOptimisticTaskFieldPatch(rpcControls.queryClient, fieldCtx, () => undefined);
-    rollbackOptimisticTaskRemove(rpcControls.queryClient, removedCtx);
     expect(rpcControls.queryClient.getQueryData(boardKey)).toBeUndefined();
     invalidateSpy.mockRestore();
   });
@@ -2234,11 +2256,13 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     // Switch via enterOrg('org-b'), seed org-b board, start and finish org-b Priority edit BEFORE org-a settles.
     const invalidateSpy = vi.spyOn(rpcControls.queryClient, 'invalidateQueries');
     invalidateSpy.mockClear();
-    await rpcControls.queryClient.cancelQueries();
-    rpcControls.queryClient.clear();
-    rpcControls.currentOrg = 'org-b';
     const taskB = makeTask({ id: 'wave-b-1', title: 'Wave Org B', priority: 'none' });
-    rpcControls.queryClient.setQueryData(boardKey, makeBoard([taskB]));
+    await act(async () => {
+      await rpcControls.queryClient.cancelQueries();
+      rpcControls.queryClient.clear();
+      rpcControls.currentOrg = 'org-b';
+      rpcControls.queryClient.setQueryData(boardKey, makeBoard([taskB]));
+    });
 
     await act(async () => {
       root.render(wrap('vi', <WaveHarness key="org-b" />));
@@ -2309,7 +2333,15 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
 
     function ConcurrentHarness() {
       const [, setTick] = useState(0);
-      useEffect(() => rpcControls.queryClient.getQueryCache().subscribe(() => setTick((n) => n + 1)), []);
+      useEffect(
+        () =>
+          rpcControls.queryClient.getQueryCache().subscribe((event) => {
+            if (isBoardDataCacheEvent(event)) {
+              setTick((n) => n + 1);
+            }
+          }),
+        [],
+      );
       const board = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey);
       const currentTask = board?.tasks.find((item) => item.id === targetTask.id);
       if (!currentTask) {
@@ -2359,11 +2391,14 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     });
 
     // 2) Optimistically remove task from cache BEFORE Assignee/Due settle.
-    const removeCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
-      projectId: PROJECT_ID,
-      taskId: targetTask.id,
-      beginWave: false,
-      originOrg: 'demo-org',
+    let removeCtx!: ReturnType<typeof applyOptimisticTaskRemove>;
+    await act(async () => {
+      removeCtx = applyOptimisticTaskRemove(rpcControls.queryClient, {
+        projectId: PROJECT_ID,
+        taskId: targetTask.id,
+        beginWave: false,
+        originOrg: 'demo-org',
+      });
     });
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks).toHaveLength(0);
 
@@ -2385,7 +2420,9 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(readLatestTaskRevision(rpcControls.queryClient, targetTask.id, 1, PROJECT_ID, 'demo-org')).toBe(3);
 
     // 4) Remove fails & rolls back: restored task has revision=3, succeeded Assignee & Due, and rolled-back Priority!
-    rollbackOptimisticTaskRemove(rpcControls.queryClient, removeCtx);
+    await act(async () => {
+      rollbackOptimisticTaskRemove(rpcControls.queryClient, removeCtx);
+    });
     const restoredBoard = rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)!;
     expect(restoredBoard.tasks).toHaveLength(1);
     const restoredTask = restoredBoard.tasks[0]!;
@@ -2395,14 +2432,16 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
     expect(restoredTask.priority).toBe('low');
 
     // Committed remove clears tracked revision once no task queue is active.
-    updateOptimisticTaskRevision(rpcControls.queryClient, targetTask.id, 4, PROJECT_ID, 'demo-org');
-    finishOptimisticTaskRemove(rpcControls.queryClient, undefined, {
-      committed: true,
-      projectId: PROJECT_ID,
-      taskId: targetTask.id,
-      originOrg: 'demo-org',
+    await act(async () => {
+      updateOptimisticTaskRevision(rpcControls.queryClient, targetTask.id, 4, PROJECT_ID, 'demo-org');
+      finishOptimisticTaskRemove(rpcControls.queryClient, undefined, {
+        committed: true,
+        projectId: PROJECT_ID,
+        taskId: targetTask.id,
+        originOrg: 'demo-org',
+      });
+      rpcControls.queryClient.clear();
     });
-    rpcControls.queryClient.clear();
     expect(readLatestTaskRevision(rpcControls.queryClient, targetTask.id, undefined, PROJECT_ID, 'demo-org')).toBeUndefined();
   });
 });
