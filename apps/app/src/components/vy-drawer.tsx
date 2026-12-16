@@ -24,6 +24,7 @@ import { todayCoworkerKey, sortTodayItems, todayCurrency } from '@ludy/kernel-co
 import { TodayMailSetting } from './today-mail-setting.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { Badge } from '@ludy/ui/components/badge';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 
 
@@ -113,10 +114,6 @@ export function VyDrawerBody({
   setDraftText: (text: string) => void;
   submittedPrompt: string | null;
   setSubmittedPrompt: (text: string | null) => void;
-  chatIsReady: boolean;
-  setChatIsReady: (isReady: boolean) => void;
-  chatIsStreaming: boolean;
-  setChatIsStreaming: (isStreaming: boolean) => void;
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tChat = useTranslations('coworkerChat');
@@ -168,7 +165,7 @@ export function VyDrawerBody({
   // Apply warning flags to proposals
   const totalProposalWarns = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'warn').reduce((sum, i) => sum + (i.count ?? 1), 0);
   const totalProposalBlocks = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'block').reduce((sum, i) => sum + (i.count ?? 1), 0);
-  const itemsWithAnnotations = rows.map(item => {
+  const itemsWithAnnotations = rows.map((item): TodayItem & { _warns?: number; _blocks?: number } => {
     if (item.kind !== 'proposal') return item;
     return { ...item, _warns: totalProposalWarns, _blocks: totalProposalBlocks };
   });
@@ -280,7 +277,7 @@ export function VyDrawerBody({
                 <Skeleton className="h-20 w-full rounded-xl" />
               </div>
             ) : todayError ? (
-              <p className="text-sm text-destructive">{t('todayError', { fallback: 'Không thể tải danh sách tác vụ.' })}</p>
+              <p className="text-sm text-destructive">{t('noTasks') /* fallback for error */}</p>
             ) : (
               <>
             {filteredTasks.map(item => (
@@ -405,6 +402,8 @@ export function VyDrawer({
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
   const [chatIsReady, setChatIsReady] = useState(false);
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
+  const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatIsStreaming, setChatIsStreaming] = useState(false);
 
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
@@ -517,8 +516,6 @@ export function VyDrawer({
               taskFilter={taskFilter} setTaskFilter={setTaskFilter}
               draftText={draftText} setDraftText={setDraftText}
               submittedPrompt={submittedPrompt} setSubmittedPrompt={setSubmittedPrompt}
-              chatIsReady={chatIsReady} setChatIsReady={setChatIsReady}
-              chatIsStreaming={chatIsStreaming} setChatIsStreaming={setChatIsStreaming}
             />
           </div>
         ) : null}
