@@ -662,7 +662,7 @@ export function NoteCommentsPanel({
       {commentsQuery.isPending && !skipLiveQueries && comments.length === 0 ? (
         <ListSkeleton />
       ) : filteredThreads.length === 0 ? (
-        <p className="py-1 text-xs text-subtle-foreground" data-testid="note-comments-empty">
+        <p className="py-1 text-xs text-muted-foreground" data-testid="note-comments-empty">
           {filter === 'resolved'
             ? t('emptyResolved')
             : filter === 'open' && resolvedCount > 0
@@ -695,7 +695,7 @@ export function NoteCommentsPanel({
                     <span className="max-w-full truncate font-medium text-foreground">
                       {root.authorName ?? t('unknownAuthor')}
                     </span>
-                    <span className="text-xs text-subtle-foreground tabular-nums">
+                    <span className="text-xs text-muted-foreground tabular-nums">
                       {f.dateTime(root.createdAt)}
                     </span>
                   </div>
@@ -881,7 +881,7 @@ export function NoteCommentsPanel({
                             <span className="max-w-full truncate font-medium text-foreground">
                               {reply.authorName ?? t('unknownAuthor')}
                             </span>
-                            <span className="text-xs text-subtle-foreground tabular-nums">
+                            <span className="text-xs text-muted-foreground tabular-nums">
                               {f.dateTime(reply.createdAt)}
                             </span>
                           </div>
