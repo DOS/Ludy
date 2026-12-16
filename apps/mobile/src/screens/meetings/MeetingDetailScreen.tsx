@@ -735,12 +735,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   async function handleRefreshMeetingResults(): Promise<RefreshedMeetingDraftState | null> {
     const refreshed = await detailQuery.refetch();
-    const data = refreshed.data;
-    if (!data?.results) return null;
+    if (refreshed.isError || !refreshed.data?.results) return null;
     return {
-      results: data.results,
-      summaryTemplate: data.meeting.summaryTemplate,
-      minutesTemplate: data.meeting.minutesTemplate,
+      results: refreshed.data.results,
+      summaryTemplate: refreshed.data.meeting.summaryTemplate,
+      minutesTemplate: refreshed.data.meeting.minutesTemplate,
     };
   }
 

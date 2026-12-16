@@ -456,9 +456,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
-      if (fresh) {
-        populateEditorFromDraft(fresh.results.draft, fresh.summaryTemplate, fresh.minutesTemplate);
+      if (!fresh) {
+        setDraftFeedback({ tone: 'danger', text: t('meetings.detail.draft.reloadError') });
+        return;
       }
+      populateEditorFromDraft(fresh.results.draft, fresh.summaryTemplate, fresh.minutesTemplate);
       setDraftConflictStale(false);
       setDraftFeedback({ tone: 'info', text: t('meetings.detail.draft.reloadedNotice') });
     } finally {

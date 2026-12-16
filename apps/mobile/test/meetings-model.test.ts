@@ -1191,7 +1191,9 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
 
     expect(detailSource).toContain('DraftMinutesCard');
     expect(detailSource).toContain('hasLiveResults={Boolean(liveData?.results)}');
+    expect(detailSource).toContain('refreshed.isError || !refreshed.data?.results');
     expect(draftCardSource).toContain('saveMeetingDraftSummary');
+    expect(draftCardSource).toContain('meetings.detail.draft.reloadError');
     expect(draftCardSource).toContain('loadMeetingSummaryStatus');
     expect(draftCardSource).toContain('summarizeMeetingWithVy');
     expect(draftCardSource).toContain('copyMeetingVySummaryToDraft');
