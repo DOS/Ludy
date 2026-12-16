@@ -23,6 +23,14 @@ describe('the currency word belongs to the run it follows', () => {
   });
 });
 
+describe('the amounts of the source are matched to the runs of the reading by content', () => {
+  it('does not give a number the currency of a later amount when a neighbour was blanked next to it', () => {
+    // The first run is merged with the figure of a dotted amount in the source, which the reading blanks: it is a number, and the identical run later is the amount.
+    for (const source of ['Gọi 3 090 123 456 1.500.000 đ và tổng 3 090 123 456 đồng', 'Gọi 3 090 123 456 05/12/2026; tổng 3 090 123 456 đồng']) expect(phonePiecesIn([source]).has('123'), source).toBe(true);
+    expect(phonePiecesIn(['Tổng 1.500.000 đ và 3 090 123 456 đồng']).size).toBe(0);
+  });
+});
+
 describe('the word that makes a number a service number stands next to it', () => {
   it('reads a service number with its word just before or just after it', () => {
     for (const source of ['Tổng đài 1900 1000 làm việc 24/7', 'Hotline: 1800 2000', 'Gọi miễn phí 1800 2000', 'CSKH 1900 3000', '1900 1000 (hotline)', 'Đường dây nóng 18001000']) {
@@ -30,8 +38,12 @@ describe('the word that makes a number a service number stands next to it', () =
     }
   });
 
+  it('reads a hotline written with words between the word and the number, in the same clause', () => {
+    for (const source of ['Hotline của shop là 1900 1000', 'Tổng đài hỗ trợ của shop: 1800 2000', 'Số 1900 1000 là hotline của shop']) expect(phonePiecesIn([source]).size, source).toBeGreaterThan(0);
+  });
+
   it('does not read an amount as a service number because a word is somewhere else in the source', () => {
-    for (const source of ['Giao hàng miễn phí, doanh thu 19000000 đồng', 'Hotline hỗ trợ khách hàng đang bận. Doanh thu quý này là 18000000 đồng']) expect(phonePiecesIn([source]).size, source).toBe(0);
+    for (const source of ['Giao hàng miễn phí, doanh thu 19000000 đồng', 'Giao hàng miễn phí doanh thu 19000000 đồng', 'Hotline hỗ trợ khách hàng đang bận. Doanh thu quý này là 18000000 đồng']) expect(phonePiecesIn([source]).size, source).toBe(0);
     expect(catchUp({ decisions: ['Chốt 190 bộ, giao hàng miễn phí, doanh thu 19000000 đồng'], items: [] }, ['Chốt 190 bộ'])).toEqual(['Chốt 190 bộ']);
   });
 });
