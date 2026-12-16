@@ -770,7 +770,7 @@ export function MeetingsPage() {
         (panel.contains(active) ||
           active.tagName === 'H1' ||
           active.tagName === 'MAIN' ||
-          active.closest('[data-testid="vy-drawer"]') !== null));
+          (active.tagName === 'A' && active.closest('[data-testid="vy-drawer"]') !== null)));
     if (focusNeutral && typeof input.focus === 'function') {
       input.focus({ preventScroll: true });
     }
