@@ -180,7 +180,7 @@ export function Tt58BooksViewPanel({
                   </div>
                 </div>
               )}
-              <DataTable
+              <DataTable scrollFade
               stickyFirstCol
               numeric={[4, 5, 6]}
               head={[

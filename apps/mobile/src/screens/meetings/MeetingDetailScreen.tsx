@@ -44,6 +44,7 @@ import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import {
   buildMeetingWebPath,
   buildTranscriptWindow,
+  clearRevokedMeetingsQueries,
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
@@ -387,6 +388,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           }
         } else if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: detailQueryKey,
+          });
           if (mountedRef.current && scopeRef.current === activeScope) {
             setCachedDetail(null);
           }
@@ -674,7 +680,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   function handleScopeRevokedFromChild() {
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-    qc.removeQueries({ queryKey: ['meetings', 'detail', serverUrl, orgSlug] });
+    clearRevokedMeetingsQueries(qc, {
+      serverUrl,
+      orgSlug,
+      preserveQueryKey: transcriptQueryKey,
+    });
     if (mountedRef.current && scopeRef.current === activeScope) {
       setCachedDetail(null);
     }

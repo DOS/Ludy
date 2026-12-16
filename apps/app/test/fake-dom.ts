@@ -263,6 +263,9 @@ export class FakeDomNode {
     if (this.type !== '') names.add('type');
     return [...names];
   }
+  get attributes(): Array<{ name: string; value: string }> {
+    return this.getAttributeNames().map((name) => ({ name, value: this.getAttribute(name) ?? '' }));
+  }
   addEventListener(type: string, fn: (e: unknown) => void, options?: boolean | { capture?: boolean }): void {
     const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
     let set = this._listeners.get(type);
@@ -542,7 +545,19 @@ export function createScopedDomHarness(onTeardown?: () => void) {
     setGlobal('SVGElement', FakeDomNode);
     setGlobal('Element', FakeDomNode);
     setGlobal('Node', FakeDomNode);
-    setGlobal('getComputedStyle', () => ({ overflowY: 'visible', direction: 'ltr', getPropertyValue: () => '' }));
+    setGlobal('getComputedStyle', () => ({
+      overflowY: 'visible',
+      direction: 'ltr',
+      animationName: 'none',
+      animationDuration: '0s',
+      transitionDuration: '0s',
+      getPropertyValue: (prop: string) =>
+        prop === 'animation-name'
+          ? 'none'
+          : prop === 'animation-duration' || prop === 'transition-duration'
+            ? '0s'
+            : '',
+    }));
     setGlobal('requestAnimationFrame', (cb: (t: number) => void) => {
       const id = setTimeout(() => cb(0), 0);
       scheduledTimers.push(id);
@@ -551,6 +566,7 @@ export function createScopedDomHarness(onTeardown?: () => void) {
     setGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
     setGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     setGlobal('MutationObserver', class { observe() {} disconnect() {} takeRecords() { return []; } });
+    setGlobal('CompositionEvent', class CompositionEvent {});
     const body = new FakeDomNode(1, 'body');
     const docListeners = new Map<string, Set<{ fn: (e: unknown) => void; capture: boolean }>>();
     const docObj = {

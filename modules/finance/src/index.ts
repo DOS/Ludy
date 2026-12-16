@@ -841,3 +841,4 @@ export { buildFct01NtnnXml, fctCommands, fctQueries, toFctExportInput, type FctD
 export { buildFctWorkbook, type FctExportInput, type FctExportRow } from './fct-export.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';
+export * as voucherPrint from './voucher-print.ts';

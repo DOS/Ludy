@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure data model, minutes formatting, action-item acceptance state, and safe error classification for mobile Meetings (issue #4889, Slice 3a).
 
+import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import {
   normalizeServerUrl,
@@ -1052,6 +1053,78 @@ export function safeMeetingErrorKey(
     case 'refused':
       return 'meetings.detail.error.refused';
   }
+}
+
+export interface MeetingsListAccessState {
+  isModuleDisabled: boolean;
+  isForbidden: boolean;
+  isBlocked: boolean;
+  isOffline: boolean;
+  searchIsOffline: boolean;
+  showSubTabs: boolean;
+  showOpenActionsView: boolean;
+  showSearchControls: boolean;
+  showRecordButton: boolean;
+  showPrepCard: boolean;
+}
+
+/**
+ * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
+ * tenants never expose Open Actions, search controls, or cached list data (#9217, #9290).
+ */
+export function resolveMeetingsListAccessState(input: {
+  meetingsErrorReason: string | null;
+  searchErrorReason: string | null;
+  childRevocationReason?: 'module-disabled' | 'auth' | null;
+  isReadOnly: boolean;
+  role: OrgRole;
+  subTab: 'meetings' | 'actions';
+}): MeetingsListAccessState {
+  const isModuleDisabled =
+    input.meetingsErrorReason === 'module-disabled' ||
+    input.searchErrorReason === 'module-disabled' ||
+    input.childRevocationReason === 'module-disabled';
+  const isForbidden =
+    input.meetingsErrorReason === 'auth' ||
+    input.searchErrorReason === 'auth' ||
+    input.childRevocationReason === 'auth';
+  const isBlocked = isModuleDisabled || isForbidden;
+  const isOffline = input.isReadOnly || input.meetingsErrorReason === 'offline';
+  const searchIsOffline = isOffline || input.searchErrorReason === 'offline';
+  return {
+    isModuleDisabled,
+    isForbidden,
+    isBlocked,
+    isOffline,
+    searchIsOffline,
+    showSubTabs: !isBlocked,
+    showOpenActionsView: input.subTab === 'actions' && !isBlocked,
+    showSearchControls: !isBlocked,
+    showRecordButton: input.role !== 'viewer' && !isBlocked,
+    showPrepCard: input.role !== 'viewer' && !isBlocked,
+  };
+}
+
+/**
+ * Removes all React Query caches for a revoked or disabled `(serverUrl, orgSlug)` Meetings scope
+ * (detail, open-actions, transcript-search, prep, list, transcript, minutes-link, recording targets),
+ * optionally preserving the currently failing query key so its error state remains observable (#9217, #9290).
+ */
+export function clearRevokedMeetingsQueries(
+  qc: Pick<QueryClient, 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string; preserveQueryKey?: QueryKey },
+): void {
+  const preserveHash = scope.preserveQueryKey ? hashKey(scope.preserveQueryKey) : null;
+  qc.removeQueries({
+    queryKey: ['meetings'],
+    predicate: (query) => {
+      const key = query.queryKey;
+      if (key[0] !== 'meetings' || key[2] !== scope.serverUrl || key[3] !== scope.orgSlug) {
+        return false;
+      }
+      return preserveHash === null || hashKey(key) !== preserveHash;
+    },
+  });
 }
 
 export { isLikelyNetworkError };

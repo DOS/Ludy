@@ -7100,6 +7100,9 @@ export function createRpcHandler(
       get: os.vouchers.get.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.voucher.get', input, { actor, orgId })),
       ),
+      printPayload: os.vouchers.printPayload.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.voucher.print_payload', input, { actor, orgId })),
+      ),
       openForeignInvoices: os.vouchers.openForeignInvoices.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vouchers.open_foreign_invoices', input, { actor, orgId })),
       ),
