@@ -13,6 +13,7 @@ export const MAX_RECENT_ACCOUNTS = 20;
 export const RECENT_STATUS_POLL_MS = 15_000;
 export const RECENT_STATUS_MAX_AUTO_POLLS = 20;
 export const RECENT_STATUS_CONCURRENCY = 2;
+export const RECENT_TERMINAL_RECHECK_MS = 5 * 60 * 1000;
 const MAX_LENGTH_SECONDS = 24 * 3600;
 const DEFAULT_MEETING_TITLE = 'Cuộc họp';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -364,14 +365,16 @@ export interface RecentMeetingsRefresherDeps {
   onUnauthorized?: (() => void) | undefined;
   pollIntervalMs?: number | undefined;
   maxAutoPolls?: number | undefined;
+  terminalRecheckMs?: number | undefined;
   concurrency?: number | undefined;
+  now?: (() => number) | undefined;
   setInterval?: ((cb: () => void, ms: number) => unknown) | undefined;
   clearInterval?: ((handle: unknown) => void) | undefined;
   log?: ((message: string) => void) | undefined;
 }
 
 export interface RecentMeetingsRefresher {
-  syncSession(): { becameActive: boolean };
+  syncSession(): { becameActive: boolean; tokenChanged: boolean };
   onHomeOpened(): Promise<RecentMeetingItem[]>;
   onHomeHidden(): void;
   onHomeVisible(): Promise<RecentMeetingItem[]>;
@@ -391,7 +394,9 @@ function canQueryStatusWithSession(item: RecentMeetingItem, sess: RecentMeetings
 export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps): RecentMeetingsRefresher {
   const pollIntervalMs = deps.pollIntervalMs ?? RECENT_STATUS_POLL_MS;
   const maxAutoPolls = deps.maxAutoPolls ?? RECENT_STATUS_MAX_AUTO_POLLS;
+  const terminalRecheckMs = deps.terminalRecheckMs ?? RECENT_TERMINAL_RECHECK_MS;
   const concurrency = Math.max(1, Math.min(5, deps.concurrency ?? RECENT_STATUS_CONCURRENCY));
+  const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
   const log = deps.log ?? (() => undefined);
@@ -400,11 +405,17 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
   let activeTokenId: string | null = null;
   let refreshSeq = 0;
   let refreshing = false;
+  let pendingUiRefreshClear = false;
   let suspended = false;
   let autoPollCount = 0;
   let pollTimer: unknown;
   let inFlight: { key: string; forceAll: boolean; controller: AbortController; promise: Promise<RecentMeetingItem[]> } | null = null;
-  const checkedIds = new Set<string>();
+  const checkedAtById = new Map<string, number>();
+
+  const needsTerminalCheck = (meetingId: string, nowMs: number): boolean => {
+    const checkedAt = checkedAtById.get(meetingId);
+    return checkedAt === undefined || nowMs - checkedAt >= terminalRecheckMs;
+  };
 
   const stopTimer = (): void => {
     if (pollTimer !== undefined) clearTimer(pollTimer);
@@ -418,29 +429,37 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
     return sess;
   };
 
-  const syncSessionInternal = (): { session: RecentMeetingsRefreshSession | null; becameActive: boolean } => {
+  const syncSessionInternal = (): {
+    session: RecentMeetingsRefreshSession | null;
+    becameActive: boolean;
+    tokenChanged: boolean;
+  } => {
     const sess = sessionForPolling();
     const nextKey = sess?.key ?? null;
     const nextTokenId = sess?.tokenId ?? null;
     const prevKey = activeKey;
-    if (nextKey !== prevKey || nextTokenId !== activeTokenId) {
+    const prevTokenId = activeTokenId;
+    if (nextKey !== prevKey || nextTokenId !== prevTokenId) {
       refreshSeq += 1;
       inFlight?.controller.abort();
       inFlight = null;
-      checkedIds.clear();
+      checkedAtById.clear();
       autoPollCount = 0;
       refreshing = false;
+      pendingUiRefreshClear = false;
       stopTimer();
       activeKey = nextKey;
       activeTokenId = nextTokenId;
     }
-    return { session: sess, becameActive: prevKey === null && nextKey !== null };
+    return {
+      session: sess,
+      becameActive: prevKey === null && nextKey !== null,
+      tokenChanged: nextKey !== null && prevKey === nextKey && prevTokenId !== nextTokenId,
+    };
   };
 
-  const syncTimer = (items: readonly RecentMeetingItem[], sess = sessionForPolling()): void => {
-    const hasPending =
-      sess !== null && items.some((item) => !isTerminalRecentStatus(item.status) && canQueryStatusWithSession(item, sess));
-    if (!sess || !deps.isHomeVisible() || !hasPending || autoPollCount >= maxAutoPolls) {
+  const armPollTimer = (sess: RecentMeetingsRefreshSession | null): void => {
+    if (!sess || !deps.isHomeVisible() || autoPollCount >= maxAutoPolls) {
       stopTimer();
       return;
     }
@@ -454,6 +473,16 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         void runRefresh({ forceAll: false, includeTerminal: false, syncUiOnSkip: false });
       }, pollIntervalMs);
     }
+  };
+
+  const syncTimer = (items: readonly RecentMeetingItem[], sess = sessionForPolling()): void => {
+    const hasPending =
+      sess !== null && items.some((item) => !isTerminalRecentStatus(item.status) && canQueryStatusWithSession(item, sess));
+    if (!hasPending) {
+      stopTimer();
+      return;
+    }
+    armPollTimer(sess);
   };
 
   const runRefresh = (opts: { forceAll: boolean; includeTerminal: boolean; syncUiOnSkip: boolean }): Promise<RecentMeetingItem[]> => {
@@ -480,15 +509,17 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         return [];
       }
       const eligible = initialItems.filter((item) => canQueryStatusWithSession(item, sess));
+      const checkNowMs = now();
       const targets = opts.forceAll
         ? [...eligible]
         : opts.includeTerminal
-          ? eligible.filter((item) => !isTerminalRecentStatus(item.status) || !checkedIds.has(item.meetingId))
+          ? eligible.filter((item) => !isTerminalRecentStatus(item.status) || needsTerminalCheck(item.meetingId, checkNowMs))
           : eligible.filter((item) => !isTerminalRecentStatus(item.status));
 
       if (targets.length === 0) {
-        if (opts.forceAll || opts.syncUiOnSkip || refreshing) {
+        if (opts.forceAll || opts.syncUiOnSkip || refreshing || pendingUiRefreshClear) {
           refreshing = false;
+          pendingUiRefreshClear = false;
           deps.onUpdate(key, initialItems, false);
         }
         syncTimer(initialItems, sess);
@@ -497,6 +528,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
 
       if (opts.forceAll) {
         refreshing = true;
+        pendingUiRefreshClear = true;
         deps.onUpdate(key, initialItems, true);
       }
 
@@ -516,8 +548,10 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
             result = { state: 'unknown' };
           }
           if (seq !== refreshSeq || controller.signal.aborted || sessionForPolling()?.key !== key) return;
-          if (result.state === 'found' || result.state === 'not_found') {
-            checkedIds.add(entry.meetingId);
+          if (result.state === 'found') {
+            checkedAtById.set(entry.meetingId, now());
+          } else if (result.state === 'not_found') {
+            checkedAtById.delete(entry.meetingId);
           }
           const applied = await applyRecentMeetingServerStatus(deps.store, key, entry.meetingId, result).catch(() => ({
             changed: false,
@@ -543,7 +577,8 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
         if (seq === refreshSeq && sessionForPolling()?.key === key) {
           const wasRefreshing = refreshing;
           refreshing = false;
-          if (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || anyChanged) {
+          if (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClear || anyChanged) {
+            pendingUiRefreshClear = false;
             deps.onUpdate(key, latest, false);
           }
           if (sawUnauthorized) {
@@ -568,27 +603,32 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
 
   return {
     syncSession() {
-      const { becameActive } = syncSessionInternal();
-      return { becameActive };
+      const { becameActive, tokenChanged } = syncSessionInternal();
+      return { becameActive, tokenChanged };
     },
     onHomeOpened() {
       autoPollCount = 0;
       return runRefresh({ forceAll: false, includeTerminal: true, syncUiOnSkip: true });
     },
     onHomeHidden() {
-      refreshSeq += 1;
+      if (inFlight === null && !refreshing && pollTimer === undefined) return;
+      const hiddenSeq = ++refreshSeq;
       inFlight?.controller.abort();
       inFlight = null;
-      const wasRefreshing = refreshing;
+      const needClear = refreshing || pendingUiRefreshClear;
       refreshing = false;
       stopTimer();
-      if (wasRefreshing) {
+      if (needClear) {
+        pendingUiRefreshClear = true;
         const sess = sessionForPolling();
         if (sess) {
           void deps.store
             .list(sess.key)
             .then((items) => {
-              if (sessionForPolling()?.key === sess.key) deps.onUpdate(sess.key, items, false);
+              if (hiddenSeq === refreshSeq && sessionForPolling()?.key === sess.key) {
+                pendingUiRefreshClear = false;
+                deps.onUpdate(sess.key, items, false);
+              }
             })
             .catch(() => undefined);
         }
@@ -604,7 +644,8 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       inFlight?.controller.abort();
       inFlight = null;
       refreshing = false;
-      checkedIds.clear();
+      pendingUiRefreshClear = false;
+      checkedAtById.clear();
       autoPollCount = 0;
       stopTimer();
     },
@@ -612,22 +653,10 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       const { session: sess } = syncSessionInternal();
       if (!sess || sess.key !== accountKey) return;
       const normalizedId = typeof meetingId === 'string' ? meetingId.trim().toLowerCase() : '';
-      if (normalizedId) checkedIds.delete(normalizedId);
+      if (normalizedId) checkedAtById.delete(normalizedId);
       autoPollCount = 0;
-      if (deps.isHomeVisible() && typeof sess.tokenId === 'string' && sess.tokenId.length > 0) {
-        syncTimer(
-          [
-            {
-              meetingId: normalizedId || '00000000-0000-4000-8000-000000000000',
-              title: '',
-              recordedAtMs: 1,
-              lengthSeconds: 0,
-              status: 'uploaded',
-              tokenId: sess.tokenId,
-            },
-          ],
-          sess,
-        );
+      if (typeof sess.tokenId === 'string' && sess.tokenId.length > 0) {
+        armPollTimer(sess);
       }
     },
     refreshNow(forceAll = true) {
@@ -640,6 +669,7 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       inFlight?.controller.abort();
       inFlight = null;
       refreshing = false;
+      pendingUiRefreshClear = false;
       stopTimer();
     },
     resume() {
@@ -656,7 +686,8 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
       inFlight?.controller.abort();
       inFlight = null;
       refreshing = false;
-      checkedIds.clear();
+      pendingUiRefreshClear = false;
+      checkedAtById.clear();
       autoPollCount = 0;
       stopTimer();
     },

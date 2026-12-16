@@ -31,6 +31,7 @@ import {
   createRecentMeetingsStore,
   isTerminalRecentStatus,
   mapServerStatusToRecent,
+  RECENT_TERMINAL_RECHECK_MS,
   recentMeetingsKeyFor,
   type RecentMeetingItem,
 } from '../src/capture/recent-meetings.ts';
@@ -771,11 +772,12 @@ describe('desktop extensionStatus client, status store pruning, and bounded poll
     // Reached maxAutoPolls=2 -> auto polling stops cleanly.
     expect(pollTick).toBeNull();
 
-    // Start manual refresh then hide Home -> aborts in-flight and pushes refreshing: false.
+    // Start manual refresh then hide Home back-to-back (minimize + hide) -> aborts in-flight cleanly and pushes refreshing: false.
     const hiddenRefresh = refresher2.refreshNow(true);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(refresher2.isRefreshing()).toBe(true);
     visible = false;
+    refresher2.onHomeHidden();
     refresher2.onHomeHidden();
     boundedGate.resolve?.();
     await hiddenRefresh;
@@ -794,6 +796,176 @@ describe('desktop extensionStatus client, status store pruning, and bounded poll
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(pollTick).not.toBeNull();
     refresher2.stop();
+  });
+
+  it('re-checks terminal entries after RECENT_TERMINAL_RECHECK_MS, arms timer on onMeetingRecorded, and exposes becameActive/tokenChanged on syncSession', async () => {
+    let clock = Date.parse('2026-12-16T10:00:00.000Z');
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: '/tmp/recheck-ttl.bin', box: makeFakeBox(true), io: mem.io, now: () => clock });
+    const key = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-a', userId: 'u1' })!;
+
+    await store.record(key, {
+      meetingId: ID_1,
+      title: 'Finished meeting',
+      recordedAtMs: clock - 30_000,
+      lengthSeconds: 120,
+      status: 'completed',
+      tokenId: 'tok-1',
+    });
+
+    const fetched: string[] = [];
+    let pollTick: (() => void) | null = null;
+    let meetingsEnabled = false;
+    let tokenId = 'tok-1';
+    let serverReturns404 = false;
+
+    const refresher = createRecentMeetingsRefresher({
+      store,
+      getSession: () => ({ key, apiUrl: BASE_URL, token: TOKEN, tokenId, meetingsEnabled }),
+      isHomeVisible: () => true,
+      now: () => clock,
+      fetchStatus: async (_apiUrl, _token, meetingId) => {
+        fetched.push(meetingId);
+        if (serverReturns404) return { state: 'not_found' };
+        return {
+          state: 'found',
+          meetingId,
+          status: 'completed',
+          keepVideo: false,
+          liveNotes: false,
+          hasAudio: true,
+          hasVideo: false,
+          lengthSeconds: 120,
+        };
+      },
+      onUpdate: () => undefined,
+      setInterval: (cb) => {
+        pollTick = cb;
+        return 9;
+      },
+      clearInterval: () => {
+        pollTick = null;
+      },
+    });
+
+    // Activating meetingsEnabled reports becameActive: true; changing tokenId reports tokenChanged: true.
+    expect(refresher.syncSession()).toEqual({ becameActive: false, tokenChanged: false });
+    meetingsEnabled = true;
+    expect(refresher.syncSession()).toEqual({ becameActive: true, tokenChanged: false });
+    tokenId = 'tok-2';
+    expect(refresher.syncSession()).toEqual({ becameActive: false, tokenChanged: true });
+
+    // Record ID_1 under tok-2 to match active token and verify TTL skip + re-check after RECENT_TERMINAL_RECHECK_MS.
+    await store.record(key, {
+      meetingId: ID_1,
+      title: 'Finished meeting',
+      recordedAtMs: clock - 30_000,
+      lengthSeconds: 120,
+      status: 'completed',
+      tokenId: 'tok-2',
+    });
+
+    await refresher.onHomeOpened();
+    expect(fetched).toEqual([ID_1]);
+
+    // Rapid restore before RECENT_TERMINAL_RECHECK_MS skips re-querying terminal entry.
+    await refresher.onHomeVisible();
+    expect(fetched).toEqual([ID_1]);
+
+    // Advancing clock past RECENT_TERMINAL_RECHECK_MS re-checks terminal entry and prunes it on 404.
+    clock += RECENT_TERMINAL_RECHECK_MS + 1000;
+    serverReturns404 = true;
+    await refresher.onHomeVisible();
+    expect(fetched).toEqual([ID_1, ID_1]);
+    expect(await store.list(key)).toEqual([]);
+
+    // onMeetingRecorded arms polling without sending any immediate placeholder request.
+    refresher.onMeetingRecorded(key, ID_2);
+    expect(pollTick).not.toBeNull();
+    expect(fetched).toEqual([ID_1, ID_1]);
+
+    refresher.stop();
+  });
+
+  it('prevents stale onHomeHidden store.list() from clearing a newer refresh while clearing pending UI state on back-to-back hides', async () => {
+    const now = Date.parse('2026-12-16T10:00:00.000Z');
+    const mem = makeMemoryIo();
+    const baseStore = createRecentMeetingsStore({ file: '/tmp/hidden-race.bin', box: makeFakeBox(true), io: mem.io, now: () => now });
+    const key = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-a', userId: 'u1' })!;
+    await baseStore.record(key, {
+      meetingId: ID_1,
+      title: 'Race item',
+      recordedAtMs: now - 5_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+      tokenId: 'tok-race',
+    });
+
+    const listGates: Array<() => void> = [];
+    let holdList = false;
+    const gatedStore: typeof baseStore = {
+      ...baseStore,
+      async list(accountKey) {
+        const shouldHold = holdList;
+        const res = await baseStore.list(accountKey);
+        if (shouldHold) {
+          await new Promise<void>((resolve) => {
+            listGates.push(resolve);
+          });
+        }
+        return res;
+      },
+    };
+
+    const refreshingStates: boolean[] = [];
+    const fetchGate: { resolve: (() => void) | null } = { resolve: null };
+    const refresher = createRecentMeetingsRefresher({
+      store: gatedStore,
+      getSession: () => ({ key, apiUrl: BASE_URL, token: TOKEN, tokenId: 'tok-race', meetingsEnabled: true }),
+      isHomeVisible: () => true,
+      fetchStatus: async (_apiUrl, _token, meetingId, signal) => {
+        await new Promise<void>((resolve) => {
+          fetchGate.resolve = resolve;
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return {
+          state: 'found',
+          meetingId,
+          status: 'processing',
+          keepVideo: false,
+          liveNotes: false,
+          hasAudio: true,
+          hasVideo: false,
+          lengthSeconds: 60,
+        };
+      },
+      onUpdate: (_k, _items, refreshing) => refreshingStates.push(refreshing),
+    });
+
+    const run1 = refresher.refreshNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(refreshingStates.at(-1)).toBe(true);
+
+    // Pause store.list inside onHomeHidden, then start refreshNow(true) before hidden's list resolves.
+    holdList = true;
+    refresher.onHomeHidden();
+    holdList = false;
+    const run2 = refresher.refreshNow(true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(refreshingStates.at(-1)).toBe(true);
+    expect(listGates).toHaveLength(1);
+
+    // Resolving the stale onHomeHidden store.list() MUST NOT push refreshing: false over active run2!
+    listGates.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(refreshingStates.at(-1)).toBe(true);
+
+    // Finish run2 cleanly -> ends at false.
+    fetchGate.resolve?.();
+    await Promise.all([run1, run2]);
+    expect(refreshingStates.at(-1)).toBe(false);
+
+    refresher.stop();
   });
 });
 

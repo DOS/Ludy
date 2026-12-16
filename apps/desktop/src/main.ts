@@ -1164,9 +1164,10 @@ async function main(): Promise<void> {
       return;
     }
     if (key === homeRecentSessionKey) {
-      const { becameActive } = recentMeetingsRefresher.syncSession();
+      const { becameActive, tokenChanged } = recentMeetingsRefresher.syncSession();
       homeRecentRefreshing = recentMeetingsRefresher.isRefreshing();
-      if (becameActive && homeRecentMeetings.length > 0 && isHomeWindowVisible()) {
+      // Fires when meetingsEnabled activates or tokenId rotates on the already-selected account.
+      if ((becameActive || tokenChanged) && homeRecentMeetings.length > 0 && isHomeWindowVisible()) {
         void recentMeetingsRefresher.onHomeOpened();
       }
       return;
