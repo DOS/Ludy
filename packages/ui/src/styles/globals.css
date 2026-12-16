@@ -359,3 +359,94 @@
     }
   }
 }
+
+@layer base {
+  :root {
+    interpolate-size: allow-keywords;
+    --ease-spring-snappy: ease-out;
+    --ease-spring-gentle: ease-out;
+  }
+  @supports (transition-timing-function: linear(0, 1)) {
+    :root {
+      --ease-spring-snappy: linear(0, 0.415 4.3%, 0.655 8.9%, 0.816 13.2%, 0.908 17.5%, 0.963 22%, 0.998 27.2%, 1.018 32.9%, 1.025 36.3%, 1.025 40%, 1.02 44.5%, 1.012 50.1%, 1.004 57.1%, 0.999 65.5%, 0.998 75.9%, 1);
+      --ease-spring-gentle: linear(0, 0.19 3.5%, 0.38 7.5%, 0.554 11.9%, 0.702 16.7%, 0.814 22.8%, 0.9 28.1%, 0.957 33.7%, 0.988 39.7%, 1.005 46.5%, 1.011 54.1%, 1.01 62.7%, 1 100%);
+    }
+  }
+
+  ::view-transition {
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+      animation: none !important;
+    }
+  }
+}
+
+@layer utilities {
+  .ludy-cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 320px;
+  }
+  @supports not (contain: layout style paint) {
+    .ludy-cv-auto {
+      content-visibility: visible;
+    }
+  }
+
+  .ludy-scroll-shadow {
+    background: linear-gradient(to right, var(--background) 30%, transparent),
+                linear-gradient(to left, var(--background) 30%, transparent) 100% 0,
+                radial-gradient(farthest-side at 0 50%, color-mix(in oklch, var(--foreground) 15%, transparent), transparent),
+                radial-gradient(farthest-side at 100% 50%, color-mix(in oklch, var(--foreground) 15%, transparent), transparent) 100% 0;
+    background-repeat: no-repeat;
+    background-color: var(--background);
+    background-size: 40px 100%, 40px 100%, 14px 100%, 14px 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+
+  @supports (animation-timeline: scroll()) {
+    .ludy-scroll-fade-x {
+      animation: ludy-scroll-fade-x both linear;
+      animation-timeline: scroll(inline);
+    }
+  }
+  @keyframes ludy-scroll-fade-x {
+    0% { mask-image: linear-gradient(to right, transparent, black 10%); }
+    10% { mask-image: linear-gradient(to right, black, black); }
+    90% { mask-image: linear-gradient(to right, black, black); }
+    100% { mask-image: linear-gradient(to left, transparent, black 10%); }
+  }
+
+  @container scroll-state(stuck: top) {
+    .ludy-sticky-stuck {
+      box-shadow: 0 4px 6px -1px color-mix(in oklch, var(--foreground) 5%, transparent);
+      border-bottom: 1px solid color-mix(in oklch, var(--border) 50%, transparent);
+    }
+  }
+
+  /* Overlay entry/exit */
+  .ludy-overlay-transition {
+    transition: opacity 0.3s var(--ease-spring-snappy), overlay 0.3s allow-discrete, display 0.3s allow-discrete;
+    opacity: 1;
+  }
+  @starting-style {
+    .ludy-overlay-transition {
+      opacity: 0;
+    }
+  }
+  
+  @media (prefers-reduced-motion: no-preference) {
+    .ludy-overlay-transition {
+      transition: opacity 0.3s var(--ease-spring-snappy), transform 0.3s var(--ease-spring-snappy), overlay 0.3s allow-discrete, display 0.3s allow-discrete;
+      transform: scale(1);
+    }
+    @starting-style {
+      .ludy-overlay-transition {
+        transform: scale(0.95);
+      }
+    }
+  }
+}
