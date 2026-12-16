@@ -110,7 +110,7 @@ describe('.github/workflows/protected.yml sharding and security guards (#4660)',
     expect(shard).toContain('fail-fast: false');
     expect(shard).toContain('shard: [1, 2, 3, 4]');
     expect(shard).not.toContain('steps.detect.outputs.protected');
-    expect(shard).toContain('image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3');
+    expect(shard).toContain('image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3');
     expect(shard).toContain('Take the invariant suite from the base branch');
     expect(shard).toContain('The base suite is still on disk after the install');
     expect(shard).toContain('Keep the database log short');

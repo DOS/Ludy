@@ -155,6 +155,10 @@ export const zQuoteSummary = z.strictObject({
   // 'mcp' when a connected AI app made the quote or changed its text, lines or totals (under the name of the person who connected it); `tainted` says the text may be the app's: the screen says so (#4149).
   actorOrigin: z.enum(['ui', 'mcp']),
   tainted: z.boolean(),
+  // Deterministic SHA-256 hex digest of the canonical sent quote PDF without letterhead logo frozen at send time (null on drafts or legacy pre-migration quotes, #9292).
+  sentPdfSha256: z.string().nullable().optional(),
+  // Whether this quote currently resolves with a seller letterhead logo (#9292).
+  hasSellerLogo: z.boolean().optional(),
 });
 export type QuoteSummary = z.infer<typeof zQuoteSummary>;
 

@@ -276,6 +276,10 @@ export async function postReversal(
     throw error;
   });
   const journalEntryId = posted.id;
+  if (entry.source_type === 'finance.journal_voucher') {
+    await ctx.trx.deleteFrom('ludy_finance.ad_invoice_posting').where('org_id', '=', ctx.orgId).where('journal_voucher_id', '=', entry.source_id).execute();
+  }
+
   // A purchase entry: void Ludy's record of its document, naming this reversal (the database checks the link).
   const voidedDocumentId = entry.source_type === PURCHASE_SOURCE ? entry.source_id : null;
   if (posted.replayed) {

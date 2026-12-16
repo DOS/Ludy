@@ -13,10 +13,12 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { HrHubSkeleton } from './hr/hr-skeletons.tsx';
 import { DataTable, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage } from '../lib/api.ts';
 import { saveBase64File } from '../lib/save-file.ts';
+import { toast } from '../lib/toast.ts';
 
 const MONTH_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -49,6 +51,8 @@ export function HrFilingPackCard({
 
   const monthValid = MONTH_RE.test(month);
   const activeEntityId = selectedEntityOverride ?? legalEntityId;
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
 
   const entitiesQuery = useQuery({
     queryKey: ['legalEntities', 'list', orgSlug],
@@ -70,7 +74,7 @@ export function HrFilingPackCard({
 
   const exportMut = useMutation({
     onMutate: () => setDownloadNotice(null),
-    mutationFn: async (vars: { month: string; legalEntityId: string }) => {
+    mutationFn: async (vars: { orgSlug: string; month: string; legalEntityId: string }) => {
       const res = await api.hr.payroll.filingPack.export({
         month: vars.month,
         ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
@@ -82,8 +86,14 @@ export function HrFilingPackCard({
       });
       return res;
     },
-    onSuccess: (res) => {
-      setDownloadNotice(t('downloadSuccess', { filename: res.filename }));
+    onSuccess: (res, vars) => {
+      if (vars.orgSlug !== orgSlugRef.current) return;
+      const msg = t('downloadSuccess', { filename: res.filename });
+      setDownloadNotice(msg);
+      toast(msg);
+    },
+    onError: (err, vars) => {
+      if (vars.orgSlug === orgSlugRef.current) toast(errorMessage(err), 'error');
     },
   });
 
@@ -168,7 +178,7 @@ export function HrFilingPackCard({
           className="min-h-11 max-w-full max-sm:h-auto max-sm:whitespace-normal"
           loading={exportMut.isPending}
           disabled={!canDownload}
-          onClick={() => exportMut.mutate({ month, legalEntityId: activeEntityId })}
+          onClick={() => exportMut.mutate({ orgSlug, month, legalEntityId: activeEntityId })}
           data-testid="hr-filing-pack-download-btn"
         >
           {t('downloadBtn')}
@@ -176,7 +186,16 @@ export function HrFilingPackCard({
       </div>
 
       {summaryQuery.isLoading && !summary && (
-        <p className="mt-3 text-sm text-muted-foreground">{t('loading')}</p>
+        <div className="mt-4">
+          <HrHubSkeleton
+            columns={7}
+            rows={2}
+            hasReadinessBanner
+            hasStatStrip
+            hasToolbar={false}
+            testId="hr-filing-pack-skeleton"
+          />
+        </div>
       )}
 
       {summary && (
@@ -207,7 +226,7 @@ export function HrFilingPackCard({
             </Badge>
           </div>
 
-          <dl className="grid grid-cols-1 gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm sm:grid-cols-3">
+          <dl className="grid grid-cols-1 gap-3 rounded-md bg-muted/30 p-3 text-sm sm:grid-cols-3">
             <div>
               <dt className="text-muted-foreground">{t('kkPitLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">{f.money(summary.kkPitWithheldTotal, 'VND')}</dd>
@@ -232,6 +251,8 @@ export function HrFilingPackCard({
                 {t('glTieOutTitle', { month: summary.month })}
               </h3>
               <DataTable
+                scrollFade
+                stickyFirstCol
                 head={[
                   t('cols.account'),
                   t('cols.label'),

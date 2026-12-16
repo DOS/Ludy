@@ -16,9 +16,9 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { Deal, PipelineStage, Quote, QuoteDecided, QuoteSent } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
-import { signQueries } from '@ludy/mod-sign';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import { enterUser } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -91,26 +91,37 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
     };
     const seedEnvelope = async (
       quoteId: string,
-      opts: { status?: string; sourceKind?: string; createdAt?: string } = {},
+      opts: { status?: string; sourceKind?: string; createdAt?: string; sha256?: string } = {},
     ) => {
-      const doc = await rt.query<QuoteDocumentData>('crm.quote.document', { quoteId }, { actor: asUser(owner), orgId });
-      const pdfBytes = renderQuotePdf({
-        quote: doc.quote,
-        seller: doc.seller,
-        buyer: doc.buyer,
-        issuedOn: doc.issuedOn,
-        logo: null,
-      });
-      const sha = sha256Hex(pdfBytes);
+      let sha = opts.sha256;
+      let sizeBytes = 100;
+      if (!sha) {
+        const doc = await rt.query<QuoteDocumentData>('crm.quote.document', { quoteId }, { actor: asUser(owner), orgId });
+        const pdfBytes = renderQuotePdf({
+          quote: doc.quote,
+          seller: doc.seller,
+          buyer: doc.buyer,
+          issuedOn: doc.issuedOn,
+          logo: null,
+        });
+        sha = sha256Hex(pdfBytes);
+        sizeBytes = pdfBytes.byteLength;
+      }
       return admin(async (c) => {
-        const fileId = randomUUID();
+        const candidateFileId = randomUUID();
         const envId = randomUUID();
         const storageKey = `org/${orgId}/${sha}`;
         const generation = `content:${sha}`;
         await c.query(
-          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', $5, 'upload', $6)",
-          [orgId, fileId, sha, storageKey, String(pdfBytes.byteLength), generation],
+          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', $5, 'sign_document', $6) ON CONFLICT (org_id, sha256) DO NOTHING",
+          [orgId, candidateFileId, sha, storageKey, String(sizeBytes), generation],
         );
+        const fileId = (
+          await c.query<{ id: string }>(
+            'SELECT id FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2',
+            [orgId, sha],
+          )
+        ).rows[0]!.id;
         await c.query(
           "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Hồ sơ báo giá', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, pg_catalog.now()))",
           [
@@ -154,7 +165,7 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
     pools.push(pool);
     db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...crmCommands],
+      commands: [...kernelCommands, ...crmCommands, ...signCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...signQueries],
     });
     rtWithoutSign = new Runtime(db, { manifests: TEST_MANIFESTS, absentModules: ['sign'] }).register({
@@ -294,6 +305,173 @@ suite('quote eSign acceptance and quote_guard invariants on PostgreSQL (#9222)',
     await expect(
       asTenant(o.orgId, o.member, (c) =>
         c.query('UPDATE ludy_crm.quote SET accepted_envelope_id = $1 WHERE org_id = $2 AND id = $3', [randomUUID(), o.orgId, quote.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = $1 WHERE org_id = $2 AND id = $3', ['f'.repeat(64), o.orgId, quote.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('refuses arbitrary PDFs, pre-send draft PDFs, swapped packet Doc 1s, replaced revisions, and protects sent_pdf_sha256 via quote_guard (#9292)', async () => {
+    const o = await makeOrg('PDF-hash');
+    const deal = await o.exec<Deal>(o.member, 'crm.deal.create', { partyId: o.partyId, title: 'Cơ hội PDF Hash', amount: '2200000', expectedClose: '2026-12-31' });
+    const q0 = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: deal.id, lines: [] });
+    const qReady = await o.exec<Quote>(o.member, 'crm.quote.save', { quoteId: q0.id, version: q0.version, lines: [ITEM] });
+
+    // Capture the pre-send draft PDF bytes (carries draft watermark and lacks quote number).
+    const preSendDoc = await rt.query<QuoteDocumentData>('crm.quote.document', { quoteId: qReady.id }, { actor: asUser(o.member), orgId: o.orgId });
+    const preSendDraftBytes = renderQuotePdf({
+      quote: preSendDoc.quote,
+      seller: preSendDoc.seller,
+      buyer: preSendDoc.buyer,
+      issuedOn: preSendDoc.issuedOn,
+      logo: null,
+    });
+    const preSendSha = sha256Hex(preSendDraftBytes);
+
+    // Send the quote cleanly (sets sent_pdf_sha256 + sent_at).
+    const { quote: sent } = await o.exec<QuoteSent>(o.member, 'crm.quote.send', { quoteId: qReady.id, version: qReady.version, via: 'link' });
+    expect(sent.sentPdfSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(sent.sentPdfSha256).not.toBe(preSendSha);
+
+    // Pre-send draft PDF uploaded AFTER sent_at is still refused by hash mismatch.
+    const preSendPostTimeEnv = await o.seedEnvelope(sent.id, { status: 'completed', sha256: preSendSha });
+    await expect(
+      o.exec(o.member, 'crm.quote.accept', { quoteId: sent.id, version: sent.version, acceptedVia: 'esign', acceptedEnvelopeId: preSendPostTimeEnv }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
+
+    // Arbitrary uploaded PDF is refused.
+    const arbitraryEnv = await o.seedEnvelope(sent.id, { status: 'completed', sha256: 'a'.repeat(64) });
+    await expect(
+      o.exec(o.member, 'crm.quote.accept', { quoteId: sent.id, version: sent.version, acceptedVia: 'esign', acceptedEnvelopeId: arbitraryEnv }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
+
+    // Helper to register a sign_document file for sign commands.
+    const seedSignFile = async (bytes: Uint8Array, name: string) => {
+      const sha = sha256Hex(bytes);
+      await admin((c) =>
+        c.query(
+          "INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, filename, content_type, size_bytes, source, generation, created_by) VALUES ($1, $2, $3, $4, 'application/pdf', $5, 'sign_document', $6, $7) ON CONFLICT (org_id, sha256) DO NOTHING",
+          [o.orgId, sha, fileKey(o.orgId, sha), name, String(bytes.byteLength), contentGeneration(sha), o.member],
+        ),
+      );
+      return admin((c) =>
+        c.query<{ id: string }>('SELECT id FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2', [o.orgId, sha]).then((r) => r.rows[0]!.id),
+      );
+    };
+
+    const sentDoc = await rt.query<QuoteDocumentData>('crm.quote.document', { quoteId: sent.id }, { actor: asUser(o.member), orgId: o.orgId });
+    const sentBytes = renderQuotePdf({ quote: sentDoc.quote, seller: sentDoc.seller, buyer: sentDoc.buyer, issuedOn: sentDoc.issuedOn, logo: null });
+    const sentFileId = await seedSignFile(sentBytes, 'sent-quote.pdf');
+    const exhibitFileId = await seedSignFile(new TextEncoder().encode('%PDF-1.4\nexhibit-only\n'), 'exhibit.pdf');
+
+    // Create a packet keeping sent-quote PDF as Doc 1, add Doc 2 exhibit, then verify reordering Doc 1 away fails.
+    const createdPacket = await o.exec<{ envelopeId: string }>(o.member, 'sign.envelope.create', {
+      title: 'Gói ký hợp lệ',
+      sourceKind: 'crm_quote',
+      sourceId: sent.id,
+      sourceFileId: sentFileId,
+      expectedQuoteVersion: sent.version,
+    });
+    const addedDoc2 = await o.exec<{ documentId: string }>(o.member, 'sign.envelope.document.add', {
+      envelopeId: createdPacket.envelopeId,
+      sourceFileId: exhibitFileId,
+      title: 'Phụ lục',
+    });
+
+    // If Doc 1 and Doc 2 are reordered (or Doc 1 removed) so Doc 1 becomes the exhibit, crm.quote.accept refuses ACCEPT_ENVELOPE_PDF_MISMATCH!
+    const packetDocs = await admin((c) =>
+      c.query<{ id: string; doc_index: number }>('SELECT id, doc_index FROM ludy_sign.envelope_document WHERE org_id = $1 AND envelope_id = $2 ORDER BY doc_index ASC', [o.orgId, createdPacket.envelopeId]).then((r) => r.rows),
+    );
+    const doc1Id = packetDocs[0]!.id;
+    await o.exec(o.member, 'sign.envelope.document.reorder', {
+      envelopeId: createdPacket.envelopeId,
+      documentIds: [addedDoc2.documentId, doc1Id],
+    });
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now(), certificate_code = 'CERT-SWAP' WHERE org_id = $1 AND id = $2",
+        [o.orgId, createdPacket.envelopeId],
+      ),
+    );
+    await expect(
+      o.exec(o.member, 'crm.quote.accept', { quoteId: sent.id, version: sent.version, acceptedVia: 'esign', acceptedEnvelopeId: createdPacket.envelopeId }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
+
+    // Revision envelope created with replacement Doc 1 is refused, while keeping Doc 1 succeeds!
+    const baseForRev = await o.exec<{ envelopeId: string }>(o.member, 'sign.envelope.create', {
+      title: 'Bản ký gốc để tạo revision',
+      sourceKind: 'crm_quote',
+      sourceId: sent.id,
+      sourceFileId: sentFileId,
+      expectedQuoteVersion: sent.version,
+    });
+    await admin((c) =>
+      c.query("UPDATE ludy_sign.envelope SET status = 'declined' WHERE org_id = $1 AND id = $2", [o.orgId, baseForRev.envelopeId]),
+    );
+    const badRevision = await o.exec<{ envelopeId: string }>(o.member, 'sign.envelope.create_revision', {
+      parentEnvelopeId: baseForRev.envelopeId,
+      sourceFileId: exhibitFileId,
+    });
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now(), certificate_code = 'CERT-REV-BAD' WHERE org_id = $1 AND id = $2",
+        [o.orgId, badRevision.envelopeId],
+      ),
+    );
+    await expect(
+      o.exec(o.member, 'crm.quote.accept', { quoteId: sent.id, version: sent.version, acceptedVia: 'esign', acceptedEnvelopeId: badRevision.envelopeId }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
+    await admin((c) =>
+      c.query("UPDATE ludy_sign.envelope SET status = 'declined' WHERE org_id = $1 AND id = $2", [o.orgId, badRevision.envelopeId]),
+    );
+
+    const goodRevision = await o.exec<{ envelopeId: string }>(o.member, 'sign.envelope.create_revision', {
+      parentEnvelopeId: baseForRev.envelopeId,
+    });
+    await o.exec(o.member, 'sign.envelope.document.add', {
+      envelopeId: goodRevision.envelopeId,
+      sourceFileId: exhibitFileId,
+      title: 'Phụ lục hợp lệ',
+    });
+    await admin((c) =>
+      c.query(
+        "UPDATE ludy_sign.envelope SET status = 'completed', completed_at = now(), certificate_code = 'CERT-OK' WHERE org_id = $1 AND id = $2",
+        [o.orgId, goodRevision.envelopeId],
+      ),
+    );
+    await expect(
+      o.exec<QuoteDecided>(o.member, 'crm.quote.accept', { quoteId: sent.id, version: sent.version, acceptedVia: 'esign', acceptedEnvelopeId: goodRevision.envelopeId }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+
+    // quote_guard protects sent_pdf_sha256 on inserts, draft edits, and post-send transitions.
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query(
+          "INSERT INTO ludy_crm.quote (org_id, deal_id, party_id, valid_until, created_by, sent_pdf_sha256) VALUES ($1, $2, $3, '2031-01-31', $4, $5)",
+          [o.orgId, deal.id, o.partyId, o.member, 'b'.repeat(64)],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    const draftQuote = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: deal.id, lines: [] });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = $1 WHERE org_id = $2 AND id = $3', ['c'.repeat(64), o.orgId, draftQuote.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = NULL WHERE org_id = $1 AND id = $2', [o.orgId, sent.id]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      asTenant(o.orgId, o.member, (c) =>
+        c.query(
+          "UPDATE ludy_crm.quote SET status = 'sent', number = 'BG-2026-9999', sent_at = now(), sent_via = 'link', issuer_entity_id = $1, buyer_name = 'x', seller_name = 'y', sent_pdf_sha256 = NULL WHERE org_id = $2 AND id = $3",
+          [o.partyId, o.orgId, draftQuote.id],
+        ),
       ),
     ).rejects.toMatchObject({ code: '42501' });
   });

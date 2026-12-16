@@ -82,7 +82,7 @@ jobs:
         shard: [1, 2, 3, 4]
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -107,8 +107,9 @@ jobs:
         run: |
           set -euo pipefail
           # NUL-separated lists throughout, so unusual file names cannot slip past rm or checkout.
-          # The suite: every test/invariant/ directory, its config, and the pgTAP gate files its runner runs (#1643).
-          suite_re='(^|/)test/invariant/|^vitest\.invariant\.config\.ts$|^supabase/tests/database/_[^/]*\.test\.sql$'
+          # The suite: every test/invariant/ directory, its config, the pgTAP gate files its runner runs (#1643), and
+          # tools/test-db/, the globalSetup and setup file its config loads to clone the migrated template database (#9386).
+          suite_re='(^|/)test/invariant/|^vitest\.invariant\.config\.ts$|^supabase/tests/database/_[^/]*\.test\.sql$|^tools/test-db/'
           base_list="$RUNNER_TEMP/invariant-base.list"
           git ls-tree -r -z --name-only "$BASE_SHA" | { grep -zE "$suite_re" || true; } | sort -z > "$base_list"
           if [ ! -s "$base_list" ]; then
@@ -122,7 +123,7 @@ jobs:
           xargs -0 -r git --literal-pathspecs checkout "$BASE_SHA" -- < "$base_list"
           # The files on disk must now be exactly the base list.
           find . -name node_modules -prune -o -path ./.git -prune -o ! -type d -regextype posix-extended \
-            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql' \
+            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql|\./tools/test-db/.*' \
             -printf '%P\0' | sort -z > "$RUNNER_TEMP/invariant-disk.list"
           if ! cmp -s "$base_list" "$RUNNER_TEMP/invariant-disk.list"; then
             echo "::error::The invariant files on disk do not match the base branch's list."
@@ -256,7 +257,7 @@ jobs:
             ' "$ts_meta"
           fi
           changed=$(git -c core.quotePath=false diff --name-status "$BASE_SHA...$HEAD_SHA" -- ':(glob)**/test/invariant/**' vitest.invariant.config.ts \
-            ':(glob)supabase/tests/database/_*.test.sql')
+            ':(glob)supabase/tests/database/_*.test.sql' ':(glob)tools/test-db/**')
           {
             echo "### Invariant suite: base copy (\`${BASE_SHA:0:7}\`)"
             echo
@@ -355,7 +356,7 @@ jobs:
           # symlink, #1786), then each with its base content.
           listed="$RUNNER_TEMP/invariant-actual.list"
           find . -name node_modules -prune -o -path ./.git -prune -o ! -type d -regextype posix-extended \
-            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql' \
+            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql|\./tools/test-db/.*' \
             -printf '%P\0' | sort -z > "$listed"
           actual_kinds="$RUNNER_TEMP/invariant-actual.kinds"
           xargs -0 -r stat --printf='%F %h %n\0' -- < "$listed" > "$actual_kinds"
@@ -375,10 +376,11 @@ jobs:
             echo "::$tok::"
             exit 1
           fi
-          # No node_modules (directory or link) under a test directory, where it would shadow a dependency (#1644).
-          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules -path '*/test/*' -print)
+          # No node_modules (directory or link) under a test directory, under tools/test-db/ or at tools/node_modules (which
+          # tools/test-db/ resolves its imports through), where it would shadow a dependency (#1644, #9386).
+          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' -o -path './tools/node_modules' \) -print)
           if [ -n "$shims" ]; then
-            echo "::error::A node_modules path sits under a test directory, where it could shadow a dependency of the invariant suite (#1644):"
+            echo "::error::A node_modules path sits under a test directory, tools/test-db/ or at tools/node_modules, where it could shadow a dependency of the invariant suite (#1644, #9386):"
             echo "::stop-commands::$tok"
             printf '%s\n' "$shims" | sed 's/^/  /'
             echo "::$tok::"
@@ -452,7 +454,7 @@ jobs:
           # symlink, #1786), then each with its base content.
           listed="$RUNNER_TEMP/invariant-actual.list"
           find . -name node_modules -prune -o -path ./.git -prune -o ! -type d -regextype posix-extended \
-            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql' \
+            -regex '\./(.*/)?test/invariant/.*|\./vitest\.invariant\.config\.ts|\./supabase/tests/database/_[^/]*\.test\.sql|\./tools/test-db/.*' \
             -printf '%P\0' | sort -z > "$listed"
           actual_kinds="$RUNNER_TEMP/invariant-actual.kinds"
           xargs -0 -r stat --printf='%F %h %n\0' -- < "$listed" > "$actual_kinds"
@@ -472,10 +474,11 @@ jobs:
             echo "::$tok::"
             exit 1
           fi
-          # No node_modules (directory or link) under a test directory, where it would shadow a dependency (#1644).
-          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules -path '*/test/*' -print)
+          # No node_modules (directory or link) under a test directory, under tools/test-db/ or at tools/node_modules (which
+          # tools/test-db/ resolves its imports through), where it would shadow a dependency (#1644, #9386).
+          shims=$(find . -path ./node_modules -prune -o -path ./.git -prune -o -name node_modules \( -path '*/test/*' -o -path './tools/test-db/*' -o -path './tools/node_modules' \) -print)
           if [ -n "$shims" ]; then
-            echo "::error::A node_modules path sits under a test directory, where it could shadow a dependency of the invariant suite (#1644):"
+            echo "::error::A node_modules path sits under a test directory, tools/test-db/ or at tools/node_modules, where it could shadow a dependency of the invariant suite (#1644, #9386):"
             echo "::stop-commands::$tok"
             printf '%s\n' "$shims" | sed 's/^/  /'
             echo "::$tok::"

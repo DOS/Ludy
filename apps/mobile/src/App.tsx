@@ -11,6 +11,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  deviceAudioPlayer,
   heldRecordingStore,
   meetingRecordingController,
   meetingRecordingSweeper,
@@ -63,12 +64,14 @@ export default function App() {
   useEffect(() => {
     if (state.status !== 'active') {
       stepUp.reset();
+      void deviceAudioPlayer.dispose();
       previousScope.current = null;
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
         stepUp.reset();
         activeRecordingStore.clear();
         void deviceAudioRecorder.dispose();
+        void deviceAudioPlayer.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
         void meetingsCache.clear();

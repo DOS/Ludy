@@ -124,8 +124,8 @@ import type {
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
-import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { DealInsightsSourceOutput, EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
+import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -443,7 +443,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, kickoffFromNoteStatusOf, runProjectsKickoffFromNote, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesProposeFromTranscript, runNotesStandardizeSop, runNotesAuditWiki, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, kickoffFromNoteStatusOf, runProjectsKickoffFromNote, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, chatRecapStatusOf, runMeetingChatRecap, shareCheckStatusOf, runMeetingShareCheck, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck, runMeetingOpenFocus, runMeetingCustomerVoice, customerVoiceStatusOf, runMeetingProjectStatus, projectStatusStatusOf } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -500,7 +500,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobNotFoundError, DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -508,6 +508,8 @@ import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-p
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { setLogContext } from './log.ts';
+import { opsAlert } from './ops-alert.ts';
+import { readLogoFile } from './quote-link.ts';
 import type { StockPhotos } from './stock-photos.ts';
 import type { MediaUrls } from './media-urls.ts';
 import type { InviteRole, SendInviteMail } from './invite-mail.ts';
@@ -1149,6 +1151,7 @@ export function createRpcHandler(
   const noteTodoPlanBudget = draftBucket(6, 30);
   const noteOrganizeBudget = draftBucket(6, 30);
   const noteKnowledgeQaBudget = draftBucket(10, 40);
+  const noteTranscriptBudget = draftBucket(6, 30);
   const emailDrafts = draftBucket();
   const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
@@ -1952,6 +1955,14 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inNotes(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  // Notes commands whose callers may send an optional caller-generated idempotencyKey for retry deduplication (#9410).
+  const notesOptionalKeyCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inNotes(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
   const notesQuery =
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
@@ -4095,7 +4106,7 @@ export function createRpcHandler(
       outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
-      create: os.notes.create.handler(notesCommand('notes.note.create')),
+      create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
@@ -4193,6 +4204,14 @@ export function createRpcHandler(
           runNotesDailyReview({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTodoPlanBudget }, orgId, actor, input),
         ),
       ),
+      proposeFromTranscriptStatus: os.notes.proposeFromTranscriptStatus.handler(({ context }) =>
+        inNotes(context, (orgId, actor) => notesVyStatusOf({ runtime, model: summaryModel, meter: aiMeter ?? (() => null) }, orgId, actor)),
+      ),
+      proposeFromTranscript: os.notes.proposeFromTranscript.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesProposeFromTranscript({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTranscriptBudget }, orgId, actor, input),
+        ),
+      ),
       vyResults: os.notes.vyResults.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
@@ -4208,9 +4227,9 @@ export function createRpcHandler(
       todos: {
         list: os.notes.todos.list.handler(notesQuery('notes.todo.list')),
         get: os.notes.todos.get.handler(notesQuery('notes.todo.get')),
-        create: os.notes.todos.create.handler(notesCommand('notes.todo.create')),
+        create: os.notes.todos.create.handler(notesOptionalKeyCommand('notes.todo.create')),
         quickCapture: os.notes.todos.quickCapture.handler(notesCommand('notes.todo.quick_capture')),
-        acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesCommand('notes.todo.accept_suggestions')),
+        acceptSuggestions: os.notes.todos.acceptSuggestions.handler(notesOptionalKeyCommand('notes.todo.accept_suggestions')),
         fromMeetingActionItem: os.notes.todos.fromMeetingActionItem.handler(({ context, input }) =>
           inNotes(context, (orgId, actor) => saveMeetingActionItemsAsTodos(runtime, orgId, actor, input)),
         ),
@@ -4970,7 +4989,78 @@ export function createRpcHandler(
         save: os.crm.quotes.save.handler(crmCommand('crm.quote.save')),
         deleteDraft: os.crm.quotes.deleteDraft.handler(crmCommand('crm.quote.delete_draft')),
         revise: os.crm.quotes.revise.handler(crmCommand('crm.quote.revise')),
-        accept: os.crm.quotes.accept.handler(crmCommand('crm.quote.accept')),
+        accept: os.crm.quotes.accept.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            // Attest server-rendered with-logo PDF SHA-256 outside the DB transaction for the duration of
+            // this in-process Runtime.execute call (crm.quote.accept_approved rejects 'esign', so no out-of-process worker runs this).
+            let releaseLogoAttestation: (() => void) | null = null;
+            if (input.acceptedVia === 'esign' && input.acceptedEnvelopeId && store) {
+              let document: QuoteDocumentData | null = null;
+              let logoFile: QuoteDocumentData['logoFile'] = null;
+              try {
+                const loaded = await runtime.query<QuoteDocumentData>(
+                  'crm.quote.document',
+                  { quoteId: input.quoteId },
+                  { actor, orgId },
+                );
+                logoFile = loaded.logoFile;
+                document = loaded;
+              } catch (error) {
+                if (!(error instanceof DomainError)) {
+                  throw error;
+                }
+                // Let runtime.execute('crm.quote.accept') return its authoritative domain/access refusal.
+              }
+              if (
+                document &&
+                document.quote.status === 'sent' &&
+                !document.quote.expired &&
+                document.quote.sentPdfSha256 &&
+                logoFile
+              ) {
+                let file: { bytes: Uint8Array; contentType: string } | null;
+                try {
+                  file = await readLogoFile(store, logoFile);
+                } catch (error) {
+                  if (error instanceof BlobNotFoundError) {
+                    file = null;
+                    console.warn('[rpc] quote logo missing from store before eSign accept:', error.message);
+                  } else if (error instanceof BlobIntegrityError) {
+                    opsAlert('[rpc] ALERT evidence integrity: a stored file does not match its recorded sha256', error);
+                    throw new DomainError(
+                      'BLOB_INTEGRITY',
+                      500,
+                      'Tệp lưu trữ không khớp với bản đã ghi nhận; đã chặn tải về',
+                    );
+                  } else {
+                    console.warn('[rpc] quote logo read failed before eSign accept:', error instanceof Error ? error.message : error);
+                    throw new DomainError(
+                      'QUOTE_LOGO_UNAVAILABLE',
+                      503,
+                      'Không thể đọc logo công ty để xác minh PDF báo giá; hãy thử lại',
+                    );
+                  }
+                }
+                const logo = file ? readLogoImage(file.bytes, file.contentType) : null;
+                if (logo) {
+                  const bytes = renderQuotePdf({ ...document, logo });
+                  releaseLogoAttestation = attestSentQuoteLogoPdf({
+                    orgId,
+                    quoteId: document.quote.id,
+                    logoFileId: logoFile.id,
+                    logoFileSha256: logoFile.sha256,
+                    pdfSha256: sha256Hex(bytes),
+                  });
+                }
+              }
+            }
+            try {
+              return await runtime.execute<QuoteDecided>('crm.quote.accept', input, { actor, orgId });
+            } finally {
+              releaseLogoAttestation?.();
+            }
+          }),
+        ),
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),
@@ -7086,6 +7176,11 @@ export function createRpcHandler(
     search: {
       query: os.search.query.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.search', input, { actor, orgId })),
+      ),
+    },
+    adInvoicePosting: {
+      postingStatus: os.adInvoicePosting.postingStatus.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
     journal: {
@@ -12126,6 +12221,20 @@ export function createRpcHandler(
         ),
         update: os.projects.intakeForms.update.handler(projectsCommand('projects.intake_form.update')),
         revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
+      },
+      calendarFeed: {
+        get: os.projects.calendarFeed.get.handler(projectsQuery('projects.calendar_feed.get')),
+        upsert: os.projects.calendarFeed.upsert.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.calendar_feed.upsert', input, { actor, orgId }),
+          ),
+        ),
+        rotate: os.projects.calendarFeed.rotate.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.calendar_feed.rotate', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.calendarFeed.revoke.handler(projectsCommand('projects.calendar_feed.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       automationSlaSummary: os.projects.automationSlaSummary.handler(projectsQuery('projects.automation.sla_summary')),

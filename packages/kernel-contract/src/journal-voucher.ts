@@ -65,6 +65,13 @@ export type CarryResultProposalRequest = z.infer<typeof zCarryResultProposalRequ
 // of 133 (1331, 1332) and of 3331 (3331, 33311, never 33312, the VAT on imports) at the last day of `period` and builds ONE general journal voucher dated that day: Dr 3331 / Cr 133 for the smaller of the two balances.
 // Refused when the period has not ended, its return is not marked filed, either balance is not above 0, or a non-reversed offset voucher or a pending proposal already stands for the period; recomputed at approval, so a
 // balance that moved since the request is refused as stale. Nothing posts on its own: a person approves the proposal.
+// Posting of a monthly ad invoice (#9174). Converts the foreign invoice amount to VND at the provided rate (or 1 if VND),
+// and builds a two-line entry (Dr 6421/6418, Cr 331). Reverse for credit_memo.
+export const zAdInvoicePostingRequest = z.strictObject({
+  adInvoicePosting: z.strictObject({ adInvoiceId: zId, rate: z.number().positive().optional() }),
+});
+export type AdInvoicePostingRequest = z.infer<typeof zAdInvoicePostingRequest>;
+
 export const zVatOffsetProposalRequest = z.strictObject({
   vatOffset: z.strictObject({ period: zVatPeriod, legalEntityId: zId.optional() }),
 });
@@ -129,3 +136,18 @@ export const zDepreciationProposal = zJournalVoucherProposal.extend({
   heldBack: z.array(zDepreciationHeldBack).max(2000).optional(),
 });
 export type DepreciationProposal = z.infer<typeof zDepreciationProposal>;
+
+export const zFinanceAdInvoicePostingStatusRequest = z.strictObject({
+  adInvoiceIds: z.array(zId).max(200),
+});
+export type FinanceAdInvoicePostingStatusRequest = z.infer<typeof zFinanceAdInvoicePostingStatusRequest>;
+
+export const zFinanceAdInvoicePostingStatusResult = z.record(
+  zId,
+  z.strictObject({
+    status: z.enum(['unposted', 'proposing', 'posted']),
+    proposalId: zId.optional(),
+    journalVoucherId: zId.optional(),
+  })
+);
+export type FinanceAdInvoicePostingStatusResult = z.infer<typeof zFinanceAdInvoicePostingStatusResult>;

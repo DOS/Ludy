@@ -32,10 +32,13 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const WAGE_RE = /^\d{1,16}(\.\d{1,2})?$/;
 
@@ -96,13 +99,14 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
   if (!slug) return null;
 
   const relativePath = `${CAREERS_PAGE_PREFIX}/${slug}`;
-  const fullUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}${relativePath}` : relativePath;
+  const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : '';
+  const fullUrl = `${origin}${relativePath}`;
 
   const copyLink = async () => {
     try {
       await navigator.clipboard?.writeText(fullUrl);
       setCopied(true);
+      toast(t('copiedPublicLink'), 'success');
       window.setTimeout(() => setCopied(false), 2_000);
     } catch {
       // Clipboard API unavailable in restricted contexts.
@@ -110,16 +114,17 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
   };
 
   return (
-    <Card padding="sm" className="mb-4 flex flex-wrap items-center justify-between gap-3" data-testid="hr-public-careers-bar">
-      <div className="min-w-0">
+    <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3" data-testid="hr-public-careers-bar">
+      <div className="min-w-0 flex-1">
         <p className="text-xs font-medium text-muted-foreground">{t('publicLinkLabel')}</p>
         <a
           href={relativePath}
           target="_blank"
           rel="noreferrer"
-          className="block truncate font-mono text-sm text-foreground underline-offset-4 hover:underline"
+          data-testid="hr-public-careers-link"
+          className="inline-flex max-w-full max-md:min-h-11 items-center font-mono text-sm text-foreground underline-offset-4 hover:underline"
         >
-          {fullUrl}
+          <span className="truncate">{fullUrl}</span>
         </a>
       </div>
       <Button
@@ -138,15 +143,25 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
 
 export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandidateView }) {
   const t = useTranslations('hrRecruiting.stage7f');
+  const tRecruit = useTranslations('hrRecruiting');
   const f = useFormat();
   const [cvNotice, setCvNotice] = useState<string | null>(null);
 
   const downloadCv = useMutation({
-    onMutate: () => setCvNotice(null),
+    onMutate: () => {
+      setCvNotice(null);
+      return { startedOrg: getCurrentOrg() };
+    },
     mutationFn: () => client.hr.recruiting.candidates.cvDownload({ candidateId: candidate.id }),
-    onSuccess: (res) => {
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       triggerBase64Download(res.cvBase64, res.filename, res.contentType);
       setCvNotice(res.filename);
+      toast(t('cvDownloaded', { filename: res.filename }), 'success');
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -159,7 +174,7 @@ export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandi
   if (!hasInfo) return null;
 
   return (
-    <section className="mt-4 space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs" data-testid="hr-candidate-stage7f-meta">
+    <section className="mt-4 space-y-2 rounded-md bg-muted/30 p-3 text-xs" data-testid="hr-candidate-stage7f-meta">
       <div className="flex flex-wrap items-center gap-2">
         {candidate.appliedViaCareers && <Badge variant="secondary">{t('appliedViaCareersBadge')}</Badge>}
         {candidate.referredByEmployeeName && (
@@ -209,6 +224,7 @@ export function InterviewScorecardsPanel({
 }) {
   const t = useTranslations('hrRecruiting.stage7f.scorecards');
   const tCommon = useTranslations('hrRecruiting');
+  const tIntlCommon = useTranslations('common');
   const locale = useLocale();
   const f = useFormat();
   const uid = useId();
@@ -287,10 +303,23 @@ export function InterviewScorecardsPanel({
         notes: cleanNotes,
       });
     },
-    onSuccess: async () => {
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      wasEditing: Boolean(editingScorecard),
+    }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setFormOpen(false);
       setEditingScorecard(null);
+      toast(
+        context?.wasEditing ? tCommon('toast.scorecardUpdated') : tCommon('toast.scorecardCreated'),
+        'success',
+      );
       await refreshHr();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -301,8 +330,15 @@ export function InterviewScorecardsPanel({
         lang: locale === 'en' ? 'en' : 'vi',
         includeNotes: includeNotesForLy,
       }),
-    onSuccess: (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setLySummary(res);
+      toast(tCommon('toast.scorecardSummaryReady'), 'success');
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -319,6 +355,7 @@ export function InterviewScorecardsPanel({
             size="sm"
             variant="outline"
             className="min-h-11"
+            aria-expanded={formOpen}
             onClick={openNewForm}
             data-testid="hr-scorecard-new"
           >
@@ -328,7 +365,7 @@ export function InterviewScorecardsPanel({
       </div>
 
       {formOpen && (
-        <Card padding="sm" className="block space-y-3" data-testid="hr-scorecard-form">
+        <div className="space-y-3 rounded-md bg-muted/30 p-3" data-testid="hr-scorecard-form">
           <div className="grid gap-3 sm:grid-cols-2">
             {!editingScorecard && (
               <div className="space-y-1">
@@ -469,51 +506,74 @@ export function InterviewScorecardsPanel({
               {tCommon('cancel')}
             </Button>
           </div>
-        </Card>
+        </div>
       )}
 
       {scorecardsQuery.error && <ErrorText>{errorMessage(scorecardsQuery.error)}</ErrorText>}
 
-      {scorecards.length === 0 ? (
+      {scorecardsQuery.isPending ? (
+        <div
+          className="space-y-2 rounded-md bg-muted/30 p-3"
+          aria-busy="true"
+          data-testid="hr-scorecards-skeleton"
+        >
+          <span className="sr-only">{tIntlCommon('loading')}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-5 w-20 rounded-full" />
+              <Skeleton className="h-5 w-16 rounded-full" />
+            </div>
+            <Skeleton className="h-7 w-16 rounded-md" />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Skeleton className="h-5 w-28 rounded-full" />
+            <Skeleton className="h-5 w-28 rounded-full" />
+            <Skeleton className="h-5 w-28 rounded-full" />
+          </div>
+        </div>
+      ) : scorecards.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('empty')}</p>
       ) : (
-        <div className="space-y-2">
-          {scorecards.map((sc) => (
-            <Card key={sc.id} padding="sm" className="block space-y-2 text-xs" data-testid="hr-scorecard-card">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-foreground">{sc.interviewerName ?? '-'}</span>
-                  <Badge variant="outline">{t(`recommendations.${sc.recommendation}`)}</Badge>
-                  {sc.averageScore && (
-                    <Badge variant="secondary" className="tabular-nums">
-                      {t('averageBadge', { avg: f.decimal(sc.averageScore, 2) })}
-                    </Badge>
-                  )}
-                  <span className="text-muted-foreground">{f.dateTime(sc.updatedAt)}</span>
+        <div className="space-y-3">
+          <div className="divide-y divide-border rounded-md bg-muted/30">
+            {scorecards.map((sc) => (
+              <div key={sc.id} className="space-y-2 p-3 text-xs" data-testid="hr-scorecard-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground">{sc.interviewerName ?? '-'}</span>
+                    <Badge variant="outline">{t(`recommendations.${sc.recommendation}`)}</Badge>
+                    {sc.averageScore && (
+                      <Badge variant="secondary" className="tabular-nums">
+                        {t('averageBadge', { avg: f.decimal(sc.averageScore, 2) })}
+                      </Badge>
+                    )}
+                    <span className="text-muted-foreground">{f.dateTime(sc.updatedAt)}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11"
+                    onClick={() => openEditForm(sc)}
+                  >
+                    {t('editButton')}
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="min-h-11"
-                  onClick={() => openEditForm(sc)}
-                >
-                  {t('editButton')}
-                </Button>
+                <div className="flex flex-wrap gap-1.5">
+                  {sc.criteria.map((c) => (
+                    <Badge key={c.key} variant="outline" className="font-normal tabular-nums">
+                      {c.label}: {c.score}/5
+                    </Badge>
+                  ))}
+                </div>
+                {sc.notes && <p className="whitespace-pre-wrap text-muted-foreground">{sc.notes}</p>}
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {sc.criteria.map((c) => (
-                  <Badge key={c.key} variant="outline" className="font-normal tabular-nums">
-                    {c.label}: {c.score}/5
-                  </Badge>
-                ))}
-              </div>
-              {sc.notes && <p className="whitespace-pre-wrap text-muted-foreground">{sc.notes}</p>}
-            </Card>
-          ))}
+            ))}
+          </div>
 
-          <Card
-            padding="sm" className="block space-y-3 border-dashed border-proposal/70 bg-proposal/10 text-xs"
+          <div
+            className="space-y-3 rounded-lg border border-dashed border-proposal/70 bg-proposal/10 p-3 text-xs"
             data-testid="hr-scorecard-ly-summary"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -594,7 +654,7 @@ export function InterviewScorecardsPanel({
                 <p className="text-muted-foreground">{t('humanGateNotice')}</p>
               </div>
             )}
-          </Card>
+          </div>
         </div>
       )}
     </section>
@@ -610,6 +670,7 @@ export function JobOffersPanel({
 }) {
   const t = useTranslations('hrRecruiting.stage7f.offers');
   const tCommon = useTranslations('hrRecruiting');
+  const tIntlCommon = useTranslations('common');
   const f = useFormat();
   const uid = useId();
 
@@ -714,36 +775,74 @@ export function JobOffersPanel({
         notes: cleanNotes,
       });
     },
-    onSuccess: async () => {
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      wasEditing: Boolean(editingOffer),
+    }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setFormOpen(false);
       setEditingOffer(null);
+      toast(
+        context?.wasEditing ? tCommon('toast.offerUpdated') : tCommon('toast.offerCreated'),
+        'success',
+      );
       await refreshHr();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const approveOffer = useMutation({
     mutationFn: (offerId: string) => client.hr.recruiting.offers.approve({ offerId }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _offerId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.offerApproved'), 'success');
       await refreshHr();
+    },
+    onError: (err, _offerId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const markStatus = useMutation({
     mutationFn: (args: { offerId: string; status: HrJobOfferTransitionStatus }) =>
       client.hr.recruiting.offers.markStatus(args),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.offerStatusUpdated'), 'success');
       await refreshHr();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const downloadPdf = useMutation({
-    onMutate: () => setPdfNotice(null),
+    onMutate: () => {
+      setPdfNotice(null);
+      return { startedOrg: getCurrentOrg() };
+    },
     mutationFn: (offerId: string) => client.hr.recruiting.offers.pdf({ offerId, includeSignTags: true }),
-    onSuccess: (res) => {
+    onSuccess: (res, _offerId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       triggerBase64Download(res.pdfBase64, res.filename, res.contentType);
       setPdfNotice(res.filename);
+      toast(t('pdfDownloaded', { filename: res.filename }), 'success');
+    },
+    onError: (err, _offerId, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tCommon('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
+
+  const statusBusy = approveOffer.isPending || markStatus.isPending;
 
   return (
     <section className="mt-4 space-y-3 border-t border-border pt-4" data-testid="hr-offers-panel">
@@ -758,6 +857,7 @@ export function JobOffersPanel({
             size="sm"
             variant="outline"
             className="min-h-11"
+            aria-expanded={formOpen}
             onClick={openNewOffer}
             data-testid="hr-offer-new"
           >
@@ -769,7 +869,7 @@ export function JobOffersPanel({
       <Alert className="text-xs">{t('manualSendNotice')}</Alert>
 
       {formOpen && (
-        <Card padding="sm" className="block space-y-3" data-testid="hr-offer-form">
+        <div className="space-y-3 rounded-md bg-muted/30 p-3" data-testid="hr-offer-form">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor={`${uid}-title`}>{t('jobTitleLabel')}</Label>
@@ -914,7 +1014,7 @@ export function JobOffersPanel({
               {tCommon('cancel')}
             </Button>
           </div>
-        </Card>
+        </div>
       )}
 
       {(approveOffer.error || markStatus.error || downloadPdf.error) && (
@@ -928,12 +1028,33 @@ export function JobOffersPanel({
 
       {offersQuery.error && <ErrorText>{errorMessage(offersQuery.error)}</ErrorText>}
 
-      {offers.length === 0 ? (
+      {offersQuery.isPending ? (
+        <div
+          className="space-y-2 rounded-md bg-muted/30 p-3"
+          aria-busy="true"
+          data-testid="hr-offers-skeleton"
+        >
+          <span className="sr-only">{tIntlCommon('loading')}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-5 w-20 rounded-full" />
+            </div>
+            <Skeleton className="h-4 w-32" />
+          </div>
+          <Skeleton className="h-3.5 w-52 max-w-full" />
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Skeleton className="h-8 w-28 rounded-md" />
+            <Skeleton className="h-8 w-28 rounded-md" />
+          </div>
+        </div>
+      ) : offers.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('empty')}</p>
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-border rounded-md bg-muted/30">
           {offers.map((offer) => (
-            <Card key={offer.id} padding="sm" className="block space-y-2 text-xs" data-testid="hr-offer-card">
+            <div key={offer.id} className="space-y-2 p-3 text-xs" data-testid="hr-offer-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-medium text-foreground">{offer.offerNumber}</span>
@@ -957,7 +1078,8 @@ export function JobOffersPanel({
                     size="sm"
                     variant="outline"
                     className="min-h-11"
-                    loading={downloadPdf.isPending}
+                    loading={downloadPdf.isPending && downloadPdf.variables === offer.id}
+                    disabled={downloadPdf.isPending}
                     onClick={() => downloadPdf.mutate(offer.id)}
                     data-testid={`hr-offer-pdf-${offer.id}`}
                   >
@@ -971,6 +1093,7 @@ export function JobOffersPanel({
                       size="sm"
                       variant="ghost"
                       className="min-h-11"
+                      disabled={statusBusy}
                       onClick={() => openEditOffer(offer)}
                     >
                       {t('editButton')}
@@ -979,7 +1102,8 @@ export function JobOffersPanel({
                       type="button"
                       size="sm"
                       className="min-h-11"
-                      loading={approveOffer.isPending}
+                      loading={approveOffer.isPending && approveOffer.variables === offer.id}
+                      disabled={statusBusy}
                       onClick={() => approveOffer.mutate(offer.id)}
                       data-testid={`hr-offer-approve-${offer.id}`}
                     >
@@ -993,7 +1117,12 @@ export function JobOffersPanel({
                     size="sm"
                     variant="secondary"
                     className="min-h-11"
-                    loading={markStatus.isPending}
+                    loading={
+                      markStatus.isPending &&
+                      markStatus.variables?.offerId === offer.id &&
+                      markStatus.variables?.status === 'sent'
+                    }
+                    disabled={statusBusy}
                     onClick={() => markStatus.mutate({ offerId: offer.id, status: 'sent' })}
                     data-testid={`hr-offer-send-${offer.id}`}
                   >
@@ -1007,7 +1136,12 @@ export function JobOffersPanel({
                       size="sm"
                       variant="outline"
                       className="min-h-11"
-                      loading={markStatus.isPending}
+                      loading={
+                        markStatus.isPending &&
+                        markStatus.variables?.offerId === offer.id &&
+                        markStatus.variables?.status === 'accepted'
+                      }
+                      disabled={statusBusy}
                       onClick={() => markStatus.mutate({ offerId: offer.id, status: 'accepted' })}
                     >
                       {t('markAcceptedButton')}
@@ -1017,7 +1151,12 @@ export function JobOffersPanel({
                       size="sm"
                       variant="outline"
                       className="min-h-11"
-                      loading={markStatus.isPending}
+                      loading={
+                        markStatus.isPending &&
+                        markStatus.variables?.offerId === offer.id &&
+                        markStatus.variables?.status === 'declined'
+                      }
+                      disabled={statusBusy}
                       onClick={() => markStatus.mutate({ offerId: offer.id, status: 'declined' })}
                     >
                       {t('markDeclinedButton')}
@@ -1030,14 +1169,19 @@ export function JobOffersPanel({
                     size="sm"
                     variant="ghost"
                     className="min-h-11"
-                    loading={markStatus.isPending}
+                    loading={
+                      markStatus.isPending &&
+                      markStatus.variables?.offerId === offer.id &&
+                      markStatus.variables?.status === 'voided'
+                    }
+                    disabled={statusBusy}
                     onClick={() => markStatus.mutate({ offerId: offer.id, status: 'voided' })}
                   >
                     {t('markVoidedButton')}
                   </Button>
                 )}
               </div>
-            </Card>
+            </div>
           ))}
         </div>
       )}

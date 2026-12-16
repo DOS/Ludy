@@ -302,32 +302,38 @@ export const zSopReviewDate = z.iso.date();
 
 // A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
 // optionally filed in a notebook, marked as an SOP, and linked to one record at once.
-export const zNoteCreate = z
-  .strictObject({
-    title: zTitle,
-    body: zBody.default(''),
-    tags: zTags.default([]),
-    visibility: z.enum(NOTE_VISIBILITIES).default('private'),
-    editableByOrg: z.boolean().optional(),
-    parentNoteId: zId.nullable().optional(),
-    notebookId: zId.nullable().optional(),
-    docKind: z.enum(NOTE_DOC_KINDS).optional(),
-    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
-    reviewDueOn: zSopReviewDate.nullable().optional(),
-    tainted: z.boolean().optional(),
-    link: zNoteLinkTarget.optional(),
-  })
-  .superRefine((v, ctx) => {
-    const kind = v.docKind ?? 'note';
-    if (kind === 'note') {
-      if (v.sopStatus !== undefined && v.sopStatus !== null) {
-        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
-      }
-      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
-        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
-      }
+const zNoteCreateFields = z.strictObject({
+  title: zTitle,
+  body: zBody.default(''),
+  tags: zTags.default([]),
+  visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+  editableByOrg: z.boolean().optional(),
+  parentNoteId: zId.nullable().optional(),
+  notebookId: zId.nullable().optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: zSopReviewDate.nullable().optional(),
+  tainted: z.boolean().optional(),
+  link: zNoteLinkTarget.optional(),
+});
+
+function checkNoteCreateSop(
+  v: { docKind?: NoteDocKind | undefined; sopStatus?: NoteSopStatus | null | undefined; reviewDueOn?: string | null | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const kind = v.docKind ?? 'note';
+  if (kind === 'note') {
+    if (v.sopStatus !== undefined && v.sopStatus !== null) {
+      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
     }
-  });
+    if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+      ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
+    }
+  }
+}
+
+export const zNoteCreate = zNoteCreateFields.superRefine(checkNoteCreateSop);
+export const zNoteCreateCall = zNoteCreateFields.extend({ idempotencyKey: zId.optional() }).superRefine(checkNoteCreateSop);
 export type NoteCreateInput = z.input<typeof zNoteCreate>;
 
 export const zNoteSetSopStatus = z
@@ -981,24 +987,29 @@ export const zTodoReminder = z.union([z.enum(['auto', 'off']), z.strictObject({ 
 export type TodoReminder = z.infer<typeof zTodoReminder>;
 
 // A new to-do: the title, and optionally its details, steps, priority, tags, personal list/section, due day and time, and source note, in the caller's time zone.
-export const zTodoCreate = z
-  .strictObject({
-    title: zTodoTitle,
-    details: zTodoDetails.default(''),
-    checklist: zChecklist.default([]),
-    priority: zTodoPriority.default(4),
-    tags: zTags.default([]),
-    listId: zId.nullable().default(null),
-    sectionId: zTodoSectionId.nullable().default(null),
-    dueOn: zDay.nullable().default(null),
-    dueTime: zTime.nullable().default(null),
-    deadlineDate: zDay.nullable().optional(),
-    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
-    reminder: zTodoReminder.default('auto'),
-    recurrence: zTodoRecurrence.nullable().optional(),
-    link: zNoteLinkTarget.optional(),
-    sourceNoteId: zId.optional(),
-  })
+const zTodoCreateFields = z.strictObject({
+  title: zTodoTitle,
+  details: zTodoDetails.default(''),
+  checklist: zChecklist.default([]),
+  priority: zTodoPriority.default(4),
+  tags: zTags.default([]),
+  listId: zId.nullable().default(null),
+  sectionId: zTodoSectionId.nullable().default(null),
+  dueOn: zDay.nullable().default(null),
+  dueTime: zTime.nullable().default(null),
+  deadlineDate: zDay.nullable().optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  reminder: zTodoReminder.default('auto'),
+  recurrence: zTodoRecurrence.nullable().optional(),
+  link: zNoteLinkTarget.optional(),
+  sourceNoteId: zId.optional(),
+});
+
+export const zTodoCreate = zTodoCreateFields
+  .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
+  .refine(sectionNeedsList, SECTION_NEEDS_LIST);
+export const zTodoCreateCall = zTodoCreateFields
+  .extend({ idempotencyKey: zId.optional() })
   .refine(dueTimeNeedsDay, DUE_TIME_NEEDS_DAY)
   .refine(sectionNeedsList, SECTION_NEEDS_LIST);
 export type TodoCreateInput = z.input<typeof zTodoCreate>;
@@ -1860,8 +1871,10 @@ export const zTodoAcceptSuggestions = z.strictObject({
   noteId: zId,
   noteRevision: z.number().int().positive(),
   runId: zId.optional(),
+  link: zNoteLinkTarget.optional(),
   items: z.array(zTodoAcceptSuggestionRow).min(1).max(10),
 });
+export const zTodoAcceptSuggestionsCall = zTodoAcceptSuggestions.extend({ idempotencyKey: zId.optional() });
 export type TodoAcceptSuggestionsInput = z.input<typeof zTodoAcceptSuggestions>;
 
 export const zTodoAcceptSuggestionsResult = z.object({
@@ -2509,3 +2522,93 @@ export interface ProjectEmbedsResolveResult {
   tasks: ProjectEmbedTaskMeta[];
   projects: NoteEmbeddedProject[];
 }
+
+// Wave 23 Slice 3 (#9410, Refs #9407): Instant meeting transcript drop (.vtt/.srt/raw) into Notes with @Vy proposal.
+export const NOTE_TRANSCRIPT_SOURCE_FORMATS = ['auto', 'vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptSourceFormat = (typeof NOTE_TRANSCRIPT_SOURCE_FORMATS)[number];
+export const NOTE_TRANSCRIPT_DETECTED_FORMATS = ['vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptDetectedFormat = (typeof NOTE_TRANSCRIPT_DETECTED_FORMATS)[number];
+
+export const NOTE_TRANSCRIPT_MAX_BYTES = 120_000;
+export const NOTE_TRANSCRIPT_MAX_CHARS = 120_000;
+export const NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX = 1_500;
+export const NOTE_TRANSCRIPT_BULLETS_MAX = 8;
+export const NOTE_TRANSCRIPT_DECISIONS_MAX = 8;
+export const NOTE_TRANSCRIPT_BULLET_CHARS_MAX = 300;
+export const NOTE_TRANSCRIPT_SPEAKERS_MAX = 30;
+export const NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX = 60;
+export const NOTE_TRANSCRIPT_ACTION_ITEMS_MAX = 20;
+export const NOTE_TRANSCRIPT_ACTION_TITLE_MAX = 300;
+
+export interface NoteTranscriptProposeInput {
+  transcript: string;
+  titleHint?: string | undefined;
+  format?: NoteTranscriptSourceFormat | undefined;
+  timeZone?: string | undefined;
+  language?: NoteAiLanguage | undefined;
+}
+
+export interface NoteTranscriptProposeParsed {
+  transcript: string;
+  titleHint?: string | undefined;
+  format: NoteTranscriptSourceFormat;
+  timeZone: string;
+  language: NoteAiLanguage;
+}
+
+export const zNoteTranscriptProposeInput: z.ZodType<NoteTranscriptProposeParsed, NoteTranscriptProposeInput> =
+  z.strictObject({
+    transcript: z.string().min(1).max(NOTE_TRANSCRIPT_MAX_CHARS),
+    titleHint: z.string().trim().max(NOTE_TITLE_MAX).optional(),
+    format: z.enum(NOTE_TRANSCRIPT_SOURCE_FORMATS).default('auto'),
+    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+    language: zNoteAiLanguage.default('vi'),
+  });
+
+export interface NoteTranscriptActionItemProposal {
+  title: string;
+  speaker: string | null;
+  dueOn: string | null;
+}
+
+export const zNoteTranscriptActionItemProposal: z.ZodType<
+  NoteTranscriptActionItemProposal,
+  NoteTranscriptActionItemProposal
+> = z.strictObject({
+  title: z.string().min(1).max(NOTE_TRANSCRIPT_ACTION_TITLE_MAX),
+  speaker: z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX).nullable(),
+  dueOn: zDay.nullable(),
+});
+
+export interface NoteTranscriptProposal {
+  detectedFormat: NoteTranscriptDetectedFormat;
+  title: string;
+  summary: string;
+  bullets: string[];
+  decisions: string[];
+  speakers: string[];
+  actionItems: NoteTranscriptActionItemProposal[];
+}
+
+export const zNoteTranscriptProposal: z.ZodType<NoteTranscriptProposal, NoteTranscriptProposal> = z.strictObject({
+  detectedFormat: z.enum(NOTE_TRANSCRIPT_DETECTED_FORMATS),
+  title: z.string().min(1).max(NOTE_TITLE_MAX),
+  summary: z.string().max(NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX),
+  bullets: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_BULLETS_MAX),
+  decisions: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_DECISIONS_MAX),
+  speakers: z.array(z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX)).max(NOTE_TRANSCRIPT_SPEAKERS_MAX),
+  actionItems: z.array(zNoteTranscriptActionItemProposal).max(NOTE_TRANSCRIPT_ACTION_ITEMS_MAX),
+});
+
+export interface NoteTranscriptProposeResult {
+  source: 'deterministic' | 'ai';
+  fallbackReason: string | null;
+  proposal: NoteTranscriptProposal;
+}
+
+export const zNoteTranscriptProposeResult: z.ZodType<NoteTranscriptProposeResult, NoteTranscriptProposeResult> =
+  z.strictObject({
+    source: z.enum(['deterministic', 'ai']),
+    fallbackReason: z.string().nullable(),
+    proposal: zNoteTranscriptProposal,
+  });

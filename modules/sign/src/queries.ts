@@ -525,6 +525,8 @@ export const envelopeBySource = defineQuery({
         'created_at',
         'updated_at',
         'source_revision',
+        // Effective Doc 1 source PDF SHA-256: prefer packet Doc 1 so document swaps/reorders and revisions are reflected (#9292).
+        sql<string | null>`COALESCE((SELECT ed.source_sha256 FROM ludy_sign.envelope_document ed WHERE ed.org_id = ludy_sign.envelope.org_id AND ed.envelope_id = ludy_sign.envelope.id ORDER BY ed.doc_index ASC, ed.id ASC LIMIT 1), ludy_sign.envelope.source_sha256)`.as('source_sha256'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('source_kind', '=', input.sourceKind)
@@ -599,6 +601,7 @@ export const envelopeBySource = defineQuery({
           signedCount: counts?.signed ?? 0,
           createdAt: new Date(r.created_at).toISOString(),
           updatedAt: new Date(r.updated_at).toISOString(),
+          ...(r.source_sha256 !== undefined ? { sourceSha256: r.source_sha256 } : {}),
           // Made for other minutes than the published ones: decided here from the revision the database stored, never from the title.
           ...(input.sourceKind === 'meeting_minutes'
             ? { stale: envelopeStale(r, currentRevisions.get(r.source_id as string) ?? null) }

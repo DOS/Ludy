@@ -37,8 +37,10 @@ const testState = vi.hoisted(() => ({
   dealOrdersHasMore: false,
   contactOrders: [] as SalesOrderSummary[],
   contactOrdersNext: null as { createdAt: string; id: string } | null,
+  contactOrdersPages: null as Record<string, { items: SalesOrderSummary[]; next: { createdAt: string; id: string } | null }> | null,
   contactOrdersError: null as unknown,
   settlementResult: { items: [] } as SalesOrderSettlement,
+  settlementByOrderId: null as Map<string, SalesOrderSettlementItem> | null,
   settlementError: null as unknown,
   settlementCalls: [] as Array<{ orderIds: string[] }>,
   contactOrdersCalls: [] as Array<{ partyId?: string }>,
@@ -129,12 +131,24 @@ vi.mock('../src/lib/api.ts', async () => {
                   }
                   testState.contactOrdersCalls.push(input);
                   if (testState.contactOrdersError) throw testState.contactOrdersError;
+                  if (testState.contactOrdersPages) {
+                    const cursor = (args?.input as { cursor?: { id?: string } } | undefined)?.cursor;
+                    const pageKey = cursor?.id ?? 'first';
+                    return testState.contactOrdersPages[pageKey] ?? { items: [], next: null };
+                  }
                   return { items: testState.contactOrders, next: testState.contactOrdersNext };
                 }
                 if (route === 'financeSalesOrders.settlement') {
                   const input = (args?.input ?? { orderIds: [] }) as { orderIds: string[] };
                   testState.settlementCalls.push(input);
                   if (testState.settlementError) throw testState.settlementError;
+                  if (testState.settlementByOrderId) {
+                    return {
+                      items: input.orderIds
+                        .map((id) => testState.settlementByOrderId?.get(id))
+                        .filter((item): item is SalesOrderSettlementItem => Boolean(item)),
+                    };
+                  }
                   return testState.settlementResult;
                 }
                 if (route === 'crm.salesOrders.get') return { lines: [], deliveries: [] };
@@ -208,6 +222,7 @@ const {
   hasPositiveDecimal,
   isPartialViewError,
   overdueDaysOf,
+  reminderWordingChannelForKind,
 } = await import('../src/components/order-settlement-chip.tsx');
 const { DealOrders } = await import('../src/components/deal-orders.tsx');
 const { REPLY_INSERT_EVENT } = await import('../src/components/quote-send.tsx');
@@ -439,8 +454,10 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     testState.dealOrdersHasMore = false;
     testState.contactOrders = [makeOrder(ORDER_1, 'DH-2026-0001')];
     testState.contactOrdersNext = null;
+    testState.contactOrdersPages = null;
     testState.contactOrdersError = null;
     testState.settlementResult = { items: [makeSettlement({ state: 'overdue', dueDate: '2026-12-10' })] };
+    testState.settlementByOrderId = null;
     testState.settlementError = null;
     testState.settlementCalls = [];
     testState.contactOrdersCalls = [];
@@ -1077,5 +1094,480 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     );
     expect(enFallback).toContain('Dear An Phat Co');
     expect(enFallback).toContain('DH-2026-0001');
+
+    // Truncated fallback reminder clearly signals listed-order scope instead of asserting full total.
+    const manyOrders = Array.from({ length: 12 }, (_, idx) =>
+      makeOrder(`00000000-0000-4000-8000-${String(900 + idx).padStart(12, '0')}`, `DH-T-${idx + 1}`),
+    );
+    const manySettlements = new Map(
+      manyOrders.map((o) => [o.id, makeSettlement({ orderId: o.id, openAmount: '1000000', dueDate: '2027-01-15' })]),
+    );
+    const truncatedVi = normalize(
+      formatChipFallbackReminderText(
+        {
+          partyName: 'Công ty An Phát',
+          orders: manyOrders,
+          settlementsByOrderId: manySettlements,
+          totalOpenAmount: '12000000',
+          truncated: true,
+          listedOrderCount: 100,
+        },
+        'vi',
+        tVi,
+      ),
+    );
+    expect(truncatedVi).toContain('...và 2 đơn còn nợ khác.');
+    expect(truncatedVi).toContain('mới kiểm tra 100 đơn xác nhận gần nhất');
+    expect(truncatedVi).toContain('Tổng tạm tính (100 đơn gần nhất): 12.000.000 ₫');
+    expect(truncatedVi).not.toContain('Tổng còn phải thu:');
+
+    const truncatedEn = normalize(
+      formatChipFallbackReminderText(
+        {
+          partyName: 'An Phat Co',
+          orders: manyOrders.slice(0, 2),
+          settlementsByOrderId: manySettlements,
+          totalOpenAmount: '2000000',
+          truncated: true,
+          listedOrderCount: 100,
+        },
+        'en',
+        tEn,
+      ),
+    );
+    expect(truncatedEn).toContain('Only the latest 100 confirmed orders were checked');
+    expect(truncatedEn).toContain('Subtotal (latest 100 orders): ₫2,000,000');
+    expect(truncatedEn).not.toContain('Total open balance:');
+  });
+
+  it('paginates NOTHING_OVERDUE fallback past page 1 and signals truncation when orders exceed page cap (#9334)', async () => {
+    // Page 1 has 100 paid confirmed orders + next cursor; page 2 has 2 unpaid orders.
+    const page1Orders = Array.from({ length: SALES_ORDER_SETTLEMENT_ORDERS_MAX }, (_, idx) =>
+      makeOrder(`00000000-0000-4000-8000-${String(3000 + idx).padStart(12, '0')}`, `DH-P1-${idx + 1}`),
+    );
+    const page2OrderA = makeOrder('00000000-0000-4000-8000-000000004001', 'DH-P2-1');
+    const page2OrderB = makeOrder('00000000-0000-4000-8000-000000004002', 'DH-P2-2');
+    const cursor1 = { createdAt: '2026-11-01T00:00:00.000Z', id: page1Orders.at(-1)!.id };
+    testState.contactOrdersPages = {
+      first: { items: page1Orders, next: cursor1 },
+      [cursor1.id]: { items: [page2OrderA, page2OrderB], next: null },
+    };
+    const byId = new Map<string, SalesOrderSettlementItem>();
+    for (const o of page1Orders) {
+      byId.set(o.id, makeSettlement({ orderId: o.id, state: 'paid', openAmount: '0', dueDate: null }));
+    }
+    byId.set(page2OrderA.id, makeSettlement({ orderId: page2OrderA.id, state: 'unpaid', openAmount: '3000000', dueDate: '2027-01-20' }));
+    byId.set(page2OrderB.id, makeSettlement({ orderId: page2OrderB.id, state: 'unpaid', openAmount: '4500000', dueDate: '2027-01-25' }));
+    testState.settlementByOrderId = byId;
+    testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+
+    const pagedFallbackContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(
+      () => pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null,
+      'paged draft button ready',
+    );
+    await act(async () => {
+      click(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null,
+      'paged fallback reminder box rendered',
+    );
+    const pagedText = normalize(readTextareaValue(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-text"]')));
+    expect(pagedText).toContain('DH-P2-1');
+    expect(pagedText).toContain('DH-P2-2');
+    expect(pagedText).toContain('Tổng còn phải thu: 7.500.000 ₫');
+    expect(pagedText).not.toContain('Tổng tạm tính');
+
+    // Paying an order on page 2 must invalidate the multi-page fallback draft even though page 1 stayed paid.
+    byId.set(page2OrderA.id, makeSettlement({ orderId: page2OrderA.id, state: 'paid', openAmount: '0', dueDate: null }));
+    await act(async () => {
+      await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+    });
+    await waitUntil(
+      () => pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null,
+      'page 2 partial payment invalidated fallback draft',
+    );
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(true);
+
+    // Paying the last remaining order on page 2 keeps the stale lock latched after refetch.
+    const callsBeforeFinalPay = testState.settlementCalls.length;
+    byId.set(page2OrderB.id, makeSettlement({ orderId: page2OrderB.id, state: 'paid', openAmount: '0', dueDate: null }));
+    await act(async () => {
+      await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+    });
+    await waitUntil(() => testState.settlementCalls.length > callsBeforeFinalPay, 'page 2 full settlement refetched');
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-stale"]')).not.toBeNull();
+    expect(pagedFallbackContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+
+    // When cursor remains non-null (still truncated after page cap), fallback explicitly states partial scope.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.contactOrdersPages = null;
+    testState.settlementByOrderId = null;
+    testState.contactOrders = [makeOrder(ORDER_1, 'DH-TRUNC-1')];
+    testState.contactOrdersNext = { createdAt: '2026-10-01T00:00:00.000Z', id: ORDER_1 };
+    testState.settlementResult = {
+      items: [makeSettlement({ orderId: ORDER_1, state: 'unpaid', openAmount: '9000000', dueDate: '2027-01-20' })],
+    };
+    const truncatedContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(
+      () => truncatedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null,
+      'truncated fallback draft button ready',
+    );
+    await act(async () => {
+      click(truncatedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(
+      () => truncatedContainer.querySelector('[data-testid="contact-payment-reminder-fallback-note"]') !== null,
+      'truncated fallback note rendered',
+    );
+    expect(
+      normalize(truncatedContainer.querySelector('[data-testid="contact-payment-reminder-fallback-note"]')?.textContent ?? ''),
+    ).toContain('còn đơn cũ hơn chưa liệt kê');
+    const truncatedText = normalize(readTextareaValue(truncatedContainer.querySelector('[data-testid="contact-payment-reminder-text"]')));
+    expect(truncatedText).toContain('Tổng tạm tính (1 đơn gần nhất): 9.000.000 ₫');
+    expect(truncatedText).toContain('vẫn còn các đơn cũ hơn chưa được liệt kê');
+
+    // Empty tail page with next === null clears cursor so fallback does not falsely claim truncation.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    const emptyTailCursor = { createdAt: '2026-10-15T00:00:00.000Z', id: ORDER_1 };
+    testState.contactOrdersNext = null;
+    testState.contactOrdersPages = {
+      first: { items: [makeOrder(ORDER_1, 'DH-TAIL-1')], next: emptyTailCursor },
+      [emptyTailCursor.id]: { items: [], next: null },
+    };
+    testState.settlementResult = {
+      items: [makeSettlement({ orderId: ORDER_1, state: 'unpaid', openAmount: '4000000', dueDate: '2027-01-20' })],
+    };
+    const tailContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => tailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'empty tail draft ready');
+    await act(async () => {
+      click(tailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => tailContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'empty tail box open');
+    const tailText = normalize(readTextareaValue(tailContainer.querySelector('[data-testid="contact-payment-reminder-text"]')));
+    expect(tailText).toContain('Tổng còn phải thu: 4.000.000 ₫');
+    expect(tailText).not.toContain('Tổng tạm tính');
+  });
+
+  it('invalidates stale drafts when hasOpenDebt turns false or payment amounts change (#9334)', async () => {
+    const dispatched: CustomEvent[] = [];
+    const globalTarget = globalThis as unknown as { dispatchEvent?: (ev: Event) => boolean };
+    const previousDispatchEvent = globalTarget.dispatchEvent;
+    globalTarget.dispatchEvent = (ev: Event) => {
+      dispatched.push(ev as CustomEvent);
+      return true;
+    };
+
+    try {
+      const container = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'draft btn ready');
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'draft box open');
+
+      const insertBtn = () => container.querySelector('[data-testid="contact-payment-reminder-insert"]');
+      const copyBtn = () => container.querySelector('[data-testid="contact-payment-reminder-copy"]');
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(false);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(false);
+
+      // Partial payment reduces openAmount from 12,000,000 -> 5,000,000: draft becomes stale with Insert & Copy disabled.
+      testState.settlementResult = {
+        items: [makeSettlement({ state: 'partly_paid', openAmount: '5000000', dueDate: '2026-12-10' })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'changed stale warning rendered');
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(container.querySelector('[data-testid="contact-payment-reminder-wording"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Clicking disabled Insert/Copy does not dispatch reply insert event.
+      await act(async () => {
+        click(insertBtn());
+      });
+      expect(dispatched.some((e) => e.type === REPLY_INSERT_EVENT)).toBe(false);
+
+      // Regenerating draft after partial payment clears stale state and enables Insert/Copy again.
+      testState.reminderDraftResult = makeReminderDraft({
+        total: '5000000',
+        invoices: [
+          {
+            ...makeReminderDraft().invoices[0]!,
+            amountDue: '5000000',
+          },
+        ],
+      });
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-stale"]') === null, 'regenerated draft clears stale');
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(false);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(false);
+
+      // Full payment updates hasOpenDebt to false (state='paid'): draft is marked settled/stale and cannot be copied or inserted.
+      testState.settlementResult = {
+        items: [makeSettlement({ state: 'paid', openAmount: '0', dueDate: null })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'settled stale warning rendered');
+      expect(normalize(container.querySelector('[data-testid="contact-payment-reminder-stale"]')?.textContent ?? '')).toContain('Đã thu');
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(container.querySelector('[data-testid="contact-payment-reminder-draft"]')).toBeNull();
+
+      // Subsequent transient query error must keep stale lock intact rather than re-enabling Copy/Insert.
+      testState.settlementError = Object.assign(new Error('transient outage'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-order-settlement-unavailable"]') !== null, 'transient error after stale');
+      expect(container.querySelector('[data-testid="contact-payment-reminder-stale"]')).not.toBeNull();
+      expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
+      expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
+      testState.settlementError = null;
+
+      // Overdue invoice paid when non-overdue invoice remains: openAmount drops to draft.total (10M -> 5M), must still mark stale.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'overdue', openAmount: '10000000', dueDate: '2026-12-10' })],
+      };
+      testState.reminderDraftResult = makeReminderDraft({ total: '5000000' });
+      const mixedContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'mixed draft btn');
+      await act(async () => {
+        click(mixedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'mixed box open');
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'partly_paid', openAmount: '5000000', dueDate: '2027-01-20' })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'mixed invoice payment marked stale');
+      expect(mixedContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Drafted during transient settlement 500, then recovered with lower openAmount (12M -> 5M): marks stale.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.settlementError = Object.assign(new Error('upstream timeout'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      testState.reminderDraftResult = makeReminderDraft({ total: '12000000' });
+      const recoverContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'transient recovery draft btn');
+      await act(async () => {
+        click(recoverContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'transient recovery box open');
+      testState.settlementError = null;
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'partly_paid', openAmount: '5000000', dueDate: '2026-12-10' })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'recovered partial payment marked stale');
+      expect(recoverContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Opening-balance / non-CRM overdue draft stays valid when unrelated CRM order settles, and checks Finance on subsequent refreshes without requiring a CRM status change.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.settlementError = null;
+      testState.reminderDraftError = null;
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'unpaid', openAmount: '5000000', dueDate: '2027-02-01' })],
+      };
+      const openingInv = { ...makeReminderDraft().invoices[0]!, opening: true, amountDue: '10000000' };
+      testState.reminderDraftResult = makeReminderDraft({
+        invoiceKey: 'b'.repeat(64),
+        total: '10000000',
+        invoices: [openingInv],
+      });
+      const openingContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'opening draft btn');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'opening box open');
+
+      // Settling CRM order DH-1 must NOT falsely lock the opening-balance draft when Finance still holds that draft.
+      testState.reminderDraftCalls = [];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'paid', openAmount: '0', dueDate: null })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => testState.reminderDraftCalls.length >= 1, 'finance draft re-verified on CRM settle');
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-stale"]')).toBeNull();
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(false);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).not.toBeNull();
+
+      // After a transient Finance re-verify failure, unrelated UI re-renders (AI polish/undo) must not cancel or loop draft re-verification,
+      // and clearing CRM orders must keep the active opening-balance draft visible.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      testState.reminderDraftCalls = [];
+      testState.reminderDraftError = Object.assign(new Error('transient finance error'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      testState.contactOrders = [];
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['crm', 'salesOrders', 'list'] });
+      });
+      await waitUntil(() => testState.reminderDraftCalls.length === 1, 'single re-verify attempt after clearing orders');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-wording"]'));
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-undo"]') !== null, 'opening polish applied cleanly');
+      await act(async () => {
+        click(openingContainer.querySelector('[data-testid="contact-payment-reminder-undo"]'));
+      });
+      expect(testState.reminderDraftCalls).toHaveLength(1);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-box"]')).not.toBeNull();
+
+      // Subsequent poll/refresh with no CRM status change still detects Finance NOTHING_OVERDUE and latches settled.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
+      testState.reminderDraftError = Object.assign(new Error('not overdue'), { code: 'NOTHING_OVERDUE', status: 409 });
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['crm', 'salesOrders', 'list'] });
+      });
+      await waitUntil(() => openingContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'opening draft latched settled via Finance NOTHING_OVERDUE');
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
+      expect(openingContainer.querySelector('[data-testid="contact-payment-reminder-draft"]')).toBeNull();
+      testState.reminderDraftError = null;
+    } finally {
+      if (previousDispatchEvent === undefined) delete globalTarget.dispatchEvent;
+      else globalTarget.dispatchEvent = previousDispatchEvent;
+    }
+  });
+
+  it('derives wording channel from conversationKind instead of canInsertReply (#9334)', async () => {
+    expect(reminderWordingChannelForKind('direct')).toBe('zalo_oa');
+    expect(reminderWordingChannelForKind('email')).toBe('email');
+    expect(reminderWordingChannelForKind('comment_thread')).toBe('email');
+    expect(reminderWordingChannelForKind('lead')).toBe('email');
+
+    // Verified email thread with full reply permission must still send channel: 'email' (not 'zalo_oa').
+    const emailContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="email"
+        partyLinkedBy="person"
+        senderUnverified={false}
+        canWrite
+        canWriteThread
+        canReply
+      />,
+    );
+    await waitUntil(() => emailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'email draft btn');
+    await act(async () => {
+      click(emailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => emailContainer.querySelector('[data-testid="contact-payment-reminder-wording"]') !== null, 'email wording btn');
+    await act(async () => {
+      click(emailContainer.querySelector('[data-testid="contact-payment-reminder-wording"]'));
+    });
+    await waitUntil(() => testState.reminderWordingCalls.length === 1, 'email wording called');
+    expect(testState.reminderWordingCalls[0]).toEqual({ partyId: PARTY_ID, stage: 'overdue', channel: 'email' });
+
+    // Direct thread with closed reply window (canInsertReply === false) still sends channel: 'zalo_oa'.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.reminderWordingCalls = [];
+    const directClosedContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canWriteThread
+        canReply={false}
+      />,
+    );
+    await waitUntil(() => directClosedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'direct closed draft btn');
+    await act(async () => {
+      click(directClosedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => directClosedContainer.querySelector('[data-testid="contact-payment-reminder-wording"]') !== null, 'direct closed wording btn');
+    await act(async () => {
+      click(directClosedContainer.querySelector('[data-testid="contact-payment-reminder-wording"]'));
+    });
+    await waitUntil(() => testState.reminderWordingCalls.length === 1, 'direct closed wording called');
+    expect(testState.reminderWordingCalls[0]).toEqual({ partyId: PARTY_ID, stage: 'overdue', channel: 'zalo_oa' });
   });
 });

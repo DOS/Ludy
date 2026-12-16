@@ -3,7 +3,7 @@
 // Strictly gated on both deployment installation and per-org enablement/entitlement (ADR-0053): when 'sign' is off,
 // zero sign.* queries run and no eSign UI controls render. Engage never writes ludy_sign tables directly.
 import { useRef, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { z } from 'zod';
@@ -60,21 +60,35 @@ export interface QuoteSignSource {
   expired: boolean;
   dealTitle: string;
   partyName: string;
-  total?: string | null;
-  sentAt?: string | null;
-  updatedAt?: string;
-  buyerName?: string | null;
-  buyerEmail?: string | null;
+  total?: string | null | undefined;
+  sentAt?: string | null | undefined;
+  updatedAt?: string | undefined;
+  version?: number | undefined;
+  sentPdfSha256?: string | null | undefined;
+  hasSellerLogo?: boolean | undefined;
+  buyerName?: string | null | undefined;
+  buyerEmail?: string | null | undefined;
 }
 
 export interface QuoteSignHandoffProps {
   quote: QuoteSignSource;
   canEdit: boolean;
-  envelope?: SignEnvelopeBySourceItem | null;
-  envelopeLoading?: boolean;
-  unfinishedEnvelopeId?: string | null;
-  signEnabled?: boolean;
-  onCreated?: (envelopeId: string) => void;
+  envelope?: SignEnvelopeBySourceItem | null | undefined;
+  envelopeLoading?: boolean | undefined;
+  unfinishedEnvelopeId?: string | null | undefined;
+  signEnabled?: boolean | undefined;
+  onCreated?: ((envelopeId: string) => void) | undefined;
+}
+
+const quoteSignPdfMismatchKey = (quoteId: string) => ['crm', 'quote-sign-pdf-mismatch', quoteId] as const;
+
+function useQuoteEnvelopePdfMismatch(quoteId: string, envelopeId: string | null | undefined): boolean {
+  const mismatchQuery = useQuery<string | null>({
+    queryKey: quoteSignPdfMismatchKey(quoteId),
+    queryFn: async () => null,
+    enabled: false,
+  });
+  return Boolean(envelopeId && mismatchQuery.data === envelopeId);
 }
 
 export function signModuleDeployed(): boolean {
@@ -115,10 +129,20 @@ export function signEnvelopePollMs(items: readonly SignEnvelopeBySourceItem[] | 
 // An envelope is stale whenever a draft changed after envelope creation OR a non-draft quote
 // was sent after that envelope was created from an earlier draft.
 export function isDraftSignEnvelopeStale(
-  quote: Pick<QuoteSignSource, 'status' | 'updatedAt' | 'sentAt'>,
-  envelope: Pick<SignEnvelopeBySourceItem, 'status' | 'createdAt'> | null | undefined,
+  quote: Pick<QuoteSignSource, 'status' | 'updatedAt' | 'sentAt' | 'sentPdfSha256' | 'hasSellerLogo'>,
+  envelope: Pick<SignEnvelopeBySourceItem, 'status' | 'createdAt' | 'sourceSha256'> | null | undefined,
 ): boolean {
   if (!envelope || RETRYABLE_ENVELOPE_STATUSES.has(envelope.status)) return false;
+  // sentPdfSha256 attests the 'sent' PDF; 'accepted' PDFs carry the acceptance stamp and cannot re-run quote accept.
+  if (
+    quote.status === 'sent' &&
+    envelope.sourceSha256 &&
+    quote.sentPdfSha256 &&
+    quote.hasSellerLogo === false &&
+    envelope.sourceSha256.toLowerCase() !== quote.sentPdfSha256.toLowerCase()
+  ) {
+    return true;
+  }
   const envelopeCreatedMs = Date.parse(envelope.createdAt);
   if (!Number.isFinite(envelopeCreatedMs)) return false;
   if (quote.status === 'draft') {
@@ -134,15 +158,16 @@ export function isDraftSignEnvelopeStale(
 }
 
 export function canStartQuoteSignHandoff(
-  quote: Pick<QuoteSignSource, 'status' | 'expired' | 'updatedAt' | 'sentAt'>,
-  envelope: Pick<SignEnvelopeBySourceItem, 'envelopeId' | 'status' | 'createdAt'> | null | undefined,
+  quote: Pick<QuoteSignSource, 'status' | 'expired' | 'updatedAt' | 'sentAt' | 'sentPdfSha256' | 'hasSellerLogo'>,
+  envelope: Pick<SignEnvelopeBySourceItem, 'envelopeId' | 'status' | 'createdAt' | 'sourceSha256'> | null | undefined,
   unfinishedEnvelopeId: string | null = null,
+  pdfMismatch = false,
 ): boolean {
   if (!HANDOFF_ELIGIBLE_QUOTE_STATUSES.has(quote.status) || quote.expired === true) {
     return false;
   }
   if (!envelope) return true;
-  if (isDraftSignEnvelopeStale(quote, envelope)) return true;
+  if (pdfMismatch || isDraftSignEnvelopeStale(quote, envelope)) return true;
   if (unfinishedEnvelopeId !== null && envelope.envelopeId === unfinishedEnvelopeId && envelope.status === 'draft') {
     return true;
   }
@@ -292,15 +317,29 @@ export async function performQuoteSignHandoff({
       assertSameOrgActive(pinnedOrg);
       attemptedCreateOrSigner = true;
       attempt.pendingCreate = true;
-      const created = await orgClient.sign.envelope.create({
-        title: attempt.envelopeTitle,
-        sourceKind: 'crm_quote',
-        sourceId: quote.id,
-        sourceFileId: attempt.sourceFileId,
-        idempotencyKey: attempt.envelopeCreateKey,
-      });
-      attempt.envelopeId = created.envelopeId;
-      attempt.pendingCreate = false;
+      try {
+        const created = await orgClient.sign.envelope.create({
+          title: attempt.envelopeTitle,
+          sourceKind: 'crm_quote',
+          sourceId: quote.id,
+          sourceFileId: attempt.sourceFileId,
+          ...(quote.version !== undefined ? { expectedQuoteVersion: quote.version } : {}),
+          idempotencyKey: attempt.envelopeCreateKey,
+        });
+        attempt.envelopeId = created.envelopeId;
+        attempt.pendingCreate = false;
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'STALE_VERSION') {
+          // Quote changed concurrently between PDF fetch and envelope creation: drop cached PDF upload so retry fetches fresh PDF/version (#9292).
+          delete attempt.sourceFileId;
+          attempt.pendingCreate = false;
+          attempt.envelopeCreateKey = crypto.randomUUID();
+          if (isSameOrgActive(pinnedOrg)) {
+            await queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+          }
+        }
+        throw error;
+      }
     }
 
     if (!attempt.signerAdded) {
@@ -365,12 +404,14 @@ function QuoteSignHandoffView({
   onCreated?: (envelopeId: string) => void;
 }) {
   const t = useTranslations('quotes.sign');
+  const qc = useQueryClient();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const navigate = useNavigate();
-  const stale = isDraftSignEnvelopeStale(quote, envelope);
-  // Keyed on quote identity + edit timestamp (not envelopeId) so a mid-handoff failure after
+  const pdfMismatch = useQuoteEnvelopePdfMismatch(quote.id, envelope?.envelopeId);
+  const stale = isDraftSignEnvelopeStale(quote, envelope) || pdfMismatch;
+  // Keyed on quote identity + version + edit timestamp (not envelopeId) so a mid-handoff failure after
   // envelope creation keeps the created envelopeId and retry button alive across by_source refetch.
-  const attemptKey = `${quote.id}:${quote.updatedAt ?? ''}`;
+  const attemptKey = `${quote.id}:${quote.version ?? ''}:${quote.updatedAt ?? ''}`;
   const attemptRef = useRef<{ key: string; attempt: QuoteSignHandoffAttempt } | null>(null);
   const [unfinished, setUnfinished] = useState<{
     key: string;
@@ -408,6 +449,7 @@ function QuoteSignHandoffView({
     onSuccess: () => {
       attemptRef.current = null;
       setUnfinished(null);
+      void qc.removeQueries({ queryKey: quoteSignPdfMismatchKey(quote.id) });
     },
     onError: () => {
       const cur = attemptRef.current?.attempt;
@@ -424,7 +466,8 @@ function QuoteSignHandoffView({
 
   const unfinishedEnvelopeId =
     externalUnfinishedId ?? resolveUnfinishedEnvelopeId(unfinished, attemptKey, envelope);
-  const showButton = canEdit && !envelopeLoading && canStartQuoteSignHandoff(quote, envelope, unfinishedEnvelopeId);
+  const showButton =
+    canEdit && !envelopeLoading && canStartQuoteSignHandoff(quote, envelope, unfinishedEnvelopeId, pdfMismatch);
   const statusText = envelope ? t(stale ? 'status.stale' : `status.${envelope.status}`) : null;
 
   return (
@@ -495,8 +538,8 @@ export function financeModuleInstalled(): boolean {
 }
 
 export function isCompletedSignQuoteBannerVisible(
-  quote: Pick<QuoteSignSource, 'status' | 'updatedAt' | 'sentAt'>,
-  envelope: Pick<SignEnvelopeBySourceItem, 'status' | 'createdAt'> | null | undefined,
+  quote: Pick<QuoteSignSource, 'status' | 'updatedAt' | 'sentAt' | 'sentPdfSha256' | 'hasSellerLogo'>,
+  envelope: Pick<SignEnvelopeBySourceItem, 'status' | 'createdAt' | 'sourceSha256'> | null | undefined,
   signEnabled: boolean,
 ): envelope is SignEnvelopeBySourceItem {
   return Boolean(
@@ -682,6 +725,7 @@ function QuoteSignedBannerView({
   onAccepted?: ((decided: QuoteDecided) => void) | undefined;
 }) {
   const t = useTranslations('quotes.sign');
+  const qc = useQueryClient();
   const { locale } = useLocaleSetting();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const [justAccepted, setJustAccepted] = useState<{
@@ -689,6 +733,7 @@ function QuoteSignedBannerView({
     orderId: string | null;
     orderNumber: string | null;
   } | null>(null);
+  const pdfMismatch = useQuoteEnvelopePdfMismatch(quote.id, envelope.envelopeId);
 
   const defaultDate = defaultSignedAcceptDate(quote, envelope);
   const accept = useMutation({
@@ -701,18 +746,22 @@ function QuoteSignedBannerView({
         acceptedEnvelopeId: envelope.envelopeId,
       }),
     onSuccess: (decided) => {
+      void qc.removeQueries({ queryKey: quoteSignPdfMismatchKey(quote.id) });
       setJustAccepted({
         quoteId: decided.quoteId,
         orderId: decided.orderId,
         orderNumber: decided.orderNumber,
       });
       onAccepted?.(decided);
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+      void qc.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void qc.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
     },
-    onError: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
+    onError: (error) => {
+      if ((error as { code?: unknown } | null)?.code === 'ACCEPT_ENVELOPE_PDF_MISMATCH') {
+        qc.setQueryData<string | null>(quoteSignPdfMismatchKey(quote.id), envelope.envelopeId);
+      }
+      void qc.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+      void qc.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
     },
   });
 
@@ -722,7 +771,7 @@ function QuoteSignedBannerView({
     : null;
   const activeOrder = confirmedOrder === undefined ? fallbackOrder : confirmedOrder;
   const isAccepted = quote.status === 'accepted' || Boolean(justAcceptedForQuote);
-  const showAccept = canDecideQuote(quote, canEdit) && !isAccepted;
+  const showAccept = canDecideQuote(quote, canEdit) && !isAccepted && !pdfMismatch;
   const withFinance = financeModuleInstalled();
   const orderId = activeOrder?.id;
   const invoiceReadEnabled = Boolean(canEdit && withFinance && isAccepted && orderId);
