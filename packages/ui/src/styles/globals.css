@@ -697,6 +697,66 @@
     }
   }
 
+  /* Origin-aware directional spring reveal for Popover without scaling 44px mobile touch targets (#9198, #9227). */
+  [data-slot='popover-content'] {
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 0;
+      transition-property: opacity, translate;
+      transition-duration: var(--motion-duration-fast), var(--motion-duration-overlay);
+      transition-timing-function: ease-out;
+      transition-timing-function:
+        ease-out,
+        linear(0, 0.45 15%, 1.04 40%, 0.995 68%, 1);
+      transition-behavior: allow-discrete;
+
+      &[data-side='bottom'][data-starting-style] {
+        translate: 0 -0.25rem;
+      }
+
+      &[data-side='top'][data-starting-style] {
+        translate: 0 0.25rem;
+      }
+
+      &[data-side='left'][data-starting-style],
+      &[data-side='inline-start'][data-starting-style] {
+        translate: 0.25rem 0;
+      }
+
+      &[data-side='right'][data-starting-style],
+      &[data-side='inline-end'][data-starting-style] {
+        translate: -0.25rem 0;
+      }
+
+      &[data-closed] {
+        transition-duration: 0s;
+      }
+    }
+  }
+
+  @starting-style {
+    [data-slot='popover-content'] {
+      @media (prefers-reduced-motion: no-preference) {
+        &[data-side='bottom'] {
+          translate: 0 -0.25rem;
+        }
+
+        &[data-side='top'] {
+          translate: 0 0.25rem;
+        }
+
+        &[data-side='left'],
+        &[data-side='inline-start'] {
+          translate: 0.25rem 0;
+        }
+
+        &[data-side='right'],
+        &[data-side='inline-end'] {
+          translate: -0.25rem 0;
+        }
+      }
+    }
+  }
+
   /* Tooltip popups (trigger-aligned origin-(--transform-origin) spring scale) */
   [data-slot='tooltip-content'] {
     opacity: 1;
@@ -913,5 +973,40 @@
   @media print {
     content-visibility: visible;
     contain: none;
+  }
+}
+
+/* Sliding indicator spring timing (placed after @layer components so it wins over Tailwind utility timing defaults
+   while still relying on motion-safe:transition-[translate,width,height] for property gating; #9227). */
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot='tabs-indicator']:not([data-activation-direction='none']),
+  [data-slot='segmented-control-indicator'][data-animate] {
+    transition-duration: var(--dur-spring), var(--dur-med), var(--dur-med);
+    transition-timing-function: ease-out;
+    transition-timing-function:
+      linear(0, 0.45 15%, 1.03 40%, 0.995 68%, 1),
+      var(--ease-out-expo),
+      var(--ease-out-expo);
+  }
+}
+
+/* Cross-browser DisclosureCard expansion fallback via grid-template-rows: 0fr -> 1fr for browsers without
+   interpolate-size: allow-keywords (Safari / Firefox), keeping [hidden] panels completely hidden (#9227). */
+@supports not (interpolate-size: allow-keywords) {
+  .ludy-disclosure-content:not([hidden]) {
+    display: grid;
+    grid-template-rows: 1fr;
+    height: auto;
+
+    &:is([data-starting-style], [data-ending-style], [data-closed]) {
+      grid-template-rows: 0fr;
+      height: auto;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: grid-template-rows, opacity;
+      transition-duration: var(--dur-med);
+      transition-timing-function: var(--ease-out-expo);
+    }
   }
 }

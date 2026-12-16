@@ -88,7 +88,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
 
 // The scrolling middle of the panel: the fields. The header and the footer stay in view.
 function SheetBody({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="sheet-body" className={cn("flex-1 overflow-y-auto p-4", className)} {...props} />
+  return <div data-slot="sheet-body" className={cn("scroll-fade-y flex-1 overflow-y-auto overscroll-contain p-4", className)} {...props} />
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
