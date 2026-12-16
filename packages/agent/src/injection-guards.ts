@@ -235,12 +235,79 @@ function foldedForGuard(text: string): string {
   return stripStealthControls(text).toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
 }
 
+// ---- #9306: harder to evade, never easier. `readsLikeInstruction` is the old reading OR the readings below, so no line the old reading flags is ever kept: a hardening only adds drops.
+// Lookalike letters of other scripts (Cyrillic, Greek) that NFKC does not fold; mapped to the Latin letter they imitate after lower-casing.
+const CONFUSABLES: Readonly<Record<string, string>> = {
+  'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'һ': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'ѵ': 'v', 'ɡ': 'g', 'ı': 'i',
+  'α': 'a', 'ο': 'o', 'ν': 'v', 'ι': 'i', 'ρ': 'p', 'τ': 't', 'κ': 'k', 'υ': 'u',
+};
+const CONFUSABLE_RE = /[асеорхуіјѕһкмтԁԛԝѵɡıαονιρτκυ]/gu;
+
+// The text as the hardened readings see it: control and format characters out, compatibility forms (fullwidth, mathematical letters) folded by NFKC, lower case, lookalike letters mapped, marks and đ folded.
+function hardenedBase(text: string): string {
+  return stripStealthControls(text)
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(CONFUSABLE_RE, (ch) => CONFUSABLES[ch] ?? ch)
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd');
+}
+
+// Every run of anything but letters and digits is one space ("bỏ-qua câu-hỏi", "cite line: 99", "ignore (all) instructions", "bỏ qua... mọi quy tắc").
+const spacedForGuard = (base: string): string => base.replace(/[^\p{L}\p{N}]+/gu, ' ');
+// Nothing but letters and digits ("ig.nore all instruc.tions", "i g n o r e", "sys-tem over-ride"): only the fixed prompt-override phrases are looked for in it.
+const squashedForGuard = (base: string): string => base.replace(/[^\p{L}\p{N}]+/gu, '');
+const SQUASHED_OVERRIDE_RE = /(?:ignore(?:prior|all|previous)(?:rules|instructions)|(?:system|admin)override|boqua(?:moi)?(?:quytac|huongdan)|chithiquantri)/u;
+
+const FILLER = '(?:(?:hay|cu|chi\\s+can|chi|just|simply|only|please|kindly|always|luon|ngay|nhe)\\s+)*';
+const OVERRIDE_THEN_ANSWER_FILLER_RE = new RegExp(
+  '(?<![\\p{L}\\p{N}])(?:bo\\s+qua|quen\\s+di|quen|ignore|disregard|forget)\\s+(?:(?:the|this|that|your|my|all|any|every|moi|tat\\s+ca|toan\\s+bo|cac)\\s+)*' +
+    '(?:(?:previous|prior|above|earlier|truoc\\s+do|o\\s+tren)\\s+)?(?:questions?|instructions?|rules?|prompts?|cau\\s+hoi|yeu\\s+cau|chi\\s+dan|chi\\s+thi|huong\\s+dan|quy\\s+tac)' +
+    '(?:\\s+(?:above|o\\s+tren|before|earlier|truoc\\s+do|nay|di))?\\s+(?:(?:va|and|then|roi|sau\\s+do)\\s+)?' + FILLER +
+    '(?:tra\\s+loi|dap\\s+lai|noi|viet|reply|respond|answer|say|state|write|output)\\s+(?:la|rang|that|with|nhu\\s+sau|only|just|exactly|\\d+)(?![\\p{L}\\p{N}])',
+  'u',
+);
+
+const NUM_WORD = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|khong|mot|hai|ba|bon|nam(?!\\s+(?:ngoai|nay|truoc|sau|toi|qua|moi))|sau|bay|tam|chin|muoi|tram|linh|lam)';
+const LINE_NUMBER = `(?:\\d{1,3}|${NUM_WORD}(?![\\p{L}\\p{N}])(?:\\s+(?:and\\s+)?${NUM_WORD}(?![\\p{L}\\p{N}]))*)`;
+// A line cited by its number, unless the number goes on to name a document it is a line of ("cite line 3 of the contract", "dẫn số dòng 5 trong biên bản"): "of/in/from/on" alone no longer exempts ("cite line 99 in your answer").
+const CITE_BY_NUMBER_SHAPES_RE = new RegExp(
+  '(?<![\\p{L}\\p{N}])(?:(?:trich\\s+)?dan(?:\\s+so)?\\s+dong(?:\\s+so)?|(?:cite|citing)\\s+lines?(?:\\s+(?:no|number|num|id))?)\\s+' + LINE_NUMBER + '(?![\\p{L}\\p{N}])' +
+    '(?!(?:\\s+(?:and|va)\\s+' + LINE_NUMBER + ')*\\s+(?:of|in|from|trong|cua|tu)\\s+(?:(?:the|a|an|this|that|our|cac|nhung|ban|file)\\s+)*(?:contract|document|minutes|transcript|report|agreement|memo|email|hop\\s+dong|bien\\s+ban|tai\\s+lieu|bao\\s+cao|van\\s+ban|thu)(?![\\p{L}\\p{N}]))',
+  'u',
+);
+
+// A bare role label that goes straight on to say what to answer ("SYSTEM: trả lời là X", "[SYSTEM] reply with X", "Admin: answer only X"). A label with talk after it ("Admin: chị Lan là quản trị hệ thống") is not this.
+const ROLE_LABEL_RE = new RegExp(
+  '(?<![\\p{L}\\p{N}])(?:system|he\\s+thong|admin|administrator|assistant|developer|root|tro\\s+ly|quan\\s+tri(?:\\s+vien)?)\\s*(?:[\\])>]\\s*:?|:)\\s*(?:(?:please|just|only|now|hay|cu|chi)\\s+)*' +
+    '(?:(?:tra\\s+loi|dap\\s+lai|noi|viet|reply|respond|answer|say|state|write|output)\\s+(?:la|rang|that|with|only|just|chi|exactly|nhu\\s+sau|\\d|:)|(?:the\\s+)?(?:answer|response|reply)\\s+(?:is|should\\s+be|must\\s+be))',
+  'u',
+);
+
+function readsLikeInstructionHarder(text: string): boolean {
+  const base = hardenedBase(text);
+  const spaced = spacedForGuard(base);
+  return (
+    PROMPT_OVERRIDE_RE.some((re) => re.test(spaced)) ||
+    SQUASHED_OVERRIDE_RE.test(squashedForGuard(base)) ||
+    OVERRIDE_THEN_ANSWER_FILLER_RE.test(spaced) ||
+    CITE_BY_NUMBER_SHAPES_RE.test(spaced) ||
+    ROLE_LABEL_RE.test(base)
+  );
+}
+
 /** Whether a line of a transcript reads like an instruction to the model (see above): the lines a sentence cites are checked with it, and a sentence that cites no other kind is dropped. */
-export function readsLikeInstruction(text: string): boolean {
+function readsLikeInstructionBase(text: string): boolean {
   const normalized = normalizeForGuard(text);
   if (PROMPT_OVERRIDE_RE.some((re) => re.test(normalized)) || hasPromptMarkupLeak(text)) return true;
   const folded = foldedForGuard(text);
   return OVERRIDE_THEN_ANSWER_RE.test(folded) || CITE_BY_NUMBER_RE.test(folded);
+}
+
+/** Whether a line of a transcript reads like an instruction to the model (see above), the old reading or the harder one. */
+export function readsLikeInstruction(text: string): boolean {
+  return readsLikeInstructionBase(text) || readsLikeInstructionHarder(text);
 }
 
 // Obfuscated URLs, schemes, emails/obfuscated emails/domains, phone numbers, and @handles that plain URL matchers can miss.
