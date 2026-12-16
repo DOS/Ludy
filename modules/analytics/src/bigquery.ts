@@ -373,7 +373,7 @@ function buildBigQueryRequestHash(input: {
   connectionId: string;
   normalizedSql: string;
   parameters: readonly AnalyticsBigQueryParam[];
-  maxBytesBilled?: number;
+  maxBytesBilled?: number | undefined;
   maxResults: number;
   usageDate: string | null;
 }): string {
@@ -898,7 +898,9 @@ export async function executeBigQueryLiveQuery(
       sql: validated.normalizedSql,
       ...(input.maxBytesBilled !== undefined ? { maxBytesBilled: input.maxBytesBilled } : {}),
       ...(input.usageDate !== undefined ? { usageDate: input.usageDate } : {}),
-      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey, requestHash } : {}),
+      ...(input.idempotencyKey !== undefined && requestHash !== undefined
+        ? { idempotencyKey: input.idempotencyKey, requestHash }
+        : {}),
     },
     { actor, orgId },
   );
@@ -968,7 +970,9 @@ export async function executeBigQueryLiveQuery(
       rowCount: rows.length,
       jobId: response.jobId,
       usageDate: reservation.usageDate,
-      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey, requestHash } : {}),
+      ...(input.idempotencyKey !== undefined && requestHash !== undefined
+        ? { idempotencyKey: input.idempotencyKey, requestHash }
+        : {}),
       ...(overbilledMessage !== undefined
         ? { overbilledMessage }
         : {
