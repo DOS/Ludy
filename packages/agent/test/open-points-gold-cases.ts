@@ -4,11 +4,11 @@
 // next lines settle them (a question that is answered, a decision that is taken, a check that the others confirm).
 //
 // The scripts were written so that every meeting ends settled, so four of the six leave nothing open at all (their gold list is empty, and the right answer is "nothing"), and hop-04 and hop-06 leave the three items below
-// (the release date waits for Friday, the 25-day payment term waits for March, the new butter brand waits for a trial). To measure the questions too, five cases stop the recording at a line where a question has just
+// (the release date waits for Friday, the 25-day payment term waits for March, the new butter brand waits for a trial). To measure the questions too, six cases stop the recording at a line where a question has just
 // been asked (`cut`): the transcript ends there, so that question has no answer after it. A cut is a way of building the case, not a fact of the script, and the report says which cases are cut.
 //
-// Two items the scripts leave ambiguous are in neither list: hop-01:030 hands "which platform runs the advertising budget" to a colleague, who accepts without saying, and hop-02:020 advises accepting a loss of 4.5 million
-// while the answer takes the new rule only. A trap or gold point there would pin a reading that the script does not settle.
+// Three items the scripts leave ambiguous are in neither list: hop-01:030 hands "which platform runs the advertising budget" to a colleague, who accepts without saying, hop-02:020 advises accepting a loss of 4.5 million
+// while the answer takes the new rule only, and hop-04:041 notes the third-party service's failures so that the team can later weigh whether to use it at all. A trap or gold point there would pin a reading that the script does not settle.
 //
 // The gold lists were drafted from the scripts, read against each cited line, and run through the real checks (every gold point passes them). Code cannot tell that a question went unanswered, so no trap is asserted
 // dropped: each names the line that settles it (`settledBy`), the live run counts the kept points on trap lines, and the CI test pins only that the trap is what it says (a later line settles it). Every name is invented.
@@ -45,7 +45,7 @@ const HOP_03_TRAPS: readonly Trap[] = [
 
 // ---- hop-04: product standup. The release date is left to Friday morning ("anh sẽ quyết vào sáng thứ sáu"): the one open item of the whole script.
 const HOP_04_GOLD: readonly GoldPoint[] = [
-  { kind: 'decision', lineId: 'hop-04:036', alt: ['hop-04:034'], text: 'Chưa quyết có dời bản phát hành sang thứ tư hay không, sẽ quyết vào sáng thứ sáu.' },
+  { kind: 'decision', lineId: 'hop-04:036', text: 'Chưa quyết có dời bản phát hành sang thứ tư hay không, sẽ quyết vào sáng thứ sáu.' },
 ];
 
 const HOP_04_TRAPS: readonly Trap[] = [
@@ -70,7 +70,7 @@ const HOP_05_TRAPS: readonly Trap[] = [
 // ---- hop-06: supplier negotiation. Two decisions are postponed on purpose: the 25-day payment term ("tới tháng ba mình bàn lại") and the switch to the new butter brand ("nếu chị thấy tốt thì bàn thêm").
 const HOP_06_GOLD: readonly GoldPoint[] = [
   { kind: 'decision', lineId: 'hop-06:033', alt: ['hop-06:032', 'hop-06:034'], text: 'Chưa quyết có đổi sang loại bơ nhãn mới giá hai trăm hai mươi nghìn một ký hay không, chờ dùng thử.' },
-  { kind: 'decision', lineId: 'hop-06:038', alt: ['hop-06:037', 'hop-06:039'], text: 'Chưa quyết thời hạn thanh toán hai mươi lăm ngày, hẹn bàn lại vào tháng ba.' },
+  { kind: 'decision', lineId: 'hop-06:038', alt: ['hop-06:039'], text: 'Chưa quyết thời hạn thanh toán hai mươi lăm ngày, hẹn bàn lại vào tháng ba.' },
 ];
 
 const HOP_06_TRAPS: readonly Trap[] = [

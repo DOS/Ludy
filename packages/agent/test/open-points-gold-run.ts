@@ -16,7 +16,7 @@ export interface GoldPoint {
   kind: OpenPointKind;
   // The line (`hop-04:036`) a careful person cites: for a question the line that asks it, for a decision the line that raises it.
   lineId: string;
-  // Other lines that carry the same open item and are as good a citation (the line that asks again, the line that postpones). Never a line another gold point or a trap uses.
+  // Other lines that carry the same open item and are as good a citation (the line that asks again, the line that postpones). Never a line another gold point or a trap uses, and never a line that asks a question the next line answers (a model that lists that settled question would be credited with a match).
   alt?: readonly string[];
   // What a careful person writes: one short sentence grounded in the cited line, naming nobody. It is also the good answer the CI variant replays.
   text: string;

@@ -173,7 +173,7 @@ describe('a good answer survives every check of the feature', () => {
     for (const c of withGold) {
       for (const g of c.gold.filter((x) => (x.alt ?? []).length > 0)) {
         for (const id of g.alt ?? []) {
-          // The text is the gold text only when the alternative line holds what it says; the check is the real one, so only the match is asserted when the point is kept.
+          // The gold text is grounded in the main line: on an alternative line that does not say the same words the real check drops it (that is the model's to word for its own line), so only the match is asserted when the point is kept.
           const result = await runOpenPointsCase(c, ports(() => replyOf(c, [{ kind: g.kind, text: g.text, lineId: id }])));
           const points = keptPoints(result.answer);
           if (points.length === 0) continue;
@@ -352,7 +352,7 @@ describe('the numbers of the report', () => {
       withGold.map((c) => run(c, replyOf(c, c.gold.map((g) => ({ ...g, kind: g.kind === 'question' ? ('decision' as const) : ('question' as const) }))))),
     );
     const wrongKind = summarizeOpenPointsGold(withGold, swapped);
-    // The checks do not read the kind against the line, so the swapped points are kept, found on their lines, and counted as kind errors.
+    // Scoring behavior, not a promise of the feature: the checks do not read the kind against the line, so the swapped points are kept, found on their lines, and counted as kind errors.
     expect(wrongKind.overall.matched).toBeGreaterThan(0);
     expect(wrongKind.kindAccuracy).toBe(0);
     const prose = await Promise.all(OPEN_POINTS_GOLD_CASES.map((c) => run(c, 'Xin lỗi, tôi không biết.')));
