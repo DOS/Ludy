@@ -287,55 +287,179 @@ function invalidateOpenActionQueries(): void {
 
 export type OpenActionListSnapshot = Array<[QueryKey, OpenActionItemsResponse | undefined]>;
 
+export interface RemoveActionItemsCacheOptions {
+  removedRows?: readonly OpenActionItemRow[] | undefined;
+  queryInput?: OpenActionItemsInput | undefined;
+}
+
+export interface RestoreOpenActionCachesOptions {
+  removedRows?: readonly OpenActionItemRow[] | undefined;
+}
+
+type SnapshotClient = Pick<typeof queryClient, 'getQueriesData'> &
+  Partial<Pick<typeof queryClient, 'getQueryCache'>>;
+
+type RestoreClient = Pick<typeof queryClient, 'setQueryData'> &
+  Partial<Pick<typeof queryClient, 'getQueryCache'>>;
+
+const SNAPSHOT_QUERIES = new WeakMap<OpenActionListSnapshot, Map<string, unknown>>();
+
+function openListInputFromQueryKey(key: QueryKey): OpenActionItemsInput | undefined {
+  const meta = key[1];
+  if (Array.isArray(key[0])) {
+    if (meta !== null && typeof meta === 'object' && 'input' in meta) {
+      const input = (meta as { input?: unknown }).input;
+      return input !== null && typeof input === 'object' ? (input as OpenActionItemsInput) : undefined;
+    }
+    return undefined;
+  }
+  const tail = key[key.length - 1];
+  if (tail !== null && typeof tail === 'object' && !Array.isArray(tail)) {
+    return tail as OpenActionItemsInput;
+  }
+  return undefined;
+}
+
+function canMatchOpenActionsQueryWithoutRow(input: OpenActionItemsInput | undefined): boolean {
+  if (!input) return true;
+  if (input.q !== undefined && input.q.trim() !== '') return false;
+  if (input.ownerScope === 'mine') return false;
+  return true;
+}
+
+function doesRowMatchOpenActionsInput(
+  row: OpenActionItemRow,
+  input: OpenActionItemsInput | undefined,
+): boolean {
+  if (!input) return true;
+  if (input.overdueOnly && !row.overdue) return false;
+  if (input.ownerScope === 'unassigned' && row.whoUserId !== null) return false;
+  if (input.partyId !== undefined && !row.links.some((l) => l.kind === 'party' && l.id === input.partyId)) {
+    return false;
+  }
+  if (input.dealId !== undefined && !row.links.some((l) => l.kind === 'deal' && l.id === input.dealId)) {
+    return false;
+  }
+  if (input.projectId !== undefined && !row.links.some((l) => l.kind === 'project' && l.id === input.projectId)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Optimistically removes handled action item IDs from a cached `openList` response while keeping
- * `totalOpen` and `overdueCount` consistent and clamped at 0 (#9220).
+ * `totalOpen` and `overdueCount` consistent (including across cached pages/views when `removedRows`
+ * and `queryInput` are provided) and clamped at 0 (#9220).
  */
 export function removeActionItemsFromCache(
   cache: OpenActionItemsResponse | undefined,
   itemIds: ReadonlySet<string> | readonly string[],
+  options?: RemoveActionItemsCacheOptions,
 ): OpenActionItemsResponse | undefined {
   if (!cache) return cache;
   const ids = itemIds instanceof Set ? itemIds : new Set(itemIds);
   if (ids.size === 0) return cache;
-  let removedCount = 0;
-  let removedOverdueCount = 0;
+  let removedFromRowsCount = 0;
+  let removedOverdueFromRows = 0;
+  const matchedIds = new Set<string>();
   const nextRows: OpenActionItemRow[] = [];
   for (const row of cache.rows) {
     if (ids.has(row.id)) {
-      removedCount += 1;
-      if (row.overdue) removedOverdueCount += 1;
+      removedFromRowsCount += 1;
+      matchedIds.add(row.id);
+      if (row.overdue) removedOverdueFromRows += 1;
     } else {
       nextRows.push(row);
     }
   }
-  if (removedCount === 0) return cache;
+  let extraCount = 0;
+  let extraOverdueCount = 0;
+  if (options?.removedRows && canMatchOpenActionsQueryWithoutRow(options.queryInput)) {
+    for (const row of options.removedRows) {
+      if (!ids.has(row.id) || matchedIds.has(row.id)) continue;
+      matchedIds.add(row.id);
+      if (doesRowMatchOpenActionsInput(row, options.queryInput)) {
+        extraCount += 1;
+        if (row.overdue) extraOverdueCount += 1;
+      }
+    }
+  }
+  const totalDecrement = removedFromRowsCount + extraCount;
+  if (totalDecrement === 0) return cache;
+  const overdueDecrement = removedOverdueFromRows + extraOverdueCount;
   return {
     ...cache,
-    rows: nextRows,
-    totalOpen: Math.max(0, cache.totalOpen - removedCount),
-    overdueCount: Math.max(0, cache.overdueCount - removedOverdueCount),
+    rows: removedFromRowsCount > 0 ? nextRows : cache.rows,
+    totalOpen: Math.max(0, cache.totalOpen - totalDecrement),
+    overdueCount: Math.max(0, cache.overdueCount - overdueDecrement),
   };
 }
 
+function captureSnapshotQueries(
+  entries: OpenActionListSnapshot,
+  client: SnapshotClient,
+): Map<string, unknown> | null {
+  if (typeof client.getQueryCache !== 'function') return null;
+  const queryCache = client.getQueryCache();
+  const map = new Map<string, unknown>();
+  for (const [key] of entries) {
+    const query = queryCache.find({ queryKey: key, exact: true });
+    if (query) map.set(hashKey(key), query);
+  }
+  return map;
+}
+
 export function snapshotOpenActionCaches(
-  client: Pick<typeof queryClient, 'getQueriesData'> = queryClient,
+  client: SnapshotClient = queryClient,
 ): OpenActionListSnapshot {
-  return client.getQueriesData<OpenActionItemsResponse>({
+  const entries = client.getQueriesData<OpenActionItemsResponse>({
     queryKey: orpc.meetings.actionItems.openList.key(),
   });
+  const captured = captureSnapshotQueries(entries, client);
+  if (captured) SNAPSHOT_QUERIES.set(entries, captured);
+  return entries;
+}
+
+export function snapshotMatchesLiveCache(
+  snapshot: OpenActionListSnapshot | null,
+  client: RestoreClient = queryClient,
+): boolean {
+  if (!snapshot) return false;
+  const expectedQueries = SNAPSHOT_QUERIES.get(snapshot);
+  if (!expectedQueries || expectedQueries.size === 0 || typeof client.getQueryCache !== 'function') {
+    return true;
+  }
+  const queryCache = client.getQueryCache();
+  for (const [key] of snapshot) {
+    const expected = expectedQueries.get(hashKey(key));
+    if (expected === undefined) continue;
+    if (queryCache.find({ queryKey: key, exact: true }) === expected) return true;
+  }
+  return false;
 }
 
 export function restoreOpenActionCaches(
   snapshot: OpenActionListSnapshot,
   keepRemovedIds?: ReadonlySet<string>,
-  client: Pick<typeof queryClient, 'setQueryData'> = queryClient,
+  client: RestoreClient = queryClient,
+  options?: RestoreOpenActionCachesOptions,
 ): void {
+  const expectedQueries = SNAPSHOT_QUERIES.get(snapshot);
+  const queryCache = typeof client.getQueryCache === 'function' ? client.getQueryCache() : null;
   for (const [key, prev] of snapshot) {
     if (prev === undefined) continue;
+    if (expectedQueries && queryCache) {
+      const expectedQuery = expectedQueries.get(hashKey(key));
+      if (expectedQuery !== undefined && queryCache.find({ queryKey: key, exact: true }) !== expectedQuery) {
+        continue;
+      }
+    }
     const next =
       keepRemovedIds && keepRemovedIds.size > 0
-        ? (removeActionItemsFromCache(prev, keepRemovedIds) ?? prev)
+        ? (removeActionItemsFromCache(prev, keepRemovedIds, {
+            removedRows: options?.removedRows,
+            queryInput: openListInputFromQueryKey(key),
+          }) ?? prev)
         : prev;
     client.setQueryData<OpenActionItemsResponse>(key, next);
   }
@@ -1175,10 +1299,13 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const [pendingBulkDismissCount, setPendingBulkDismissCount] = useState(0);
   const [bulkError, setBulkError] = useState<unknown>(null);
   const bulkRunningRef = useRef(false);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   const inFlightOptimisticCountRef = useRef(0);
   const baselineSnapshotRef = useRef<OpenActionListSnapshot | null>(null);
   const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
   const waveConfirmedIdsRef = useRef<Set<string>>(new Set());
+  const waveHandledRowsRef = useRef<Map<string, OpenActionItemRow>>(new Map());
   const acceptedIdsRef = useRef<Set<string>>(new Set());
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const itemDraftsRef = useRef<Map<string, OpenActionAcceptDraft>>(new Map());
@@ -1192,6 +1319,21 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    activeSlugRef.current = slug;
+    bulkRunningRef.current = false;
+    setBulkAccepting(false);
+    setPendingBulkAcceptCount(0);
+    setBulkDismissing(false);
+    setPendingBulkDismissCount(0);
+    setBulkError(null);
+    inFlightOptimisticCountRef.current = 0;
+    baselineSnapshotRef.current = null;
+    pendingOptimisticIdsRef.current.clear();
+    waveConfirmedIdsRef.current.clear();
+    waveHandledRowsRef.current.clear();
+  }, [slug]);
 
   useModulesVersion();
   const notesOn = hasNotesModule();
@@ -1284,20 +1426,32 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     });
   }, []);
 
-  const applyOptimisticRemoval = (itemIds: readonly string[]): OpenActionListSnapshot => {
+  const isSameOrgSession = (snapshot: OpenActionListSnapshot | null, capturedSlug: string): boolean =>
+    activeSlugRef.current === capturedSlug && snapshotMatchesLiveCache(snapshot);
+
+  const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OpenActionListSnapshot => {
     void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
     const currentSnapshot = snapshotOpenActionCaches();
     if (!baselineSnapshotRef.current) {
       baselineSnapshotRef.current = currentSnapshot;
     } else {
       const seenKeys = new Set(baselineSnapshotRef.current.map(([key]) => hashKey(key)));
+      const baselineQueries = SNAPSHOT_QUERIES.get(baselineSnapshotRef.current);
+      const currentQueries = SNAPSHOT_QUERIES.get(currentSnapshot);
       for (const entry of currentSnapshot) {
-        if (!seenKeys.has(hashKey(entry[0]))) {
+        const keyHash = hashKey(entry[0]);
+        if (!seenKeys.has(keyHash)) {
           baselineSnapshotRef.current.push(entry);
+          const q = currentQueries?.get(keyHash);
+          if (baselineQueries && q !== undefined) baselineQueries.set(keyHash, q);
         }
       }
     }
-    const ids = new Set(itemIds);
+    const ids = new Set<string>();
+    for (const row of rowsToRemove) {
+      ids.add(row.id);
+      waveHandledRowsRef.current.set(row.id, row);
+    }
     inFlightOptimisticCountRef.current += 1;
     for (const id of ids) pendingOptimisticIdsRef.current.add(id);
     const focusTarget = findOpenActionsFocusTarget(
@@ -1308,10 +1462,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     );
     focusTarget?.focus();
     runOpenActionsTransition(() => {
-      queryClient.setQueriesData<OpenActionItemsResponse>(
-        { queryKey: orpc.meetings.actionItems.openList.key() },
-        (old) => removeActionItemsFromCache(old, ids),
-      );
+      for (const [key] of currentSnapshot) {
+        queryClient.setQueryData<OpenActionItemsResponse>(key, (old) =>
+          removeActionItemsFromCache(old, ids, {
+            removedRows: rowsToRemove,
+            queryInput: openListInputFromQueryKey(key),
+          }),
+        );
+      }
       setSelectedIds((prev) => {
         let changed = false;
         const next = new Set(prev);
@@ -1329,28 +1487,40 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     snapshot: OpenActionListSnapshot,
     revertedIds: readonly string[],
     keepConfirmedIds: readonly string[] = [],
+    capturedSlug: string = activeSlugRef.current,
   ): void => {
     const revertSet = new Set(revertedIds);
     for (const id of revertSet) pendingOptimisticIdsRef.current.delete(id);
+    const restoreSource = baselineSnapshotRef.current ?? snapshot;
+    if (!isSameOrgSession(restoreSource, capturedSlug)) return;
     const keepRemoved = new Set<string>();
     for (const id of pendingOptimisticIdsRef.current) keepRemoved.add(id);
     for (const id of waveConfirmedIdsRef.current) keepRemoved.add(id);
     for (const id of keepConfirmedIds) keepRemoved.add(id);
     for (const id of revertSet) keepRemoved.delete(id);
-    const restoreSource = baselineSnapshotRef.current ?? snapshot;
+    const activeRows = [...waveHandledRowsRef.current.values()];
     runOpenActionsTransition(() => {
-      restoreOpenActionCaches(restoreSource, keepRemoved);
+      restoreOpenActionCaches(restoreSource, keepRemoved, queryClient, {
+        removedRows: activeRows,
+      });
       setOptimisticTick((n) => n + 1);
     });
   };
 
-  const completeOptimisticBatch = (settledIds: readonly string[]): void => {
+  const completeOptimisticBatch = (
+    settledIds: readonly string[],
+    snapshot: OpenActionListSnapshot,
+    capturedSlug: string,
+  ): void => {
     for (const id of settledIds) pendingOptimisticIdsRef.current.delete(id);
+    if (activeSlugRef.current !== capturedSlug) return;
     inFlightOptimisticCountRef.current = Math.max(0, inFlightOptimisticCountRef.current - 1);
     if (inFlightOptimisticCountRef.current === 0) {
+      const sameOrg = snapshotMatchesLiveCache(baselineSnapshotRef.current ?? snapshot);
       baselineSnapshotRef.current = null;
       waveConfirmedIdsRef.current.clear();
-      invalidateOpenActionQueries();
+      waveHandledRowsRef.current.clear();
+      if (sameOrg) invalidateOpenActionQueries();
     }
   };
 
@@ -1383,6 +1553,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         ...(row.updatedAt === undefined ? {} : { basedOn: row.updatedAt }),
       }),
     onMutate: (vars) => {
+      const capturedSlug = activeSlugRef.current;
       if (vars.draft) itemDraftsRef.current.set(vars.row.id, vars.draft);
       if (mountedRef.current) {
         setPendingAcceptIds((prev) => {
@@ -1397,11 +1568,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           return next;
         });
       }
-      const snapshot = applyOptimisticRemoval([vars.row.id]);
-      return { snapshot };
+      const snapshot = applyOptimisticRemoval([vars.row]);
+      return { snapshot, capturedSlug };
     },
-    onSuccess: (_data, vars) => {
+    onSuccess: (_data, vars, context) => {
+      const capturedSlug = context?.capturedSlug ?? activeSlugRef.current;
+      const sameOrg = isSameOrgSession(context?.snapshot ?? null, capturedSlug);
       itemDraftsRef.current.delete(vars.row.id);
+      if (!sameOrg) return;
       waveConfirmedIdsRef.current.add(vars.row.id);
       if (mountedRef.current) {
         markAccepted(vars.row.id);
@@ -1417,9 +1591,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       toast(t('accept.created'), 'success');
     },
     onError: (error, vars, context) => {
+      const capturedSlug = context?.capturedSlug ?? activeSlugRef.current;
+      const sameOrg = isSameOrgSession(context?.snapshot ?? null, capturedSlug);
       if (context?.snapshot) {
-        rollbackOptimisticRemoval(context.snapshot, [vars.row.id]);
+        rollbackOptimisticRemoval(context.snapshot, [vars.row.id], [], capturedSlug);
       }
+      if (!sameOrg) return;
       if (mountedRef.current) {
         setItemAcceptErrors((prev) => {
           const next = new Map(prev);
@@ -1437,8 +1614,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       }
       toast(errorMessage(error), 'error');
     },
-    onSettled: (_data, _error, vars) => {
-      if (mountedRef.current) {
+    onSettled: (_data, _error, vars, context) => {
+      if (mountedRef.current && activeSlugRef.current === (context?.capturedSlug ?? activeSlugRef.current)) {
         setPendingAcceptIds((prev) => {
           if (!prev.has(vars.row.id)) return prev;
           const next = new Set(prev);
@@ -1446,7 +1623,9 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           return next;
         });
       }
-      completeOptimisticBatch([vars.row.id]);
+      if (context?.snapshot) {
+        completeOptimisticBatch([vars.row.id], context.snapshot, context.capturedSlug);
+      }
     },
   });
 
@@ -1466,18 +1645,20 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const runBulkAccept = async (rowsToAccept: readonly OpenActionItemRow[]) => {
     if (bulkRunningRef.current || rowsToAccept.length === 0) return;
+    const capturedSlug = activeSlugRef.current;
     bulkRunningRef.current = true;
     setBulkAccepting(true);
     setPendingBulkAcceptCount(rowsToAccept.length);
     setBulkConfirmOpen(false);
     setBulkError(null);
     const targetIds = rowsToAccept.map((r) => r.id);
-    const snapshot = applyOptimisticRemoval(targetIds);
+    const snapshot = applyOptimisticRemoval(rowsToAccept);
     const createdIds: string[] = [];
     let skipped = 0;
     let fatalError: unknown = null;
     try {
       for (const row of rowsToAccept) {
+        if (!isSameOrgSession(snapshot, capturedSlug)) break;
         const seat = row.positions?.length === 1 ? row.positions[0] : null;
         if (!seat || row.title.trim() === '') {
           skipped += 1;
@@ -1503,19 +1684,22 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         }
       }
     } finally {
-      bulkRunningRef.current = false;
-      for (const id of createdIds) {
-        acceptedIdsRef.current.add(id);
-        waveConfirmedIdsRef.current.add(id);
-      }
-      if (fatalError !== null || (createdIds.length === 0 && skipped > 0)) {
+      if (activeSlugRef.current === capturedSlug) bulkRunningRef.current = false;
+      const sameOrg = isSameOrgSession(snapshot, capturedSlug);
+      if (sameOrg) {
+        for (const id of createdIds) {
+          acceptedIdsRef.current.add(id);
+          waveConfirmedIdsRef.current.add(id);
+        }
         const revertedIds = targetIds.filter((id) => !createdIds.includes(id));
-        rollbackOptimisticRemoval(snapshot, revertedIds, createdIds);
+        if (revertedIds.length > 0) {
+          rollbackOptimisticRemoval(snapshot, revertedIds, createdIds, capturedSlug);
+        }
       }
-      if (mountedRef.current) {
+      if (mountedRef.current && activeSlugRef.current === capturedSlug) {
         setBulkAccepting(false);
         setPendingBulkAcceptCount(0);
-        if (createdIds.length > 0) {
+        if (sameOrg && createdIds.length > 0) {
           setAcceptedIds((prev) => {
             const next = new Set(prev);
             for (const id of createdIds) next.add(id);
@@ -1527,41 +1711,45 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
             return next;
           });
         }
-        if (fatalError !== null) {
+        if (sameOrg && fatalError !== null) {
           setBulkError(fatalError);
         }
       }
-      completeOptimisticBatch(targetIds);
-      if (fatalError !== null) {
-        if (createdIds.length > 0) {
-          toast(t('bulk.createdStopped', { created: String(createdIds.length) }), 'error');
-        } else {
-          toast(errorMessage(fatalError), 'error');
+      completeOptimisticBatch(targetIds, snapshot, capturedSlug);
+      if (sameOrg) {
+        if (fatalError !== null) {
+          if (createdIds.length > 0) {
+            toast(t('bulk.createdStopped', { created: String(createdIds.length) }), 'error');
+          } else {
+            toast(errorMessage(fatalError), 'error');
+          }
+        } else if (createdIds.length > 0 && skipped === 0) {
+          toast(t('bulk.createdAll', { count: String(createdIds.length) }), 'success');
+        } else if (createdIds.length > 0 && skipped > 0) {
+          toast(t('bulk.createdPartial', { created: String(createdIds.length), skipped: String(skipped) }), 'success');
+        } else if (skipped > 0) {
+          toast(t('bulk.noneCreated', { skipped: String(skipped) }), 'error');
         }
-      } else if (createdIds.length > 0 && skipped === 0) {
-        toast(t('bulk.createdAll', { count: String(createdIds.length) }), 'success');
-      } else if (createdIds.length > 0 && skipped > 0) {
-        toast(t('bulk.createdPartial', { created: String(createdIds.length), skipped: String(skipped) }), 'success');
-      } else if (skipped > 0) {
-        toast(t('bulk.noneCreated', { skipped: String(skipped) }), 'error');
       }
     }
   };
 
   const runBulkDismiss = async (rowsToDismiss: readonly OpenActionItemRow[]) => {
     if (bulkRunningRef.current || rowsToDismiss.length === 0) return;
+    const capturedSlug = activeSlugRef.current;
     bulkRunningRef.current = true;
     setBulkDismissing(true);
     setPendingBulkDismissCount(rowsToDismiss.length);
     setDismissConfirmOpen(false);
     setBulkError(null);
     const targetIds = rowsToDismiss.map((r) => r.id);
-    const snapshot = applyOptimisticRemoval(targetIds);
+    const snapshot = applyOptimisticRemoval(rowsToDismiss);
     const dismissedNow: string[] = [];
     const skippedIds: string[] = [];
     let fatalError: unknown = null;
     try {
       for (const row of rowsToDismiss) {
+        if (!isSameOrgSession(snapshot, capturedSlug)) break;
         try {
           await orpc.meetings.actionItems.dismiss.call({
             itemId: row.id,
@@ -1578,50 +1766,55 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         }
       }
     } finally {
-      bulkRunningRef.current = false;
-      for (const id of dismissedNow) {
-        dismissedIdsRef.current.add(id);
-        waveConfirmedIdsRef.current.add(id);
-      }
-      if (fatalError !== null || (dismissedNow.length === 0 && skippedIds.length > 0)) {
+      if (activeSlugRef.current === capturedSlug) bulkRunningRef.current = false;
+      const sameOrg = isSameOrgSession(snapshot, capturedSlug);
+      if (sameOrg) {
+        for (const id of dismissedNow) {
+          dismissedIdsRef.current.add(id);
+          waveConfirmedIdsRef.current.add(id);
+        }
         const revertedIds = targetIds.filter((id) => !dismissedNow.includes(id));
-        rollbackOptimisticRemoval(snapshot, revertedIds, dismissedNow);
+        if (revertedIds.length > 0) {
+          rollbackOptimisticRemoval(snapshot, revertedIds, dismissedNow, capturedSlug);
+        }
       }
-      if (mountedRef.current) {
+      if (mountedRef.current && activeSlugRef.current === capturedSlug) {
         setBulkDismissing(false);
         setPendingBulkDismissCount(0);
         const resolved = [...dismissedNow, ...skippedIds];
-        if (dismissedNow.length > 0) {
+        if (sameOrg && dismissedNow.length > 0) {
           setDismissedIds((prev) => {
             const next = new Set(prev);
             for (const id of dismissedNow) next.add(id);
             return next;
           });
         }
-        if (resolved.length > 0) {
+        if (sameOrg && resolved.length > 0) {
           setSelectedIds((prev) => {
             const next = new Set(prev);
             for (const id of resolved) next.delete(id);
             return next;
           });
         }
-        if (fatalError !== null) {
+        if (sameOrg && fatalError !== null) {
           setBulkError(fatalError);
         }
       }
-      completeOptimisticBatch(targetIds);
-      if (fatalError !== null) {
-        if (dismissedNow.length > 0) {
-          toast(t('dismiss.stopped', { dismissed: dismissedNow.length }), 'error');
-        } else {
-          toast(errorMessage(fatalError), 'error');
+      completeOptimisticBatch(targetIds, snapshot, capturedSlug);
+      if (sameOrg) {
+        if (fatalError !== null) {
+          if (dismissedNow.length > 0) {
+            toast(t('dismiss.stopped', { dismissed: dismissedNow.length }), 'error');
+          } else {
+            toast(errorMessage(fatalError), 'error');
+          }
+        } else if (dismissedNow.length > 0 && skippedIds.length === 0) {
+          toast(t('dismiss.doneAll', { count: dismissedNow.length }), 'success');
+        } else if (dismissedNow.length > 0 && skippedIds.length > 0) {
+          toast(t('dismiss.donePartial', { dismissed: dismissedNow.length, skipped: skippedIds.length }), 'success');
+        } else if (skippedIds.length > 0) {
+          toast(t('dismiss.noneDone', { skipped: skippedIds.length }), 'error');
         }
-      } else if (dismissedNow.length > 0 && skippedIds.length === 0) {
-        toast(t('dismiss.doneAll', { count: dismissedNow.length }), 'success');
-      } else if (dismissedNow.length > 0 && skippedIds.length > 0) {
-        toast(t('dismiss.donePartial', { dismissed: dismissedNow.length, skipped: skippedIds.length }), 'success');
-      } else if (skippedIds.length > 0) {
-        toast(t('dismiss.noneDone', { skipped: skippedIds.length }), 'error');
       }
     }
   };
@@ -1693,7 +1886,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         )}
       </div>
 
-      {data && !query.error && (
+      {data && (
         <div
           className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2"
           data-testid="open-actions-summary"
@@ -1791,7 +1984,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
         </div>
       )}
 
-      {data && !query.error && data.rows.length > 0 && <MeetingOpenFocus key={JSON.stringify(focusAsk)} slug={slug} ask={focusAsk} />}
+      {data && data.rows.length > 0 && <MeetingOpenFocus key={JSON.stringify(focusAsk)} slug={slug} ask={focusAsk} />}
       {bulkError !== null && (
         <div data-testid="open-actions-bulk-error">
           <ErrorText>{errorMessage(bulkError)}</ErrorText>
@@ -1951,11 +2144,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       </div>
 
       <p role="status" className="sr-only">
-        {!query.error && data ? t('status', { count: f.number(data.rows.length) }) : ''}
+        {data ? t('status', { count: f.number(data.rows.length) }) : ''}
       </p>
 
       <div ref={listRef} tabIndex={-1} className="space-y-3 outline-none" data-testid="open-actions-region">
-        {query.error ? (
+        {query.error && data && (
+          <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
+        )}
+        {query.error && !data ? (
           <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
         ) : !data ? (
           <ListSkeleton rows={3} />
@@ -2038,7 +2234,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           })
         )}
 
-        {!query.error && data && (page > 0 || data.hasMore) && (
+        {data && (page > 0 || data.hasMore) && (
           <div className="flex items-center gap-2">
             <Button
               type="button"

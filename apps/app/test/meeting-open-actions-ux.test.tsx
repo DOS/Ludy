@@ -350,6 +350,7 @@ const {
   removeActionItemsFromCache,
   restoreOpenActionCaches,
   runOpenActionsTransition,
+  snapshotMatchesLiveCache,
   snapshotOpenActionCaches,
 } = await import('../src/components/meeting-open-actions.tsx');
 
@@ -488,6 +489,26 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     const clamped = removeActionItemsFromCache(staleLow, [id1, id3]);
     expect(clamped?.totalOpen).toBe(0);
     expect(clamped?.overdueCount).toBe(0);
+
+    // Cross-page count updates decrement unfiltered page-1 totals even when the removed row lives on page 2,
+    // while leaving non-matching filtered queries (e.g. overdueOnly: true for a non-overdue item) untouched.
+    const page1Base = makeResponse([makeRow({ id: id1, title: 'Trang 1', overdue: true })], { totalOpen: 31, overdueCount: 2 });
+    const page2Row = makeRow({ id: '00000000-0000-4000-8000-000000000099', title: 'Trang 2', overdue: true });
+    const nonOverduePage2Row = makeRow({ id: '00000000-0000-4000-8000-000000000098', title: 'Trang 2 thường', overdue: false });
+
+    const page1Updated = removeActionItemsFromCache(page1Base, [page2Row.id], {
+      removedRows: [page2Row],
+      queryInput: { limit: 30 },
+    });
+    expect(page1Updated?.rows).toHaveLength(1);
+    expect(page1Updated?.totalOpen).toBe(30);
+    expect(page1Updated?.overdueCount).toBe(1);
+
+    const overdueFilterUntouched = removeActionItemsFromCache(page1Base, [nonOverduePage2Row.id], {
+      removedRows: [nonOverduePage2Row],
+      queryInput: { limit: 30, overdueOnly: true },
+    });
+    expect(overdueFilterUntouched).toBe(page1Base);
   });
 
   it('snapshots and rolls back matching openList caches while ignoring unrelated query keys', () => {
@@ -529,6 +550,16 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)).toEqual(mainResp);
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(filteredKey)).toEqual(filteredResp);
     expect(state.queryClient.getQueryData(otherKey)).toEqual(otherResp);
+
+    // Cross-org cache clear guard: if queryClient.clear() runs (enterOrg) and another org writes
+    // the exact same openList key, restoring org A's snapshot skips the replaced Query instance.
+    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(true);
+    state.queryClient.clear();
+    const orgBResp = makeResponse([makeRow({ id: '00000000-0000-4000-8000-0000000000bb', title: 'Org B item' })]);
+    state.queryClient.setQueryData(mainKey, orgBResp);
+    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(false);
+    restoreOpenActionCaches(snapshot, undefined, state.queryClient);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)).toEqual(orgBResp);
   });
 
   it('generates valid, sanitized, collision-free CSS view-transition-names per row', () => {
@@ -792,6 +823,84 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idA, idB, idC]);
     expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('3');
     expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+  });
+
+  it('ignores stale rollback and error toast when org context changes before mutation settles', async () => {
+    const idOrgA = '00000000-0000-4000-8000-000000000b21';
+    const idOrgB = '00000000-0000-4000-8000-000000000b22';
+    const orgAKey = ['meetings', 'actionItems', 'openList', { limit: 30 }] as const;
+    const orgAResp = makeResponse([makeRow({ id: idOrgA, title: 'Việc tổ chức A' })]);
+    const orgBResp = makeResponse([makeRow({ id: idOrgB, title: 'Việc tổ chức B' })]);
+
+    const gateA: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.openHandler = async () => orgAResp;
+    state.acceptHandler = () =>
+      new Promise((_resolve, reject) => {
+        gateA.reject = reject;
+      });
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'org A card');
+
+    const quickBtn = container.querySelector('[data-testid="open-action-quick-accept"]');
+    await act(async () => {
+      if (quickBtn) clickNode(quickBtn);
+      await flushAsync();
+    });
+    expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+
+    // Simulate enterOrg('org-b'): unmount/clear cache and seed Org B's openList under the same query key.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.queryClient.setQueryData(orgAKey, orgBResp);
+
+    await act(async () => {
+      gateA.reject?.(new Error('ORG_A_FAIL'));
+      await flushAsync();
+    });
+
+    // Org B's cache must stay untouched and no Org A error toast should surface.
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(orgAKey)).toEqual(orgBResp);
+    expect(currentToasts()).toHaveLength(0);
+  });
+
+  it('restores skipped DRAFT_STALE items during partial bulk accept success while keeping created items removed', async () => {
+    const idOk = '00000000-0000-4000-8000-000000000b31';
+    const idStale = '00000000-0000-4000-8000-000000000b32';
+    const initial = makeResponse([
+      makeRow({ id: idOk, title: 'Việc tạo thành công' }),
+      makeRow({ id: idStale, title: 'Việc bị sửa trước' }),
+    ]);
+
+    let failRefetch = false;
+    state.openHandler = async () => {
+      if (failRefetch) throw new Error('TEMP_OFFLINE');
+      return initial;
+    };
+    state.acceptHandler = async (payload) => {
+      if (payload.itemId === idStale) {
+        failRefetch = true;
+        throw Object.assign(new Error('DRAFT_STALE'), { code: 'DRAFT_STALE' });
+      }
+      return { itemId: String(payload.itemId), taskId: 'task-ok' };
+    };
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelector('[data-testid="open-actions-bulk-accept"]') !== null, 'bulk accept');
+    await act(async () => {
+      const trigger = container.querySelector('[data-testid="open-actions-bulk-accept"]');
+      if (trigger) clickNode(trigger);
+      await flushAsync();
+    });
+    await act(async () => {
+      const confirmBtn = container.querySelector('[data-testid="confirm-dialog-confirm"]');
+      if (confirmBtn) clickNode(confirmBtn);
+      await flushAsync();
+    });
+
+    // Even with refetch failing, idStale is restored immediately while idOk stays removed.
+    expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idStale]);
+    expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
   });
 
   it('applies 0ms optimistic removal on single/bulk dismiss and bulk accept with partial-failure rollback', async () => {
