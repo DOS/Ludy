@@ -1371,7 +1371,7 @@ export function MyWorkPage() {
   const readLiveOrg = (): string | null | undefined => readLiveOrgSlug(getCurrentOrg);
   const keepOrgPreviousData = createOrgScopedKeepPreviousData(queryClient, slug, readLiveOrg);
   const liveOrgNow = readLiveOrg();
-  const sameLiveOrg = liveOrgNow === undefined || liveOrgNow === null || liveOrgNow === slug;
+  const sameLiveOrg = liveOrgNow === undefined || liveOrgNow === slug;
   const work = useQuery({
     ...orpc.notes.todos.myWork.queryOptions({ input: myWorkInput }),
     refetchInterval,

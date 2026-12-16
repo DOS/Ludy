@@ -91,16 +91,12 @@ export function createOrgScopedKeepPreviousData(
   getLiveOrg?: () => string | null | undefined,
 ): OrgScopedKeepPreviousDataFn {
   const originEpoch = getCacheEpoch(queryClient);
-  const originLiveOrg = getLiveOrg?.();
   return (previousData, previousQuery) => {
     if (previousData === undefined || !previousQuery) return undefined;
     if (typeof slug !== 'string' || slug.length === 0) return undefined;
     if (getCacheEpoch(queryClient) !== originEpoch) return undefined;
     const liveOrg = getLiveOrg?.();
-    if (liveOrg !== undefined) {
-      if (liveOrg !== null && liveOrg !== slug) return undefined;
-      if (originLiveOrg !== undefined && originLiveOrg !== null && liveOrg === null) return undefined;
-    }
+    if (liveOrg !== undefined && liveOrg !== slug) return undefined;
     const dataUpdatedAt = previousQuery.state?.dataUpdatedAt;
     if (typeof dataUpdatedAt === 'number' && dataUpdatedAt <= 0 && previousQuery.state?.data === undefined) {
       return undefined;

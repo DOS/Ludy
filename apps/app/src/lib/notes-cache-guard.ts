@@ -15,9 +15,12 @@ export function readLiveOrgSlug(fallback?: () => string | null): string | null |
     // Partial vi.mock namespace proxies throw when reading omitted optional exports such as getCurrentOrg.
     fn = (apiModule as { getCurrentOrg?: (() => string | null) | undefined }).getCurrentOrg;
   } catch {
-    return fallback?.();
+    const fallbackOrg = fallback?.();
+    return fallbackOrg === null ? undefined : fallbackOrg;
   }
-  return typeof fn === 'function' ? fn() : fallback?.();
+  if (typeof fn === 'function') return fn();
+  const fallbackOrg = fallback?.();
+  return fallbackOrg === null ? undefined : fallbackOrg;
 }
 
 export function isSameOrgContext(

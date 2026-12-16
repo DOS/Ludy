@@ -4112,6 +4112,43 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     expect(container.textContent).toContain('Công việc Org B');
     expect(container.textContent).not.toContain('Bí mật riêng Org A');
 
+    // Leaving org (liveOrg === null) while streakDoneQuery.data is cached never falls back to previous done items on view === 'done'.
+    await domHarness.teardownScopedDom();
+    testState.client.clear();
+    testState.currentOrg = 'org-a';
+    testState.slug = 'org-a';
+    setCurrentOrg('org-a');
+    seedOrgAMyWork();
+    const pendingDoneAfterLeave = createDeferred<TodoSummary[]>();
+    testState.queryHandlers.set('notes.todos.list', (raw) => {
+      const inp = raw as { limit?: number } | undefined;
+      return inp?.limit === 100
+        ? Promise.resolve([
+            makeTodo({ id: 'done-org-a', title: 'Đã xong Org A', status: 'done', group: null, doneAt: '2026-12-15T10:00:00.000Z' }),
+          ])
+        : pendingDoneAfterLeave.promise;
+    });
+    const bodyLeave = domHarness.installScopedDom();
+    const containerLeave = new FakeDomNode(1, 'div');
+    bodyLeave.appendChild(containerLeave);
+    const rootLeave = createRoot(containerLeave as unknown as Element);
+    domHarness.setMountedRoot(rootLeave);
+    await act(async () => {
+      rootLeave.render(wrapApp(<MyWorkPage />));
+    });
+    testState.currentOrg = null;
+    setCurrentOrg(null);
+    await act(async () => {
+      containerLeave.querySelector('[data-testid="my-work-tab-done"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(containerLeave.textContent).not.toContain('Đã xong Org A');
+
     // ProjectCommsWorkspace: direct Org A -> Org B re-render never shows Org A thread/message placeholders while Org B loads.
     await domHarness.teardownScopedDom();
     enterTestOrg('org-a');
