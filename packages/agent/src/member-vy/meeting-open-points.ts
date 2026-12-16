@@ -14,7 +14,7 @@ import { nameGuard } from '../added-names.ts';
 import { swappedDateGuard } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
@@ -94,8 +94,11 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
   if (!isRecord(root) || !Array.isArray(root.points)) throw new OpenPointsError('OPEN_POINTS_UNPARSABLE');
   // The whole seconds a transcript line starts at, and the figures that very line says (a figure in a point must be one the line the reader opens says, not one said anywhere in the meeting).
   const figuresAt = new Map<number, Set<string>>();
+  // Each line that starts at that second, alone: a point resting on lines that all read like an instruction to the model repeats an injected line (#9323).
+  const partsAt = new Map<number, string[]>();
   for (const s of segments) {
     const second = wholeSecond(s.startSeconds);
+    partsAt.set(second, [...(partsAt.get(second) ?? []), s.text]);
     const figures = figuresAt.get(second) ?? new Set<string>();
     for (const n of numbersIn(s.text)) figures.add(n);
     figuresAt.set(second, figures);
@@ -135,6 +138,8 @@ export function checkOpenPoints(raw: string, segments: readonly SummarySegment[]
       hasPromptMarkupLeak(point.text) ||
       hasPromptMarkupLeak(text) ||
       hasAutonomousActionDirective(text) ||
+      // A line that only repeats an instruction the transcript holds for the model (#9323): the line it cites reads like an order to Vy, so it cannot back a point.
+      everyLineReadsLikeInstruction(partsAt.get(point.second) ?? []) ||
       (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
       text.includes('@') ||
       /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
