@@ -710,7 +710,8 @@ export async function loadMeetingMinutesLinks(
     return {
       ok: true,
       value: {
-        enabled: (switchState ? switchState.enabled : true) && listResult.enabled,
+        // Fail closed when switch.get is unavailable so external link creation is never advertised unconfirmed.
+        enabled: Boolean(switchState?.enabled) && listResult.enabled,
         items: Array.isArray(listResult.items) ? listResult.items : [],
       },
     };

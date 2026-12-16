@@ -1055,6 +1055,42 @@ describe('Slice 3e transcript search, transcript read, and minutes-link executor
       { meetingId: MEETING_ID, isRecorder: false, role: 'admin' },
     );
     expect(adminLoaded.ok).toBe(true);
+
+    // Missing switch.get fails closed (enabled: false) even when list.enabled is true.
+    const noSwitchClient = {
+      meetings: {
+        minutesLink: {
+          list: async () => ({ enabled: true, items: [] }),
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await loadMeetingMinutesLinks(
+        { client: noSwitchClient },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+      ),
+    ).toEqual({
+      ok: true,
+      value: { enabled: false, items: [] },
+    });
+
+    const enabledClient = {
+      meetings: {
+        minutesLink: {
+          switch: { get: async () => ({ enabled: true }) },
+          list: async () => ({ enabled: true, items: [] }),
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await loadMeetingMinutesLinks(
+        { client: enabledClient },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member' },
+      ),
+    ).toEqual({
+      ok: true,
+      value: { enabled: true, items: [] },
+    });
   });
 
   it('createMeetingMinutesLink and revokeMeetingMinutesLink enforce recorder/confirm guards and map server errors', async () => {
