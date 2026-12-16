@@ -299,8 +299,8 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
       .where('d.id', 'in', input.selectedIds)
       .where('d.direction', '=', 'purchase')
       .where(sql`pg_catalog.upper(pg_catalog.btrim(d.currency))`, '=', 'VND')
-      .where('d.total', '>', 0)
-      .where(sql`EXISTS (
+      .where('d.total', '>', '0')
+      .where(sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry e
         WHERE e.org_id = d.org_id
           AND e.legal_entity_id = d.legal_entity_id
@@ -308,11 +308,11 @@ export async function advanceSettlePrepare(ctx: QueryContext, input: AdvanceSett
           AND e.source_id = d.id
           AND e.entry_date <= ${asOf}::date
       )`)
-      .where(sql`NOT EXISTS (
+      .where(sql<boolean>`NOT EXISTS (
         SELECT 1 FROM ludy_finance.purchase_document_void v
         WHERE v.org_id = d.org_id AND v.legal_entity_id = d.legal_entity_id AND v.document_id = d.id
       )`)
-      .where(sql`NOT EXISTS (
+      .where(sql<boolean>`NOT EXISTS (
         SELECT 1 FROM ludy_finance.supplier_payment sp
         WHERE sp.org_id = d.org_id
           AND sp.legal_entity_id = d.legal_entity_id
