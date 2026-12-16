@@ -85,14 +85,14 @@ export function TitleResult({ answer, picking, onPick, onDismiss }: { answer: Ti
   }
   return (
     <div className="space-y-2 rounded-lg border border-border bg-card p-3" data-testid="title-candidates">
-      <p className="text-sm font-semibold">{t('pickTitle')}</p>
+      <p className="text-sm font-semibold text-foreground">{t('pickTitle')}</p>
       <ul className="space-y-2">
         {answer.titles.map((title, index) => (
           <li key={title} className="flex flex-wrap items-center gap-2" data-testid="title-candidate">
             {/* Plain text: a candidate is the model's words, never markup. */}
-            <span id={`title-candidate-${index}`} className="text-sm">{title}</span>
+            <span id={`title-candidate-${index}`} className="text-sm text-foreground">{title}</span>
             {/* The same words on every row: the candidate is each button's description, so a screen reader says which title it takes (WCAG 2.4.6). */}
-            <Button size="sm" aria-describedby={`title-candidate-${index}`} loading={picking === title} disabled={picking !== null} onClick={() => onPick(title)} data-testid="title-pick">
+            <Button variant="secondary" size="sm" aria-describedby={`title-candidate-${index}`} loading={picking === title} disabled={picking !== null} onClick={() => onPick(title)} data-testid="title-pick">
               {t('use')}
             </Button>
           </li>
