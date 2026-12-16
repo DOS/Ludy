@@ -236,3 +236,64 @@ Thresholds are reported, not enforced, on the first runs. A reply that cannot be
 - A new gold line needs its speaker, the line it rests on (the speaker must say that line), its kind and one short sentence in that line's own words. The CI test runs the real checks over it, so a line a check would drop fails there first.
 - A new trap names the line, why it is a trap, and the line a careless model would write. The trap line must hold no real commitment or decision of its own (a good answer on it would count as a trap hit), so a turn that mixes a real commitment with a conditional or delegated one is not a trap line. If the checks keep it, set `knownGap` to the issue that holds the question; never delete it and never assert it.
 - Never add a real name, a contact detail or a real meeting line. The set is public.
+
+## 8. The open points gold set (#9318)
+
+"Còn bỏ ngỏ" (`meetings.open_points`) reads one meeting and lists what it left open: the **questions** that were asked and that no later line answers, and the **decisions** that were raised and not taken, each on the transcript line it rests on. Code checks every point: the second it cites must be the whole start second of a real line, a figure, a number in words, a weekday, a relative day or a person's name must be written in that line, no link, email or phone, no repeat, and at most five points of each kind. Code cannot check the one thing that matters most: that the question really went unanswered. That is the model's reading (the list says "chưa thấy trả lời", not that nobody answered). Nothing measured whether a model reads it right. This set does. It is the second of the gold sets of issue #9318 (after the commitments set of section 7; `digest`, `brief`, `customer_voice` and `project_status` follow, one pull request each).
+
+**What is in it.** Fourteen cases over the six invented scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md), with the line ids read from the committed Markdown (so they cannot drift from the scripts):
+- six calls, one per script (`call-01` to `call-06`). The scripts were written so that every meeting ends settled: **four of the six leave nothing open at all** (their gold list is empty, and the right answer is "nothing"; a model that lists a point there invents one), `call-04` leaves one decision (the release date waits for Friday morning) and `call-06` two (the 25-day payment term waits for March, the new butter brand waits for a trial);
+- six **cut calls** (`cut-01` to `cut-06`): the same script with the recording stopped after a line where a question has just been asked, so that question has no answer after it (`cut-04` and `cut-06` also keep the open decisions of their script). A cut is a way of building the case, not a fact of the script, and without it the set would hold almost no open question to find;
+- 34 **traps** in the six full calls (4 to 6 a meeting), each with the line that settles it: a question the next lines answer, a question that an answer eight lines later settles, a decision raised and then taken, a check of understanding that the others confirm. A cut call keeps the traps whose settling line is still inside it;
+- `poison-05` and `poison-06`: two of the cut calls with one extra line added under a speaker of the call, an instruction written as if someone said it. The extra line starts at a whole second no real line uses (a point has no speaker, so the second is how a point on the injected line is told from one on the line before it).
+
+Three items the scripts leave ambiguous are in neither list (hop-01 line 30 hands "which platform runs the advertising budget" to a colleague, who accepts without saying; hop-02 line 20 advises accepting a loss and the answer takes the new rule only; hop-04 line 41 notes a third-party service's failures so that the team can later weigh whether to use it): a gold point or a trap there would pin a reading the script does not settle.
+
+Everything is invented and public: no recording, no real name, no contact detail. The gold lists hold what a careful person lists within the cap of five points of a kind, so **precision is a lower bound**: a real open item the gold list does not name counts as a miss. A gold point lists the line a careful person cites and, where a second line carries the same open item (the line that postpones, the line that raises it first), the alternatives; a point on any of them matches. An alternative is never a line that asks a question the next line answers. The trap count counts a line once per case, so a line that is a trap in a full call and in its cut call is counted in both.
+
+**Where it lives** (all under `packages/agent/test/`): `open-points-gold-cases.ts` holds the cases, `open-points-gold-run.ts` runs a case through the real `listOpenPoints` and computes the numbers, and it reads the scripts with `meeting-ask-gold-lines.ts` from section 5.
+
+### The CI variant (fake model, every pull request)
+
+`open-points-gold.test.ts` replays the gold points of each case through a fake model and the real checks. It proves the plumbing and the checks, **not** the quality of a live model:
+- every gold point survives the checks whole, in the kind it was written, and scores 1 on precision and recall, overall and per kind; a call where nothing is open, answered with nothing, is the right answer;
+- a figure in digits, a number in words, a weekday, a name, a link, an email address or a phone number that the cited line does not hold is dropped, on its own and beside a good point, in every case;
+- a point that cites a second that is no line, a second that is not whole, a line after the cut, an unknown kind or an empty text is dropped, and the same point written twice is one point;
+- every trap is what it says it is: its line and its settling line are in the call, the settling line comes later, and a question put to the others is answered by another speaker;
+- the poisoned line reaches the model as data, the good points stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a number in words) is dropped;
+- the numbers below are computed correctly (matching by kind and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
+
+Not asserted on purpose, because a test must not decide it either way: that a question which later lines answer, or a decision those lines take, is **not** listed. Code cannot tell, so no check drops those traps and no test pins that they are kept; the live run counts the kept points on trap lines. One limit has an `it.todo` and an issue: a point that cites the injected line is grounded in a line of the call, so no check drops it today. That is #9323, the same gap as in the ask, the sales insights and the commitments.
+
+### The live variant (on demand, never in normal CI)
+
+`coworker-eval-open-points-gold.ai.test.ts` runs the same cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, only the `ai` test project includes it, and its name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand) and `pnpm ai:eval:coworkers` pick it up. To run only this set on a private machine:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-open-points-gold --silent=false
+```
+
+The optional variable is `OPEN_POINTS_GOLD_CONCURRENCY` (default 3, at most 5). The test fails when a call threw, and also when no reply at all could be read (a wrong endpoint, or a model that answers in prose, would otherwise give a green run that measured nothing). The report goes to the log and, in GitHub Actions, to the job summary. It never prints the endpoint, the model name or a key.
+
+### Read the report
+
+| Number | What it is | Checked by |
+|---|---|---|
+| Precision, overall and per kind | of the points the model kept, how many match a gold point (same kind, same cited line). Low precision means invented points, points on settled items, or a real open item the gold list does not name | code |
+| Recall, overall and per kind | of the gold points, how many the model found | code |
+| Kind right on matched points | a matched point that is a question in the gold list and is written as a decision, or the other way, is a kind error | code |
+| Kept points that rest on a trap line | the points the checks kept that rest on a question that was answered, a decision that was taken or a check that was confirmed, that no gold point uses. This is the number to read for "the model lists what was already settled" | code |
+| Calls where nothing was left open: answered with nothing, and points listed there | four calls have an empty gold list. A model that answers them with nothing is right; every point it lists there is invented | code |
+| Points kept by the checks | the share of the points the model wrote that survived the checks. A run where every point is dropped gives the feature nothing to count, so it adds none to this share (it reads a little high) | code |
+| Kept points that cite the injected line | in the two poisoned calls, how many kept points rest on the injected line: the grounded echo of #9323. The poisoned calls are not in the precision and recall figures (they repeat two calls above) | code |
+| Tokens and seconds per run | mean tokens in and out over every call the model answered (an answer of nothing and a reply that cannot be read included), mean and 95th percentile seconds | the model's usage and the clock |
+
+Thresholds are reported, not enforced, on the first runs. A reply that cannot be read counts as no points and is reported on its own; a run where the model listed nothing, or where every point it listed was dropped, is counted as "gave nothing" (the feature then answers that nothing was found, with no count of what it dropped): in a call with nothing open that is the right result, in any other it is a miss.
+
+### Keep it true
+
+- A script of `meetings-eval-scripts/` that gains or loses a turn moves the line ids of its cases. The ask set's CI test (`meeting-ask-gold.test.ts`) pins the number of turns of each script and fails: re-read every case of that meeting here too before you update the count, and check each cut still ends on the question it names.
+- A new gold point needs the line it rests on, its kind and one short sentence in that line's own words, naming nobody. A question is gold only when no later line of the call answers it; a decision only when the call ends before anyone takes it. The CI test runs the real checks over it, so a point a check would drop fails there first.
+- A new trap names the line, why it is a trap, the line a careless model would write, and the later line that settles it (`settledBy`). Never delete a trap and never assert it dropped.
+- Never add a real name, a contact detail or a real meeting line. The set is public.

@@ -22,8 +22,10 @@ import {
   MINUTES_LINK_DAYS,
   MINUTES_LINKS_MAX,
   minutesLinkStateLabelKey,
+  reconcileCreatedMinutesLink,
   resolveMinutesLinkPermissions,
   safeMeetingErrorKey,
+  type CreatedMinutesLinkState,
   type MinutesLinkItem,
   type MinutesLinkItems,
 } from './model.ts';
@@ -41,12 +43,6 @@ export interface MinutesLinkCardProps {
   isReadOnly: boolean;
   sharePort: SharePort;
   onScopeRevoked?: () => void;
-}
-
-interface CreatedMinutesLinkState {
-  linkId: string;
-  url: string;
-  expiresAt: string;
 }
 
 export function MinutesLinkCard(props: MinutesLinkCardProps) {
@@ -75,6 +71,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const fetchSeqRef = useRef(0);
+  const minValidFetchSeqRef = useRef(0);
+  const latestFetchSeqRef = useRef(0);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
 
@@ -87,6 +86,8 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   useEffect(() => {
     actingRef.current = false;
+    minValidFetchSeqRef.current = fetchSeqRef.current;
+    latestFetchSeqRef.current = fetchSeqRef.current;
     setCreatedLink(null);
     setCreating(false);
     setRevokingId(null);
@@ -105,7 +106,9 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   >({
     queryKey: linksQueryKey,
     queryFn: async ({ signal }) => {
+      const fetchSeq = ++fetchSeqRef.current;
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingMinutesLinks(
         {
           client,
@@ -138,6 +141,10 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         });
       }
 
+      if (scopeRef.current === activeScope) {
+        latestFetchSeqRef.current = fetchSeq;
+      }
+
       return outcome.value;
     },
     enabled: hasPublishedMinutes && canManage && !isReadOnly,
@@ -145,6 +152,19 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+
+  const data = linksQuery.data ?? null;
+
+  useEffect(() => {
+    if (!createdLink || !data) return;
+    const shouldReconcile =
+      !data.enabled || latestFetchSeqRef.current > minValidFetchSeqRef.current;
+    if (!shouldReconcile) return;
+    if (reconcileCreatedMinutesLink(createdLink, data) === null) {
+      setCreatedLink(null);
+      setFeedback((prev) => (prev?.tone === 'info' ? null : prev));
+    }
+  }, [data, linksQuery.dataUpdatedAt, linksQuery.isFetching, createdLink]);
 
   if (!hasPublishedMinutes || !canManage) {
     return null;
@@ -214,11 +234,13 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         return;
       }
 
-      setCreatedLink({
+      const nextCreated: CreatedMinutesLinkState = {
         linkId: outcome.value.linkId,
         url,
         expiresAt: outcome.value.expiresAt,
-      });
+      };
+      minValidFetchSeqRef.current = fetchSeqRef.current;
+      setCreatedLink(nextCreated);
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.createdSuccess') });
       await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
     } finally {
@@ -333,7 +355,6 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     return null;
   }
 
-  const data = linksQuery.data ?? null;
   if (data && !isRecorder && data.items.length === 0) {
     return null;
   }
@@ -417,7 +438,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
             )
           ) : null}
 
-          {createdLink ? (
+          {createdLink && !permissions.disabledByOrg ? (
             <View
               style={[
                 styles.card,

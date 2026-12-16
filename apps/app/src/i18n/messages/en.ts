@@ -9,6 +9,7 @@ export const en = {
     undo: 'Undo',
     toastShortcut: 'Press {key} to reach {action}.',
     undoFailed: 'Could not undo: {reason}',
+    restoreDraft: 'Restore draft',
     datePlaceholder: 'dd/mm/yyyy',
     monthPlaceholder: 'mm/yyyy',
     openCalendar: 'Open the calendar',
@@ -25738,6 +25739,7 @@ export const en = {
       targetMessageMissingNotice:
         'The linked message is no longer available or was deleted. Showing the latest messages.',
       targetMessageMissingDismiss: 'Dismiss',
+      sendingLabel: 'Sending...',
     },
     calendar: {
       regionLabel: 'Project calendar',

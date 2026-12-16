@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile meeting detail screen: published minutes (summary, decisions, action items), AI-off and tainted-draft notices, and explicit one-tap action-item acceptance (issue #4889, Slice 3a).
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -45,6 +45,7 @@ import {
   buildMeetingWebPath,
   buildTranscriptWindow,
   clearRevokedMeetingsQueries,
+  evictNotFoundMeetingQueries,
   formatActionItemDue,
   formatMeetingDateTime,
   formatMeetingDuration,
@@ -80,6 +81,7 @@ interface MeetingDetailScreenProps {
   aiEnabled: boolean;
   isReadOnly?: boolean;
   onBack: () => void;
+  onMeetingNotFound?: (meetingId: string) => void;
   sharePort?: SharePort;
 }
 
@@ -248,6 +250,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     aiEnabled,
     isReadOnly = false,
     onBack,
+    onMeetingNotFound,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -376,16 +379,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'not-found') {
-          void meetingsCache.evictMeeting({
-            serverUrl,
-            orgSlug,
-            userId,
-            meetingId,
-            expectedEpoch: startEpoch,
-          });
-          if (mountedRef.current && scopeRef.current === activeScope) {
-            setCachedDetail(null);
-          }
+          handleMeetingNotFoundFromQuery(detailQueryKey, startEpoch, activeScope);
         } else if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
           clearRevokedMeetingsQueries(qc, {
@@ -585,6 +579,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     queryKey: transcriptQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingTranscript(
         {
           client,
@@ -608,7 +603,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromQuery(transcriptQueryKey, startEpoch, activeScope);
+        } else if (outcome.reason === 'auth' || outcome.reason === 'module-disabled') {
           handleScopeRevokedFromChild();
         }
         throw Object.assign(new Error(outcome.reason), {
@@ -675,6 +672,30 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     userScrolledRef.current = false;
     lastScrolledYRef.current = null;
     setJumpToken((n) => n + 1);
+  }
+
+  function handleMeetingNotFoundFromQuery(
+    preserveQueryKey: QueryKey,
+    startEpoch: number,
+    activeScope: string,
+  ) {
+    void meetingsCache.evictMeeting({
+      serverUrl,
+      orgSlug,
+      userId,
+      meetingId,
+      expectedEpoch: startEpoch,
+    });
+    evictNotFoundMeetingQueries(qc, {
+      serverUrl,
+      orgSlug,
+      meetingId,
+      preserveQueryKey,
+    });
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      setCachedDetail(null);
+      onMeetingNotFound?.(meetingId);
+    }
   }
 
   function handleScopeRevokedFromChild() {
