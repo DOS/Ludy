@@ -269,6 +269,7 @@ describe('Social OAuth hub RPC connect & multi-account selection (#9255)', () =>
 
 function createRevokeSweepDb(options: {
   locked?: boolean;
+  busyGrantLocks?: readonly string[];
   due?: Array<{
     org_id: string;
     connection_id: string;
@@ -279,7 +280,8 @@ function createRevokeSweepDb(options: {
   }>;
   recheckSharedById?: Record<string, boolean>;
 }) {
-  const queries: string[] = [];
+  const queries: Array<{ sql: string; parameters: readonly unknown[] }> = [];
+  const busySet = new Set(options.busyGrantLocks ?? []);
   const baseDriver = new DummyDriver();
   const kysely = new Kysely<unknown>({
     dialect: {
@@ -291,9 +293,13 @@ function createRevokeSweepDb(options: {
         init: async () => undefined,
         acquireConnection: async () => ({
           executeQuery: async <R>(compiled: CompiledQuery) => {
-            queries.push(compiled.sql);
+            queries.push({ sql: compiled.sql, parameters: compiled.parameters });
             if (compiled.sql.includes('pg_try_advisory_lock')) {
-              return { rows: [{ locked: options.locked ?? true }] as R[] };
+              const lockKey = String(compiled.parameters[0] ?? '');
+              if (lockKey === 'ludy.channel-hub-revoke') {
+                return { rows: [{ locked: options.locked ?? true }] as R[] };
+              }
+              return { rows: [{ locked: !busySet.has(lockKey) }] as R[] };
             }
             if (compiled.sql.includes('channel_hub_revoke_due')) {
               return { rows: (options.due ?? []) as R[] };
@@ -380,10 +386,13 @@ describe('Social OAuth hub disconnect, eraseChannel & async hub revoke worker (#
     const hubConnGone = '44444444-4444-4444-8444-444444444444';
     const hubConnBadSlug = '44444444-4444-4444-8444-444444444445';
     const hubConnRateLimit = '44444444-4444-4444-8444-444444444446';
+    const hubConnInFlight = '44444444-4444-4444-8444-444444444447';
 
-    const { workerDb } = createRevokeSweepDb({
+    const { workerDb, queries } = createRevokeSweepDb({
+      busyGrantLocks: [`ludy.hub_grant:facebook-page:${hubConnInFlight}`],
       due: [
         { org_id: ORG_ID, connection_id: 'c-shared', hub_slug: 'youtube', hub_connection_id: hubConnShared, attempts: 0, shared: true },
+        { org_id: ORG_ID, connection_id: 'c-in-flight', hub_slug: 'facebook-page', hub_connection_id: hubConnInFlight, attempts: 0, shared: false },
         { org_id: ORG_ID, connection_id: 'c-race', hub_slug: 'zalo-oa', hub_connection_id: hubConnRace, attempts: 0, shared: false },
         { org_id: ORG_ID, connection_id: 'c-revoked', hub_slug: 'tiktok', hub_connection_id: hubConnRevoked, attempts: 0, shared: false },
         { org_id: ORG_ID, connection_id: 'c-gone', hub_slug: 'threads', hub_connection_id: hubConnGone, attempts: 1, shared: false },
@@ -393,15 +402,18 @@ describe('Social OAuth hub disconnect, eraseChannel & async hub revoke worker (#
       recheckSharedById: { [hubConnRace]: true },
     });
 
+    const events: string[] = [];
     const settledCommands: Array<{ name: string; input: Record<string, unknown> }> = [];
     const runtime = {
       execute: async (name: string, input: Record<string, unknown>) => {
+        events.push(`runtime:${name}:${String(input.connectionId)}`);
         settledCommands.push({ name, input });
         return {};
       },
     } as unknown as Runtime;
 
     const { fetch, calls } = createHubMockFetch((url) => {
+      events.push(`hub:${url.pathname}`);
       if (url.pathname.includes(hubConnRevoked)) return { status: 204 };
       if (url.pathname.includes(hubConnGone)) return { status: 404, body: { code: 'NOT_FOUND' } };
       if (url.pathname.includes(hubConnRateLimit)) return { status: 429, headers: { 'retry-after': '120' }, body: { code: 'RATE_LIMITED' } };
@@ -411,12 +423,13 @@ describe('Social OAuth hub disconnect, eraseChannel & async hub revoke worker (#
 
     const outcome = await sweepChannelHubRevokes({ runtime, workerDb, revoker });
     expect(outcome).toEqual({ revoked: 1, gone: 1, shared: 2, retried: 2, skipped: false });
-    // Shared, race-shared, and bad-slug rows NEVER called the external hub!
+    // Busy grant lock (c-in-flight), shared, race-shared, and bad-slug rows NEVER called the external hub!
     expect(calls.map((c) => c.url)).toEqual([
       `${HUB_URL}/internal/tiktok/connections/${hubConnRevoked}/revoke`,
       `${HUB_URL}/internal/threads/connections/${hubConnGone}/revoke`,
       `${HUB_URL}/internal/x/connections/${hubConnRateLimit}/revoke`,
     ]);
+    // Busy grant lock skipped c-in-flight without settling or counting an error attempt.
     expect(settledCommands).toEqual([
       { name: 'kernel.channel.hub_revoke_settle', input: { connectionId: 'c-shared', outcome: 'shared' } },
       { name: 'kernel.channel.hub_revoke_settle', input: { connectionId: 'c-race', outcome: 'shared' } },
@@ -432,6 +445,12 @@ describe('Social OAuth hub disconnect, eraseChannel & async hub revoke worker (#
         },
       },
     ]);
+    const unlockKeys = queries.filter((q) => q.sql.includes('pg_advisory_unlock')).map((q) => q.parameters[0]);
+    expect(unlockKeys).toContain(`ludy.hub_grant:tiktok:${hubConnRevoked}`);
+    expect(unlockKeys).toContain(`ludy.hub_grant:x:${hubConnRateLimit}`);
+    expect(unlockKeys).toContain('ludy.channel-hub-revoke');
+    // Sweep lock is always checked first, then grant locks acquire/unlock around each revoke call.
+    expect(events[0]).toBe('runtime:kernel.channel.hub_revoke_settle:c-shared');
   });
 });
 

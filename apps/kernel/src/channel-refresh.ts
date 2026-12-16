@@ -13,7 +13,7 @@ import { sql } from 'kysely';
 import { isOAuthHubSlug, readOAuthHubError, type OAuthHubSlug, type Refresher } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import { DomainError, type CredentialBroker, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
-import { sanitizeChannelRefreshError, type SealedChannelCredential } from '@ludy/kernel';
+import { hubGrantLockKey, sanitizeChannelRefreshError, type SealedChannelCredential } from '@ludy/kernel';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.refresh' };
 const REVOKE_ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.hub_revoke' };
@@ -235,17 +235,38 @@ export async function sweepChannelHubRevokes(deps: ChannelHubRevokeDeps): Promis
             outcome.retried += 1;
             continue;
           }
-          // Re-verify cross-org usage immediately before hitting the external hub so another org connecting concurrently keeps its grant.
-          const { rows: recheck } = await sql<{ shared: boolean }>`
-            SELECT ludy_kernel.channel_hub_revoke_shared(${row.hub_slug}, ${row.hub_connection_id}::uuid) AS shared`.execute(db);
-          if (recheck[0]?.shared === true) {
+          // Serialize external hub revocation against concurrent kernel.channel.connect for the same grant (#9255).
+          const grantKey = hubGrantLockKey(row.hub_slug, row.hub_connection_id);
+          const { rows: grantLocks } = await sql<{ locked: boolean }>`
+            SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended(${grantKey}, 0)) AS locked`.execute(db);
+          if (!grantLocks[0]?.locked) {
+            continue;
+          }
+          let sharedNow = false;
+          let result: { how: 'revoked' | 'gone' } | null = null;
+          try {
+            // Re-verify cross-org usage while holding the grant lock so no concurrent connect can interleave before hub revoke.
+            const { rows: recheck } = await sql<{ shared: boolean }>`
+              SELECT ludy_kernel.channel_hub_revoke_shared(${row.hub_slug}, ${row.hub_connection_id}::uuid) AS shared`.execute(db);
+            if (recheck[0]?.shared === true) {
+              sharedNow = true;
+            } else {
+              result = await deps.revoker.revokeConnection(row.hub_slug, row.hub_connection_id);
+            }
+          } finally {
+            await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended(${grantKey}, 0))`
+              .execute(db)
+              .catch(() => undefined);
+          }
+          if (sharedNow) {
             await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: 'shared' }, options);
             outcome.shared += 1;
             continue;
           }
-          const result = await deps.revoker.revokeConnection(row.hub_slug, row.hub_connection_id);
-          await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: result.how }, options);
-          outcome[result.how] += 1;
+          if (result) {
+            await deps.runtime.execute('kernel.channel.hub_revoke_settle', { connectionId: row.connection_id, outcome: result.how }, options);
+            outcome[result.how] += 1;
+          }
         } catch (error) {
           const parsed = readOAuthHubError(error);
           const code = sanitizeHubRevokeErrorCode(parsed?.code ?? parsed?.kind ?? (error instanceof DomainError ? error.code : 'HUB_REVOKE_ERROR'));

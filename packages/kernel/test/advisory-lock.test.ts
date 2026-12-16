@@ -7,8 +7,10 @@ import {
   acquireAdvisoryXactLockShared,
   acquireChannelLocks,
   acquireChannelLocksForStoredRow,
+  acquireHubGrantLock,
   acquireNoteVyLock,
   advisoryLockKey,
+  hubGrantLockKey,
   noteVyLockKey,
 } from '../src/advisory-lock.ts';
 
@@ -173,5 +175,18 @@ describe('shared PostgreSQL transaction advisory lock helper (#3447)', () => {
     });
     expect(executed).toHaveLength(3);
     await db.destroy();
+  });
+
+  it('builds canonical lowercase hubGrantLockKey and acquires xact lock via acquireHubGrantLock (#9255)', async () => {
+    const { db, executed } = createCapturingDb();
+    const upperConnId = '11111111-2222-4333-8444-AAAAAAAAAAAA';
+    expect(hubGrantLockKey(' Facebook-Page ', ` ${upperConnId} `)).toBe(`ludy.hub_grant:facebook-page:${upperConnId.toLowerCase()}`);
+
+    await acquireHubGrantLock(db as unknown as CommandContext['trx'], ' Facebook-Page ', upperConnId);
+    await db.destroy();
+
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.sql).toBe('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))');
+    expect(executed[0]?.parameters).toEqual([`ludy.hub_grant:facebook-page:${upperConnId.toLowerCase()}`]);
   });
 });

@@ -625,6 +625,7 @@ export type TokenRefresher = Refresher;
 export interface OAuthHubRefresherOptions {
   directRefresher?: Refresher | undefined;
   horizonSeconds?: number | undefined;
+  now?: (() => Date) | undefined;
 }
 
 /** Token refresher delegating OAuthHubRef lifecycle checks to the external hub while passing non-hub direct secrets through. */
@@ -634,6 +635,7 @@ export class OAuthHubRefresher implements Refresher {
   private readonly hubSlug: OAuthHubSlug;
   private readonly client: OAuthHubClient;
   private readonly directRefresher: Refresher | undefined;
+  private readonly now: () => Date;
 
   constructor(provider: OAuthHubProviderId, client: OAuthHubClient, options: OAuthHubRefresherOptions = {}) {
     if (!isOAuthHubProvider(provider)) throw new Error(`unsupported OAuth hub provider: ${String(provider)}`);
@@ -642,6 +644,7 @@ export class OAuthHubRefresher implements Refresher {
     this.client = client;
     this.directRefresher = options.directRefresher;
     this.horizonSeconds = options.horizonSeconds ?? options.directRefresher?.horizonSeconds ?? 6 * 3600;
+    this.now = options.now ?? (() => new Date());
   }
 
   async refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string } | { skipped: 'recent' }> {
@@ -662,7 +665,7 @@ export class OAuthHubRefresher implements Refresher {
       const cred = await this.client.resolveCredential(ref.hubSlug, ref.hubConnectionId);
       const expiresAt = cred.expires_at ? new Date(cred.expires_at) : null;
       const validExpiresAt = expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : null;
-      if (validExpiresAt !== null && validExpiresAt.getTime() <= Date.now()) {
+      if (validExpiresAt !== null && validExpiresAt.getTime() <= this.now().getTime()) {
         return { failed: 'TOKEN_EXPIRED' };
       }
       // Keep ONLY the sealed OAuthHubRef pointer in Ludy; never persist raw provider tokens.

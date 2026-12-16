@@ -367,7 +367,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       externalAccountId: '18ce54d4x5t',
     });
     const { fetch } = mockHubFetch([
-      { body: { connectionId: CONN_ID, access_token: 'fresh-raw-token', expires_at: '2026-12-15T00:00:00Z' } },
+      { body: { connectionId: CONN_ID, access_token: 'fresh-raw-token', expires_at: '2099-12-15T00:00:00Z' } },
       { status: 403, body: { code: 'revoked' } },
       { status: 503 },
     ]);
@@ -384,7 +384,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     const refresher = new OAuthHubRefresher('x_ads', client, { directRefresher });
 
     const ok = await refresher.refresh(refSecret);
-    expect(ok).toEqual({ secret: refSecret, expiresAt: new Date('2026-12-15T00:00:00Z') });
+    expect(ok).toEqual({ secret: refSecret, expiresAt: new Date('2099-12-15T00:00:00Z') });
     expect(await refresher.refresh(refSecret)).toEqual({ refused: 'revoked' });
     expect(await refresher.refresh(refSecret)).toEqual({ failed: '503' });
 

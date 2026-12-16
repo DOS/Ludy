@@ -37782,6 +37782,8 @@ export const en = {
         oauth_consume: 'Finish connecting a channel by sign-in',
         refresh: "Refresh a channel's credential",
         refresh_fail: 'Record a channel credential refresh failure and backoff',
+        hub_revoke_settle: 'Settle a pending channel OAuth hub revocation',
+        hub_revoke_fail: 'Record a channel OAuth hub revocation failure and backoff',
         sync_marketplace_chat: 'Sync a buyer chat channel from an authorized marketplace connection',
         reseal: "Re-encrypt a channel's credential",
         telegram_business_allow: 'Allow or stop the chats of a Telegram Business account',

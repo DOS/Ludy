@@ -68,6 +68,20 @@ export async function acquireOrgChannelHubLock(trx: CommandContext['trx'], orgId
   await acquireAdvisoryXactLock(trx, advisoryLockKey('ludy.org_channel_hub', orgId));
 }
 
+/** Canonical lock key serializing connect vs worker hub-revocation for the same external OAuth hub grant (#9255). */
+export function hubGrantLockKey(hubSlug: string, hubConnectionId: string): string {
+  return advisoryLockKey('ludy.hub_grant', hubSlug.trim().toLowerCase(), hubConnectionId.trim().toLowerCase());
+}
+
+/** Acquires the transaction-scoped advisory lock for an external OAuth hub grant before channel locks (#9255). */
+export async function acquireHubGrantLock(
+  trx: CommandContext['trx'],
+  hubSlug: string,
+  hubConnectionId: string,
+): Promise<void> {
+  await acquireAdvisoryXactLock(trx, hubGrantLockKey(hubSlug, hubConnectionId));
+}
+
 // Global lock hierarchy for cross-org exclusive channel accounts (WhatsApp phone numbers #3152, GitHub App installations #5158):
 //   1. ludy.whatsapp_handover:<externalAccountId> or ludy.github_app_handover:<externalAccountId> (cross-org advisory lock)
 //   2. ludy.org_channel_hub:<orgId> (per-org OAuth hub serialization lock, non-Ads/non-handover only)

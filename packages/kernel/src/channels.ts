@@ -28,7 +28,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { acquireChannelLocks, acquireChannelLocksForStoredRow, acquireOrgChannelHubLock } from './advisory-lock.ts';
+import { acquireChannelLocks, acquireChannelLocksForStoredRow, acquireHubGrantLock, acquireOrgChannelHubLock } from './advisory-lock.ts';
 import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
@@ -144,6 +144,9 @@ export const channelConnect = defineCommand({
       if (!member || (member.role !== 'owner' && member.role !== 'admin')) {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
       }
+    }
+    if (!isAdProviderId(input.provider) && input.oauthHub) {
+      await acquireHubGrantLock(ctx.trx, input.oauthHub.slug, input.oauthHub.connectionId);
     }
     await acquireChannelLocks(ctx.trx, ctx.orgId, input.provider, input.externalAccountId);
     // Reconnecting a live connection of the same account keeps its row; a revoked one is history and stays. The

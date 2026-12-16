@@ -240,6 +240,9 @@ describe('SocialOAuthHubConnector (#9255)', () => {
           },
         };
       }
+      if (url.host === 'graph.facebook.com' && url.pathname === '/v24.0/501' && (!init?.method || init.method === 'GET')) {
+        return { body: { access_token: 'RAW-PAGE-501-TOKEN' } };
+      }
       if (url.host === 'graph.facebook.com' && url.pathname === '/v24.0/501/subscribed_apps' && init?.method === 'POST') {
         return { body: { success: true } };
       }
@@ -272,6 +275,7 @@ describe('SocialOAuthHubConnector (#9255)', () => {
     const igSubCall = calls.find((c) => c.url.includes('/501/subscribed_apps'));
     expect(igSubCall).toBeDefined();
     expect(igSubCall?.url).not.toContain('appsecret_proof');
+    expect(igSubCall?.headers.get('authorization')).toBe('Bearer RAW-PAGE-501-TOKEN');
   });
 
   it('discovers live single-account Social providers and linkedin_page without storing raw tokens', async () => {
