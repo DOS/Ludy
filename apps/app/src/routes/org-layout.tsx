@@ -23,6 +23,8 @@ import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
+import { useAnimatedPresence } from '../lib/animated-presence.ts';
+
 import { orpc } from '../lib/api.ts';
 import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
