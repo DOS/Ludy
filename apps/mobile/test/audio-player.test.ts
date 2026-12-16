@@ -550,6 +550,99 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(deletedTemps).toContain('file:///private/cache/temp-stale.m4a');
   });
 
+  it('aborts prior in-flight load synchronously on meeting switch and respects scoped dispose during slow temp cleanup', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
+    const deletedTemps: string[] = [];
+    const signals: AbortSignal[] = [];
+
+    let markM1PrepareEntered!: () => void;
+    const m1PrepareEntered = new Promise<void>((resolve) => {
+      markM1PrepareEntered = resolve;
+    });
+    let releaseM1Prepare!: () => void;
+    const m1PrepareGate = new Promise<void>((resolve) => {
+      releaseM1Prepare = resolve;
+    });
+
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => 'tok',
+      prepareSource: async ({ url, signal }) => {
+        signals.push(signal);
+        if (url.includes(MEETING_1)) {
+          markM1PrepareEntered();
+          await m1PrepareGate;
+          return { source: { uri: 'file:///private/cache/temp-m1-late.m4a' }, isTempFile: true };
+        }
+        return { source: { uri: 'file:///private/cache/temp-m2.m4a' }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        deletedTemps.push(uri);
+      },
+    });
+
+    const target1 = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 90 };
+    const target2 = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2, durationHintSeconds: 90 };
+
+    const load1 = port.load(target1);
+    await m1PrepareEntered;
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Switching to meeting 2 aborts meeting 1's controller synchronously before any await.
+    const load2 = port.load(target2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(await load2).toEqual({ ok: true });
+
+    // Even when meeting 1's blocked prepare resolves late with a temp file, it is deleted once and never replaces meeting 2.
+    releaseM1Prepare();
+    expect(await load1).toEqual({ ok: false, reason: 'unavailable' });
+    expect(fake.players).toHaveLength(1);
+    expect(fake.createdSources[0]?.source).toEqual({ uri: 'file:///private/cache/temp-m2.m4a' });
+    expect(port.snapshot().meetingId).toBe(MEETING_2);
+    expect(deletedTemps).toEqual(['file:///private/cache/temp-m1-late.m4a']);
+
+    // Scoped dispose during slow cleanup of meeting 2's temp file cancels an overlapping reload for meeting 1 cleanly.
+    let markCleanupStarted!: () => void;
+    const cleanupStarted = new Promise<void>((resolve) => {
+      markCleanupStarted = resolve;
+    });
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseCleanup = resolve;
+    });
+    const slowFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
+    const slowDeletes: string[] = [];
+    let slowSeq = 0;
+
+    const slowPort = createMeetingAudioPlayerPort({
+      loadModule: async () => slowFake.mod,
+      getAccessToken: async () => 'tok',
+      prepareSource: async () => {
+        slowSeq += 1;
+        return { source: { uri: `file:///private/cache/slow-${slowSeq}.m4a` }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        slowDeletes.push(uri);
+        if (uri.endsWith('slow-1.m4a')) {
+          markCleanupStarted();
+          await cleanupGate;
+        }
+      },
+    });
+
+    await slowPort.load(target2);
+    const reloadTarget1 = slowPort.load(target1);
+    await cleanupStarted;
+
+    // Disposing target1 while target2's temp cleanup is still awaiting cancels reloadTarget1.
+    await slowPort.dispose({ serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1 });
+    releaseCleanup();
+    expect(await reloadTarget1).toEqual({ ok: false, reason: 'unavailable' });
+    expect(slowFake.players).toHaveLength(1);
+    expect(slowDeletes).toEqual(['file:///private/cache/slow-1.m4a']);
+    expect(slowPort.snapshot().status).toBe('idle');
+  });
+
   it('never fires onKernelError when a preflight 401 body is interrupted by dispose or org switch', async () => {
     const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 90 });
     const kernelErrors: unknown[] = [];
