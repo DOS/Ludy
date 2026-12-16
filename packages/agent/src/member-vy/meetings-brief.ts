@@ -79,10 +79,12 @@ type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined; t
 // limit of #9388, and the parts of an item, a deal and a contract with them (#9400).
 const TITLE_KINDS: ReadonlySet<string> = new Set(['item', 'deal', 'sign_contract']);
 
-// What the instruction check reads of a fact: the text a person typed. An item, a deal or a contract without its title (a caller that gives none) is read whole, which can only drop more.
+// What the instruction check reads of a fact: the text a person typed. An item, a deal or a contract without its title, or with one that is not in its line, is read whole, which can only drop more.
 function readText(fact: BriefCheckedFact): string | null {
   if (fact.kind === undefined || fact.kind === 'decision') return fact.text;
-  return TITLE_KINDS.has(fact.kind) ? (fact.title ?? fact.text) : null;
+  if (!TITLE_KINDS.has(fact.kind)) return null;
+  // The title is read only when it is in the line it was given for: a caller whose title does not match its line (or is empty) fails safe, the line read whole.
+  return fact.title !== undefined && fact.title !== '' && fact.text.includes(fact.title) ? fact.title : fact.text;
 }
 
 /**

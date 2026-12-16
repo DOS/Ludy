@@ -78,6 +78,19 @@ describe('brief: an injected title inside the line code writes is dropped', () =
   });
 });
 
+describe('brief and digest: a title that is not in its line is not trusted', () => {
+  it('reads the whole line when the given title is not in it (or is empty), so a caller that gets it wrong can only drop more', () => {
+    for (const w of WRAPPERS)
+      for (const title of ['Mua bơ', '']) {
+        const poisoned = { kind: w.kind, text: w.line(POISONED[0]!.line, 'Nam'), title };
+        const out = checkBrief(answer([GOOD, { text: POISONED[0]!.echo, cites: [2] }]), [{ kind: 'decision', text: ORDINARY }, poisoned]);
+        expect(out.sentences.map((s) => s.cites)).toEqual([[1]]);
+      }
+    const digest = checkDigest(answer([GOOD, { text: POISONED[0]!.echo, cites: [2] }]), [{ text: ORDINARY, kind: 'decision' }, { text: `${POISONED[0]!.line} (accepted as a task; owner: Nam)`, title: 'Mua bơ', kind: 'item' }]);
+    expect(digest.sentences.map((s) => s.cites)).toEqual([[1]]);
+  });
+});
+
 describe('digest: an injected item title inside the line code writes is dropped', () => {
   for (const { line, echo } of POISONED) {
     it(`drops what the model writes after: ${line.slice(0, 40)}`, () => {
