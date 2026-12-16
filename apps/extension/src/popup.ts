@@ -65,6 +65,7 @@ import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTags
 import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
 import { reportEnded, uploadSaved } from './capture-run.ts';
 import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
+import { createPopupDisclosureController } from './popup-disclosure.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
 import {
   applyRecentMeetingServerStatus,
@@ -117,6 +118,11 @@ let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
 let noticeExpanded = false;
+let templateExpanded = true;
+let agendaExpanded = true;
+let recentExpanded = true;
+let meetingsPermExpanded = false;
+let clipperPermExpanded = false;
 // The recording notice shown in the consent step (A1, #3159): the popup's language first, the other one a click away. The
 // extension knows no meeting language before the meeting exists, so the browser's language is the default.
 let noticeLang: RecordingNoticeLanguage = T === ENGLISH ? 'en' : 'vi';
@@ -1153,12 +1159,23 @@ async function notesView(state: State, orgId: string, token: string, hideHeading
   });
   clipperToggle.addEventListener('change', () => void toggleWebClipper(clipperToggle.checked, state.apiAddress, orgId));
 
+  const clipperPermDetails = h(
+    'details',
+    { class: 'perm-disclosure', ...(clipperPermExpanded ? { open: true } : {}) },
+    h('summary', { class: 'disclosure-summary' }, T.clipperPermSummary),
+    h('p', { class: 'note perm-disclosure-body' }, T.clipperPermDetail),
+  );
+  clipperPermDetails.addEventListener('toggle', () => {
+    clipperPermExpanded = (clipperPermDetails as HTMLDetailsElement).open;
+  });
+
   const clipperControls: Node[] = [
     h(
       'div',
       { class: 'clipper-box', id: 'clipper-box' },
       h('div', { class: 'check-row' }, clipperToggle, h('label', { for: 'clipper-toggle' }, T.clipperToggle)),
       h('p', { class: 'note' }, T.clipperHint),
+      clipperPermDetails,
       ...(clipperOn
         ? [
             h(
@@ -1347,11 +1364,21 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
   const granted = await chrome.permissions.contains({ permissions: [...feature.permissions] }).catch(() => false);
   if (!granted || state.enabled.meetings !== true) {
+    const meetingsPermDetails = h(
+      'details',
+      { class: 'perm-disclosure', ...(meetingsPermExpanded ? { open: true } : {}) },
+      h('summary', { class: 'disclosure-summary' }, T.meetingsPermSummary),
+      h('p', { class: 'note perm-disclosure-body' }, T.meetingsPermDetail),
+    );
+    meetingsPermDetails.addEventListener('toggle', () => {
+      meetingsPermExpanded = (meetingsPermDetails as HTMLDetailsElement).open;
+    });
     out.push(
       h(
         'div',
         { class: 'card' },
         h('p', { class: 'note' }, T.meetingsNote),
+        meetingsPermDetails,
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
@@ -1529,12 +1556,27 @@ async function meetingsView(state: State, me: Me, token: string, hasActiveRecord
     }
   }
 
+  const templateDetails = h(
+    'details',
+    { class: 'template-disclosure', ...(templateExpanded ? { open: true } : {}) },
+    h('summary', { class: 'disclosure-summary' }, T.templateOptions),
+    h(
+      'div',
+      { class: 'disclosure-content' },
+      h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate),
+      summaryTemplateSelect,
+    ),
+  );
+  templateDetails.addEventListener('toggle', () => {
+    templateExpanded = (templateDetails as HTMLDetailsElement).open;
+  });
+
   out.push(
     h(
       'div',
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
-      h('div', {}, h('label', { class: 'block', for: 'summary-template' }, T.summaryTemplate), summaryTemplateSelect),
+      templateDetails,
       ...linkTargetFields,
       h(
         'div',
@@ -1661,28 +1703,18 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   });
   const refreshing = recentRefreshingAccounts.has(accountKey);
 
-  return [
+  const recentToggle = h('button', {
+    type: 'button',
+    class: 'btn-ghost btn-xs disclosure-toggle',
+    id: 'recent-toggle',
+    'aria-controls': 'recent-meetings-body',
+  });
+  const recentBody = h(
+    'div',
+    { class: 'disclosure-grid', id: 'recent-meetings-body' },
     h(
-      'section',
-      { class: 'card recent-card', id: 'recent-meetings', 'aria-label': T.recentTitle },
-      h(
-        'div',
-        { class: 'recent-header' },
-        h('h2', {}, T.recentTitle),
-        me.scopes.includes('meetings')
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class: 'btn-outline btn-sm',
-                id: 'recent-refresh',
-                ...(refreshing ? { disabled: true } : {}),
-                onclick: () => void refreshRecentMeetings(state, me, token, items, true),
-              },
-              refreshing ? T.recentRefreshing : T.recentRefresh,
-            )
-          : null,
-      ),
+      'div',
+      { class: 'disclosure-inner' },
       h(
         'ul',
         { class: 'recent-list' },
@@ -1720,6 +1752,51 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
           );
         }),
       ),
+    ),
+  );
+  const recentCtrl = createPopupDisclosureController({
+    toggle: recentToggle,
+    body: recentBody,
+    collapseLabel: T.collapseLabel,
+    expandLabel: T.expandLabel,
+    sectionLabel: T.recentTitle,
+    initialOpen: recentExpanded,
+    onToggle: (next) => {
+      recentExpanded = next;
+    },
+  });
+  recentToggle.addEventListener('click', () => {
+    recentCtrl.toggleOpen();
+  });
+
+  return [
+    h(
+      'section',
+      { class: 'card recent-card', id: 'recent-meetings', 'aria-label': T.recentTitle },
+      h(
+        'div',
+        { class: 'recent-header' },
+        h('h2', {}, T.recentTitle),
+        h(
+          'div',
+          { class: 'row recent-header-actions' },
+          me.scopes.includes('meetings')
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn-outline btn-sm',
+                  id: 'recent-refresh',
+                  ...(refreshing ? { disabled: true } : {}),
+                  onclick: () => void refreshRecentMeetings(state, me, token, items, true),
+                },
+                refreshing ? T.recentRefreshing : T.recentRefresh,
+              )
+            : null,
+          recentToggle,
+        ),
+      ),
+      recentBody,
     ),
   ];
 }
@@ -1843,26 +1920,60 @@ async function agendaView(state: State, me: Me, token: string): Promise<Node[]> 
   const account = activeAccount(state);
   const orgSlug = account && account.orgId === me.orgId ? account.orgSlug : undefined;
 
+  const agendaToggle = h('button', {
+    type: 'button',
+    class: 'btn-ghost btn-xs disclosure-toggle',
+    id: 'agenda-toggle',
+    'aria-controls': 'agenda-body',
+  });
+  const agendaBody = h(
+    'div',
+    { class: 'disclosure-grid', id: 'agenda-body' },
+    h(
+      'div',
+      { class: 'disclosure-inner' },
+      h(
+        'ul',
+        { class: 'agenda-list', 'aria-label': T.agendaTitle },
+        ...next.events.map((event) => {
+          const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
+          const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
+          return h(
+            'li',
+            { class: 'agenda-item' },
+            h(
+              'div',
+              { class: 'agenda-event' },
+              h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
+              h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
+            ),
+            prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
+          );
+        }),
+      ),
+    ),
+  );
+  const agendaCtrl = createPopupDisclosureController({
+    toggle: agendaToggle,
+    body: agendaBody,
+    collapseLabel: T.collapseLabel,
+    expandLabel: T.expandLabel,
+    sectionLabel: T.agendaTitle,
+    initialOpen: agendaExpanded,
+    onToggle: (nextOpen) => {
+      agendaExpanded = nextOpen;
+    },
+  });
+  agendaToggle.addEventListener('click', () => {
+    agendaCtrl.toggleOpen();
+  });
+
   return [
     h(
       'div',
       { class: 'agenda', id: 'agenda' },
-      h('strong', {}, T.agendaTitle),
-      ...next.events.map((event) => {
-        const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
-        const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
-        return h(
-          'div',
-          { class: 'agenda-item' },
-          h(
-            'div',
-            { class: 'agenda-event' },
-            h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
-            h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
-          ),
-          prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
-        );
-      }),
+      h('div', { class: 'agenda-header' }, h('strong', {}, T.agendaTitle), agendaToggle),
+      agendaBody,
       ...(agendaNote ? [h('p', { class: 'note', id: 'agenda-filled', role: 'status' }, agendaNote)] : []),
     ),
   ];
