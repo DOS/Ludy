@@ -150,6 +150,28 @@ describe('parseTranscriptLinear & parseTranscriptToNoteDeterministic (#9410)', (
       { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
       { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
     ]);
+
+    const multiSrtCue = parseTranscriptToNoteDeterministic({
+      transcript: [
+        '1',
+        '00:00:01,000 --> 00:00:04,500',
+        'Lan: Cần gửi báo cáo.',
+        'Minh: Cần kiểm tra tồn kho.',
+        '',
+        '2',
+        '00:00:05,000 --> 00:00:09,000',
+        'Hà: Hôm nay nhóm sẽ',
+        'hoàn tất hợp đồng ngày mai.',
+      ].join('\n'),
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(multiSrtCue.speakers).toEqual(['Lan', 'Minh', 'Hà']);
+    expect(multiSrtCue.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
+      { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
+      { title: 'Hôm nay nhóm sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
+    ]);
   });
 
   it('processes adversarial 120KB inputs with nested unclosed brackets and unclosed ASS braces strictly in O(n) time', () => {

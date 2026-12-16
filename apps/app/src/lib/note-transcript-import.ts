@@ -765,17 +765,19 @@ export function parseTranscriptLinearClient(
           activeSpeaker = seg.voiceSpeaker;
           activeSpeakerOpen = !seg.closedVoice;
           if (seg.text) currentCueParts.push(seg.text);
-        } else {
-          if (
-            activeSpeaker !== null &&
-            !activeSpeakerOpen &&
-            seg.text &&
-            extractSpeakerPrefix(seg.text).speaker !== null
-          ) {
-            flushCueSegment();
-            activeSpeaker = null;
+        } else if (seg.text) {
+          if (!activeSpeakerOpen) {
+            const textExtracted = extractSpeakerPrefix(seg.text);
+            if (textExtracted.speaker !== null) {
+              if (currentCueParts.length > 0) {
+                flushCueSegment();
+              }
+              activeSpeaker = textExtracted.speaker;
+              currentCueParts.push(textExtracted.text);
+              continue;
+            }
           }
-          if (seg.text) currentCueParts.push(seg.text);
+          currentCueParts.push(seg.text);
           if (seg.closedVoice) activeSpeakerOpen = false;
         }
       }

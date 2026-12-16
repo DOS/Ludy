@@ -544,7 +544,7 @@ export function NoteTranscriptDialog({
           }
         } else if (effectiveTainted) {
           if (wasReused) {
-            const latestNote = await api.notes.get({ noteId: savedNote.noteId }).catch(() => null);
+            const latestNote = await Promise.resolve(api.notes.get({ noteId: savedNote.noteId })).catch(() => null);
             if (latestNote && typeof latestNote.revision === 'number' && latestNote.revision > 0) {
               savedNote = { ...savedNote, revision: latestNote.revision };
               createdNoteRef.current = savedNote;

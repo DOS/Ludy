@@ -348,6 +348,7 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     testState.invalidateSpy.mockReset();
     testState.proposeSpy.mockReset();
     testState.noteGetSpy.mockReset();
+    testState.noteGetSpy.mockResolvedValue({ id: NOTE_CREATED_ID, revision: 1 });
     testState.noteCreateSpy.mockReset();
     testState.projectCreateTaskSpy.mockReset();
     testState.confirmTasksFromNoteSpy.mockReset();
@@ -845,7 +846,7 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     await act(async () => {
       setSelectValue(projectSelect, PROJECT_A_ID);
     });
-    expect(nbSelect.value).toBe(NB_ORG_ID);
+    expect(nbSelect.options.find((o) => o.value === NB_ORG_ID)?.selected).toBe(true);
 
     // Simulate partial error: note creation succeeds, project task fails first time -> retry skips duplicate note creation!
     testState.noteCreateSpy.mockResolvedValueOnce({ noteId: NOTE_CREATED_ID, revision: 1 });
@@ -860,6 +861,7 @@ describe('NotesMeetingsHub & NoteTranscriptDialog (#9410)', () => {
     });
 
     expect(testState.noteCreateSpy).toHaveBeenCalledTimes(1);
+    expect(testState.noteCreateSpy.mock.calls[0]![0]).toMatchObject({ notebookId: NB_ORG_ID });
     expect(container.querySelector('[data-testid="note-transcript-partial-alert"]')).not.toBeNull();
     expect(onCreated).not.toHaveBeenCalled();
 

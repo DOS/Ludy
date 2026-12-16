@@ -160,7 +160,31 @@ describe('note-transcript-import client utilities (#9410)', () => {
     expect(multiSpeakerVtt.actionItems).toEqual([
       { title: 'Cần gửi báo cáo ngày mai.', speaker: 'Lan', dueOn: '2026-12-16' },
       { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
-      { title: 'Bàn giao thiết kế trước 2026-12-24.', speaker: 'Hà', dueOn: '2026-12-24' },
+      { title: 'Sẽ bàn giao thiết kế trước 2026-12-24.', speaker: 'Hà', dueOn: '2026-12-24' },
+    ]);
+
+    // Splits plain-text speaker switches inside one SRT cue while joining unprefixed continuation lines.
+    const multiSpeakerSrt = buildClientTranscriptProposalPreview({
+      transcript: [
+        '1',
+        '00:00:01,000 --> 00:00:05,000',
+        'Lan: Cần gửi báo cáo.',
+        'Minh: Cần kiểm tra tồn kho.',
+        '',
+        '2',
+        '00:00:06,000 --> 00:00:10,000',
+        'Hà: Hôm nay nhóm sẽ',
+        'hoàn tất hợp đồng ngày mai.',
+      ].join('\n'),
+      today: '2026-12-15',
+      language: 'vi',
+    });
+    expect(multiSpeakerSrt.detectedFormat).toBe('srt');
+    expect(multiSpeakerSrt.speakers).toEqual(['Lan', 'Minh', 'Hà']);
+    expect(multiSpeakerSrt.actionItems).toEqual([
+      { title: 'Cần gửi báo cáo.', speaker: 'Lan', dueOn: null },
+      { title: 'Cần kiểm tra tồn kho.', speaker: 'Minh', dueOn: null },
+      { title: 'Hôm nay nhóm sẽ hoàn tất hợp đồng ngày mai.', speaker: 'Hà', dueOn: '2026-12-16' },
     ]);
   });
 

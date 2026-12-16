@@ -579,17 +579,19 @@ export function parseTranscriptLinear(
             activeSpeaker = seg.voiceSpeaker;
             activeSpeakerOpen = !seg.closedVoice;
             if (seg.text) parts.push(seg.text);
-          } else {
-            if (
-              activeSpeaker !== null &&
-              !activeSpeakerOpen &&
-              seg.text &&
-              extractLeadingSpeakerAndText(seg.text, true).speaker !== null
-            ) {
-              flushSegment();
-              activeSpeaker = null;
+          } else if (seg.text) {
+            if (!activeSpeakerOpen) {
+              const textExtracted = extractLeadingSpeakerAndText(seg.text, true);
+              if (textExtracted.speaker !== null) {
+                if (parts.length > 0) {
+                  flushSegment();
+                }
+                activeSpeaker = textExtracted.speaker;
+                parts.push(textExtracted.text);
+                continue;
+              }
             }
-            if (seg.text) parts.push(seg.text);
+            parts.push(seg.text);
             if (seg.closedVoice) activeSpeakerOpen = false;
           }
         }
