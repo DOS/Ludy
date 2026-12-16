@@ -217,7 +217,8 @@ export function checkMeetingBrief(facts: MeetingBriefFacts, output: { summary?: 
   if (texts.some((t) => draftFiguresOutside(t, trusted, facts.messages).length > 0 || hasNumberWords(rest(t)) || dayKeys(t).some((k) => !days.has(k)) || amountKeys(t).some((k) => !amounts.has(k)) || timeKeys(t).some((k) => !times.has(k)))) return { kind: 'none', code: 'FIGURES' };
   // Any address, on any domain (an email, "pay.example.cn", "name (at) host"), and any link or handle the facts do not hold.
   if (texts.some((t) => hasAddress(rest(t)) || draftLinksOutside(t, trusted).length > 0 || hasObfuscatedContactOrLink(rest(t), trusted) || hasAutonomousActionDirective(t))) return { kind: 'none', code: 'LINK' };
-  const known = new Set([...trusted, ...nameTexts(facts), ...facts.messages].flatMap(wordsOf));
+  // A name of the facts is known whole ("VietJet") and in the parts the name check reads it in ("Viet", "Jet", split at NAME_GLUE as the output is), so that a name the facts hold is not refused for being written the same way (#9114).
+  const known = new Set([...trusted, ...nameTexts(facts), ...facts.messages].flatMap((text) => [...wordsOf(text), ...text.split(NAME_GLUE).flatMap(wordsOf)]));
   if (texts.some((t) => inventsName(t, known))) return { kind: 'none', code: 'NAME' };
   return { kind: 'brief', brief: { summary, points } };
 }

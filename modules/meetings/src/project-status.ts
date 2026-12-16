@@ -182,15 +182,17 @@ export const projectStatusFacts = defineQuery({
       if (all.length > facts.length) {
         while (facts.length > 0 && /[\d@]$/u.test(projectStatusFlat((facts[facts.length - 1] as { text: string }).text).normalize('NFKC'))) facts.pop();
       }
-      if (facts.length === 0 && shownOpen.length === 0) continue;
+      // The open items the cap above left out, the ones the open-items read itself stopped at, and the ones flagged for a contact: said, never hidden.
+      const openMore = openTitles.length - shownOpen.length + flaggedOpen + (open.cut.has(meeting.id) ? 1 : 0);
+      // A meeting with nothing to give and nothing to show but open items that are kept out still has its row: the card must not say nothing is open.
+      if (facts.length === 0 && shownOpen.length === 0 && openMore === 0) continue;
       out.push({
         meetingId: meeting.id,
         title: meeting.title,
         startedAt: new Date(meeting.held_at as Date | string).toISOString(),
         facts,
         open: shownOpen,
-        // The open items the cap above left out, and the ones the open-items read itself stopped at: said, never hidden.
-        openMore: openTitles.length - shownOpen.length + flaggedOpen + (open.cut.has(meeting.id) ? 1 : 0),
+        openMore,
       });
     }
     return zProjectStatusFacts.parse({ projectId: input.projectId, meetings: out, cut, empty: out.length === 0 });

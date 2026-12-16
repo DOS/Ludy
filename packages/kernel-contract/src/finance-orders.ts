@@ -48,3 +48,29 @@ export const zOrderLineInvoiceStates = z.strictObject({
   ),
 });
 export type OrderLineInvoiceStates = z.infer<typeof zOrderLineInvoiceStates>;
+
+// The payment status of CRM sales orders as Kế toán's books hold it (#9130, plan cross-app-deep-linking.md section 5.4): the chip CRM Deals and the CS Inbox show. Read only, derived at
+// read time (no state table), by the same rule as `finance.aging`: the customer's 131 balance laid over its sales invoices, oldest paid first, each due at the invoice date plus the
+// customer's terms. A user of a whole-books scope only; a partial scope gets SIGNAL_PARTIAL_VIEW_CODE and no amount. Asked by order ids (1 to 100), never listed.
+// - invoiced: what the e-invoice drafts made from the order's lines are: `none` (no draft names a line), `draft` (none issued yet), `issued` (every drafted line issued), `partly` (some).
+//   Kế toán never reads the order, so an order line no draft names yet is not counted.
+// - issuedTotal: the total, in the book currency, of the sale documents in the books whose lines carry this order (an issued invoice not yet recorded in the books is not counted).
+// - openAmount: what is still owed on those documents; state: `not_invoiced` (no such document), `paid` (nothing owed), `overdue` (some amount past due), `partly_paid`, `unpaid`.
+// - dueDate: the earliest due date of what is still owed, else null.
+export const SALES_ORDER_SETTLEMENT_ORDERS_MAX = 100;
+export const SALES_ORDER_INVOICED = ['none', 'draft', 'issued', 'partly'] as const;
+export const SALES_ORDER_SETTLEMENT_STATES = ['not_invoiced', 'unpaid', 'partly_paid', 'paid', 'overdue'] as const;
+const zSettlementMoney = z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/);
+export const zSalesOrderSettlementInput = z.strictObject({ orderIds: z.array(zId).min(1).max(SALES_ORDER_SETTLEMENT_ORDERS_MAX) });
+export type SalesOrderSettlementInput = z.infer<typeof zSalesOrderSettlementInput>;
+export const zSalesOrderSettlementItem = z.strictObject({
+  orderId: zId,
+  invoiced: z.enum(SALES_ORDER_INVOICED),
+  issuedTotal: zSettlementMoney,
+  openAmount: zSettlementMoney,
+  state: z.enum(SALES_ORDER_SETTLEMENT_STATES),
+  dueDate: zLocalDate.nullable(),
+});
+export type SalesOrderSettlementItem = z.infer<typeof zSalesOrderSettlementItem>;
+export const zSalesOrderSettlement = z.strictObject({ items: z.array(zSalesOrderSettlementItem) });
+export type SalesOrderSettlement = z.infer<typeof zSalesOrderSettlement>;

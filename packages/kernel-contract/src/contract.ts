@@ -6,6 +6,7 @@ import { socialContract } from './contract-social.ts';
 import { financeContractParts } from './contract-finance.ts';
 import { adsContract, emailContract, projectsContract } from './contract-ads-projects-sign.ts';
 import { signContract } from './contract-sign.ts';
+import { analyticsContract } from './contract-analytics.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
@@ -88,6 +89,7 @@ export type ContractRouter = {
   financeCitEstimate: typeof financeContractParts.financeCitEstimate;
   financeTax: typeof financeContractParts.financeTax;
   financeReceivableReview: typeof financeContractParts.financeReceivableReview;
+  financeSalesOrders: typeof financeContractParts.financeSalesOrders;
   financeStaffAdvances: typeof financeContractParts.financeStaffAdvances;
   financeIntake: typeof financeContractParts.financeIntake;
   financeLy: typeof financeContractParts.financeLy;
@@ -112,6 +114,7 @@ export type ContractRouter = {
   tasks: typeof inboxContractParts.tasks;
   projects: typeof projectsContract;
   sign: typeof signContract;
+  analytics: typeof analyticsContract;
 };
 
 export const contract: ContractRouter = {
@@ -187,6 +190,7 @@ export const contract: ContractRouter = {
   financeCitEstimate: financeContractParts.financeCitEstimate,
   financeTax: financeContractParts.financeTax,
   financeReceivableReview: financeContractParts.financeReceivableReview,
+  financeSalesOrders: financeContractParts.financeSalesOrders,
   financeStaffAdvances: financeContractParts.financeStaffAdvances,
   financeIntake: financeContractParts.financeIntake,
   financeLy: financeContractParts.financeLy,
@@ -211,6 +215,7 @@ export const contract: ContractRouter = {
   tasks: inboxContractParts.tasks,
   projects: projectsContract,
   sign: signContract,
+  analytics: analyticsContract,
 };
 
 export type Contract = typeof contract;

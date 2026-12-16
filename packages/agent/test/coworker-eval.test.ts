@@ -1224,6 +1224,18 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      undefined,
+      undefined,
+      undefined,
+      async () => ({
+        output: {
+          overview: 'Chiến dịch đã gửi 100 thư và giao thành công 95 thư tới hộp thư.',
+          takeaways: [
+            'Tỷ lệ trả lại ở mức 5% với 2 lỗi vĩnh viễn; nên lọc lại danh sách trước lần gửi tiếp theo.',
+          ],
+        },
+        usage: zeroUsage,
+      }),
     ),
     conversation: new ConversationWriter(STUB_CONFIG, async () => ({
       output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },

@@ -17,6 +17,11 @@ import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import {
+  executeBigQueryLiveQuery,
+  unconfiguredBigQueryClient,
+  type BigQueryClientPort,
+} from '@ludy/mod-analytics';
+import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
@@ -26,7 +31,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -822,6 +827,9 @@ export interface RpcChannels {
   // The CSV import's image URLs (#1258), fetched into the library through the egress guard; unset: refused. Rides here
   // for the same reason as stockPhotos.
   mediaUrls?: MediaUrls;
+  // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
+  // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
+  analyticsBigQueryClient?: BigQueryClientPort | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -832,7 +840,8 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -2287,6 +2296,12 @@ export function createRpcHandler(
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
   const email = runtime.installed('email');
+  // The Analytics V1 module (#9060, #9128): answers 404 when the deployment leaves it out.
+  const analyticsInstalled = runtime.installed('analytics');
+  const inAnalytics = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!analyticsInstalled) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Phân tích chưa được bật' });
+    return inOrg(context, fn);
+  };
   // The proposal request an ads change makes (kernel.proposal.request): the command it would run once approved, and what that
   // command's preparer takes.
   const adsRequestOf = (change: AdsChangeRequest) => {
@@ -7742,6 +7757,9 @@ export function createRpcHandler(
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
     },
+    financeSalesOrders: {
+      settlement: os.financeSalesOrders.settlement.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.sales_order.settlement', input, { actor, orgId }))),
+    },
     financeCitEstimate: {
       get: os.financeCitEstimate.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceCitEstimate>('finance.cit.estimate', input, { actor, orgId }))),
       // The text is asked of the model outside any transaction, from the figures the worksheet read in the member's own one (their legal entities only); the model is told the worksheet's own result and nothing else.
@@ -9766,6 +9784,12 @@ export function createRpcHandler(
           return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      cloneCampaign: os.email.cloneCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.clone', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -9963,6 +9987,91 @@ export function createRpcHandler(
             aiDrafted: true as const,
             lintIssues,
           };
+        }),
+      ),
+      summarizeCampaignWithAi: os.email.summarizeCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tóm tắt được kết quả chiến dịch');
+          }
+          // Fetch campaign aggregates only; zero recipient email addresses or names are ever sent to AI.
+          const detail = await runtime.query<EmailCampaignDetail>('email.campaign.get', { id: input.campaignId }, { actor, orgId });
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.summarizeCampaign) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          if (detail.analytics.sentCount === 0 && detail.analytics.deliveredCount === 0) {
+            throw new DomainError('CAMPAIGN_SUMMARY_NO_DATA', 422, 'Chiến dịch chưa có lượt gửi nào để tóm tắt kết quả');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI tóm tắt chiến dịch, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
+          try {
+            summaryResult = await emailWriter.summarizeCampaign({
+              campaignName: detail.campaign.name,
+              status: detail.campaign.status,
+              language: input.language,
+              sentCount: detail.analytics.sentCount,
+              deliveredCount: detail.analytics.deliveredCount,
+              bouncedCount: detail.analytics.bouncedCount,
+              hardBouncedCount: detail.analytics.hardBouncedCount,
+              softBouncedCount: detail.analytics.softBouncedCount,
+              complainedCount: detail.analytics.complainedCount,
+              unsubscribedCount: detail.analytics.unsubscribedCount,
+              clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
+              totalClicks: detail.analytics.totalClicks,
+              openTrackingEnabled: detail.analytics.openTrackingEnabled,
+              openCount: detail.analytics.openCount,
+              ...(detail.analytics.ab
+                ? {
+                    abEnabled: detail.campaign.abEnabled,
+                    abWinner: detail.campaign.abWinner,
+                    abVariantADelivered: detail.analytics.ab.variantA.delivered,
+                    abVariantBDelivered: detail.analytics.ab.variantB.delivered,
+                    abVariantAClicks: detail.analytics.ab.variantA.clicked,
+                    abVariantBClicks: detail.analytics.ab.variantB.clicked,
+                  }
+                : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] campaign summary failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_SUMMARY_FAILED', 503, `${COWORKERS.marketing} chưa tóm tắt được chiến dịch lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (summaryResult.kind === 'none') {
+            if (summaryResult.code === 'FIGURES') {
+              throw new DomainError(
+                'AI_SUMMARY_FIGURE_INVENTED',
+                422,
+                `${COWORKERS.marketing} đã viết một con số không có trong số liệu của chiến dịch nên bản tóm tắt bị bỏ; hãy thử lại`,
+              );
+            }
+            if (summaryResult.code === 'EMPTY') {
+              throw new DomainError(
+                'AI_SUMMARY_EMPTY',
+                422,
+                `${COWORKERS.marketing} chưa viết được tóm tắt phù hợp cho chiến dịch này, hãy thử lại`,
+              );
+            }
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              422,
+              `${COWORKERS.marketing} không tạo được tóm tắt hợp lệ cho chiến dịch lúc này, hãy thử lại`,
+            );
+          }
+          return summaryResult.summary;
         }),
       ),
       sequences: os.email.sequences.handler(({ context, input }) =>
@@ -13279,6 +13388,34 @@ export function createRpcHandler(
       },
       analytics: {
         summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
+    },
+    analytics: {
+      bigquery: {
+        usage: os.analytics.bigquery.usage.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => runtime.execute('analytics.bigquery.usage', input, { actor, orgId })),
+        ),
+        budgetSet: os.analytics.bigquery.budgetSet.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute('analytics.bigquery.budget.set', rest, {
+              actor,
+              orgId,
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+            });
+          }),
+        ),
+        query: os.analytics.bigquery.query.handler(({ context, input }) =>
+          inAnalytics(context, (orgId, actor) =>
+            executeBigQueryLiveQuery({
+              runtime,
+              client: channels?.analyticsBigQueryClient ?? unconfiguredBigQueryClient,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
       },
     },
   });

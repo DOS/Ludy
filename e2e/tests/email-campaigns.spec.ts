@@ -155,7 +155,7 @@ test('an owner composes, approves, sends a marketing campaign to Mailpit, and th
     const campaignDetail = page.getByTestId('email-campaign-detail');
     await expect(campaignDetail).toBeVisible();
     await expect(campaignDetail.getByTestId('email-campaign-analytics')).toBeVisible();
-    await expect(campaignDetail.getByText(/Đang tắt đếm lượt nhấp liên kết/)).toBeVisible();
+    await expect(campaignDetail.getByText(/Đang tắt đếm lượt nhấp và lượt mở/)).toBeVisible();
 
     await campaignDetail.getByRole('button', { name: 'Gửi duyệt' }).click();
     await expect(page.getByText('Đã gửi chiến dịch chờ duyệt')).toBeVisible();

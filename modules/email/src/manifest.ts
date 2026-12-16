@@ -21,7 +21,7 @@ export const emailManifest = defineModule({
         'created_by', 'updated_by', 'created_at', 'updated_at', 'ai_grant_id',
         'ab_enabled', 'ab_subject_b', 'ab_preheader_b', 'ab_split_percent', 'ab_wait_hours',
         'ab_winner_metric', 'ab_test_started_at', 'ab_winner', 'ab_winner_decided_at', 'ab_winner_reason',
-        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
+        'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'open_count',
       ]),
       campaign_approval: columns([
         'org_id', 'id', 'campaign_id', 'revision', 'content_hash', 'decision', 'decided_by', 'reason', 'snapshot', 'created_at',
@@ -39,6 +39,7 @@ export const emailManifest = defineModule({
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
+        'open_tracking_enabled', 'monthly_send_cap',
         'warmup_daily_cap', 'warmup_last_scaled_on', 'max_daily_cap',
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',

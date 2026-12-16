@@ -921,7 +921,7 @@ export const EMAIL_CAMPAIGN_STATUSES = [
   'cancelled',
 ] as const;
 export type EmailCampaignStatus = (typeof EMAIL_CAMPAIGN_STATUSES)[number];
-export const EMAIL_CAMPAIGN_PAUSE_REASONS = ['manual', 'guard', 'domain_failing', 'daily_cap'] as const;
+export const EMAIL_CAMPAIGN_PAUSE_REASONS = ['manual', 'guard', 'domain_failing', 'daily_cap', 'monthly_cap'] as const;
 export type EmailCampaignPauseReason = (typeof EMAIL_CAMPAIGN_PAUSE_REASONS)[number];
 export const EMAIL_CAMPAIGN_APPROVAL_DECISIONS = ['approved', 'rejected'] as const;
 export type EmailCampaignApprovalDecision = (typeof EMAIL_CAMPAIGN_APPROVAL_DECISIONS)[number];
@@ -1278,6 +1278,8 @@ export const zEmailCampaignAnalytics = z.strictObject({
   unsubscribedCount: z.number().int().min(0),
   clickTrackingEnabled: z.boolean(),
   totalClicks: z.number().int().min(0),
+  openTrackingEnabled: z.boolean(),
+  openCount: z.number().int().min(0),
   links: z.array(zEmailCampaignLinkAnalytics),
   ab: zEmailCampaignAbAnalytics.nullable().optional(),
 });
@@ -1369,6 +1371,26 @@ export const zEmailCampaignRefCall = z.strictObject({
 });
 export type EmailCampaignRefCall = z.infer<typeof zEmailCampaignRefCall>;
 
+export const zEmailCampaignCloneCall = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(120).optional(),
+  idempotencyKey: zId,
+});
+export type EmailCampaignCloneCall = z.infer<typeof zEmailCampaignCloneCall>;
+
+export const zEmailCampaignAiSummaryCall = z.strictObject({
+  campaignId: zId,
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailCampaignAiSummaryCall = z.infer<typeof zEmailCampaignAiSummaryCall>;
+
+export const zEmailCampaignAiSummaryResult = z.strictObject({
+  overview: z.string(),
+  takeaways: z.array(z.string()).min(1).max(3),
+  tainted: z.literal(true),
+});
+export type EmailCampaignAiSummaryResult = z.infer<typeof zEmailCampaignAiSummaryResult>;
+
 export const zEmailCampaignDecideCall = z.strictObject({
   id: zId,
   decision: z.enum(EMAIL_CAMPAIGN_APPROVAL_DECISIONS),
@@ -1406,6 +1428,8 @@ export const zEmailMarketingSetting = z.strictObject({
   fourEyesEnabled: z.boolean(),
   fourEyesAbove: z.number().int().min(0).max(1_000_000),
   clickTrackingEnabled: z.boolean(),
+  openTrackingEnabled: z.boolean(),
+  monthlySendCap: z.number().int().min(1).max(10_000_000).nullable(),
   warmupDailyCap: z.number().int().min(1).max(1_000_000),
   maxDailyCap: z.number().int().min(1).max(1_000_000),
   guardPausedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -1424,6 +1448,8 @@ export const zEmailMarketingGuardMetrics = z.strictObject({
   hardBounceRate: z.number().min(0),
   sentToday: z.number().int().min(0),
   effectiveDailyCap: z.number().int().min(1),
+  sentThisMonth: z.number().int().min(0),
+  effectiveMonthlyCap: z.number().int().min(1),
   complaintsSupported: z.boolean(),
 });
 export type EmailMarketingGuardMetrics = z.infer<typeof zEmailMarketingGuardMetrics>;
@@ -1439,6 +1465,8 @@ export const zEmailMarketingSettingUpdateCall = z.strictObject({
   fourEyesEnabled: z.boolean().optional(),
   fourEyesAbove: z.number().int().min(0).max(1_000_000).optional(),
   clickTrackingEnabled: z.boolean().optional(),
+  openTrackingEnabled: z.boolean().optional(),
+  monthlySendCap: z.number().int().min(1).max(10_000_000).nullable().optional(),
   idempotencyKey: zId,
 });
 export type EmailMarketingSettingUpdateCall = z.infer<typeof zEmailMarketingSettingUpdateCall>;
