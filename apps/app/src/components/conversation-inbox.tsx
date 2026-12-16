@@ -269,6 +269,39 @@ function upsertLiveRow(liveById: Map<string, LiveRowEntry>, row: ConversationSum
 
 type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowIndex: number; updatedAt: number };
 
+type AppliedStatusMutation = {
+  prevStatus: ConversationStatus;
+  nextStatus: ConversationStatus;
+  appliedRow: object;
+  lastSeq: number;
+  updatedAt: number;
+};
+
+// Track local optimistic row derivations in WeakMap so rollbacks distinguish them from fresh server pushes (even when status matches).
+const optimisticRowParent = new WeakMap<object, object>();
+
+function linkOptimisticRow<T extends object>(prev: T, next: T): T {
+  optimisticRowParent.set(next, prev);
+  return next;
+}
+
+function isSameOptimisticMutation(
+  current: object & { lastSeq: number },
+  curUpdatedAt: number,
+  applied: AppliedStatusMutation,
+): boolean {
+  if (current.lastSeq !== applied.lastSeq || curUpdatedAt !== applied.updatedAt) return false;
+  let node: object | undefined = current;
+  const seen = new Set<object>();
+  while (node) {
+    if (node === applied.appliedRow) return true;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    node = optimisticRowParent.get(node);
+  }
+  return false;
+}
+
 export interface OptimisticStatusResult {
   org: string | null;
   currentUserId: string | null;
@@ -287,8 +320,8 @@ export interface OptimisticStatusResult {
   removedLists: Map<string, { key: QueryKey; removedById: Map<string, SavedRemovedListRow> }>;
   modifiedCounts: Map<string, Record<string, number>>;
   staleAtApply: Map<string, StaleApplyStamp>;
-  appliedDetailStatuses: Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>;
-  appliedListStatuses: Map<string, Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>>;
+  appliedDetailStatuses: Map<string, AppliedStatusMutation>;
+  appliedListStatuses: Map<string, Map<string, AppliedStatusMutation>>;
 }
 
 export async function applyOptimisticConversationStatus(
@@ -375,7 +408,7 @@ export async function applyOptimisticConversationStatus(
       const keyId = JSON.stringify(key);
       const entryUpdatedAt = qc.getQueryState?.(key)?.dataUpdatedAt ?? 0;
       const removedById = new Map<string, SavedRemovedListRow>();
-      const appliedByRow = new Map<string, { prevStatus: ConversationStatus; nextStatus: ConversationStatus }>();
+      const appliedByRow = new Map<string, AppliedStatusMutation>();
       const { nextData, changed } = transformConversationList(data, (rows, pageIndex) => {
         let pageChanged = false;
         const out: ConversationSummary[] = [];
@@ -393,8 +426,15 @@ export async function applyOptimisticConversationStatus(
             return;
           }
           if (row.status !== nextStatus) {
-            appliedByRow.set(`${pageIndex}:${row.id}`, { prevStatus: row.status, nextStatus });
-            out.push({ ...row, status: nextStatus });
+            const nextRow = linkOptimisticRow(row, { ...row, status: nextStatus });
+            appliedByRow.set(`${pageIndex}:${row.id}`, {
+              prevStatus: row.status,
+              nextStatus,
+              appliedRow: nextRow,
+              lastSeq: row.lastSeq,
+              updatedAt: entryUpdatedAt,
+            });
+            out.push(nextRow);
             pageChanged = true;
           } else {
             out.push(row);
@@ -426,15 +466,22 @@ export async function applyOptimisticConversationStatus(
           })
         : detail.others;
       if (convChanged || othersChanged) {
+        const nextConv = convChanged ? linkOptimisticRow(c, { ...c, status: nextStatus }) : c;
         if (convChanged) {
-          appliedDetailStatuses.set(JSON.stringify(key), { prevStatus: c.status, nextStatus });
+          appliedDetailStatuses.set(JSON.stringify(key), {
+            prevStatus: c.status,
+            nextStatus,
+            appliedRow: nextConv,
+            lastSeq: c.lastSeq,
+            updatedAt: entryUpdatedAt,
+          });
         }
         writeOptimisticCacheData(
           qc,
           key,
           {
             ...detail,
-            conversation: convChanged ? { ...c, status: nextStatus } : c,
+            conversation: nextConv,
             others: othersChanged ? nextOthers : detail.others,
           },
           entryUpdatedAt,
@@ -515,10 +562,13 @@ export function rollbackOptimisticConversationStatus(
       };
       const applied = result.appliedDetailStatuses.get(JSON.stringify(key));
       const info = result.statusMeta.get(c.id);
-      const targetPrevStatus = info?.statusKnown ? info.prevStatus : applied?.prevStatus;
-      const expectedNextStatus = info?.statusKnown ? info.nextStatus : applied?.nextStatus;
+      const statusKnown = Boolean(info?.statusKnown);
+      const canRevertApplied = applied ? isSameOptimisticMutation(c, detailRank.updatedAt, applied) : statusKnown;
+      const targetPrevStatus = applied ? applied.prevStatus : info?.prevStatus;
+      const expectedNextStatus = applied ? applied.nextStatus : info?.nextStatus;
       const convMatches = Boolean(
         revertIds.has(c.id) &&
+          canRevertApplied &&
           targetPrevStatus !== undefined &&
           expectedNextStatus !== undefined &&
           c.status === expectedNextStatus &&
@@ -534,7 +584,7 @@ export function rollbackOptimisticConversationStatus(
             return { ...o, status: oInfo.prevStatus };
           })
         : detail.others;
-      const nextConv = convMatches && targetPrevStatus ? { ...c, status: targetPrevStatus } : c;
+      const nextConv = convMatches && targetPrevStatus ? linkOptimisticRow(c, { ...c, status: targetPrevStatus }) : c;
       upsertLiveRow(liveById, nextConv, detailRank);
       if (convMatches || othersChanged) {
         writeOptimisticCacheData(
@@ -564,9 +614,12 @@ export function rollbackOptimisticConversationStatus(
         if (!revertIds.has(row.id)) return row;
         const applied = appliedList?.get(`${pageIndex}:${row.id}`);
         const info = result.statusMeta.get(row.id);
-        const targetPrevStatus = applied?.prevStatus ?? (info?.statusKnown ? info.prevStatus : undefined);
-        const expectedNextStatus = applied?.nextStatus ?? (info?.statusKnown ? info.nextStatus : undefined);
+        const statusKnown = Boolean(info?.statusKnown);
+        const canRevertApplied = applied ? isSameOptimisticMutation(row, entryUpdatedAt, applied) : statusKnown;
+        const targetPrevStatus = applied ? applied.prevStatus : info?.prevStatus;
+        const expectedNextStatus = applied ? applied.nextStatus : info?.nextStatus;
         if (
+          !canRevertApplied ||
           targetPrevStatus === undefined ||
           expectedNextStatus === undefined ||
           row.status !== expectedNextStatus ||
@@ -575,7 +628,7 @@ export function rollbackOptimisticConversationStatus(
           return row;
         }
         pageChanged = true;
-        return { ...row, status: targetPrevStatus };
+        return linkOptimisticRow(row, { ...row, status: targetPrevStatus });
       });
       if (savedList) {
         const toInsert = [...savedList.removedById.entries()]
@@ -734,7 +787,7 @@ export async function applyOptimisticConversationAssignee(
             return;
           }
           if (row.assigneeUserId !== assigneeUserId) {
-            out.push({ ...row, assigneeUserId });
+            out.push(linkOptimisticRow(row, { ...row, assigneeUserId }));
             pageChanged = true;
           } else {
             out.push(row);
@@ -753,7 +806,7 @@ export async function applyOptimisticConversationAssignee(
         writeOptimisticCacheData(
           qc,
           key,
-          { ...detail, conversation: { ...detail.conversation, assigneeUserId } },
+          { ...detail, conversation: linkOptimisticRow(detail.conversation, { ...detail.conversation, assigneeUserId }) },
           entryUpdatedAt,
         );
         recordStaleApplyStamp(qc, key, preApplyDetailRanks.get(JSON.stringify(key)), assigneeRank.get(detail.conversation.id), staleAtApply);
@@ -795,7 +848,7 @@ export function rollbackOptimisticConversationAssignee(
       const shouldRevert = Boolean(
         revertIds.has(c.id) && meta && c.assigneeUserId === result.targetAssignee && meta.prevAssignee !== result.targetAssignee,
       );
-      const nextConv = shouldRevert && meta ? { ...c, assigneeUserId: meta.prevAssignee } : c;
+      const nextConv = shouldRevert && meta ? linkOptimisticRow(c, { ...c, assigneeUserId: meta.prevAssignee }) : c;
       upsertLiveRow(liveById, nextConv, detailRank);
       if (shouldRevert) {
         writeOptimisticCacheData(qc, key, { ...detail, conversation: nextConv }, detailRank.updatedAt);
@@ -819,7 +872,7 @@ export function rollbackOptimisticConversationAssignee(
         const meta = result.assigneeMeta.get(row.id);
         if (!meta || row.assigneeUserId !== result.targetAssignee || meta.prevAssignee === result.targetAssignee) return row;
         pageChanged = true;
-        return { ...row, assigneeUserId: meta.prevAssignee };
+        return linkOptimisticRow(row, { ...row, assigneeUserId: meta.prevAssignee });
       });
       if (savedList) {
         const toInsert = [...savedList.removedById.entries()]

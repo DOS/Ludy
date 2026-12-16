@@ -844,6 +844,29 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     rollbackOptimisticConversationStatus(noDetailReopen, [id(13)]);
     expect((testState.qc.getQueryData(bulkUnfilteredKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations[0]!.status).toBe('pending');
 
+    // Fresh server push with status='new' (even at same lastSeq and updatedAt) must NOT be reverted back to 'resolved',
+    // while a concurrent optimistic assignee mutation on an in-flight reopen row still rolls status back cleanly.
+    const c15 = makeSummary(id(15), { status: 'resolved', lastSeq: 5 });
+    const c16 = makeSummary(id(16), { status: 'resolved', assigneeUserId: null, lastSeq: 5 });
+    const allListKey: QueryKey = [['conversations', 'list'], { type: 'infinite', input: {} }];
+    testState.qc.setQueryData(allListKey, { pages: [{ conversations: [c15, c16], more: false }], pageParams: [undefined] }, { updatedAt: 2000 });
+    const concurrentReopen = await applyOptimisticConversationStatus([id(15), id(16)], 'reopen', 'u1');
+    // Server replaces c15 with a fresh status='new' object (matching nextStatus/lastSeq/updatedAt), while client assigns c16 to u2.
+    await applyOptimisticConversationAssignee([id(16)], 'u2', 'u1');
+    const curAll = testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }>; pageParams: unknown[] };
+    testState.qc.setQueryData(
+      allListKey,
+      {
+        ...curAll,
+        pages: [{ conversations: [{ ...c15, status: 'new' }, curAll.pages[0]!.conversations[1]!], more: false }],
+      },
+      { updatedAt: 2000 },
+    );
+    rollbackOptimisticConversationStatus(concurrentReopen);
+    const rolledAll = (testState.qc.getQueryData(allListKey) as { pages: Array<{ conversations: ConversationSummary[] }> }).pages[0]!.conversations;
+    expect(rolledAll[0]!.status).toBe('new');
+    expect(rolledAll[1]).toMatchObject({ id: id(16), status: 'resolved', assigneeUserId: 'u2' });
+
     // Completing A must NOT cancel unrelated conversation B's in-flight conversations.get fetch, while restarting A's own cancelled fetch on error.
     const convA = makeSummary(id(20), { status: 'new' });
     const convB = makeSummary(id(21), { status: 'new' });
