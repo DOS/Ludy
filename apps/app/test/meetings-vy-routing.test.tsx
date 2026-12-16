@@ -616,6 +616,56 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
       else delete (globalThis as { location?: unknown }).location;
     }
   });
+
+  it('clears ?tool=ask from URL when user switches to another tab so reload preserves chosen tab', async () => {
+    const body = domHarness.installScopedDom();
+    const savedHistory = (globalThis as { history?: unknown }).history;
+    const savedLocation = (globalThis as { location?: unknown }).location;
+    const loc = { pathname: '/acme/meetings', search: '?tool=ask', hash: '' };
+    const replaceCalls: string[] = [];
+
+    (globalThis as unknown as { location: typeof loc }).location = loc;
+    (globalThis as unknown as { history: { state: unknown; replaceState: (_s: unknown, _t: string, url: string) => void } }).history = {
+      state: null,
+      replaceState: (_s, _t, url) => {
+        replaceCalls.push(url);
+        const qIdx = url.indexOf('?');
+        loc.search = qIdx >= 0 ? url.slice(qIdx) : '';
+      },
+    };
+
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingsPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const todayTab = container.querySelector('[data-testid="meetings-tab-today"]');
+      await act(async () => {
+        todayTab?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      expect(todayTab?.getAttribute('aria-selected')).toBe('true');
+      expect(loc.search).toBe('?meetingsTab=today');
+      expect(replaceCalls.at(-1)).toBe('/acme/meetings?meetingsTab=today');
+      expect(parseMeetingsTool(loc.search)).toBeNull();
+    } finally {
+      if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;
+      else delete (globalThis as { history?: unknown }).history;
+      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
+    }
+  });
 });
 
 describe('SSR safety for MeetingsPage without window', () => {

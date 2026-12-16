@@ -112,6 +112,20 @@ export function parseMeetingsTool(search: string | null | undefined): UtilityToo
   }
 }
 
+function clearAskToolUrl(): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  try {
+    const params = new URLSearchParams(window.location.search ?? '');
+    if (params.get('tool') !== 'ask') return;
+    params.delete('tool');
+    const query = params.toString();
+    const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash ?? ''}`;
+    window.history.replaceState(window.history.state ?? null, '', next);
+  } catch {
+    // Ignore history API restrictions in sandboxed environments.
+  }
+}
+
 /** Updates overflow-aware start/end edge fade attributes on the horizontal Meetings tablist. */
 export function updateTabListFade(list: HTMLElement | null): void {
   if (!list) return;
@@ -730,6 +744,7 @@ export function MeetingsPage() {
     if (!isMeetingsTab(value)) return;
     setAskDeepLinkActive(false);
     setActiveTab(value);
+    if (value !== 'recorded') clearAskToolUrl();
     syncMeetingsTabUrl(value);
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -965,13 +980,12 @@ export function MeetingsPage() {
 
   const toggleTool = (tool: UtilityTool) => {
     setAskDeepLinkActive(false);
-    setActiveTool((cur) => {
-      const next = cur === tool ? null : tool;
-      if (next !== null) {
-        setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
-      }
-      return next;
-    });
+    const next = activeTool === tool ? null : tool;
+    if (next !== 'ask') clearAskToolUrl();
+    setActiveTool(next);
+    if (next !== null) {
+      setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+    }
   };
 
   return (
