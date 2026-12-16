@@ -142,6 +142,8 @@ const REACHABLE = [
   'crm.mcp.zns_status:ludy.read',
   // Deterministic weekly sales summary (#8181; graduated from CRM_READS in Step 1, step 0 was #8497): Monday..Sunday Vietnam-calendar counts, decimal-string money per currency, open deals by stage, and top 5 largest stale deal IDs (zero PII); member-bound grants read strictly what their member may read under RLS. Pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
   'crm.mcp.sales_week_summary:ludy.read',
+  // Reusable CRM quote item presets (#9084; graduated from CRM_READS in Step 1, step 0 was #9094): read-only list of org quote item presets (id, name, description, unit, unitPrice decimal string, vatRate, active, tainted: true; zero customer PII) for all roles matching crm.mcp.quotes.
+  'crm.mcp.quote_presets:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -282,10 +284,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
 // `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
-// `crm.mcp.quote_presets:ludy.read` (#9084, step 0): read-only list of CRM quote item presets (id, name, description, unit, unitPrice decimal string, vatRate, active, tainted: true; zero customer PII) for `['owner', 'admin', 'member', 'viewer']` matching `crm.mcp.quotes`. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.mcp.quote_presets:ludy.read` (#9084): graduated into REACHABLE in Step 1 (Step 0 was #9094).
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.mcp.quote_presets:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

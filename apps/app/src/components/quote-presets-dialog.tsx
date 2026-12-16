@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Reusable CRM quote item presets UI (#9084, docs/plan/crm-quotes.md sections 2 and 10):
+// - QuotePresetPicker: 1-click quick-insert inside QuoteEditor without leaving the draft.
+// - QuotePresetsDialog: create, edit, filter, archive, and restore presets inside CRM with zero Finance inventory setup.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  QUOTE_DESCRIPTION_MAX,
+  QUOTE_PRESET_NAME_MAX,
+  QUOTE_PRESET_PAGE_SIZE,
+  QUOTE_UNIT_MAX,
+  type QuotePreset,
+} from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect } from '@ludy/ui/components/native-select';
+import { useLocaleSetting } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { formatMoney } from '../lib/format.ts';
+import { ErrorText, Field } from './ui.tsx';
+
+const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+
+const refreshPresets = () => {
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.presets.key() });
+};
+
+function normalizeDecimalInput(raw: string): string {
+  return raw.trim().replace(',', '.');
+}
+
+function isPositiveDecimal(raw: string): boolean {
+  const normalized = normalizeDecimalInput(raw);
+  if (!/^\d{1,16}(\.\d{1,8})?$/.test(normalized)) return false;
+  try {
+    return money(normalized).greaterThan(0);
+  } catch {
+    return false;
+  }
+}
+
+export function QuotePresetPicker({
+  room,
+  canEdit,
+  onInsert,
+  onOpenManage,
+}: {
+  room: number;
+  canEdit: boolean;
+  onInsert: (preset: QuotePreset) => void;
+  onOpenManage: () => void;
+}) {
+  const t = useTranslations('quotes.presets');
+  const { locale } = useLocaleSetting();
+  const presets = useQuery(orpc.crm.quotes.presets.list.queryOptions({ input: { includeArchived: false } }));
+  const items = presets.data ?? [];
+
+  const handleSelect = (presetId: string) => {
+    const found = items.find((item) => item.id === presetId);
+    if (!found) return;
+    onInsert(found);
+  };
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3" data-testid="quote-preset-picker">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          {items.length > 0 ? (
+            <Field label={t('pickLabel')}>
+              {(c) => (
+                <NativeSelect
+                  {...c}
+                  className="w-full min-h-11 md:min-h-8"
+                  value=""
+                  disabled={room <= 0}
+                  onChange={(e) => {
+                    if (e.target.value) handleSelect(e.target.value);
+                  }}
+                  data-testid="quote-preset-select"
+                >
+                  <option value="">{t('pickPlaceholder')}</option>
+                  {items.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {`${item.name} (${formatMoney(item.unitPrice, locale, 'VND')}${item.unit ? ` / ${item.unit}` : ''})`}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+          ) : (
+            <p className="text-xs text-subtle-foreground">{t('pickEmpty')}</p>
+          )}
+        </div>
+        {canEdit && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 md:min-h-8"
+            onClick={onOpenManage}
+            data-testid="quote-presets-manage-open"
+          >
+            {t('manage')}
+          </Button>
+        )}
+      </div>
+      {presets.error && <ErrorText>{errorMessage(presets.error)}</ErrorText>}
+    </div>
+  );
+}
+
+export function QuotePresetsDialog({
+  open,
+  onOpenChange,
+  canEdit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  canEdit: boolean;
+}) {
+  const t = useTranslations('quotes.presets');
+  const { locale } = useLocaleSetting();
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const trimmedSearch = search.trim();
+  const presets = useQuery({
+    ...orpc.crm.quotes.presets.list.queryOptions({
+      input: {
+        includeArchived: true,
+        ...(trimmedSearch ? { q: trimmedSearch } : {}),
+        limit: QUOTE_PRESET_PAGE_SIZE + 1,
+        offset: page * QUOTE_PRESET_PAGE_SIZE,
+      },
+    }),
+    enabled: open,
+  });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [unit, setUnit] = useState('');
+  const [unitPrice, setUnitPrice] = useState('');
+  const [vatRate, setVatRate] = useState('10%');
+  const [validationError, setValidationError] = useState(false);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setFormOpen(false);
+    setName('');
+    setDescription('');
+    setUnit('');
+    setUnitPrice('');
+    setVatRate('10%');
+    setValidationError(false);
+  };
+
+  const startCreate = () => {
+    setEditingId(null);
+    setName('');
+    setDescription('');
+    setUnit('');
+    setUnitPrice('');
+    setVatRate('10%');
+    setValidationError(false);
+    setFormOpen(true);
+  };
+
+  const startEdit = (preset: QuotePreset) => {
+    setEditingId(preset.id);
+    setName(preset.name);
+    setDescription(preset.description);
+    setUnit(preset.unit ?? '');
+    setUnitPrice(preset.unitPrice);
+    setVatRate(preset.vatRate);
+    setValidationError(false);
+    setFormOpen(true);
+  };
+
+  const createPreset = useMutation({
+    mutationFn: (input: { name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }) =>
+      client.crm.quotes.presets.create(input),
+    onSuccess: () => {
+      refreshPresets();
+      resetForm();
+    },
+  });
+
+  const updatePreset = useMutation({
+    mutationFn: (input: { presetId: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }) =>
+      client.crm.quotes.presets.update(input),
+    onSuccess: () => {
+      refreshPresets();
+      resetForm();
+    },
+  });
+
+  const archivePreset = useMutation({
+    mutationFn: (input: { presetId: string; active: boolean }) => client.crm.quotes.presets.archive(input),
+    onSuccess: refreshPresets,
+  });
+
+  const rawList = presets.data ?? [];
+  const hasMore = rawList.length > QUOTE_PRESET_PAGE_SIZE;
+  const shownPresets = rawList.slice(0, QUOTE_PRESET_PAGE_SIZE);
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const cleanName = name.trim();
+    const cleanDesc = description.trim();
+    if (!cleanName || !cleanDesc || !isPositiveDecimal(unitPrice)) {
+      setValidationError(true);
+      return;
+    }
+    setValidationError(false);
+    const payload = {
+      name: cleanName,
+      description: cleanDesc,
+      unit: unit.trim() || null,
+      unitPrice: normalizeDecimalInput(unitPrice),
+      vatRate,
+    };
+    if (editingId) {
+      updatePreset.mutate({ presetId: editingId, ...payload });
+    } else {
+      createPreset.mutate(payload);
+    }
+  };
+
+  const saving = createPreset.isPending || updatePreset.isPending;
+  const mutationError = createPreset.error ?? updatePreset.error ?? archivePreset.error;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" closeLabel={t('close')} data-testid="quote-presets-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('dialogTitle')}</DialogTitle>
+          <DialogDescription>{t('dialogHint')}</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label={t('searchPlaceholder')}
+              placeholder={t('searchPlaceholder')}
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
+              className="min-w-44 flex-1"
+            />
+            {canEdit && !formOpen && (
+              <Button type="button" size="sm" className="min-h-11 md:min-h-8" onClick={startCreate} data-testid="quote-preset-new">
+                {t('newButton')}
+              </Button>
+            )}
+          </div>
+
+          {canEdit && formOpen && (
+            <form onSubmit={handleSubmit} className="space-y-3 rounded-lg border border-border bg-muted/30 p-3" data-testid="quote-preset-form">
+              <h4 className="text-sm font-semibold">{editingId ? t('editTitle') : t('createTitle')}</h4>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('nameLabel')} className="sm:col-span-2">
+                  {(c) => (
+                    <Input
+                      {...c}
+                      maxLength={QUOTE_PRESET_NAME_MAX}
+                      placeholder={t('namePlaceholder')}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('descriptionLabel')} className="sm:col-span-2">
+                  {(c) => (
+                    <Input
+                      {...c}
+                      maxLength={QUOTE_DESCRIPTION_MAX}
+                      placeholder={t('descriptionPlaceholder')}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('unitLabel')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      maxLength={QUOTE_UNIT_MAX}
+                      placeholder={t('unitPlaceholder')}
+                      value={unit}
+                      onChange={(e) => setUnit(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('unitPriceLabel')}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      inputMode="decimal"
+                      value={unitPrice}
+                      onChange={(e) => setUnitPrice(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label={t('vatLabel')}>
+                  {(c) => (
+                    <NativeSelect {...c} className="w-full" value={vatRate} onChange={(e) => setVatRate(e.target.value)}>
+                      {(VAT_RATES as readonly string[]).includes(vatRate) ? null : <option value={vatRate}>{vatRate}</option>}
+                      {VAT_RATES.map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </Field>
+              </div>
+              {validationError && <ErrorText>{t('invalidForm')}</ErrorText>}
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm" className="min-h-11 md:min-h-8" loading={saving}>
+                  {editingId ? t('saveEdit') : t('saveCreate')}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="min-h-11 md:min-h-8" onClick={resetForm}>
+                  {t('cancelEdit')}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {presets.error && <ErrorText>{errorMessage(presets.error)}</ErrorText>}
+          {mutationError && <ErrorText>{errorMessage(mutationError)}</ErrorText>}
+
+          {shownPresets.length === 0 ? (
+            <p className="py-4 text-center text-sm text-subtle-foreground">{t('emptyList')}</p>
+          ) : (
+            <ul className="space-y-2" data-testid="quote-preset-list">
+              {shownPresets.map((preset) => (
+                <li
+                  key={preset.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm"
+                  data-testid="quote-preset-row"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground">{preset.name}</span>
+                      {!preset.active && <Badge variant="secondary">{t('archivedBadge')}</Badge>}
+                    </div>
+                    <p className="break-words text-xs text-muted-foreground">{preset.description}</p>
+                    <p className="text-xs text-subtle-foreground tabular-nums">
+                      {preset.unit
+                        ? t('activeMeta', { unit: preset.unit, price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })
+                        : t('activeMetaNoUnit', { price: formatMoney(preset.unitPrice, locale, 'VND'), vat: preset.vatRate })}
+                    </p>
+                  </div>
+                  {canEdit && (
+                    <div className="flex flex-wrap gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 md:min-h-8"
+                        onClick={() => startEdit(preset)}
+                      >
+                        {t('editAction')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 md:min-h-8"
+                        disabled={archivePreset.isPending}
+                        onClick={() => archivePreset.mutate({ presetId: preset.id, active: !preset.active })}
+                      >
+                        {preset.active ? t('archiveAction') : t('restoreAction')}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(page > 0 || hasMore) && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                {t('prevPage')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                disabled={!hasMore}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                {t('nextPage')}
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" className="min-h-11 md:min-h-8" onClick={() => onOpenChange(false)}>
+            {t('close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

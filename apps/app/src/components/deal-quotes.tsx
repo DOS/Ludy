@@ -41,6 +41,7 @@ import { NewLink, QuoteLinks, QuoteSendPanel, quoteLabel, refreshQuoteQueries } 
 import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
 import { QuoteSignHandoff, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
+import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -198,6 +199,7 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
   const [terms, setTerms] = useState(quote.terms ?? '');
   const [lines, setLines] = useState<LineDraft[]>(() => fromQuote(quote));
   const [invalid, setInvalid] = useState<number | null>(null);
+  const [presetsOpen, setPresetsOpen] = useState(false);
   // What the form held when it opened: a send is of what was saved, so it waits while the form differs.
   const [opened] = useState(() => JSON.stringify([quote.validUntil, (quote.notes ?? '').trim(), (quote.terms ?? '').trim(), fromQuote(quote).map(toInput)]));
   const vat = defaults.data?.defaultVat ?? '10%';
@@ -260,7 +262,8 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
   const money = (value: string) => formatMoney(value, locale, 'VND');
 
   return (
-    <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border p-4" aria-label={t('editor.title')} data-testid="quote-editor">
+    <>
+      <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border p-4" aria-label={t('editor.title')} data-testid="quote-editor">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-base font-medium">{quote.number ? t('editor.titleNumbered', { number: quote.number }) : t('editor.title')}</h3>
         <span className="flex flex-wrap items-center gap-1">
@@ -288,6 +291,31 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
         )}
       </div>
 
+      {!readOnly && (
+        <QuotePresetPicker
+          room={QUOTE_LINES_MAX - lines.length}
+          canEdit={canEdit}
+          onInsert={(preset) =>
+            setLines((current) =>
+              [
+                ...current,
+                {
+                  key: nextKey++,
+                  kind: 'item' as const,
+                  description: preset.description,
+                  unit: preset.unit ?? '',
+                  quantity: '1',
+                  unitPrice: preset.unitPrice,
+                  discount: '',
+                  vatRate: preset.vatRate,
+                  stockItemId: null,
+                },
+              ].slice(0, QUOTE_LINES_MAX),
+            )
+          }
+          onOpenManage={() => setPresetsOpen(true)}
+        />
+      )}
       {!readOnly && <QuoteSuggestions dealId={quote.dealId} room={QUOTE_LINES_MAX - lines.length} vat={vat} onApply={(added) => setLines((current) => [...current, ...added].slice(0, QUOTE_LINES_MAX))} />}
 
       <datalist id="quote-hints">
@@ -415,7 +443,9 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
           </Button>
         )}
       </div>
-    </form>
+      </form>
+      {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
+    </>
   );
 }
 
@@ -528,6 +558,7 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
   const quotes = useQuery(orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: deal.id } }));
   const [openId, setOpenId] = useState<string | null>(null);
   const [sentFor, setSentFor] = useState<({ quoteId: string } & SentState) | null>(null);
+  const [presetsOpen, setPresetsOpen] = useState(false);
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -572,7 +603,12 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
         <h3 className="text-sm font-semibold text-foreground">{t('title', { deal: deal.title })}</h3>
         <div className="flex flex-wrap gap-2">
           {canEdit && (
-            <Button size="sm" loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>
+            <Button size="sm" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setPresetsOpen(true)} data-testid="quote-presets-open">
+              {t('presets.button')}
+            </Button>
+          )}
+          {canEdit && (
+            <Button size="sm" className="min-h-11 md:min-h-8" loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>
               {t('create')}
             </Button>
           )}
@@ -583,6 +619,7 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
           )}
         </div>
       </div>
+      <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />
       {bare && (
         <p className="text-sm text-muted-foreground" data-testid="quote-letterhead-hint">
           {t('settings.bare')}{' '}
