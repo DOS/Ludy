@@ -1147,6 +1147,19 @@ test('Stage 29 L1 Team Manager Console on /hr/my: Dept Isolation, Batch/Single A
         ),
       ).toEqual([]);
 
+      // Also verify selected risk coverage day + highlighted queue row + date banner pass WCAG 2.2 AA
+      await panel.getByTestId(`hr-team-manager-console-day-${dayPlus2}`).click();
+      await expect(panel.getByTestId('hr-team-manager-console-date-filter-banner')).toBeVisible();
+      expect(
+        await scanContainerA11y(
+          mgrAPage,
+          'hr-team-manager-console-panel',
+          'desktop 1440px L1 Team Manager Console (selected risk day)',
+        ),
+      ).toEqual([]);
+      await panel.getByTestId('hr-team-manager-console-show-all-dates').click();
+      await expect(panel.getByTestId('hr-team-manager-console-date-filter-banner')).toHaveCount(0);
+
       // Mobile 375x812: open inline reject box too so input + confirm/cancel touch targets are verified
       await mgrAPage.setViewportSize({ width: 375, height: 812 });
       await expect(panel.getByTestId('hr-team-manager-console-ly-result')).toBeVisible();
