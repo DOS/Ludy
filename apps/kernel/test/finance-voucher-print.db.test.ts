@@ -69,11 +69,15 @@ suite('finance.voucher.print_payload', () => {
   const setupOrg = async () => {
     const owner = await person('owner');
     const { orgId } = await createOrg(_runtime, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
-    return { orgId, owner };
+    const e1 = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      return rows[0]!.id;
+    });
+    return { orgId, owner, e1 };
   };
 
   it('prints a cash voucher (02-TT)', async () => {
-    const { orgId, owner } = await setupOrg();
+    const { orgId, owner, e1 } = await setupOrg();
     const v1 = randomUUID();
     const j1 = randomUUID();
 
@@ -95,7 +99,7 @@ suite('finance.voucher.print_payload', () => {
   });
 
   it('prints a reversed cash voucher with watermark', async () => {
-    const { orgId, owner } = await setupOrg();
+    const { orgId, owner, e1 } = await setupOrg();
     const v1 = randomUUID();
     const j1 = randomUUID();
 
@@ -113,7 +117,7 @@ suite('finance.voucher.print_payload', () => {
   });
 
   it('prints a voided purchase document', async () => {
-    const { orgId, owner } = await setupOrg();
+    const { orgId, owner, e1 } = await setupOrg();
     const pd1 = randomUUID();
 
     
@@ -147,7 +151,7 @@ suite('finance.voucher.print_payload', () => {
   });
 
   it('cross org access returns 404', async () => {
-    const { orgId, owner } = await setupOrg();
+    const { orgId, owner, e1 } = await setupOrg();
     const { orgId: org2 } = await setupOrg();
     const v1 = randomUUID();
 
