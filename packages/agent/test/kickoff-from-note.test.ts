@@ -336,7 +336,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       { title: 'Việc B', milestoneTempId: 'm-2', priority: 'medium', dueOn: '2026-12-03' },
     ]);
 
-    // Rejects swapped ISO month/day, yearless dates, URL path dates, hyphenated code suffixes, and invalid calendar dates.
+    // Rejects swapped ISO month/day, ambiguous DMY->MDY flip, yearless dates, URL path dates, hyphenated code suffixes, and invalid calendar dates.
     const ungrounded = checkProposedKickoff(
       JSON.stringify({
         name: 'Edge dates',
@@ -345,6 +345,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
         milestones: [
           { tempId: 'm-1', name: 'Yearless', targetOn: '2026-12-20' },
           { tempId: 'm-2', name: 'Invalid', targetOn: '2026-02-31' },
+          { tempId: 'm-3', name: 'Ambiguous DMY flip', targetOn: '2026-05-12' },
         ],
         tasks: [
           { title: 'From URL', milestoneTempId: null, priority: null, dueOn: '2026-12-22' },
@@ -354,7 +355,7 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       {
         noteTitle: 'Edge dates',
         noteBody: [
-          'Chốt trước 2026-11-05.',
+          'Chốt trước 2026-11-05 và 05/12/2026.',
           'Ghi chú 20/12 không ghi năm.',
           'Link https://example.com/2026/12/22 và mã 2026-12-24-1.',
           'Ngày sai 2026-02-31 và 31/02/2026.',
@@ -362,10 +363,10 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       },
     );
     expect(ungrounded.proposal.targetOn).toBeNull();
-    expect(ungrounded.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null]);
+    expect(ungrounded.proposal.milestones.map((m) => m.targetOn)).toEqual([null, null, null]);
     expect(ungrounded.proposal.tasks.map((t) => t.dueOn)).toEqual([null, null]);
 
-    // Accepts ISO, VN (DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY, tháng/năm), EN dates, and dates in noteTitle.
+    // Accepts ISO, VN (DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY, tháng/năm), EN dates, unambiguous MDY, and dates in noteTitle.
     const fromTitle = checkProposedKickoff(
       JSON.stringify({ name: 'Title Date', targetOn: '2026-12-28', milestones: [], tasks: [] }),
       { noteTitle: 'Kế hoạch ra mắt 28/12/2026', noteBody: '- Chốt danh sách' },
@@ -376,20 +377,19 @@ describe('proposeKickoffFromNote & checkProposedKickoff (#9089)', () => {
       [
         'ISO 2026-12-20 và 2026/12/21.',
         'VN 5/1/2027, 08-12-2026, 15.12.2026, 22/12/26, ngày 7 tháng 2 năm 2027.',
-        'EN Dec 25, 2026 and 18 November 2027.',
+        'EN Dec 25, 2026, 18 November 2027, and 12/29/2026.',
       ].join('\n'),
     );
     expect([...extracted].sort()).toEqual([
-      '2026-08-12',
       '2026-12-08',
       '2026-12-15',
       '2026-12-20',
       '2026-12-21',
       '2026-12-22',
       '2026-12-25',
+      '2026-12-29',
       '2027-01-05',
       '2027-02-07',
-      '2027-05-01',
       '2027-11-18',
     ]);
 

@@ -691,8 +691,9 @@ export function collectExplicitDatesFromNote(sourceText: string): Set<string> {
     const year = parseExplicitYear(rawYear);
     if (year === null) continue;
     const dmy = toValidIsoDate(year, second, first);
-    if (dmy) dates.add(dmy);
-    if (rawYear.length === 4 || second > 12) {
+    if (dmy) {
+      dates.add(dmy);
+    } else if (second > 12) {
       const mdy = toValidIsoDate(year, first, second);
       if (mdy) dates.add(mdy);
     }
