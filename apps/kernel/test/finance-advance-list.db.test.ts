@@ -79,7 +79,7 @@ suite('finance.advance.list (#6916)', () => {
     return post(o, date, lines.map((l) => ({ account: l.account_code, debit: l.credit, credit: l.debit, party: l.party_id })), { reverses: original });
   }
   const advances = (o: Org, input: Record<string, unknown> = {}, user = o.owner) => rt.query<StaffAdvances>('finance.advance.list', input, { actor: asUser(user), orgId: o.orgId });
-  const summary = (r: StaffAdvances) => r.persons.map((p) => [p.name, p.balance, p.oldestDate, p.daysOpen]);
+  const summary = (r: StaffAdvances) => r.persons.map((p) => [p.name, p.balance, p.oldestDate, p.isOverdue, p.daysOpen]);
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });

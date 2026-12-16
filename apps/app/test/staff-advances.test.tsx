@@ -162,6 +162,7 @@ describe('AdvanceSettlePanelView (#6927)', () => {
     partyName: 'Nguyễn An',
     openBalance: '600000',
     oldestDate: '2026-11-01',
+    isOverdue: true,
     candidates: [
       {
         documentId: '00000000-0000-0000-0000-000000000101',

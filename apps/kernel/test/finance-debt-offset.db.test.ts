@@ -50,7 +50,7 @@ suite('finance.debt_offset', () => {
     rt = new Runtime(db, {
       kernelUrl: 'http://localhost:3000',
       manifests: TEST_MANIFESTS,
-      queries: [...kernelQueries, ...financeQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
       commands: [...kernelCommands, ...financeCommands],
     });
 
