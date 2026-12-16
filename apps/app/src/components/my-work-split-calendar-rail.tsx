@@ -16,6 +16,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../lib/api.ts';
 import type { MyWorkCalendarItem } from '../lib/my-work.ts';
+import { isOptimisticTodoId } from '../lib/my-work-optimistic.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 import { MyWorkCalendarSyncBar } from './my-work-calendar-sync-bar.tsx';
 import { ErrorText, ListSkeleton } from './ui.tsx';
@@ -235,9 +236,10 @@ export function MyWorkSplitCalendarRail({
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
+                        disabled={isOptimisticTodoId(todo.id)}
                         onClick={() => onOpenTodo(todo.id)}
                         data-testid={`split-rail-open-todo-${todo.id}`}
-                        className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+                        className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 max-md:min-h-11"
                       >
                         {todo.title}
                       </button>
@@ -246,6 +248,7 @@ export function MyWorkSplitCalendarRail({
                           type="button"
                           size="xs"
                           variant="ghost"
+                          disabled={isOptimisticTodoId(todo.id)}
                           onClick={() => onOpenTimeblock(todo)}
                           data-testid={`split-rail-adjust-${todo.id}`}
                           className="shrink-0 max-md:min-h-11"
@@ -307,28 +310,33 @@ export function MyWorkSplitCalendarRail({
         <div className="space-y-1.5 border-t border-border pt-2.5" data-testid="split-rail-quick-schedule">
           <p className="text-xs font-medium text-subtle-foreground">{t('splitRail.quickScheduleTitle')}</p>
           <ul className="space-y-1">
-            {quickScheduleCandidates.map((todo) => (
-              <li key={todo.id} className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => onOpenTodo(todo.id)}
-                  className="min-w-0 flex-1 truncate text-left text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
-                >
-                  {todo.title}
-                </button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => onQuickSchedule(todo, day)}
-                  data-testid={`split-rail-schedule-${todo.id}`}
-                  className="shrink-0 gap-1 max-md:min-h-11"
-                >
-                  <ProjectIcon name="calendar" className="size-3" />
-                  {t('splitRail.quickScheduleAction')}
-                </Button>
-              </li>
-            ))}
+            {quickScheduleCandidates.map((todo) => {
+              const isOptimistic = isOptimisticTodoId(todo.id);
+              return (
+                <li key={todo.id} className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-xs">
+                  <button
+                    type="button"
+                    disabled={isOptimistic}
+                    onClick={() => onOpenTodo(todo.id)}
+                    className="min-w-0 flex-1 truncate text-left text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 max-md:min-h-11"
+                  >
+                    {todo.title}
+                  </button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isOptimistic}
+                    onClick={() => onQuickSchedule(todo, day)}
+                    data-testid={`split-rail-schedule-${todo.id}`}
+                    className="shrink-0 gap-1 max-md:min-h-11"
+                  >
+                    <ProjectIcon name="calendar" className="size-3" />
+                    {t('splitRail.quickScheduleAction')}
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

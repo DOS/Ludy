@@ -1305,7 +1305,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       const inp = raw as { priority: TodoPriority; revision: number };
       return inp.priority === 2 ? updateA.promise : updateB.promise;
     });
-    testState.queryHandlers.set('notes.todos.get', () =>
+    testState.mutationHandlers.set('notes.todos.get', () =>
       Promise.resolve({ ...detailForSerialize, priority: 2, revision: 2 }),
     );
 
@@ -1337,7 +1337,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await flushMicrotasks();
 
     // While update A (rev 1 -> 2) is in flight, update B has NOT called todos.get yet!
-    expect(testState.prefetchedQueries.some((q) => q.route === 'notes.todos.get')).toBe(false);
+    expect(testState.calls.some((c) => c.route === 'notes.todos.get')).toBe(false);
 
     await act(async () => {
       updateA.resolve({ todo: { ...detailForSerialize, priority: 2, revision: 2 } });
@@ -1345,7 +1345,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await flushMicrotasks();
 
     // After A commits rev 2, B fetches server-confirmed rev 2 via todos.get and sends update with rev 2!
-    expect(testState.prefetchedQueries.some((q) => q.route === 'notes.todos.get')).toBe(true);
+    expect(testState.calls.some((c) => c.route === 'notes.todos.get')).toBe(true);
     const updateCalls = testState.calls.filter((c) => c.route === 'notes.todos.update');
     expect(updateCalls).toHaveLength(2);
     expect((updateCalls[1]?.input as { revision?: number; priority?: number } | undefined)?.revision).toBe(2);
@@ -1557,7 +1557,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     testState.mutationHandlers.set('notes.todos.reorder', () => reorderDefer.promise);
     testState.mutationHandlers.set('notes.todos.timeblock', () => timeblockDefer.promise);
     testState.mutationHandlers.set('notes.todos.untimeblock', () => untimeblockDefer.promise);
-    testState.queryHandlers.set('notes.todos.get', () =>
+    testState.mutationHandlers.set('notes.todos.get', () =>
       Promise.resolve({
         ...t1Base,
         revision: 2,
@@ -1568,6 +1568,10 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
         links: [],
       }),
     );
+    testState.queryHandlers.set('calendar.get', () => Promise.resolve({ events: [] }));
+    testState.queryHandlers.set('calendar.connections', () => Promise.resolve([]));
+    testState.queryHandlers.set('notes.todos.feed.get', () => Promise.resolve(null));
+    testState.queryHandlers.set('meetings.agenda.list', () => Promise.resolve({ events: [] }));
 
     const body4 = domHarness.installScopedDom();
     const container4 = new FakeDomNode(1, 'div');
@@ -1631,6 +1635,40 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
       untimeblockDefer.resolve({ todoId: 'todo-1', revision: 3 });
     });
     await flushMicrotasks();
+
+    // Optimistic quick-add todo on Calendar locks timeblock controls until server assigns a real UUID.
+    const calTab = container4.querySelector('[data-testid="my-work-tab-calendar"]');
+    expect(calTab).not.toBeNull();
+    await act(async () => {
+      calTab!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const optQuickPreset = container4.querySelector('[data-testid="calendar-quick-preset-optimistic-todo-mid-30"]');
+    const optSlotOpen = container4.querySelector('[data-testid="calendar-open-timeblock-optimistic-todo-mid"]');
+    const realQuickPreset = container4.querySelector('[data-testid="calendar-quick-preset-todo-1-30"]');
+    expect(optQuickPreset?.disabled).toBe(true);
+    expect(optSlotOpen?.disabled).toBe(true);
+    expect(realQuickPreset?.disabled).toBe(false);
+    const timeblockCallsBefore = testState.calls.filter((c) => c.route === 'notes.todos.timeblock').length;
+    await act(async () => {
+      optQuickPreset?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const emptySlot09 = container4.querySelector('[data-testid^="timebox-slot-"][data-testid$="-09:00"]');
+    expect(emptySlot09).not.toBeNull();
+    await act(async () => {
+      emptySlot09!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    const pickOptTodo = container4.querySelector('[data-testid="timebox-slot-pick-todo-optimistic-todo-mid"]');
+    const pickRealTodo = container4.querySelector('[data-testid="timebox-slot-pick-todo-todo-1"]');
+    expect(pickOptTodo?.disabled).toBe(true);
+    expect(pickRealTodo?.disabled).toBe(false);
+    await act(async () => {
+      pickOptTodo?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(testState.calls.filter((c) => c.route === 'notes.todos.timeblock')).toHaveLength(timeblockCallsBefore);
 
     // Part 10a: SSE stream invalidateHint defers watched todo queries while an optimistic tx is in flight, invalidates unrelated queries immediately, and flushes once drained.
     const streamQc = new QueryClient({
@@ -2778,13 +2816,21 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
     testState.queryHandlers.set('notes.todos.myWork', () => Promise.reject(new Error('401 Unauthorized')));
     testState.queryHandlers.set('projects.get', () => Promise.reject(new Error('403 Forbidden')));
 
-    myWorkRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
-    notesRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: { list: 'mine' } } as never);
-    projectsRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
-    projectDetailRoute!.options.loader!({
+    const callRouteLoader = (
+      route: { options: { loader?: unknown } } | undefined,
+      context: { params: Record<string, string>; deps: Record<string, unknown> },
+    ) => {
+      expect(route?.options.loader).toBeTypeOf('function');
+      return (route!.options.loader as (arg: typeof context) => unknown)(context);
+    };
+
+    callRouteLoader(myWorkRoute, { params: { slug: 'demo-org' }, deps: {} });
+    callRouteLoader(notesRoute, { params: { slug: 'demo-org' }, deps: { list: 'mine' } });
+    callRouteLoader(projectsRoute, { params: { slug: 'demo-org' }, deps: {} });
+    callRouteLoader(projectDetailRoute, {
       params: { slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' },
       deps: {},
-    } as never);
+    });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     const routes = testState.prefetchedQueries.map((q) => q.route);
@@ -2799,19 +2845,19 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
 
     // Invalid project UUID does not prefetch projects.get.
     testState.prefetchedQueries = [];
-    projectDetailRoute!.options.loader!({ params: { slug: 'demo-org', id: 'not-a-uuid' }, deps: {} } as never);
+    callRouteLoader(projectDetailRoute, { params: { slug: 'demo-org', id: 'not-a-uuid' }, deps: {} });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(testState.prefetchedQueries).toEqual([]);
 
     // Module-off org does not prefetch notes or projects routes.
     testState.modules = ['kernel'];
-    myWorkRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
-    notesRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: { list: 'mine' } } as never);
-    projectsRoute!.options.loader!({ params: { slug: 'demo-org' }, deps: {} } as never);
-    projectDetailRoute!.options.loader!({
+    callRouteLoader(myWorkRoute, { params: { slug: 'demo-org' }, deps: {} });
+    callRouteLoader(notesRoute, { params: { slug: 'demo-org' }, deps: { list: 'mine' } });
+    callRouteLoader(projectsRoute, { params: { slug: 'demo-org' }, deps: {} });
+    callRouteLoader(projectDetailRoute, {
       params: { slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' },
       deps: {},
-    } as never);
+    });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(testState.prefetchedQueries).toEqual([]);
   });

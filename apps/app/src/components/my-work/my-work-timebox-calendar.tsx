@@ -42,6 +42,7 @@ import {
   type MyWorkCalendarItem,
   type MyWorkCalendarMode,
 } from '../../lib/my-work.ts';
+import { isOptimisticTodoId } from '../../lib/my-work-optimistic.ts';
 import {
   TIMEBOX_DEFAULT_DURATION_MINUTES,
   TIMEBOX_DRAG_MIME,
@@ -199,6 +200,7 @@ export function UnscheduledTodoSlotPicker({
   }) => void;
 }) {
   const t = useTranslations('myWork');
+  const isBlocked = pending || isOptimisticTodoId(todo.id);
   const [open, setOpen] = useState(false);
   const initialDay = todo.dueOn && days.includes(todo.dueOn) ? todo.dueOn : defaultDay;
   const [selectedDay, setSelectedDay] = useState(initialDay);
@@ -233,7 +235,7 @@ export function UnscheduledTodoSlotPicker({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedDay || pending) return;
+    if (!selectedDay || isBlocked) return;
     onConfirm({
       todoId: todo.id,
       revision: todo.revision,
@@ -245,14 +247,14 @@ export function UnscheduledTodoSlotPicker({
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(nextOpen) => setOpen(nextOpen && !isBlocked)}>
       <PopoverTrigger
         render={
           <Button
             type="button"
             size="sm"
             variant="secondary"
-            disabled={pending}
+            disabled={isBlocked}
             aria-label={t('calendar.scheduleToCalendarAria', { title: todo.title })}
             data-testid={`calendar-open-timeblock-${todo.id}`}
             className="gap-1 max-md:min-h-11"
@@ -322,7 +324,7 @@ export function UnscheduledTodoSlotPicker({
             type="submit"
             size="sm"
             loading={pending}
-            disabled={pending}
+            disabled={isBlocked}
             data-testid={`calendar-slot-picker-confirm-${todo.id}`}
             className="w-full"
           >
@@ -423,21 +425,26 @@ export function EmptySlotSchedulePanel({
         <div className="space-y-1.5 border-t border-border pt-2.5">
           <p className="text-xs font-medium text-subtle-foreground">{t('calendar.slotPickExistingLabel')}</p>
           <ul className="max-h-40 space-y-1 overflow-y-auto">
-            {unscheduledTodos.slice(0, 8).map((todo) => (
-              <li key={todo.id}>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  data-testid={`timebox-slot-pick-todo-${todo.id}`}
-                  onClick={() => onPickTodo(todo, durationMinutes)}
-                  className="w-full justify-start truncate text-left text-xs font-normal"
-                >
-                  <span className="truncate">{todo.title}</span>
-                </Button>
-              </li>
-            ))}
+            {unscheduledTodos.slice(0, 8).map((todo) => {
+              const isOptimistic = isOptimisticTodoId(todo.id);
+              return (
+                <li key={todo.id}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={pending || isOptimistic}
+                    data-testid={`timebox-slot-pick-todo-${todo.id}`}
+                    onClick={() => {
+                      if (!isOptimistic) onPickTodo(todo, durationMinutes);
+                    }}
+                    className="w-full justify-start truncate text-left text-xs font-normal"
+                  >
+                    <span className="truncate">{todo.title}</span>
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -678,6 +685,7 @@ export function MyWorkTimeboxCalendar({
 
     const targetStartMin = parseHmMinutes(time) ?? undefined;
     if (payload.kind === 'todo') {
+      if (isOptimisticTodoId(payload.todoId)) return;
       const latest = allTodosById.get(payload.todoId);
       const durationMinutes = snapDurationMinutes(
         latest?.durationMinutes ?? payload.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
@@ -716,7 +724,7 @@ export function MyWorkTimeboxCalendar({
     todo: TodoSummary,
     day: string,
   ) => {
-    if (!writer || timeblockPending) return;
+    if (!writer || timeblockPending || isOptimisticTodoId(todo.id)) return;
     e.stopPropagation();
     e.preventDefault();
     if (typeof e.currentTarget.setPointerCapture === 'function') {
@@ -803,7 +811,7 @@ export function MyWorkTimeboxCalendar({
     todo: TodoSummary,
     day: string,
   ) => {
-    if (!writer || timeblockPending || resizeSessionRef.current) return;
+    if (!writer || timeblockPending || resizeSessionRef.current || isOptimisticTodoId(todo.id)) return;
     let delta = 0;
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') delta = TIMEBOX_RESIZE_STEP_MINUTES;
     else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') delta = -TIMEBOX_RESIZE_STEP_MINUTES;
@@ -915,53 +923,61 @@ export function MyWorkTimeboxCalendar({
             </Button>
           </div>
         )}
-        {item.todo && writer && (
-          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-            <TimeblockDurationPopover
-              todo={item.todo}
-              day={day}
-              startTime={item.todo.dueTime ?? item.startTime}
-              currentDuration={item.durationMinutes}
-              pending={timeblockPending}
-              onSelectDuration={(minutes) =>
-                onTimeblockTodo({
-                  todoId: item.todo!.id,
-                  revision: item.todo!.revision,
-                  dueOn: item.todo!.dueOn ?? day,
-                  dueTime: item.todo!.dueTime ?? item.startTime,
-                  durationMinutes: minutes,
-                })
-              }
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="max-md:min-h-11"
-              data-testid={`calendar-edit-timeblock-${item.todo.id}`}
-              onClick={() => onOpenEditTimeblock(item.todo!, day, item.startTime)}
-            >
-              {t('timeblock.button')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="max-md:min-h-11"
-              disabled={untimeblockPending}
-              data-testid={`calendar-untimeblock-${item.todo.id}`}
-              onClick={() =>
-                onUntimeblockTodo({
-                  todoId: item.todo!.id,
-                  revision: item.todo!.revision,
-                  title: item.todo!.title,
-                })
-              }
-            >
-              {t('timeblock.clear')}
-            </Button>
-          </div>
-        )}
+        {item.todo && writer && (() => {
+          const isOptimistic = isOptimisticTodoId(item.todo.id);
+          return (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <TimeblockDurationPopover
+                todo={item.todo}
+                day={day}
+                startTime={item.todo.dueTime ?? item.startTime}
+                currentDuration={item.durationMinutes}
+                pending={timeblockPending || isOptimistic}
+                onSelectDuration={(minutes) => {
+                  if (isOptimistic) return;
+                  onTimeblockTodo({
+                    todoId: item.todo!.id,
+                    revision: item.todo!.revision,
+                    dueOn: item.todo!.dueOn ?? day,
+                    dueTime: item.todo!.dueTime ?? item.startTime,
+                    durationMinutes: minutes,
+                  });
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isOptimistic}
+                className="max-md:min-h-11"
+                data-testid={`calendar-edit-timeblock-${item.todo.id}`}
+                onClick={() => {
+                  if (!isOptimistic) onOpenEditTimeblock(item.todo!, day, item.startTime);
+                }}
+              >
+                {t('timeblock.button')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="max-md:min-h-11"
+                disabled={untimeblockPending || isOptimistic}
+                data-testid={`calendar-untimeblock-${item.todo.id}`}
+                onClick={() => {
+                  if (isOptimistic) return;
+                  onUntimeblockTodo({
+                    todoId: item.todo!.id,
+                    revision: item.todo!.revision,
+                    title: item.todo!.title,
+                  });
+                }}
+              >
+                {t('timeblock.clear')}
+              </Button>
+            </div>
+          );
+        })()}
       </li>
     );
   };
@@ -991,6 +1007,7 @@ export function MyWorkTimeboxCalendar({
   ) => {
     const { item } = block;
     const todo = item.todo;
+    const isTodoOptimistic = todo !== undefined && isOptimisticTodoId(todo.id);
     const isResizingThis = todo !== undefined && resizing?.todoId === todo.id;
     const effectiveDuration = isResizingThis && resizing ? resizing.durationMinutes : item.durationMinutes;
     const effectiveHeightPct = isResizingThis
@@ -1006,9 +1023,9 @@ export function MyWorkTimeboxCalendar({
         data-testid={`calendar-item-${item.source}`}
         data-block-id={item.id}
         data-conflict={conflict ? 'true' : undefined}
-        draggable={Boolean(todo && writer && !isResizingThis)}
+        draggable={Boolean(todo && writer && !isResizingThis && !isTodoOptimistic)}
         onDragStart={(e) => {
-          if (!todo || !writer || resizeSessionRef.current) {
+          if (!todo || !writer || resizeSessionRef.current || isTodoOptimistic) {
             e.preventDefault();
             return;
           }
@@ -1085,16 +1102,17 @@ export function MyWorkTimeboxCalendar({
                     day={day}
                     startTime={todo.dueTime ?? item.startTime}
                     currentDuration={effectiveDuration}
-                    pending={timeblockPending}
-                    onSelectDuration={(minutes) =>
+                    pending={timeblockPending || isTodoOptimistic}
+                    onSelectDuration={(minutes) => {
+                      if (isTodoOptimistic) return;
                       onTimeblockTodo({
                         todoId: todo.id,
                         revision: todo.revision,
                         dueOn: todo.dueOn ?? day,
                         dueTime: todo.dueTime ?? item.startTime,
                         durationMinutes: minutes,
-                      })
-                    }
+                      });
+                    }}
                   />
                 )}
                 {todo && writer && (
@@ -1103,11 +1121,12 @@ export function MyWorkTimeboxCalendar({
                       type="button"
                       size="icon-xs"
                       variant="ghost"
+                      disabled={isTodoOptimistic}
                       aria-label={`${t('timeblock.button')}: ${todo.title}`}
                       data-testid={`calendar-edit-timeblock-${todo.id}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onOpenEditTimeblock(todo, day, item.startTime);
+                        if (!isTodoOptimistic) onOpenEditTimeblock(todo, day, item.startTime);
                       }}
                       className="text-muted-foreground hover:text-foreground"
                     >
@@ -1117,11 +1136,12 @@ export function MyWorkTimeboxCalendar({
                       type="button"
                       size="icon-xs"
                       variant="ghost"
-                      disabled={untimeblockPending}
+                      disabled={untimeblockPending || isTodoOptimistic}
                       aria-label={`${t('timeblock.clear')}: ${todo.title}`}
                       data-testid={`calendar-untimeblock-${todo.id}`}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isTodoOptimistic) return;
                         onUntimeblockTodo({
                           todoId: todo.id,
                           revision: todo.revision,
@@ -1587,86 +1607,91 @@ export function MyWorkTimeboxCalendar({
               <p className="px-4 py-3 text-xs text-subtle-foreground">{t('calendar.unscheduledEmpty')}</p>
             ) : (
               <ul className="divide-y divide-border">
-                {unscheduledTodos.map((todo) => (
-                  <li
-                    key={todo.id}
-                    data-testid={`calendar-unscheduled-${todo.id}`}
-                    draggable={writer}
-                    onDragStart={(e) => {
-                      if (!writer) return;
-                      handleDragStartPayload(e, {
-                        kind: 'todo',
-                        todoId: todo.id,
-                        revision: todo.revision,
-                        durationMinutes: todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
-                      });
-                    }}
-                    onDragEnd={handleDragEnd}
-                    className={cn(
-                      'space-y-2 px-3 py-2.5',
-                      writer && 'cursor-grab active:cursor-grabbing',
-                    )}
-                  >
-                    <div className="flex items-start gap-2">
-                      {writer && (
-                        <ProjectIcon
-                          name="grip"
-                          className="mt-0.5 size-3.5 shrink-0 text-subtle-foreground"
-                        />
+                {unscheduledTodos.map((todo) => {
+                  const isOptimistic = isOptimisticTodoId(todo.id);
+                  return (
+                    <li
+                      key={todo.id}
+                      data-testid={`calendar-unscheduled-${todo.id}`}
+                      draggable={writer && !isOptimistic}
+                      onDragStart={(e) => {
+                        if (!writer || isOptimistic) return;
+                        handleDragStartPayload(e, {
+                          kind: 'todo',
+                          todoId: todo.id,
+                          revision: todo.revision,
+                          durationMinutes: todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES,
+                        });
+                      }}
+                      onDragEnd={handleDragEnd}
+                      className={cn(
+                        'space-y-2 px-3 py-2.5',
+                        writer && !isOptimistic && 'cursor-grab active:cursor-grabbing',
+                        isOptimistic && 'opacity-70',
                       )}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="truncate text-sm font-medium text-foreground">{todo.title}</p>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {todo.priority < 4 && (
-                            <Badge variant={PRIORITY_BADGE_VARIANT[todo.priority]}>
-                              {t('priorityShort', { level: String(todo.priority) })}
-                            </Badge>
-                          )}
-                          {todo.dueOn && (
-                            <Badge variant={todo.overdue ? 'destructive' : 'outline'}>
-                              {formatDayBucketShort(todo.dueOn, locale)}
-                            </Badge>
-                          )}
+                    >
+                      <div className="flex items-start gap-2">
+                        {writer && (
+                          <ProjectIcon
+                            name="grip"
+                            className="mt-0.5 size-3.5 shrink-0 text-subtle-foreground"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="truncate text-sm font-medium text-foreground">{todo.title}</p>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {todo.priority < 4 && (
+                              <Badge variant={PRIORITY_BADGE_VARIANT[todo.priority]}>
+                                {t('priorityShort', { level: String(todo.priority) })}
+                              </Badge>
+                            )}
+                            {todo.dueOn && (
+                              <Badge variant={todo.overdue ? 'destructive' : 'outline'}>
+                                {formatDayBucketShort(todo.dueOn, locale)}
+                              </Badge>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    {writer && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {TIMEBOX_TRAY_QUICK_DURATIONS.map((minutes) => (
-                          <Button
-                            key={minutes}
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={timeblockPending}
-                            aria-label={`${t('calendar.minutesShort', { minutes })} - ${todo.title}`}
-                            data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
-                            onClick={() =>
-                              onTimeblockTodo({
-                                todoId: todo.id,
-                                revision: todo.revision,
-                                dueOn: todo.dueOn ?? calendarAnchor,
-                                dueTime: todo.dueTime ?? '09:00',
-                                durationMinutes: minutes,
-                              })
-                            }
-                            className="max-md:min-h-11"
-                          >
-                            {t('calendar.minutesShort', { minutes })}
-                          </Button>
-                        ))}
-                        <UnscheduledTodoSlotPicker
-                          todo={todo}
-                          days={days}
-                          defaultDay={calendarAnchor}
-                          locale={locale}
-                          pending={timeblockPending}
-                          onConfirm={onTimeblockTodo}
-                        />
-                      </div>
-                    )}
-                  </li>
-                ))}
+                      {writer && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {TIMEBOX_TRAY_QUICK_DURATIONS.map((minutes) => (
+                            <Button
+                              key={minutes}
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={timeblockPending || isOptimistic}
+                              aria-label={`${t('calendar.minutesShort', { minutes })} - ${todo.title}`}
+                              data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
+                              onClick={() => {
+                                if (isOptimistic) return;
+                                onTimeblockTodo({
+                                  todoId: todo.id,
+                                  revision: todo.revision,
+                                  dueOn: todo.dueOn ?? calendarAnchor,
+                                  dueTime: todo.dueTime ?? '09:00',
+                                  durationMinutes: minutes,
+                                });
+                              }}
+                              className="max-md:min-h-11"
+                            >
+                              {t('calendar.minutesShort', { minutes })}
+                            </Button>
+                          ))}
+                          <UnscheduledTodoSlotPicker
+                            todo={todo}
+                            days={days}
+                            defaultDay={calendarAnchor}
+                            locale={locale}
+                            pending={timeblockPending || isOptimistic}
+                            onConfirm={onTimeblockTodo}
+                          />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Card>

@@ -3960,10 +3960,15 @@ export function MyWorkPage() {
                 timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || calendarQuery.isPlaceholderData}
                 untimeblockPending={untimeblockMutation.isPending || calendarQuery.isPlaceholderData}
                 creatingMeetingPrepId={creatingMeetingPrepId}
-                onTimeblockTodo={(v) => !calendarQuery.isPlaceholderData && timeblockMutation.mutate(v)}
-                onUntimeblockTodo={(v) => !calendarQuery.isPlaceholderData && untimeblockMutation.mutate(v)}
+                onTimeblockTodo={(v) =>
+                  !calendarQuery.isPlaceholderData && !isOptimisticTodoId(v.todoId) && timeblockMutation.mutate(v)
+                }
+                onUntimeblockTodo={(v) =>
+                  !calendarQuery.isPlaceholderData && !isOptimisticTodoId(v.todoId) && untimeblockMutation.mutate(v)
+                }
                 onCreateTimeblockedTodo={(v) => focusBlockMutation.mutate(v)}
                 onOpenEditTimeblock={(todo, fallbackDay, fallbackTime) => {
+                  if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
                   timeblockMutation.reset();
                   untimeblockMutation.reset();
                   setTimeblockPrompt({
@@ -4648,9 +4653,11 @@ export function MyWorkPage() {
               setView('calendar');
             }}
             onOpenTodo={(todoId) => {
+              if (isOptimisticTodoId(todoId)) return;
               setEditing(todoId);
             }}
             onOpenTimeblock={(todo) => {
+              if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.reset();
               untimeblockMutation.reset();
               setTimeblockPrompt({
@@ -4661,6 +4668,7 @@ export function MyWorkPage() {
               });
             }}
             onQuickSchedule={(todo, targetDay) => {
+              if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.reset();
               untimeblockMutation.reset();
               focusBlockMutation.reset();
