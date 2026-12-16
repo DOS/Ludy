@@ -115,6 +115,8 @@ export function VyDrawerBody({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const chatPanelRef = useRef<any>(null);
 
+  const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
+
   useEffect(() => {
     if (prompt) {
       setDraftText(prompt);
@@ -126,8 +128,6 @@ export function VyDrawerBody({
       }
     }
   }, [prompt, status]);
-
-  const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const effectivePrompt = draftText.trim() ? draftText : null;
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
