@@ -570,20 +570,32 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(filteredKey)).toEqual(filteredResp);
     expect(state.queryClient.getQueryData(otherKey)).toEqual(otherResp);
 
+    // GC of an inactive query (filteredKey removed without replacement) must keep the wave alive
+    // while active mainKey stays intact and restoreOpenActionCaches avoids resurrecting the GC'd query.
+    const gcSnapshot = snapshotOpenActionCaches(state.queryClient);
+    state.queryClient.removeQueries({ queryKey: filteredKey, exact: true });
+    expect(snapshotMatchesLiveCache(gcSnapshot, state.queryClient)).toBe(true);
+    state.queryClient.setQueryData(mainKey, removeActionItemsFromCache(mainResp, [id1]));
+    restoreOpenActionCaches(gcSnapshot, undefined, state.queryClient);
+    expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)).toEqual(mainResp);
+    expect(state.queryClient.getQueryData(filteredKey)).toBeUndefined();
+    state.queryClient.setQueryData(filteredKey, filteredResp);
+
     // Partial replacement guard: if even one captured query instance (mainKey) is replaced while filteredKey remains,
     // snapshotMatchesLiveCache must return false rather than returning true on the remaining key.
-    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(true);
+    const replaceSnapshot = snapshotOpenActionCaches(state.queryClient);
+    expect(snapshotMatchesLiveCache(replaceSnapshot, state.queryClient)).toBe(true);
     state.queryClient.removeQueries({ queryKey: mainKey, exact: true });
     state.queryClient.setQueryData(mainKey, makeResponse([makeRow({ id: '00000000-0000-4000-8000-0000000000aa', title: 'Replaced' })]));
-    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(false);
+    expect(snapshotMatchesLiveCache(replaceSnapshot, state.queryClient)).toBe(false);
 
     // Cross-org cache clear guard: if queryClient.clear() runs (enterOrg) and another org writes
     // the exact same openList key, restoring org A's snapshot skips the replaced Query instance.
     state.queryClient.clear();
     const orgBResp = makeResponse([makeRow({ id: '00000000-0000-4000-8000-0000000000bb', title: 'Org B item' })]);
     state.queryClient.setQueryData(mainKey, orgBResp);
-    expect(snapshotMatchesLiveCache(snapshot, state.queryClient)).toBe(false);
-    restoreOpenActionCaches(snapshot, undefined, state.queryClient);
+    expect(snapshotMatchesLiveCache(replaceSnapshot, state.queryClient)).toBe(false);
+    restoreOpenActionCaches(replaceSnapshot, undefined, state.queryClient);
     expect(state.queryClient.getQueryData<OpenActionItemsResponse>(mainKey)).toEqual(orgBResp);
   });
 
@@ -1015,6 +1027,126 @@ describe('MeetingOpenActions UX Overhaul M2a (#9220)', () => {
     });
     expect(liveContainer.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([freshId]);
     expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'FRESH_WAVE_FAIL' });
+
+    // Deferred startViewTransition callback guard: if enterOrg() clears & seeds Org B before
+    // the browser invokes document.startViewTransition's callback, the deferred write aborts cleanly.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    for (const item of currentToasts()) dismissToast(item.id);
+    const idDeferredA = '00000000-0000-4000-8000-000000000b25';
+    const deferredOrgAResp = makeResponse([makeRow({ id: idDeferredA, title: 'Việc Org A', overdue: true })], {
+      totalOpen: 1,
+      overdueCount: 1,
+    });
+    const deferredOrgBResp = makeResponse(
+      [makeRow({ id: '00000000-0000-4000-8000-000000000b26', title: 'Việc Org B', overdue: false })],
+      { totalOpen: 4, overdueCount: 1 },
+    );
+    state.openHandler = async () => deferredOrgAResp;
+    state.acceptHandler = () => new Promise(() => undefined);
+
+    const deferredContainer = await mountOpenActions('vi');
+    await waitUntil(() => deferredContainer.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'deferred org A');
+
+    const doc = globalThis.document as unknown as {
+      startViewTransition?: ((cb: () => void) => { ready: Promise<void> }) | undefined;
+    };
+    const hadStart = 'startViewTransition' in doc;
+    const prevStart = doc.startViewTransition;
+    const transitionGate: { cb: null | (() => void) } = { cb: null };
+    try {
+      doc.startViewTransition = (cb) => {
+        transitionGate.cb = cb;
+        return { ready: Promise.resolve() };
+      };
+      const deferredBtn = deferredContainer.querySelector('[data-testid="open-action-quick-accept"]');
+      await act(async () => {
+        if (deferredBtn) clickNode(deferredBtn);
+        await flushAsync();
+      });
+      expect(transitionGate.cb).not.toBeNull();
+
+      // Switch org cache before browser executes the async startViewTransition callback.
+      state.queryClient.clear();
+      state.queryClient.setQueryData(orgAKey, deferredOrgBResp);
+
+      await act(async () => {
+        transitionGate.cb?.();
+        await flushAsync();
+      });
+      expect(state.queryClient.getQueryData<OpenActionItemsResponse>(orgAKey)).toEqual(deferredOrgBResp);
+    } finally {
+      if (hadStart) doc.startViewTransition = prevStart;
+      else delete doc.startViewTransition;
+    }
+  });
+
+  it('restores failed rows cleanly when document.startViewTransition executes rollback asynchronously after onSettled', async () => {
+    const idAsync = '00000000-0000-4000-8000-000000000b27';
+    const initial = makeResponse([makeRow({ id: idAsync, title: 'Việc async transition', overdue: true })], {
+      totalOpen: 1,
+      overdueCount: 1,
+    });
+    let rejectNextRefetch = false;
+    const acceptGate: { reject: null | ((err: Error) => void) } = { reject: null };
+    state.openHandler = async () => {
+      if (rejectNextRefetch) throw new Error('OFFLINE_AFTER_ROLLBACK');
+      return initial;
+    };
+    state.acceptHandler = () =>
+      new Promise((_resolve, reject) => {
+        acceptGate.reject = reject;
+      });
+
+    const container = await mountOpenActions('vi');
+    await waitUntil(() => container.querySelectorAll('[data-testid="open-action-card"]').length === 1, 'async card');
+
+    const doc = globalThis.document as unknown as {
+      startViewTransition?: ((cb: () => void) => { ready: Promise<void> }) | undefined;
+    };
+    const hadStart = 'startViewTransition' in doc;
+    const prevStart = doc.startViewTransition;
+    const queuedCallbacks: Array<() => void> = [];
+    try {
+      doc.startViewTransition = (cb) => {
+        queuedCallbacks.push(cb);
+        return { ready: Promise.resolve() };
+      };
+
+      const btn = container.querySelector('[data-testid="open-action-quick-accept"]');
+      await act(async () => {
+        if (btn) clickNode(btn);
+        await flushAsync();
+      });
+      expect(queuedCallbacks).toHaveLength(1);
+      await act(async () => {
+        queuedCallbacks.shift()?.();
+        await flushAsync();
+      });
+      expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+
+      // Fail mutation and force refetch failure BEFORE invoking the queued rollback View Transition callback.
+      rejectNextRefetch = true;
+      await act(async () => {
+        acceptGate.reject?.(new Error('ASYNC_VT_FAIL'));
+        await flushAsync();
+      });
+      expect(queuedCallbacks).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="open-action-card"]')).toHaveLength(0);
+
+      // Even though onSettled / completeOptimisticBatch already ran, executing the deferred callback must restore the card.
+      await act(async () => {
+        queuedCallbacks.shift()?.();
+        await flushAsync();
+      });
+      expect(container.querySelectorAll('[data-testid="open-action-card"]').map((c) => c.getAttribute('data-open-action-id'))).toEqual([idAsync]);
+      expect(container.querySelector('[data-testid="open-actions-total-badge"]')?.textContent).toContain('1');
+      expect(container.querySelector('[data-testid="open-actions-overdue-summary"]')?.textContent).toContain('1');
+      expect(currentToasts().at(-1)).toMatchObject({ tone: 'error', message: 'ASYNC_VT_FAIL' });
+    } finally {
+      if (hadStart) doc.startViewTransition = prevStart;
+      else delete doc.startViewTransition;
+    }
   });
 
   it('restores skipped DRAFT_STALE items during partial bulk accept success while keeping created items removed', async () => {

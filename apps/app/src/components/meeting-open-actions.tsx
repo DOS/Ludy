@@ -306,6 +306,8 @@ interface OptimisticWave {
   slug: string;
   baseline: OpenActionListSnapshot;
   inFlight: number;
+  pendingTransitions: number;
+  restoreGeneration: number;
   settled: boolean;
   pendingIds: Set<string>;
   confirmedIds: Set<string>;
@@ -440,6 +442,16 @@ export function snapshotOpenActionCaches(
   return entries;
 }
 
+function isSnapshotKeyLive(
+  expectedQueries: Map<string, unknown> | undefined,
+  queryCache: ReturnType<typeof queryClient.getQueryCache> | null,
+  key: QueryKey,
+): boolean {
+  if (!expectedQueries || !queryCache) return true;
+  const expectedQuery = expectedQueries.get(hashKey(key));
+  return expectedQuery === undefined || queryCache.find({ queryKey: key, exact: true }) === expectedQuery;
+}
+
 export function snapshotMatchesLiveCache(
   snapshot: OpenActionListSnapshot | null,
   client: RestoreClient = queryClient,
@@ -453,14 +465,18 @@ export function snapshotMatchesLiveCache(
     return snapshot.length === 0;
   }
   const queryCache = client.getQueryCache();
-  let checked = 0;
+  let matched = 0;
   for (const [key] of snapshot) {
     const expected = expectedQueries.get(hashKey(key));
     if (expected === undefined) continue;
-    checked += 1;
-    if (queryCache.find({ queryKey: key, exact: true }) !== expected) return false;
+    const live = queryCache.find({ queryKey: key, exact: true });
+    if (live === expected) {
+      matched += 1;
+    } else if (live !== undefined) {
+      return false;
+    }
   }
-  return checked > 0;
+  return matched > 0;
 }
 
 export function restoreOpenActionCaches(
@@ -473,11 +489,8 @@ export function restoreOpenActionCaches(
   const queryCache = typeof client.getQueryCache === 'function' ? client.getQueryCache() : null;
   for (const [key, prev] of snapshot) {
     if (prev === undefined) continue;
-    if (expectedQueries && queryCache) {
-      const expectedQuery = expectedQueries.get(hashKey(key));
-      if (expectedQuery !== undefined && queryCache.find({ queryKey: key, exact: true }) !== expectedQuery) {
-        continue;
-      }
+    if (!isSnapshotKeyLive(expectedQueries, queryCache, key)) {
+      continue;
     }
     const next =
       keepRemovedIds && keepRemovedIds.size > 0
@@ -1453,6 +1466,14 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     return snapshotMatchesLiveCache(wave.baseline);
   };
 
+  const finishWaveTransition = (wave: OptimisticWave): void => {
+    wave.pendingTransitions = Math.max(0, wave.pendingTransitions - 1);
+    if (wave.inFlight > 0 || wave.pendingTransitions > 0 || wave.settled) return;
+    wave.settled = true;
+    if (WAVE_BY_CLIENT.get(queryClient) === wave) WAVE_BY_CLIENT.delete(queryClient);
+    if (isWaveLive(wave)) invalidateOpenActionQueries();
+  };
+
   const applyOptimisticRemoval = (rowsToRemove: readonly OpenActionItemRow[]): OptimisticWave => {
     void queryClient.cancelQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
     const currentSnapshot = snapshotOpenActionCaches();
@@ -1468,6 +1489,8 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
           slug: activeSlugRef.current,
           baseline: currentSnapshot,
           inFlight: 0,
+          pendingTransitions: 0,
+          restoreGeneration: 0,
           settled: false,
           pendingIds: new Set<string>(),
           confirmedIds: new Set<string>(),
@@ -1501,25 +1524,42 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
       ids,
     );
     focusTarget?.focus();
+    const expectedQueries = SNAPSHOT_QUERIES.get(currentSnapshot);
+    const queuedAtRestoreGen = wave.restoreGeneration;
+    wave.pendingTransitions += 1;
     runOpenActionsTransition(() => {
-      for (const [key] of currentSnapshot) {
-        queryClient.setQueryData<OpenActionItemsResponse>(key, (old) =>
-          removeActionItemsFromCache(old, ids, {
-            removedRows: rowsToRemove,
-            queryInput: openListInputFromQueryKey(key),
-          }),
-        );
-      }
-      if (mountedRef.current) {
-        setSelectedIds((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const id of ids) {
-            if (next.delete(id)) changed = true;
+      try {
+        if (!isWaveLive(wave)) return;
+        const liveIds = new Set<string>();
+        for (const id of ids) {
+          if (wave.pendingIds.has(id) || wave.confirmedIds.has(id)) liveIds.add(id);
+        }
+        if (liveIds.size === 0) return;
+        if (wave.restoreGeneration === queuedAtRestoreGen) {
+          const queryCache = typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : null;
+          for (const [key] of currentSnapshot) {
+            if (!isSnapshotKeyLive(expectedQueries, queryCache, key)) continue;
+            queryClient.setQueryData<OpenActionItemsResponse>(key, (old) =>
+              removeActionItemsFromCache(old, liveIds, {
+                removedRows: rowsToRemove,
+                queryInput: openListInputFromQueryKey(key),
+              }),
+            );
           }
-          return changed ? next : prev;
-        });
-        setOptimisticTick((n) => n + 1);
+        }
+        if (mountedRef.current) {
+          setSelectedIds((prev) => {
+            let changed = false;
+            const next = new Set(prev);
+            for (const id of liveIds) {
+              if (next.delete(id)) changed = true;
+            }
+            return changed ? next : prev;
+          });
+          setOptimisticTick((n) => n + 1);
+        }
+      } finally {
+        finishWaveTransition(wave);
       }
     });
     return wave;
@@ -1533,18 +1573,24 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     if (!isWaveLive(wave) || wave.settled) return;
     const revertSet = new Set(revertedIds);
     for (const id of revertSet) wave.pendingIds.delete(id);
-    const keepRemoved = new Set<string>();
-    for (const id of wave.pendingIds) keepRemoved.add(id);
-    for (const id of wave.confirmedIds) keepRemoved.add(id);
-    for (const id of keepConfirmedIds) keepRemoved.add(id);
-    for (const id of revertSet) keepRemoved.delete(id);
-    const activeRows = [...wave.handledRows.values()];
+    wave.pendingTransitions += 1;
     runOpenActionsTransition(() => {
-      restoreOpenActionCaches(wave.baseline, keepRemoved, queryClient, {
-        removedRows: activeRows,
-      });
-      if (mountedRef.current) {
-        setOptimisticTick((n) => n + 1);
+      try {
+        if (!isWaveLive(wave)) return;
+        const keepRemoved = new Set<string>();
+        for (const id of wave.pendingIds) keepRemoved.add(id);
+        for (const id of wave.confirmedIds) keepRemoved.add(id);
+        for (const id of keepConfirmedIds) keepRemoved.add(id);
+        for (const id of revertSet) keepRemoved.delete(id);
+        restoreOpenActionCaches(wave.baseline, keepRemoved, queryClient, {
+          removedRows: [...wave.handledRows.values()],
+        });
+        wave.restoreGeneration += 1;
+        if (mountedRef.current) {
+          setOptimisticTick((n) => n + 1);
+        }
+      } finally {
+        finishWaveTransition(wave);
       }
     });
   };
@@ -1556,7 +1602,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     }
     for (const id of settledIds) wave.pendingIds.delete(id);
     wave.inFlight = Math.max(0, wave.inFlight - 1);
-    if (wave.inFlight === 0) {
+    if (wave.inFlight === 0 && wave.pendingTransitions === 0) {
       wave.settled = true;
       if (WAVE_BY_CLIENT.get(queryClient) === wave) WAVE_BY_CLIENT.delete(queryClient);
       invalidateOpenActionQueries();
