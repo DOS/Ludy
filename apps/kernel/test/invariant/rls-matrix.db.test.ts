@@ -3019,7 +3019,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const invoiceId = randomUUID();
       const account = randomUUID();
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
-      const row = (seeded: { voucher: string; proposal: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher, proposal_id: seeded.proposal });
+      const row = (seeded: { voucher: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher });
       const setupInvoice = [
         { table: 'ludy_kernel.channel_connection', values: connection },
         { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
@@ -3027,7 +3027,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       ];
       const cached = adInvoicePostingProbeRefs.get(o.id);
       if (cached) return { setup: setupInvoice, row: row(cached) };
-      const seeded = { voucher: randomUUID(), proposal: randomUUID() };
+      const seeded = { voucher: randomUUID() };
       const entry = randomUUID();
       adInvoicePostingProbeRefs.set(o.id, seeded);
       return {
@@ -3037,10 +3037,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: seeded.voucher } },
           balancingLine(o.id, entry, 1, 'debit'),
           balancingLine(o.id, entry, 2, 'credit'),
-          {
-            table: 'ludy_kernel.proposal',
-            values: { org_id: o.id, id: seeded.proposal, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
-          },
         ],
         row: row(seeded),
       };
