@@ -307,6 +307,7 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
 
     expect(activeEngageEmailItem('/acme/email', '')).toBe('campaigns');
     expect(activeEngageEmailItem('/acme/email', '?tab=campaigns')).toBe('campaigns');
+    expect(activeEngageEmailItem('/acme/email', '?tab=sequences')).toBe('campaigns');
     expect(activeEngageEmailItem('/acme/email', '?tab=audiences')).toBe('audiences');
     expect(activeEngageEmailItem('/acme/email', '?tab=contacts')).toBe('audiences');
     expect(activeEngageEmailItem('/acme/email', '?tab=import')).toBe('audiences');
@@ -336,6 +337,16 @@ describe('CRM and Marketing secondary sidebar collapsible trees', () => {
     expect(emailTopicsHtml).toMatch(/href="\/acme\/email"[^>]*aria-current="page"/);
     expect(emailTopicsHtml).toMatch(/data-testid="sidebar-engage-email-topics"[^>]*data-active="true"[^>]*aria-current="location"/);
     expect(emailTopicsHtml).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
+
+    const emailSequencesHtml = renderEngageNav({ pathname: '/acme/email', searchStr: '?tab=sequences', app: 'marketing' });
+    expect(emailSequencesHtml).toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"[^>]*aria-current="location"/);
+    expect(emailSequencesHtml).not.toMatch(/data-testid="sidebar-engage-email-audiences"[^>]*data-active="true"/);
+
+    for (const tab of ['contacts', 'import'] as const) {
+      const html = renderEngageNav({ pathname: '/acme/email', searchStr: `?tab=${tab}`, app: 'marketing' });
+      expect(html).toMatch(/data-testid="sidebar-engage-email-audiences"[^>]*data-active="true"[^>]*aria-current="location"/);
+      expect(html).not.toMatch(/data-testid="sidebar-engage-email-campaigns"[^>]*data-active="true"/);
+    }
   });
 
   it('persists expand/collapse state in localStorage and hides collapsed sub-trees', () => {

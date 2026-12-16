@@ -6,13 +6,14 @@
 // scroll sideways, so every drop target is in view. Members tick cards for the bulk bar's labels and assignee (#1057).
 // Under a channel filter a move still acts on every channel of the post, as the commands do (#1044): a card with
 // channels outside the filter names them. A drop while a move is still running is refused and said so.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { OpenComments } from './social-activity.tsx';
 import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx';
@@ -56,6 +57,67 @@ const excerpt = (text: string, max = 140) => {
   const one = text.replace(/\s+/g, ' ').trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 };
+
+type MoveRequest = NonNullable<ReturnType<typeof boardRequest>>;
+
+function nextStatusForVariant(variant: Post['variants'][number], req: MoveRequest): Post['variants'][number]['status'] | null {
+  switch (req.move) {
+    case 'submit':
+      return variant.status === 'draft' || variant.status === 'changes_requested' || variant.status === 'rejected' ? 'in_review' : null;
+    case 'approve':
+      return req.variants.some((x) => x.variantId === variant.id) ? 'approved' : null;
+    case 'request_changes':
+      return req.variants.some((x) => x.variantId === variant.id) ? 'changes_requested' : null;
+    case 'schedule':
+      return req.variantIds.includes(variant.id) ? 'scheduled' : null;
+    case 'unschedule':
+      return req.variantIds.includes(variant.id) ? 'approved' : null;
+  }
+}
+
+function applyOptimisticMove(post: Post, req: MoveRequest): Post {
+  return {
+    ...post,
+    variants: post.variants.map((v) => {
+      const status = nextStatusForVariant(v, req);
+      return status ? { ...v, status } : v;
+    }),
+  };
+}
+
+function isInfinitePosts(data: unknown): data is InfiniteData<Post[]> {
+  return typeof data === 'object' && data !== null && 'pages' in data && Array.isArray((data as InfiniteData<Post[]>).pages);
+}
+
+function mapPostsCacheEntry(data: unknown, transform: (post: Post) => Post): unknown {
+  if (Array.isArray(data)) return (data as Post[]).map(transform);
+  if (isInfinitePosts(data)) {
+    return {
+      ...data,
+      pages: data.pages.map((page) => page.map(transform)),
+    };
+  }
+  return data;
+}
+
+function findPostInCacheEntry(data: unknown, postId: string): Post | undefined {
+  if (Array.isArray(data)) return (data as Post[]).find((p) => p.id === postId);
+  if (isInfinitePosts(data)) {
+    for (const page of data.pages) {
+      const hit = page.find((p) => p.id === postId);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+function rollbackPostInSnapshots(prevByQuery: ReadonlyMap<QueryKey, Post>, postId: string) {
+  for (const [key, prevPost] of prevByQuery) {
+    queryClient.setQueryData(key, (current: unknown) =>
+      mapPostsCacheEntry(current, (p) => (p.id === postId ? prevPost : p)),
+    );
+  }
+}
 
 type Notice = { kind: 'refused'; reason: BoardRefusal } | { kind: 'done'; outcome: BoardOutcome } | { kind: 'busy' };
 
@@ -156,11 +218,26 @@ function Card({
       <div className="flex flex-wrap gap-1">
         {post.variants
           .filter((v) => v.status !== 'cancelled')
-          .map((v) => (
-            <Badge key={v.id} variant={variantTone(v)} title={names.get(v.connectionId)}>
-              {providerName(v.provider)} · {t(`status.${variantStatusKey(v)}`)}
-            </Badge>
-          ))}
+          .map((v) => {
+            const channelName = names.get(v.connectionId);
+            const label = `${providerName(v.provider)} · ${t(`status.${variantStatusKey(v)}`)}`;
+            if (!channelName) {
+              return (
+                <Badge key={v.id} variant={variantTone(v)}>
+                  {label}
+                </Badge>
+              );
+            }
+            return (
+              <Tooltip key={v.id}>
+                <TooltipTrigger render={<Badge variant={variantTone(v)} tabIndex={0} />}>
+                  <span className="sr-only">{channelName}: </span>
+                  {label}
+                </TooltipTrigger>
+                <TooltipContent>{channelName}</TooltipContent>
+              </Tooltip>
+            );
+          })}
         <OpenComments count={post.openComments} />
         <UnansweredComments postId={post.id} />
       </div>
@@ -182,7 +259,7 @@ function Card({
           {moves.map((m) => {
             const actionLabel = m.move === 'approve' ? t(`approveVerb.${approveVerbFor(post.variants, { archived: post.archivedAt !== null })}`) : t(`board.move.${m.move}`);
             return (
-              <Button key={m.move} size="sm" variant="outline" disabled={busy} aria-label={t('board.moveOf', { action: actionLabel, text })} onClick={() => onMove(m.to, false)}>
+              <Button key={m.move} size="sm" variant="outline" className="max-md:min-h-11" disabled={busy} aria-label={t('board.moveOf', { action: actionLabel, text })} onClick={() => onMove(m.to, false)}>
                 {actionLabel}
               </Button>
             );
@@ -228,28 +305,112 @@ export function SocialBoard({
   const [focusTo, setFocusTo] = useState<{ id: string; column: BoardColumn } | null>(null);
   const clearFocus = useCallback(() => setFocusTo(null), []);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [moveError, setMoveError] = useState<unknown>(null);
+  const pendingRef = useRef<Set<string>>(new Set());
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [optimisticPosts, setOptimisticPosts] = useState<Readonly<Record<string, Post>>>({});
+  const activeSessionRef = useRef({ slug, mounted: true });
+  activeSessionRef.current.slug = slug;
+  useEffect(() => {
+    activeSessionRef.current.mounted = true;
+    return () => {
+      activeSessionRef.current.mounted = false;
+    };
+  }, []);
+  const setPending = (postId: string, active: boolean) => {
+    if (active) pendingRef.current.add(postId);
+    else pendingRef.current.delete(postId);
+    setPendingIds(new Set(pendingRef.current));
+  };
+  const dropOptimistic = (postId: string) => {
+    setOptimisticPosts((curr) => {
+      if (!(postId in curr)) return curr;
+      const next = { ...curr };
+      delete next[postId];
+      return next;
+    });
+  };
+  const restoreKeyboardFocus = (postId: string, column: BoardColumn | undefined, byKey: boolean | undefined) => {
+    if (!byKey || !column) return;
+    if (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body) return;
+    setFocusTo({ id: postId, column });
+  };
   const move = useMutation({
-    mutationFn: (args: { request: NonNullable<ReturnType<typeof boardRequest>>; postId: string }) => sendBoardRequest(args.request, api),
-    onSuccess: (outcome) => setNotice({ kind: 'done', outcome }),
-    // A refused move leaves the card where it is, focused already: nothing to take the focus later.
-    onError: () => setFocusTo(null),
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() }),
+    mutationFn: (args: { request: MoveRequest; postId: string; byKey?: boolean; fromColumn?: BoardColumn }) =>
+      sendBoardRequest(args.request, api),
+    onMutate: async (args) => {
+      const sessionSlug = activeSessionRef.current.slug;
+      setPending(args.postId, true);
+      setMoveError(null);
+      await queryClient.cancelQueries({ queryKey: orpc.social.posts.key() });
+      const prevByQuery = new Map<QueryKey, Post>();
+      for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.social.posts.key() })) {
+        const hit = findPostInCacheEntry(data, args.postId);
+        if (hit) prevByQuery.set(key, hit);
+      }
+      if (prevByQuery.size > 0) {
+        for (const [key] of prevByQuery) {
+          queryClient.setQueryData(key, (current: unknown) =>
+            mapPostsCacheEntry(current, (p) => (p.id === args.postId ? applyOptimisticMove(p, args.request) : p)),
+          );
+        }
+      } else {
+        const currentPost = posts.find((p) => p.id === args.postId);
+        if (currentPost) {
+          setOptimisticPosts((curr) => ({ ...curr, [args.postId]: applyOptimisticMove(currentPost, args.request) }));
+        }
+      }
+      return { sessionSlug, prevByQuery, touchedCache: prevByQuery.size > 0 };
+    },
+    onSuccess: (outcome, args, ctx) => {
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (outcome.move === 'approve' && outcome.waiting > 0) {
+        if (ctx?.prevByQuery) rollbackPostInSnapshots(ctx.prevByQuery, args.postId);
+        dropOptimistic(args.postId);
+        restoreKeyboardFocus(args.postId, args.fromColumn, args.byKey);
+      }
+      setNotice({ kind: 'done', outcome });
+    },
+    // A refused move rolls back this card only and restores keyboard focus if the user has not moved elsewhere.
+    onError: (error, args, ctx) => {
+      if (!activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx?.sessionSlug) return;
+      if (ctx?.prevByQuery) rollbackPostInSnapshots(ctx.prevByQuery, args.postId);
+      dropOptimistic(args.postId);
+      setFocusTo(null);
+      restoreKeyboardFocus(args.postId, args.fromColumn, args.byKey);
+      setMoveError(error);
+    },
+    onSettled: (_data, _err, args, ctx) => {
+      setPending(args.postId, false);
+      if (!ctx?.touchedCache) dropOptimistic(args.postId);
+      if (
+        activeSessionRef.current.mounted &&
+        activeSessionRef.current.slug === ctx?.sessionSlug &&
+        pendingRef.current.size === 0
+      ) {
+        void queryClient.invalidateQueries({ queryKey: orpc.social.posts.key() });
+      }
+    },
   });
-  const placed = posts.map((post) => ({ post, column: postColumn(post.variants) })).filter((x): x is { post: Post; column: BoardColumn } => x.column !== null);
+  const displayPosts = useMemo(
+    () => (Object.keys(optimisticPosts).length === 0 ? posts : posts.map((p) => optimisticPosts[p.id] ?? p)),
+    [posts, optimisticPosts],
+  );
+  const placed = displayPosts.map((post) => ({ post, column: postColumn(post.variants) })).filter((x): x is { post: Post; column: BoardColumn } => x.column !== null);
   const columnOf = (postId: string) => placed.find((x) => x.post.id === postId);
 
   // A move asked by drop, key or button: refused here with the reason, or sent as the existing command.
   const attempt = (postId: string, to: BoardColumn, byKey: boolean) => {
     const found = columnOf(postId);
     if (!found) return;
-    if (move.isPending) {
+    if (pendingRef.current.has(postId)) {
       setNotice({ kind: 'busy' });
       return;
     }
     setFocusTo(null);
     const check = checkMove(found.column, to, who);
     if (!check) return;
-    move.reset();
+    setMoveError(null);
     if (!check.ok) {
       setNotice({ kind: 'refused', reason: check.reason });
       return;
@@ -265,7 +426,7 @@ export function SocialBoard({
     }
     setNotice(null);
     if (byKey) setFocusTo({ id: postId, column: to });
-    move.mutate({ request, postId });
+    move.mutate({ request, postId, byKey, fromColumn: found.column });
   };
 
   const from = dragging ? columnOf(dragging)?.column : undefined;
@@ -288,7 +449,7 @@ export function SocialBoard({
 
   const doneText = (o: BoardOutcome) => (o.move === 'approve' && o.waiting > 0 ? t('board.done.waiting') : t(`board.done.${o.move}`));
   return (
-    <UnansweredProvider posts={posts}>
+    <UnansweredProvider posts={displayPosts}>
     <div className="space-y-3">
       {canWrite && (
         <p id={hintId} className="text-xs text-subtle-foreground">
@@ -312,8 +473,8 @@ export function SocialBoard({
       )}
       {/* Refusals and results are read out; a server refusal shows as an error with the kernel's message. */}
       <div aria-live="polite" className="space-y-2">
-        {move.error ? (
-          <ErrorText>{errorMessage(move.error)}</ErrorText>
+        {moveError ? (
+          <ErrorText>{errorMessage(moveError)}</ErrorText>
         ) : notice?.kind === 'refused' ? (
           <ErrorText>{t(`board.refused.${notice.reason}`)}</ErrorText>
         ) : notice?.kind === 'done' ? (
@@ -361,7 +522,7 @@ export function SocialBoard({
                     labels={labels}
                     members={members}
                     moves={movesFrom(column, who)}
-                    busy={move.isPending && move.variables?.postId === post.id}
+                    busy={pendingIds.has(post.id)}
                     focus={focusTo?.id === post.id && focusTo.column === column}
                     onFocused={clearFocus}
                     hintId={canWrite ? hintId : undefined}

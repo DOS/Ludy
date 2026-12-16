@@ -18,6 +18,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -175,47 +176,71 @@ function SyncStatus({ account }: { account: AdAccountView }) {
   const f = useFormat();
   const nowMs = useNowUntil(0);
   const active = account.connectionStatus === 'active';
+  const capabilityText = account.canRunAds
+    ? t('canRunAds')
+    : account.extraScopes.length > 0
+      ? t('extraScopes', { count: account.extraScopes.length })
+      : account.provider === 'google_ads'
+        ? t('googleReadOnly')
+        : t('readOnly');
+  const capabilityBadge = account.canRunAds
+    ? t('canRunAds').split(':')[0]
+    : account.extraScopes.length > 0
+      ? t('extraScopes', { count: account.extraScopes.length }).split('.')[0]
+      : account.provider === 'google_ads'
+        ? t('googleReadOnly').split(':')[0]
+        : t('readOnly').split(':')[0];
+  const hasDetail = Boolean(
+    capabilityText || account.lastRunAt || (active && account.nextRunAt) || (active && account.lastErrorKind && account.currency !== null),
+  );
   return (
-    <div className="mt-3 space-y-1 text-sm">
-      {account.syncedThrough && <p className="text-muted-foreground">{active ? t('syncedThrough', { day: f.date(account.syncedThrough) }) : t('storedThrough', { day: f.date(account.syncedThrough) })}</p>}
-      {account.lastRunAt && <p className="text-xs text-subtle-foreground">{t('lastRun', { when: f.dateTime(account.lastRunAt) })}</p>}
-      {account.canRunAds ? (
-        // A live connection that can change campaigns (W0b): said plainly, with what still stands between it and any spend.
-        <p className="text-muted-foreground" role="status">
-          {t('canRunAds')}
-        </p>
-      ) : account.extraScopes.length > 0 ? (
-        // The token can do more than read reports (the app was shared with another use that the person granted): say what.
-        <p className="text-warning" role="status">
-          {t('extraScopes', { count: account.extraScopes.length })}
-        </p>
-      ) : account.provider === 'google_ads' ? (
-        <p className="text-muted-foreground">{t('googleReadOnly')}</p>
-      ) : (
-        <p className="text-muted-foreground">{t('readOnly')}</p>
-      )}
+    <div className="mt-3 space-y-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        {account.syncedThrough && (
+          <Badge variant="outline" className="font-normal tabular-nums">
+            {active ? t('syncedThrough', { day: f.date(account.syncedThrough) }) : t('storedThrough', { day: f.date(account.syncedThrough) })}
+          </Badge>
+        )}
+        <Badge
+          variant={account.canRunAds ? 'success' : account.extraScopes.length > 0 ? 'warning' : 'secondary'}
+          role={account.canRunAds || account.extraScopes.length > 0 ? 'status' : undefined}
+          className="h-auto max-w-full shrink whitespace-normal py-0.5 text-left"
+        >
+          {capabilityBadge}
+        </Badge>
+        {hasDetail && (
+          <InfoPopover label={account.name} title={account.name}>
+            <div className="space-y-1.5 text-xs leading-relaxed">
+              <p>{capabilityText}</p>
+              {account.lastRunAt && <p className="tabular-nums">{t('lastRun', { when: f.dateTime(account.lastRunAt) })}</p>}
+              {active && account.nextRunAt && <p className="tabular-nums">{t('nextRun', { when: f.dateTime(account.nextRunAt) })}</p>}
+              {active && account.lastErrorKind && account.currency !== null && <p>{t('errors.keptFigures')}</p>}
+            </div>
+          </InfoPopover>
+        )}
+      </div>
       {active && account.provider === 'google_ads' && account.connectionExpiresAt && (
-        <p className="text-warning" role="status">
+        <p className="text-xs text-warning" role="status">
           {t('connectionExpiresSoon', { when: f.date(account.connectionExpiresAt) })}
         </p>
       )}
       {connectionEndsSoon(account, nowMs) && account.connectionExpiresAt && (
-        <p className="text-warning" role="status">
+        <p className="text-xs text-warning" role="status">
           {t('connectionEndsSoon', { when: f.date(account.connectionExpiresAt) })}
         </p>
       )}
       {account.connectionStatus !== 'active' && (
-        <p className={account.connectionStatus === 'revoked' ? 'text-muted-foreground' : 'text-warning'} role="status">
-          {account.pausedReason && account.pausedReason !== 'disconnected' && account.pausedSince ? t(`paused.${account.pausedReason}`, { since: f.date(account.pausedSince), provider: adProviderName(account.provider) }) : t(`connectionHint.${account.connectionStatus}`)}
+        <p className={account.connectionStatus === 'revoked' ? 'text-xs text-muted-foreground' : 'text-xs text-warning'} role="status">
+          {account.pausedReason && account.pausedReason !== 'disconnected' && account.pausedSince
+            ? t(`paused.${account.pausedReason}`, { since: f.date(account.pausedSince), provider: adProviderName(account.provider) })
+            : t(`connectionHint.${account.connectionStatus}`)}
         </p>
       )}
       {active && account.lastErrorKind && (
-        <div role="status" className="space-y-1">
-          <p className="text-warning">{t(`errors.${account.lastErrorKind}`)}</p>
-          {account.currency !== null && <p className="text-xs text-subtle-foreground">{t('errors.keptFigures')}</p>}
-        </div>
+        <p className="text-xs text-warning" role="status">
+          {t(`errors.${account.lastErrorKind}`)}
+        </p>
       )}
-      {active && account.nextRunAt && <p className="text-xs text-subtle-foreground">{t('nextRun', { when: f.dateTime(account.nextRunAt) })}</p>}
     </div>
   );
 }
@@ -330,7 +355,7 @@ function SyncRuns({ account }: { account: AdAccountView }) {
                 <span className="text-foreground">{f.dateTime(run.startedAt)}</span>
                 <Badge variant={run.status === 'ok' ? 'success' : 'warning'}>{t(`runs.${run.status}`)}</Badge>
                 {run.windowFrom && run.windowTo && <span className="text-xs text-subtle-foreground">{t('runs.window', { from: f.date(run.windowFrom), to: f.date(run.windowTo) })}</span>}
-                <span className="text-xs text-subtle-foreground">{t('runs.rows', { count: run.rowsWritten })}</span>
+                <span className="text-xs text-subtle-foreground tabular-nums">{t('runs.rows', { count: run.rowsWritten })}</span>
               </p>
               {run.errorKind && <p className="text-xs text-muted-foreground">{t(`errors.${run.errorKind}`)}</p>}
             </li>
@@ -465,22 +490,24 @@ export function Breakdowns({
   const numeric = withResults ? [1, 2, 3, 4, 5] : [1, 2, 3];
   return (
     <Tabs defaultValue={defaultTab} className="space-y-4" data-testid="ads-breakdowns-tabs">
-      <TabsList className="flex h-auto max-w-full flex-wrap justify-start gap-1">
-        <TabsTrigger value="campaigns" className="flex-none px-3 py-1.5 max-md:min-h-11">
-          {t('campaignsTitle')}
-        </TabsTrigger>
-        <TabsTrigger value="days" className="flex-none px-3 py-1.5 max-md:min-h-11">
-          {t('daysTitle')}
-        </TabsTrigger>
-        <TabsTrigger value="months" className="flex-none px-3 py-1.5 max-md:min-h-11">
-          {t('monthsTitle')}
-        </TabsTrigger>
-        {booksSlot && (
-          <TabsTrigger value="books" className="flex-none px-3 py-1.5 max-md:min-h-11">
-            {t('books.tabTitle')}
+      <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:0.75rem]">
+        <TabsList className="inline-flex h-auto min-w-max flex-nowrap justify-start gap-1">
+          <TabsTrigger value="campaigns" className="flex-none px-3 py-1.5 max-md:min-h-11">
+            {t('campaignsTitle')}
           </TabsTrigger>
-        )}
-      </TabsList>
+          <TabsTrigger value="days" className="flex-none px-3 py-1.5 max-md:min-h-11">
+            {t('daysTitle')}
+          </TabsTrigger>
+          <TabsTrigger value="months" className="flex-none px-3 py-1.5 max-md:min-h-11">
+            {t('monthsTitle')}
+          </TabsTrigger>
+          {booksSlot && (
+            <TabsTrigger value="books" className="flex-none px-3 py-1.5 max-md:min-h-11">
+              {t('books.tabTitle')}
+            </TabsTrigger>
+          )}
+        </TabsList>
+      </div>
 
       <TabsContent value="campaigns">
         <section aria-labelledby={campaignsId} className="space-y-3">
@@ -488,7 +515,7 @@ export function Breakdowns({
             {t('campaignsTitle')}
           </h2>
           {summary.campaigns.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t('campaignsEmpty')}</p>
+            <Empty compact title={t('campaignsEmpty')} />
           ) : (
             <DataTable head={[t('columns.campaign'), t('columns.spend'), ...results, t('columns.impressions'), t('columns.clicks')]} numeric={numeric}>
               {summary.campaigns.map((c) => (
@@ -525,8 +552,14 @@ export function Breakdowns({
               </TableRow>
             ))}
           </DataTable>
-          <p className="text-xs text-subtle-foreground">{t('notFinalHint')}</p>
-          <p className="text-xs text-subtle-foreground">{t('reachHint')}</p>
+          <div className="flex items-center justify-end">
+            <InfoPopover label={`${t('notFinal')} / ${t('columns.reach')}`} title={t('daysTitle')}>
+              <div className="space-y-2 text-xs leading-relaxed">
+                <p>{t('notFinalHint')}</p>
+                <p>{t('reachHint')}</p>
+              </div>
+            </InfoPopover>
+          </div>
         </section>
       </TabsContent>
 
@@ -576,11 +609,11 @@ function DisconnectAction({ account }: { account: AdAccountView }) {
     <div className="space-y-2 border-t pt-4">
       <p className="text-sm text-muted-foreground">{t('settings.disconnectHint')}</p>
       <ConfirmDialog
-        render={<Button loading={disconnect.isPending} variant="outline" size="lg" />}
         destructive
         title={t('settings.disconnectTitle')}
         description={disconnectConfirmText(root, account)}
         confirm={t('settings.disconnect')}
+        render={<Button loading={disconnect.isPending} variant="outline" size="lg" />}
         onConfirm={() => {
           // A retry after a lost answer is the same request.
           attempt.current = keyFor(attempt.current, account.id);
@@ -614,11 +647,11 @@ function DeleteHistoryAction({ account }: { account: AdAccountView }) {
     <div className="space-y-2 border-t pt-4">
       <p className="text-sm text-muted-foreground">{t('settings.deleteHistoryHint')}</p>
       <ConfirmDialog
-        render={<Button loading={remove.isPending} variant="outline" size="lg" />}
         destructive
         title={t('settings.deleteHistoryTitle')}
         description={t(closed ? 'settings.deleteHistoryBodyClosed' : 'settings.deleteHistoryBody', { name: account.name })}
         confirm={t('settings.deleteHistory')}
+        render={<Button loading={remove.isPending} variant="outline" size="lg" />}
         onConfirm={() => {
           // A retry after a lost answer is the same request.
           attempt.current = keyFor(attempt.current, account.id);
@@ -983,17 +1016,19 @@ export function AdsPage() {
             another
           />
           <Tabs defaultValue="account" className="space-y-4" data-testid="ads-settings-tabs">
-            <TabsList className="flex h-auto max-w-full flex-wrap justify-start gap-1">
-              <TabsTrigger value="account" className="flex-none px-3 py-1.5 max-md:min-h-11">
-                {t('adsSettings.tabs.account')}
-              </TabsTrigger>
-              <TabsTrigger value="running" className="flex-none px-3 py-1.5 max-md:min-h-11">
-                {t('adsSettings.tabs.running')}
-              </TabsTrigger>
-              <TabsTrigger value="alerts" className="flex-none px-3 py-1.5 max-md:min-h-11">
-                {t('adsSettings.tabs.alerts')}
-              </TabsTrigger>
-            </TabsList>
+            <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:0.75rem]">
+              <TabsList className="inline-flex h-auto min-w-max flex-nowrap justify-start gap-1">
+                <TabsTrigger value="account" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                  {t('adsSettings.tabs.account')}
+                </TabsTrigger>
+                <TabsTrigger value="running" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                  {t('adsSettings.tabs.running')}
+                </TabsTrigger>
+                <TabsTrigger value="alerts" className="flex-none px-3 py-1.5 max-md:min-h-11">
+                  {t('adsSettings.tabs.alerts')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
 
             <TabsContent value="account" className="space-y-6">
               {list.length > 1 && (

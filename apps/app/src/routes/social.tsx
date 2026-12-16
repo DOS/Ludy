@@ -1,6 +1,7 @@
 // Ludy Social home: what goes out next (an agenda by day), what waits for review, drafts, and what went out.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Calendar, CheckCircle2, ChevronDown, PenLine, Send } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
@@ -8,8 +9,12 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLinkItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES } from '@ludy/kernel-contract';
 import { AGENDA_STATUSES } from '@ludy/mod-social/contract';
 import { cn } from '@ludy/ui/lib/utils';
@@ -62,14 +67,30 @@ function ChannelChips({ post, names }: { post: Post; names: Map<string, string> 
     <div className="flex flex-wrap gap-1.5">
       {post.variants
         .filter((v) => v.status !== 'cancelled')
-        .map((v) => (
+        .map((v) => {
           // The channel's own name is on the chip (#3655): on a phone a title shows nothing, and two Pages of one network look alike.
-          <Badge key={v.id} variant={variantTone(v)} title={names.get(v.connectionId)} className="max-w-full">
+          const channelName = names.get(v.connectionId);
+          const badgeContent = (
             <span className="truncate">
-              {names.get(v.connectionId) ? `${providerName(v.provider)} (${names.get(v.connectionId)})` : providerName(v.provider)} · {t(`status.${variantStatusKey(v)}`)}
+              {channelName ? `${providerName(v.provider)} (${channelName})` : providerName(v.provider)} · {t(`status.${variantStatusKey(v)}`)}
             </span>
-          </Badge>
-        ))}
+          );
+          if (!channelName) {
+            return (
+              <Badge key={v.id} variant={variantTone(v)} className="max-w-full">
+                {badgeContent}
+              </Badge>
+            );
+          }
+          return (
+            <Tooltip key={v.id}>
+              <TooltipTrigger render={<Badge variant={variantTone(v)} className="max-w-full" />}>
+                {badgeContent}
+              </TooltipTrigger>
+              <TooltipContent>{channelName}</TooltipContent>
+            </Tooltip>
+          );
+        })}
     </div>
   );
 }
@@ -202,21 +223,32 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
       <TagFilter value={tag} onChange={setTag} />
       <p className="text-xs text-subtle-foreground">{t(archived ? 'libraryArchivedHint' : 'libraryHint')}</p>
       {canWrite && picked.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2 text-sm" role="region" aria-label={t('bulkDrafts.picked', { count: picked.length })}>
-          <span className="text-foreground tabular-nums">{t('bulkDrafts.picked', { count: picked.length })}</span>
-          {!archived && picked.length >= DRAFTS_FROM_MEDIA_MAX && <span className="text-xs text-warning">{t('bulkDrafts.max', { max: DRAFTS_FROM_MEDIA_MAX })}</span>}
-          {!archived && (
-            <Button ref={draftsButton} size="sm" aria-haspopup="dialog" className="ml-auto" onClick={() => setDrafting({ key: Date.now(), files: picked })}>
-              {t('bulkDrafts.open')}
-            </Button>
-          )}
-          <Button size="sm" variant={archived ? 'default' : 'outline'} className={cn(archived && 'ml-auto')} loading={archiveFiles.isPending} onClick={() => archiveFiles.mutate({ fileIds: picked.map((p) => p.fileId), restore: archived })}>
-            {t(archived ? 'libraryRestorePicked' : 'libraryArchivePicked', { count: picked.length })}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setPicked([])}>
-            {t('bulkDrafts.clear')}
-          </Button>
-        </div>
+        <StickyActionBar
+          role="region"
+          aria-label={t('bulkDrafts.picked', { count: picked.length })}
+          className="rounded-xl border"
+          status={
+            <span className="flex flex-wrap items-center gap-2 text-foreground">
+              <span className="tabular-nums">{t('bulkDrafts.picked', { count: picked.length })}</span>
+              {!archived && picked.length >= DRAFTS_FROM_MEDIA_MAX && <span className="text-xs text-warning">{t('bulkDrafts.max', { max: DRAFTS_FROM_MEDIA_MAX })}</span>}
+            </span>
+          }
+          actions={
+            <>
+              {!archived && (
+                <Button ref={draftsButton} size="sm" aria-haspopup="dialog" onClick={() => setDrafting({ key: Date.now(), files: picked })}>
+                  {t('bulkDrafts.open')}
+                </Button>
+              )}
+              <Button size="sm" variant={archived ? 'default' : 'outline'} loading={archiveFiles.isPending} onClick={() => archiveFiles.mutate({ fileIds: picked.map((p) => p.fileId), restore: archived })}>
+                {t(archived ? 'libraryRestorePicked' : 'libraryArchivePicked', { count: picked.length })}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setPicked([])}>
+                {t('bulkDrafts.clear')}
+              </Button>
+            </>
+          }
+        />
       )}
       {archiveDone && (
         <p className="text-sm text-muted-foreground" role="status">
@@ -253,10 +285,10 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
-            {items.map((item) => {
+            {items.map((item, idx) => {
               const order = picked.findIndex((p) => p.fileId === item.fileId);
               return (
-              <li key={item.fileId} className="relative">
+              <li key={item.fileId} className={cn('relative', idx >= 10 && '[content-visibility:auto] [contain-intrinsic-size:auto_14rem]')}>
                 {canWrite && (
                   <span className="absolute top-3 left-3 z-10 flex items-center gap-1 rounded-md bg-card/90 px-1 py-0.5">
                     <Checkbox
@@ -281,21 +313,30 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
                   )}
                 >
                   <Thumb fileId={item.fileId} alt={item.filename} mime={item.mime} durationMs={item.durationMs} className="aspect-square" />
-                  <span className="block truncate text-xs text-foreground" title={item.filename}>
-                    {item.filename}
-                  </span>
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="block truncate text-xs text-foreground" />}>
+                      {item.filename}
+                    </TooltipTrigger>
+                    <TooltipContent>{item.filename}</TooltipContent>
+                  </Tooltip>
                   <span className="block text-xs text-subtle-foreground tabular-nums">
                     {f.fileSize(item.sizeBytes)} · {item.usedIn > 0 ? t('libraryUsedIn', { count: String(item.usedIn) }) : t('libraryUnused')}
                   </span>
                   {item.tags.length > 0 && (
-                    <span className="block truncate text-xs text-muted-foreground" title={item.tags.join(', ')}>
-                      {item.tags.join(' · ')}
-                    </span>
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="block truncate text-xs text-muted-foreground" />}>
+                        {item.tags.join(' · ')}
+                      </TooltipTrigger>
+                      <TooltipContent>{item.tags.join(', ')}</TooltipContent>
+                    </Tooltip>
                   )}
                   {item.credit && (
-                    <span className="block truncate text-xs text-subtle-foreground" title={item.credit.photographer}>
-                      Pexels · {item.credit.photographer}
-                    </span>
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="block truncate text-xs text-subtle-foreground" />}>
+                        Pexels · {item.credit.photographer}
+                      </TooltipTrigger>
+                      <TooltipContent>{item.credit.photographer}</TooltipContent>
+                    </Tooltip>
                   )}
                 </button>
               </li>
@@ -447,38 +488,20 @@ function SocialOnboardingCard({ slug, canConnect, showMemberNote }: { slug: stri
     {
       title: t('onboarding.stepComposeTitle'),
       hint: t('onboarding.stepComposeHint'),
-      icon: (
-        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M11.5 2.5l2 2L5.5 12.5l-3 .5.5-3 8.5-7.5z" />
-        </svg>
-      ),
+      icon: <PenLine aria-hidden="true" className="size-4 text-primary" />,
     },
     {
       title: t('onboarding.stepScheduleTitle'),
       hint: t('onboarding.stepScheduleHint'),
-      icon: (
-        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="2" y="3" width="12" height="11" rx="2" />
-          <path d="M5 1.5v3M11 1.5v3M2 7h12" />
-        </svg>
-      ),
+      icon: <Calendar aria-hidden="true" className="size-4 text-primary" />,
     },
     {
       title: t('onboarding.stepPublishTitle'),
       hint: t('onboarding.stepPublishHint'),
-      icon: (
-        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M14 2L7 9M14 2l-4 12-3-5-5-3 12-4z" />
-        </svg>
-      ),
+      icon: <Send aria-hidden="true" className="size-4 text-primary" />,
     },
   ];
-  const checkIcon = (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 text-primary" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="8" cy="8" r="6" />
-      <path d="M5.5 8l1.75 1.75L10.75 6.25" />
-    </svg>
-  );
+  const checkIcon = <CheckCircle2 aria-hidden="true" className="size-4 shrink-0 text-primary" />;
   return (
     <Card className="block space-y-6 p-6 sm:p-8" data-testid="social-onboarding-card">
       <div className="max-w-xl space-y-3">
@@ -737,9 +760,7 @@ export function SocialPage() {
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" size="lg" className="max-md:min-h-11" />}>
                 {t('tools.open')}
-                <span aria-hidden="true" className="text-muted-foreground">
-                  ▾
-                </span>
+                <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 {canWrite && !noChannels && (
@@ -797,84 +818,92 @@ export function SocialPage() {
                 tabs and three views, not ten tabs. The tabs wrap at phone width so the page never scrolls sideways (#1043);
                 the active tab's underline sits at the foot of its own tab (#1230). */}
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b">
-              <TabsList variant="line" className="flex-wrap justify-start gap-y-2 group-data-horizontal/tabs:h-auto">
-                {SOCIAL_STATUS_TABS.map((id) => (
-                  <TabsTrigger key={id} value={id} className="h-8 flex-none px-3 group-data-horizontal/tabs:after:bottom-0">
-                    {t(`tabs.${id}`)}
-                    {id === 'review' && reviewCount > 0 && <span className="ml-1.5 rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{reviewCount}</span>}
-                    {id === 'attention' && attentionCount > 0 && <span className="ml-1.5 rounded-full bg-destructive px-1.5 text-xs text-primary-foreground">{attentionCount}</span>}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-              <div className="flex gap-1 pb-1" role="group" aria-label={t('postViews.label')}>
-                {SOCIAL_VIEWS.map((v) => (
-                  <Button key={v} variant={view === v ? 'secondary' : 'ghost'} size="sm" aria-pressed={view === v} onClick={() => setTab(tabOfView(v, lastStatus))}>
-                    {t(`postViews.${v}`)}
-                  </Button>
-                ))}
+              <div className="scroll-fade-x min-w-0 flex-1 overflow-x-auto [scroll-padding-inline:0.75rem]">
+                <TabsList variant="line" className="min-w-max flex-nowrap justify-start group-data-horizontal/tabs:h-auto">
+                  {SOCIAL_STATUS_TABS.map((id) => (
+                    <TabsTrigger key={id} value={id} className="h-8 flex-none px-3 whitespace-nowrap max-md:min-h-11 group-data-horizontal/tabs:after:bottom-0">
+                      {t(`tabs.${id}`)}
+                      {id === 'review' && reviewCount > 0 && <span className="ml-1.5 rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{reviewCount}</span>}
+                      {id === 'attention' && attentionCount > 0 && <span className="ml-1.5 rounded-full bg-destructive px-1.5 text-xs text-primary-foreground tabular-nums">{attentionCount}</span>}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
               </div>
+              <SegmentedControl value={view} onValueChange={(next) => setTab(tabOfView(next as SocialView, lastStatus))} size="sm" className="mb-1 shrink-0" aria-label={t('postViews.label')}>
+                {SOCIAL_VIEWS.map((v) => (
+                  <SegmentedControlItem key={v} value={v}>
+                    {t(`postViews.${v}`)}
+                  </SegmentedControlItem>
+                ))}
+              </SegmentedControl>
             </div>
           </>
         )}
         {(postFilters || labelFilter) && (
-          <div className="flex flex-wrap items-end gap-3">
-            {labelFilter && (
-              <label className="text-xs">
-                <span className="text-subtle-foreground">{t('filters.label')}</span>
-                <NativeSelect className="mt-1 w-48" value={search.label ?? ''} onChange={(e) => setSearch({ label: e.target.value || undefined })}>
-                  <NativeSelectOption value="">{t('filters.allLabels')}</NativeSelectOption>
-                  {labelList.map((l) => (
-                    <NativeSelectOption key={l.id} value={l.id}>
-                      {l.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </label>
-            )}
-            {postFilters && (
-              <>
-                <label className="text-xs">
-                  <span className="text-subtle-foreground">{t('filters.channel')}</span>
-                  <NativeSelect className="mt-1 w-56" value={search.channel ?? ''} onChange={(e) => setSearch({ channel: e.target.value || undefined })}>
-                    <NativeSelectOption value="">{t('filters.allChannels')}</NativeSelectOption>
-                    {(channels.data ?? []).filter((c) => scope.allows(c.id)).map((c) => (
-                      <NativeSelectOption key={c.id} value={c.id}>
-                        {c.displayName} · {providerName(c.provider)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </label>
+          <FilterBar
+            search={
+              postFilters ? (
                 <label className="min-w-48 flex-1 text-xs sm:max-w-80">
                   <span className="text-subtle-foreground">{t('filters.search')}</span>
                   <Input type="search" className="mt-1" value={text} placeholder={t('filters.searchPlaceholder')} onChange={(e) => setText(e.target.value)} />
                 </label>
-                {(listTab === 'review' || listTab === 'done' || tab === 'board') && (
+              ) : undefined
+            }
+            filters={
+              <>
+                {labelFilter && (
+                  <label className="text-xs">
+                    <span className="text-subtle-foreground">{t('filters.label')}</span>
+                    <NativeSelect className="mt-1 w-48" value={search.label ?? ''} onChange={(e) => setSearch({ label: e.target.value || undefined })}>
+                      <NativeSelectOption value="">{t('filters.allLabels')}</NativeSelectOption>
+                      {labelList.map((l) => (
+                        <NativeSelectOption key={l.id} value={l.id}>
+                          {l.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                )}
+                {postFilters && (
                   <>
                     <label className="text-xs">
-                      <span className="text-subtle-foreground">{t('filters.from')}</span>
-                      <DateInput aria-label={t('filters.from')} className="mt-1 w-44" value={search.from ?? ''} onChange={(from) => setSearch({ from: from || undefined })} />
+                      <span className="text-subtle-foreground">{t('filters.channel')}</span>
+                      <NativeSelect className="mt-1 w-56" value={search.channel ?? ''} onChange={(e) => setSearch({ channel: e.target.value || undefined })}>
+                        <NativeSelectOption value="">{t('filters.allChannels')}</NativeSelectOption>
+                        {(channels.data ?? []).filter((c) => scope.allows(c.id)).map((c) => (
+                          <NativeSelectOption key={c.id} value={c.id}>
+                            {c.displayName} · {providerName(c.provider)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
                     </label>
-                    <label className="text-xs">
-                      <span className="text-subtle-foreground">{t('filters.to')}</span>
-                      <DateInput aria-label={t('filters.to')} className="mt-1 w-44" value={search.to ?? ''} onChange={(to) => setSearch({ to: to || undefined })} />
-                    </label>
+                    {(listTab === 'review' || listTab === 'done' || tab === 'board') && (
+                      <>
+                        <label className="text-xs">
+                          <span className="text-subtle-foreground">{t('filters.from')}</span>
+                          <DateInput aria-label={t('filters.from')} className="mt-1 w-44" value={search.from ?? ''} onChange={(from) => setSearch({ from: from || undefined })} />
+                        </label>
+                        <label className="text-xs">
+                          <span className="text-subtle-foreground">{t('filters.to')}</span>
+                          <DateInput aria-label={t('filters.to')} className="mt-1 w-44" value={search.to ?? ''} onChange={(to) => setSearch({ to: to || undefined })} />
+                        </label>
+                      </>
+                    )}
+                    {/* Whose posts matters from two members on (#3655); a link that names someone still shows the filter. */}
+                    {(members.length >= 2 || Boolean(search.assignee || search.author)) && (
+                      <>
+                        {memberFilter('assignee')}
+                        {memberFilter('author')}
+                      </>
+                    )}
                   </>
                 )}
               </>
-            )}
-            {/* Whose posts matters from two members on (#3655); a link that names someone still shows the filter. */}
-            {postFilters && (members.length >= 2 || Boolean(search.assignee || search.author)) && (
-              <>
-                {memberFilter('assignee')}
-                {memberFilter('author')}
-              </>
-            )}
-            {(postFilters ? filtered : Boolean(search.label)) && (
-              <Button variant="ghost" onClick={() => setSearch({ channel: undefined, label: undefined, q: undefined, from: undefined, to: undefined, assignee: undefined, author: undefined })}>
-                {t('filters.clear')}
-              </Button>
-            )}
-          </div>
+            }
+            hasActiveFilters={postFilters ? filtered : Boolean(search.label)}
+            onClearAll={clearFilters}
+            clearLabel={t('filters.clear')}
+          />
         )}
         {/* Named filters, private or shared with the team (#1300), applied in one click, the address takes them. Offered after
             the filters, and "save" only while one is set (#3655). */}

@@ -4,9 +4,9 @@
 // - Topics & Hosted Forms: create/manage consent topics and hosted signup forms (/-/f/<slug>).
 // - CSV Import: parse CSV, preview classification/suppressions, and import with double opt-in (default) or attested Decree 91/2020 + PDPL consent.
 // - Sender domains: verify SPF, DKIM and DMARC for org sending domains.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_CONSENT_ORIGINS,
@@ -26,6 +26,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -40,11 +41,11 @@ import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
 import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
-import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, TableSkeleton, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { DEFAULT_EMAIL_TAB, EMAIL_TABS, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
+import { DEFAULT_EMAIL_TAB, parseEmailSearch, type EmailTab } from '../lib/email-search.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
@@ -279,9 +280,9 @@ function DomainCard({ domain, onChecked }: { domain: EmailSenderDomain; onChecke
             {t('checkNow')}
           </Button>
           <ConfirmDialog
+            title={t('removeTitle', { domain: domain.domain })}
             render={<Button type="button" variant="outline" className={TOUCH_BUTTON} aria-label={t('removeFor', { domain: domain.domain })} />}
             disabled={remove.isPending}
-            title={t('removeTitle', { domain: domain.domain })}
             description={t('removeBody')}
             confirm={t('removeConfirm')}
             cancel={t('keep')}
@@ -435,9 +436,10 @@ function ConsentHistoryPanel({ contact, onClose }: { contact: EmailContact | nul
   );
 }
 
-function ContactsTab({ topics }: { topics: EmailTopic[] }) {
+function ContactsTab({ topics, orgSlug }: { topics: EmailTopic[]; orgSlug?: string | undefined }) {
   const t = useTranslations('email.contacts');
   const tCommon = useTranslations('common');
+  const tFilters = useTranslations('social.filters');
   const [addOpen, setAddOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [topicFilter, setTopicFilter] = useState('');
@@ -448,6 +450,22 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
   const [source, setSource] = useState<'' | EmailConsentOrigin>('');
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [historyContact, setHistoryContact] = useState<EmailContact | null>(null);
+  const activeSessionRef = useRef({ slug: orgSlug, mounted: true });
+  activeSessionRef.current.slug = orgSlug;
+  useEffect(() => {
+    activeSessionRef.current.mounted = true;
+    return () => {
+      activeSessionRef.current.mounted = false;
+    };
+  }, []);
+  const pendingSubsRef = useRef<Set<string>>(new Set());
+  const [pendingSubs, setPendingSubs] = useState<ReadonlySet<string>>(() => new Set());
+  const [subErrors, setSubErrors] = useState<Readonly<Record<string, string>>>({});
+  const setSubPending = (key: string, active: boolean) => {
+    if (active) pendingSubsRef.current.add(key);
+    else pendingSubsRef.current.delete(key);
+    setPendingSubs(new Set(pendingSubsRef.current));
+  };
   const searchId = useId();
   const topicFilterId = useId();
   const statusFilterId = useId();
@@ -482,10 +500,85 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
 
   const changeSub = useMutation(
     orpc.email.changeSubscription.mutationOptions({
-      onSuccess: async () => {
+      onMutate: async (vars) => {
+        const subKey = `${vars.contactPointId}:${vars.topicId}`;
+        const sessionSlug = activeSessionRef.current.slug;
+        setSubPending(subKey, true);
+        setSubErrors((curr) => {
+          if (!(subKey in curr)) return curr;
+          const next = { ...curr };
+          delete next[subKey];
+          return next;
+        });
+        await queryClient.cancelQueries({ queryKey: orpc.email.contacts.key() });
+        const prevByKey = new Map<QueryKey, EmailSubscriptionStatus>();
+        for (const [key, data] of queryClient.getQueriesData({ queryKey: orpc.email.contacts.key() })) {
+          if (!data || typeof data !== 'object' || !('contacts' in data)) continue;
+          const list = (data as { contacts?: readonly EmailContact[] }).contacts;
+          if (!Array.isArray(list)) continue;
+          const hit = list.find((c) => c.id === vars.contactPointId)?.subscriptions.find((s) => s.topicId === vars.topicId);
+          if (hit) prevByKey.set(key, hit.status);
+        }
+        const nextStatus: EmailSubscriptionStatus = vars.action === 'opt_out' ? 'unsubscribed' : 'subscribed';
+        queryClient.setQueriesData({ queryKey: orpc.email.contacts.key() }, (old: unknown) => {
+          if (!old || typeof old !== 'object' || !('contacts' in old)) return old;
+          const data = old as { contacts?: readonly EmailContact[] };
+          if (!Array.isArray(data.contacts)) return old;
+          return {
+            ...old,
+            contacts: data.contacts.map((contact) =>
+              contact.id !== vars.contactPointId
+                ? contact
+                : {
+                    ...contact,
+                    subscriptions: contact.subscriptions.map((sub) =>
+                      sub.topicId === vars.topicId ? { ...sub, status: nextStatus } : sub,
+                    ),
+                  },
+            ),
+          };
+        });
+        return { subKey, sessionSlug, prevByKey };
+      },
+      onError: (err, vars, ctx) => {
+        if (!ctx || !activeSessionRef.current.mounted || activeSessionRef.current.slug !== ctx.sessionSlug) return;
+        const { prevByKey, subKey } = ctx;
+        for (const [key, prevStatus] of prevByKey) {
+          queryClient.setQueryData(key, (current: unknown) => {
+            if (!current || typeof current !== 'object' || !('contacts' in current)) return current;
+            const data = current as { contacts?: readonly EmailContact[] };
+            if (!Array.isArray(data.contacts)) return current;
+            return {
+              ...current,
+              contacts: data.contacts.map((contact) =>
+                contact.id !== vars.contactPointId
+                  ? contact
+                  : {
+                      ...contact,
+                      subscriptions: contact.subscriptions.map((sub) =>
+                        sub.topicId === vars.topicId ? { ...sub, status: prevStatus } : sub,
+                      ),
+                    },
+              ),
+            };
+          });
+        }
+        setSubErrors((curr) => ({ ...curr, [subKey]: errorMessage(err) }));
+      },
+      onSuccess: () => {
         toast(t('updatedToast'));
-        await refreshContacts();
-        await refreshTopics();
+      },
+      onSettled: async (_data, _err, vars, ctx) => {
+        const subKey = ctx?.subKey ?? `${vars.contactPointId}:${vars.topicId}`;
+        setSubPending(subKey, false);
+        if (
+          activeSessionRef.current.mounted &&
+          activeSessionRef.current.slug === ctx?.sessionSlug &&
+          pendingSubsRef.current.size === 0
+        ) {
+          await refreshContacts();
+          await refreshTopics();
+        }
       },
     }),
   );
@@ -514,43 +607,56 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-48 flex-1 space-y-1.5">
-          <label htmlFor={searchId} className="block text-sm font-medium text-foreground">
-            {t('searchLabel')}
-          </label>
-          <Input id={searchId} value={search} placeholder={t('searchPlaceholder')} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-        <div className="space-y-1.5">
-          <label htmlFor={topicFilterId} className="block text-sm font-medium text-foreground">
-            {t('topicFilter')}
-          </label>
-          <NativeSelect id={topicFilterId} value={topicFilter} onChange={(e) => setTopicFilter(e.target.value)}>
-            <NativeSelectOption value="">{t('allTopics')}</NativeSelectOption>
-            {topics.map((tp) => (
-              <NativeSelectOption key={tp.id} value={tp.id}>
-                {tp.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <div className="space-y-1.5">
-          <label htmlFor={statusFilterId} className="block text-sm font-medium text-foreground">
-            {t('statusFilter')}
-          </label>
-          <NativeSelect id={statusFilterId} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as '' | EmailSubscriptionStatus)}>
-            <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
-            <NativeSelectOption value="subscribed">{t('subStatus.subscribed')}</NativeSelectOption>
-            <NativeSelectOption value="pending">{t('subStatus.pending')}</NativeSelectOption>
-            <NativeSelectOption value="unsubscribed">{t('subStatus.unsubscribed')}</NativeSelectOption>
-          </NativeSelect>
-        </div>
-      </div>
+      <FilterBar
+        search={
+          <div className="min-w-48 flex-1 space-y-1.5 sm:max-w-xs">
+            <label htmlFor={searchId} className="block text-sm font-medium text-foreground">
+              {t('searchLabel')}
+            </label>
+            <Input id={searchId} value={search} placeholder={t('searchPlaceholder')} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+        }
+        filters={
+          <>
+            <div className="space-y-1.5">
+              <label htmlFor={topicFilterId} className="block text-sm font-medium text-foreground">
+                {t('topicFilter')}
+              </label>
+              <NativeSelect id={topicFilterId} value={topicFilter} onChange={(e) => setTopicFilter(e.target.value)}>
+                <NativeSelectOption value="">{t('allTopics')}</NativeSelectOption>
+                {topics.map((tp) => (
+                  <NativeSelectOption key={tp.id} value={tp.id}>
+                    {tp.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={statusFilterId} className="block text-sm font-medium text-foreground">
+                {t('statusFilter')}
+              </label>
+              <NativeSelect id={statusFilterId} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as '' | EmailSubscriptionStatus)}>
+                <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
+                <NativeSelectOption value="subscribed">{t('subStatus.subscribed')}</NativeSelectOption>
+                <NativeSelectOption value="pending">{t('subStatus.pending')}</NativeSelectOption>
+                <NativeSelectOption value="unsubscribed">{t('subStatus.unsubscribed')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          </>
+        }
+        hasActiveFilters={Boolean(search.trim() || topicFilter || statusFilter)}
+        onClearAll={() => {
+          setSearch('');
+          setTopicFilter('');
+          setStatusFilter('');
+        }}
+        clearLabel={tFilters('clear')}
+      />
 
       {contactsQuery.isError ? (
         <ErrorText>{t('loadError')}</ErrorText>
       ) : !contactsQuery.data ? (
-        <CardSkeleton />
+        <TableSkeleton columns={4} rows={5} />
       ) : contactsQuery.data.contacts.length === 0 ? (
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
@@ -586,7 +692,7 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
                             variant="ghost"
                             size="sm"
                             className={`${TOUCH_BUTTON} px-2 text-xs`}
-                            disabled={changeSub.isPending}
+                            disabled={pendingSubs.has(`${contact.id}:${sub.topicId}`)}
                             onClick={() =>
                               changeSub.mutate({
                                 contactPointId: contact.id,
@@ -614,7 +720,9 @@ function ContactsTab({ topics }: { topics: EmailTopic[] }) {
           ))}
         </DataTable>
       )}
-      {changeSub.error && <ErrorText>{errorMessage(changeSub.error)}</ErrorText>}
+      {Object.values(subErrors).map((msg, idx) => (
+        <ErrorText key={`${idx}:${msg}`}>{msg}</ErrorText>
+      ))}
 
       <Sheet
         open={addOpen}
@@ -1305,8 +1413,12 @@ export function EmailQuickStartBanner({
   );
 }
 
+const EMAIL_CAMPAIGNS_GROUP: readonly EmailTab[] = ['campaigns', 'sequences'];
+const EMAIL_AUDIENCES_GROUP: readonly EmailTab[] = ['audiences', 'contacts', 'import'];
+
 export function EmailPage() {
   const t = useTranslations('email');
+  const tNav = useTranslations('nav');
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false });
   const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
@@ -1368,9 +1480,51 @@ export function EmailPage() {
     (!canManage || domains.data !== undefined);
   const showQuickStart = quickStartReady && ((canManage && !hasVerifiedDomain) || !hasCampaign);
 
+  const sectionHeader = (() => {
+    switch (tab) {
+      case 'campaigns':
+      case 'sequences':
+        return {
+          title: tNav('engageSidebar.emailCampaigns'),
+          subtitle: tab === 'sequences' ? t('sequences.subtitle') : t('campaigns.subtitle'),
+        };
+      case 'audiences':
+      case 'contacts':
+      case 'import':
+        return {
+          title: tNav('engageSidebar.emailAudiences'),
+          subtitle: t('audiences.subtitle'),
+        };
+      case 'templates':
+        return {
+          title: tNav('engageSidebar.emailTemplates'),
+          subtitle: t('templates.subtitle'),
+        };
+      case 'topics':
+        return {
+          title: tNav('engageSidebar.emailTopics'),
+          subtitle: t('topicsTab.formsSectionTitle'),
+        };
+      case 'domains':
+        return {
+          title: tNav('engageSidebar.emailDomains'),
+          subtitle: t('domainHint'),
+        };
+      case 'messages':
+        return {
+          title: tNav('engageSidebar.emailMessages'),
+          subtitle: t('messages.subtitle'),
+        };
+    }
+  })();
+
+  const isCampaignsGroup = EMAIL_CAMPAIGNS_GROUP.includes(tab);
+  const isAudiencesGroup = EMAIL_AUDIENCES_GROUP.includes(tab);
+  const memberRole = role === 'owner' || role === 'admin' ? role : 'member';
+
   return (
     <div className="space-y-6">
-      <PageHeader title={t('title')} subtitle={t('subtitle')} />
+      <PageHeader title={sectionHeader.title} subtitle={sectionHeader.subtitle} />
       {showQuickStart && (
         <EmailQuickStartBanner
           canManage={canManage}
@@ -1381,84 +1535,96 @@ export function EmailPage() {
           onSelectTab={setTab}
         />
       )}
-      <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-6">
-        <div className="overflow-x-auto border-b border-border">
-          <TabsList
-            variant="line"
-            aria-label={t('title')}
-            className="flex-nowrap justify-start snap-x snap-proximity group-data-horizontal/tabs:h-auto"
-          >
-            {EMAIL_TABS.map((key) => (
-              <TabsTrigger key={key} value={key} className="min-h-11 shrink-0 snap-start md:min-h-9">
-                {t(`tabs.${key}`)}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
 
-        <TabsContent value="contacts">
-          <ContactsTab topics={topics} />
-        </TabsContent>
-        <TabsContent value="audiences">
-          <EmailAudiencesPanel topics={topics} />
-        </TabsContent>
-        <TabsContent value="campaigns">
-          <EmailCampaignsPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
-        </TabsContent>
-        <TabsContent value="sequences">
-          <EmailSequencesPanel topics={topics} role={role === 'owner' || role === 'admin' ? role : 'member'} />
-        </TabsContent>
-        <TabsContent value="topics">
-          <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />
-        </TabsContent>
-        <TabsContent value="import">
-          <CsvImportTab topics={topics} />
-        </TabsContent>
-        <TabsContent value="templates">
-          {!canManage ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              {t('managersOnly')}
-            </p>
+      {isCampaignsGroup ? (
+        <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-5">
+          <div className="scroll-fade-x overflow-x-auto border-b border-border [scroll-padding-inline:0.75rem]">
+            <TabsList
+              variant="line"
+              aria-label={tNav('engageSidebar.emailCampaigns')}
+              className="flex-nowrap justify-start snap-x snap-proximity group-data-horizontal/tabs:h-auto"
+            >
+              {EMAIL_CAMPAIGNS_GROUP.map((key) => (
+                <TabsTrigger key={key} value={key} className="min-h-11 shrink-0 snap-start md:min-h-9">
+                  {t(`tabs.${key}`)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <TabsContent value="campaigns" keepMounted>
+            <EmailCampaignsPanel topics={topics} role={memberRole} active={tab === 'campaigns'} orgSlug={slug} />
+          </TabsContent>
+          <TabsContent value="sequences" keepMounted>
+            <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} />
+          </TabsContent>
+        </Tabs>
+      ) : isAudiencesGroup ? (
+        <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-5">
+          <div className="scroll-fade-x overflow-x-auto border-b border-border [scroll-padding-inline:0.75rem]">
+            <TabsList
+              variant="line"
+              aria-label={tNav('engageSidebar.emailAudiences')}
+              className="flex-nowrap justify-start snap-x snap-proximity group-data-horizontal/tabs:h-auto"
+            >
+              {EMAIL_AUDIENCES_GROUP.map((key) => (
+                <TabsTrigger key={key} value={key} className="min-h-11 shrink-0 snap-start md:min-h-9">
+                  {t(`tabs.${key}`)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <TabsContent value="audiences" keepMounted>
+            <EmailAudiencesPanel topics={topics} active={tab === 'audiences'} />
+          </TabsContent>
+          <TabsContent value="contacts">
+            <ContactsTab topics={topics} orgSlug={slug} />
+          </TabsContent>
+          <TabsContent value="import">
+            <CsvImportTab topics={topics} />
+          </TabsContent>
+        </Tabs>
+      ) : tab === 'topics' ? (
+        <TopicsFormsTab canManage={canManage} topics={topics} forms={forms} />
+      ) : tab === 'templates' ? (
+        !canManage ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {t('managersOnly')}
+          </p>
+        ) : (
+          <EmailTemplatesPanel />
+        )
+      ) : tab === 'messages' ? (
+        !canManage ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            {t('managersOnly')}
+          </p>
+        ) : (
+          <EmailMessagesPanel />
+        )
+      ) : !canManage ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          {t('managersOnly')}
+        </p>
+      ) : (
+        <div className="space-y-6">
+          <Card padding="md">
+            <AddDomain />
+          </Card>
+          {domains.isError ? (
+            <ErrorText>{t('loadError')}</ErrorText>
+          ) : !domains.data ? (
+            <CardSkeleton />
+          ) : domains.data.domains.length === 0 ? (
+            <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
           ) : (
-            <EmailTemplatesPanel />
-          )}
-        </TabsContent>
-        <TabsContent value="messages">
-          {!canManage ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              {t('managersOnly')}
-            </p>
-          ) : (
-            <EmailMessagesPanel />
-          )}
-        </TabsContent>
-        <TabsContent value="domains">
-          {!canManage ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              {t('managersOnly')}
-            </p>
-          ) : (
-            <div className="space-y-6">
-              <Card padding="md">
-                <AddDomain />
-              </Card>
-              {domains.isError ? (
-                <ErrorText>{t('loadError')}</ErrorText>
-              ) : !domains.data ? (
-                <CardSkeleton />
-              ) : domains.data.domains.length === 0 ? (
-                <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
-              ) : (
-                <div className="space-y-4">
-                  {domains.data.domains.map((domain) => (
-                    <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
-                  ))}
-                </div>
-              )}
+            <div className="space-y-4">
+              {domains.data.domains.map((domain) => (
+                <DomainCard key={domain.id} domain={domain} onChecked={() => setWatchUntil(Date.now() + WATCH_MS)} />
+              ))}
             </div>
           )}
-        </TabsContent>
-      </Tabs>
+        </div>
+      )}
     </div>
   );
 }
