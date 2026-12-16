@@ -119,7 +119,7 @@ function makeFixtureQueries(killSwitchStopped: () => boolean) {
           partyId: PARTY_ID,
           partyName: 'Nguyen Van A',
           openBalance: '1000000',
-          oldestDate: '2026-10-01',
+          oldestDate: '2026-10-01', isOverdue: false,
           candidates: [
             {
               documentId: DOC_ID,
