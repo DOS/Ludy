@@ -4164,57 +4164,23 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     testState.queryHandlers.clear();
     const PROJECT_B_ID = '00000000-0000-4000-8000-000000000099';
     const THREAD_B_ID = '00000000-0000-4000-8000-000000000088';
-    const orgAThread: ProjectCommsThreadItem = {
+    const orgAThread = makeCommsThread({
       id: THREAD_1_ID,
-      projectId: PROJECT_ID,
-      channelId: CHANNEL_ID,
-      channelSlug: 'general',
-      channelName: 'Thảo luận chung',
       title: 'Luồng bí mật Org A',
-      status: 'open',
-      pinned: false,
-      linkedTaskId: null,
-      createdBy: USER_1_ID,
-      lastMessageAt: '2026-12-15T08:00:00.000Z',
-      messageCount: 1,
-      unreadCount: 0,
-      muted: false,
-      createdAt: '2026-12-15T08:00:00.000Z',
-      updatedAt: '2026-12-15T08:00:00.000Z',
-    };
-    const orgAMsg: ProjectCommsMessageItem = {
+    });
+    const orgAMsg = makeCommsMessage({
       id: MSG_1_ID,
-      projectId: PROJECT_ID,
       threadId: THREAD_1_ID,
-      authorUserId: USER_1_ID,
       body: 'Tin nhắn nội bộ Org A',
-      mentions: [],
-      linkedTaskId: null,
-      reactions: {},
-      editedAt: null,
-      deletedAt: null,
-      scheduledFor: null,
-      publishedAt: '2026-12-15T08:00:00.000Z',
-      createdAt: '2026-12-15T08:00:00.000Z',
-      updatedAt: '2026-12-15T08:00:00.000Z',
-    };
+    });
     testState.client.setQueryData(['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }], {
       projectId: PROJECT_ID,
       channels: [
-        {
-          id: CHANNEL_ID,
-          projectId: PROJECT_ID,
+        makeCommsChannel({
           slug: 'general',
-          name: 'Thảo luận chung',
-          description: null,
-          isDefault: true,
-          archivedAt: null,
-          createdBy: USER_1_ID,
           threadCount: 1,
           unreadCount: 0,
-          createdAt: '2026-12-15T01:00:00.000Z',
-          updatedAt: '2026-12-15T01:00:00.000Z',
-        } satisfies ProjectCommsChannelItem,
+        }),
       ],
       unreadTotal: 0,
     });
@@ -4296,18 +4262,20 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     enterTestOrg('org-a');
     testState.queryHandlers.clear();
     const orgAInboxItem: ProjectCommsInboxItem = {
+      threadId: THREAD_1_ID,
       projectId: PROJECT_ID,
       projectName: 'Dự án Org A',
       channelId: CHANNEL_ID,
+      channelSlug: 'chung',
       channelName: 'Thảo luận chung',
-      threadId: THREAD_1_ID,
-      threadTitle: 'Hộp thư bí mật Org A',
+      title: 'Hộp thư bí mật Org A',
       status: 'open',
-      unreadCount: 2,
-      muted: false,
+      pinned: false,
       lastMessageAt: '2026-12-15T08:00:00.000Z',
-      lastMessageExcerpt: 'Nội dung hộp thư Org A',
-      lastMessageAuthorId: USER_1_ID,
+      messageCount: 1,
+      unreadCount: 2,
+      mentioned: false,
+      muted: false,
     };
     testState.client.setQueryData(['projects', 'comms', 'inbox', 'list', { filter: 'unread', limit: 50 }], {
       unreadTotal: 2,
@@ -4323,6 +4291,7 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
     await act(async () => {
       root3.render(wrapApp(<ProjectCommsInboxPanel orgSlug="org-a" />));
     });
+    expect(container3.textContent).toContain('Dự án Org A');
     expect(container3.textContent).toContain('Hộp thư bí mật Org A');
 
     const pendingOrgBInbox = createDeferred<{ unreadTotal: number; items: ProjectCommsInboxItem[] }>();
@@ -4333,8 +4302,8 @@ describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC quer
       root3.render(wrapApp(<ProjectCommsInboxPanel orgSlug="org-b" />));
     });
     await flushMicrotasks();
+    expect(container3.textContent).not.toContain('Dự án Org A');
     expect(container3.textContent).not.toContain('Hộp thư bí mật Org A');
-    expect(container3.textContent).not.toContain('Nội dung hộp thư Org A');
   });
 
   it('matches real @orpc/tanstack-query keys in matchesQueryKeyPrefix, invalidateQueriesWithOptimisticGuard, and matchesStateQueries', async () => {
