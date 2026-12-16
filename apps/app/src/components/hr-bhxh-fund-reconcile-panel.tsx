@@ -22,7 +22,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.tsx';
+import { HrHubSkeleton } from './hr/hr-skeletons.tsx';
+import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -313,12 +314,21 @@ export function HrBhxhFundReconcilePanel({
       {queryError && <ErrorText>{errorMessage(queryError)}</ErrorText>}
       {explainError && <ErrorText>{errorMessage(explainError)}</ErrorText>}
 
-      {isPending && !data && <TableSkeleton columns={9} rows={4} />}
+      {isPending && !data && (
+        <HrHubSkeleton
+          columns={7}
+          rows={4}
+          hasReadinessBanner
+          hasStatStrip
+          hasToolbar={false}
+          testId="hr-bhxh-fund-reconcile-skeleton"
+        />
+      )}
 
       {data && (
         <div className="space-y-4">
           <div
-            className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+            className="space-y-2 rounded-lg bg-muted/30 p-3 text-xs"
             data-testid="hr-bhxh-fund-reconcile-summary-banner"
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -420,7 +430,7 @@ export function HrBhxhFundReconcilePanel({
             className="grid gap-3 md:grid-cols-2"
             data-testid="hr-bhxh-fund-reconcile-readiness-grid"
           >
-            <div className="rounded-lg border border-border p-3 text-xs">
+            <div className="rounded-lg bg-muted/30 p-3 text-xs">
               <p className="font-medium text-foreground">{t('c12BoxTitle')}</p>
               <p className="mt-1 text-muted-foreground tabular-nums">
                 {t('c12BoxDetail', {
@@ -432,7 +442,7 @@ export function HrBhxhFundReconcilePanel({
                 })}
               </p>
             </div>
-            <div className="rounded-lg border border-border p-3 text-xs">
+            <div className="rounded-lg bg-muted/30 p-3 text-xs">
               <p className="font-medium text-foreground">{t('tk1tsBoxTitle')}</p>
               <p className="mt-1 text-muted-foreground tabular-nums">
                 {t('tk1tsBoxDetail', {
@@ -456,6 +466,7 @@ export function HrBhxhFundReconcilePanel({
           ) : (
             <div data-testid="hr-bhxh-fund-reconcile-table">
               <DataTable
+                scrollFade
                 stacked
                 head={[
                   t('cols.fund'),
@@ -518,7 +529,7 @@ export function HrBhxhFundReconcilePanel({
 
           {explainResult && (
             <div
-              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              className="space-y-3 rounded-lg bg-muted/30 p-4"
               data-testid="hr-bhxh-fund-reconcile-explain-box"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -545,7 +556,7 @@ export function HrBhxhFundReconcilePanel({
                   </ul>
                 </div>
               )}
-              <p className="text-xs text-subtle-foreground">{t('ai.advisoryNote')}</p>
+              <p className="text-xs text-muted-foreground">{t('ai.advisoryNote')}</p>
             </div>
           )}
         </div>

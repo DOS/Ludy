@@ -3845,12 +3845,28 @@ export function NotesPage() {
                 </Button>
               </div>
             )}
-            {!search.q && bucket === 'meetings' && meetingsInstalled() && writer && (
+            {!search.q && bucket === 'meetings' && writer && view !== 'trash' && (
               <NotesMeetingsHub
                 slug={slug}
                 writer={writer}
+                inTrash={false}
                 existingNotes={hubExistingNotes}
-                onOpenNote={(noteId) => go({ list: 'mine', bucket: 'meetings', note: noteId })}
+                notebooks={notebooksList}
+                defaultNotebookId={selectedNotebookObj?.id ?? null}
+                onOpenNote={(noteId, opts) =>
+                  go({
+                    list: opts?.visibility === 'org' ? 'shared' : 'mine',
+                    ...(opts?.notebookId ? { notebook: opts.notebookId } : { bucket: 'meetings' }),
+                    note: noteId,
+                  })
+                }
+                onTranscriptNoteCreated={(created) =>
+                  go({
+                    list: created.visibility === 'org' ? 'shared' : 'mine',
+                    ...(created.notebookId ? { notebook: created.notebookId } : { bucket: 'meetings' }),
+                    note: created.noteId,
+                  })
+                }
               />
             )}
             <div className="mt-3">

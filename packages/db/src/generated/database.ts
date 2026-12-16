@@ -88,6 +88,7 @@ export interface LudyEmailSchema {
 
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
+  'ludy_finance.ad_invoice_posting': FinanceAdInvoicePostingTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
   'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
@@ -420,6 +421,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': ProjectsProjectCommsBookmarkTable;
@@ -1343,6 +1345,7 @@ export interface CrmQuoteTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
+  sent_pdf_sha256: string | null;
 }
 
 /** ludy_crm.sales_order_delivery */
@@ -1794,6 +1797,17 @@ export interface FinanceAccountTable {
   name: ColumnType<string, NotGranted, NotGranted>;
   parent_code: ColumnType<string | null, NotGranted, NotGranted>;
   standard: ColumnType<string, NotGranted, NotGranted>;
+}
+
+/** ludy_finance.ad_invoice_posting */
+export interface FinanceAdInvoicePostingTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  ad_invoice_id: ColumnType<string, string, NotGranted>;
+  journal_voucher_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.bank_account_number */
@@ -7351,6 +7365,21 @@ export interface ProjectsProjectAutomationRunTable {
   detail: ColumnType<unknown, string | undefined, string>;
   error_code: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_calendar_feed */
+export interface ProjectsProjectCalendarFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  privacy_masked: Generated<boolean>;
+  include_milestones: Generated<boolean>;
+  include_tasks: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

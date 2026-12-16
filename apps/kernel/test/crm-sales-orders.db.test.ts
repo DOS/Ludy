@@ -5,6 +5,7 @@
 // isolation; and that audit rows never hold a customer value or a reason. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -22,11 +23,67 @@ import {
   type SalesOrderPage,
   type SalesOrderSummary,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { signQueries } from '@ludy/mod-sign';
+import { BlobNotFoundError, Runtime, contentGeneration, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries, readLogoImage, renderQuotePdf, sentQuotePdfSha256, type QuoteDocumentData } from '@ludy/mod-crm';
+import { signCommands, signQueries } from '@ludy/mod-sign';
+import { createRpcHandler, type RpcContext } from '../src/rpc.ts';
 import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  failNextRead: Error | null = null;
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return contentGeneration(sha256Hex(bytes));
+  }
+  async get(key: string) {
+    if (this.failNextRead) {
+      const err = this.failNextRead;
+      this.failNextRead = null;
+      throw err;
+    }
+    const b = this.blobs.get(key);
+    if (!b) throw new BlobNotFoundError(key);
+    return b;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+function pngCrc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k += 1) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, body: Uint8Array): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length, 0);
+  head.write(type, 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(Buffer.concat([head.subarray(4), body])), 0);
+  return Buffer.concat([head, Buffer.from(body), crc]);
+}
+
+function makeTinyPng(): Uint8Array {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(2, 0);
+  ihdr.writeUInt32BE(2, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const raw = Buffer.from([0, 20, 40, 60, 80, 100, 120, 0, 30, 50, 70, 90, 110, 130]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -57,7 +114,8 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
 
   async function org() {
     const owner = await person('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`);
+    const orgCreated = await createOrg(rt, asUser(owner), `Công ty ${randomUUID().slice(0, 6)}`);
+    const { orgId, slug } = orgCreated;
     const member = await person('member');
     const viewer = await person('viewer');
     await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')", [orgId, member, viewer]));
@@ -83,20 +141,39 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
       const sent = await exec<QuoteSent>(member, 'crm.quote.send', { quoteId: ready.id, version: ready.version, via: 'link' });
       return { deal, quote: sent.quote };
     };
-    const seedQuoteEnvelope = (
+    const seedQuoteEnvelope = async (
       quoteId: string,
-      opts: { status?: string; createdAt?: string; completedAt?: string | null; certificateCode?: string | null } = {},
-    ) =>
-      admin(async (c) => {
-        const fileId = randomUUID();
+      opts: { status?: string; createdAt?: string; completedAt?: string | null; certificateCode?: string | null; sha256?: string } = {},
+    ) => {
+      let sha = opts.sha256;
+      let sizeBytes = 100;
+      if (!sha) {
+        const doc = await query<QuoteDocumentData>(owner, 'crm.quote.document', { quoteId });
+        const pdfBytes = renderQuotePdf({
+          quote: doc.quote,
+          seller: doc.seller,
+          buyer: doc.buyer,
+          issuedOn: doc.issuedOn,
+          logo: null,
+        });
+        sha = sha256Hex(pdfBytes);
+        sizeBytes = pdfBytes.byteLength;
+      }
+      return admin(async (c) => {
+        const candidateFileId = randomUUID();
         const envId = randomUUID();
-        const sha = `${envId.replace(/-/g, '')}${fileId.replace(/-/g, '')}`;
         const storageKey = `org/${orgId}/${sha}`;
         const generation = `content:${sha}`;
         await c.query(
-          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', '100', 'upload', $5)",
-          [orgId, fileId, sha, storageKey, generation],
+          "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation) VALUES ($1, $2, $3, $4, 'quote.pdf', 'application/pdf', $5, 'sign_document', $6) ON CONFLICT (org_id, sha256) DO NOTHING",
+          [orgId, candidateFileId, sha, storageKey, String(sizeBytes), generation],
         );
+        const fileId = (
+          await c.query<{ id: string }>(
+            'SELECT id FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2',
+            [orgId, sha],
+          )
+        ).rows[0]!.id;
         await c.query(
           "INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256, certificate_code, completed_at, created_by, created_at) VALUES ($1, $2, 'Báo giá ký', $3, 'crm_quote', $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::timestamptz, pg_catalog.now()))",
           [
@@ -116,10 +193,11 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
         );
         return envId;
       });
+    };
     const accept = (user: string, quote: Quote, extra: Record<string, unknown> = {}) => exec<QuoteDecided>(user, 'crm.quote.accept', { quoteId: quote.id, version: quote.version, ...extra });
     const orderCount = (quoteId?: string) =>
       admin((c) => c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_crm.sales_order WHERE org_id = $1${quoteId ? ' AND quote_id = $2' : ''}`, quoteId ? [orgId, quoteId] : [orgId]).then((r) => Number(r.rows[0]!.n)));
-    return { orgId, owner, member, viewer, party, exec, query, newDeal, sentQuote, seedQuoteEnvelope, accept, orderCount };
+    return { orgId, slug, owner, member, viewer, party, exec, query, newDeal, sentQuote, seedQuoteEnvelope, accept, orderCount };
   }
 
   async function as<T>(orgId: string, user: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -149,7 +227,7 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...signQueries] });
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...crmCommands, ...signCommands], queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...signQueries] });
   });
 
   afterAll(async () => {
@@ -427,5 +505,246 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
     const secondDecided = await o.accept(o.member, second.quote, { acceptedVia: 'esign' });
     const secondOrder = await o.query<SalesOrder>(o.viewer, 'crm.sales_order.get', { orderId: secondDecided.orderId });
     expect(secondOrder).toMatchObject({ acceptedVia: 'esign', acceptedEnvelopeId: null });
+  });
+
+  it('binds crm.quote.accept to sent_pdf_sha256, preserves NULL-digest legacy quotes, guards sign.envelope.create version, and verifies with-logo quotes via RPC (#9292, #9264)', async () => {
+    const o = await org();
+    const party = await o.party('Công ty Khớp PDF');
+    const { quote } = await o.sentQuote(party);
+    const doc = await o.query<QuoteDocumentData>(o.viewer, 'crm.quote.document', { quoteId: quote.id });
+    expect(quote.sentPdfSha256).toBe(sentQuotePdfSha256(doc));
+    expect(quote.hasSellerLogo).toBe(false);
+
+    // Mismatched PDF SHA-256 on a completed envelope is refused even with newer createdAt.
+    const badEnvId = await o.seedQuoteEnvelope(quote.id, { status: 'completed', sha256: 'e'.repeat(64) });
+    await expect(
+      o.accept(o.member, quote, { acceptedVia: 'esign', acceptedEnvelopeId: badEnvId }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_PDF_MISMATCH', status: 422 });
+
+    // Matching envelope added later succeeds.
+    const goodEnvId = await o.seedQuoteEnvelope(quote.id, { status: 'completed' });
+    await expect(
+      o.accept(o.member, quote, { acceptedVia: 'esign', acceptedEnvelopeId: goodEnvId }),
+    ).resolves.toMatchObject({ quoteId: quote.id, status: 'accepted' });
+
+    // Legacy backward compatibility: a pre-migration sent quote with sent_pdf_sha256 IS NULL still refuses
+    // stale envelopes (createdAt < sent_at) while allowing pre-existing completed envelopes (e.g. pre-freeze logo or older renderer) to record.
+    const legacy = await o.sentQuote(await o.party('Công ty Legacy'));
+    await admin((c) => c.query('UPDATE ludy_crm.quote SET sent_pdf_sha256 = NULL WHERE org_id = $1 AND id = $2', [o.orgId, legacy.quote.id]));
+    const legacyLoaded = await o.query<Quote>(o.viewer, 'crm.quote.get', { quoteId: legacy.quote.id });
+    expect(legacyLoaded.sentPdfSha256).toBeNull();
+    const legacyStaleEnv = await o.seedQuoteEnvelope(legacy.quote.id, {
+      status: 'completed',
+      createdAt: '2020-01-01T00:00:00.000Z',
+    });
+    await expect(
+      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacyStaleEnv }),
+    ).rejects.toMatchObject({ code: 'ACCEPT_ENVELOPE_STALE', status: 409 });
+    const legacySignedEnv = await o.seedQuoteEnvelope(legacy.quote.id, { status: 'completed', sha256: 'f'.repeat(64) });
+    await expect(
+      o.accept(o.member, legacyLoaded, { acceptedVia: 'esign', acceptedEnvelopeId: legacySignedEnv }),
+    ).resolves.toMatchObject({ quoteId: legacy.quote.id, status: 'accepted' });
+
+    // sign.envelope.create rejects expectedQuoteVersion when draft is edited or sent concurrently, and rejects non-crm_quote callers.
+    const raceDeal = await o.newDeal(await o.party('Công ty Đua Phiên Bản'));
+    const d0 = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: raceDeal.id, lines: [] });
+    const d1 = await o.exec<Quote>(o.member, 'crm.quote.save', { quoteId: d0.id, version: d0.version, lines: [item()] });
+    const fileSha = sha256Hex(new TextEncoder().encode('%PDF-1.4\nrace-draft\n'));
+    const uploadedId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, filename, content_type, size_bytes, source, generation, created_by) VALUES ($1, $2, $3, 'draft.pdf', 'application/pdf', '20', 'sign_document', $4, $5) RETURNING id",
+          [o.orgId, fileSha, fileKey(o.orgId, fileSha), contentGeneration(fileSha), o.member],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    await expect(
+      o.exec(o.member, 'sign.envelope.create', {
+        title: 'Sai source kind',
+        sourceKind: 'standalone',
+        sourceFileId: uploadedId,
+        expectedQuoteVersion: d1.version,
+      }),
+    ).rejects.toMatchObject({ code: 'SIGN_INVALID_SOURCE', status: 422 });
+    await expect(
+      o.exec(o.member, 'sign.envelope.create', {
+        title: 'Lệch version nháp',
+        sourceKind: 'crm_quote',
+        sourceId: d1.id,
+        sourceFileId: uploadedId,
+        expectedQuoteVersion: d0.version,
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_VERSION', status: 409 });
+    const sentRace = await o.exec<QuoteSent>(o.member, 'crm.quote.send', { quoteId: d1.id, version: d1.version, via: 'link' });
+    await expect(
+      o.exec(o.member, 'sign.envelope.create', {
+        title: 'Đã gửi trước khi tạo eSign',
+        sourceKind: 'crm_quote',
+        sourceId: d1.id,
+        sourceFileId: uploadedId,
+        expectedQuoteVersion: d1.version,
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_VERSION', status: 409 });
+    await expect(
+      o.exec(o.member, 'sign.envelope.create', {
+        title: 'Khớp version mới',
+        sourceKind: 'crm_quote',
+        sourceId: sentRace.quote.id,
+        sourceFileId: uploadedId,
+        expectedQuoteVersion: sentRace.quote.version,
+      }),
+    ).resolves.toMatchObject({ status: 'draft' });
+
+    // Concurrent quote mutation holds row lock; sign.envelope.create blocks on FOR SHARE, sees new version, and refuses STALE_VERSION.
+    const lockDraft = await o.exec<Quote>(o.member, 'crm.quote.save', { dealId: raceDeal.id, lines: [] });
+    const lockClient = new pg.Client({ connectionString: adminUrl });
+    await lockClient.connect();
+    let lockRacePromise: Promise<{ ok: true; value: unknown } | { ok: false; err: unknown }> | undefined;
+    try {
+      await lockClient.query('BEGIN');
+      await lockClient.query('UPDATE ludy_crm.quote SET version = version + 1 WHERE org_id = $1 AND id = $2', [
+        o.orgId,
+        lockDraft.id,
+      ]);
+      lockRacePromise = o
+        .exec(o.member, 'sign.envelope.create', {
+          title: 'Đua khóa FOR SHARE',
+          sourceKind: 'crm_quote',
+          sourceId: lockDraft.id,
+          sourceFileId: uploadedId,
+          expectedQuoteVersion: lockDraft.version,
+        })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (err: unknown) => ({ ok: false as const, err }),
+        );
+      let waitedForLock = false;
+      const lockDeadline = Date.now() + 3000;
+      while (Date.now() < lockDeadline) {
+        const waiting = await admin((c) =>
+          c
+            .query<{ cnt: number }>(
+              "SELECT count(*)::int AS cnt FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()",
+            )
+            .then((r) => (r.rows[0]?.cnt ?? 0) > 0),
+        );
+        if (waiting) {
+          waitedForLock = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(waitedForLock).toBe(true);
+      await lockClient.query('COMMIT');
+    } catch (err) {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      await lockClient.end();
+    }
+    expect(await lockRacePromise).toMatchObject({ ok: false, err: { code: 'STALE_VERSION', status: 409 } });
+
+    // With-logo quote acceptance through createRpcHandler attests the with-logo PDF digest and still rejects mismatched PDFs.
+    const store = new MemoryStore();
+    const logoBytes = makeTinyPng();
+    const logoSha = sha256Hex(logoBytes);
+    await store.put(fileKey(o.orgId, logoSha), logoBytes);
+    const logoFileId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, image_width, image_height) VALUES ($1, $2, $3, $4, 'logo.png', 'image/png', $5, 'social', 2, 2) RETURNING id",
+          [o.orgId, logoSha, fileKey(o.orgId, logoSha), contentGeneration(logoSha), String(logoBytes.byteLength)],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    await o.exec(o.owner, 'crm.quote_setting.logo_set', { fileId: logoFileId });
+    const withLogo = await o.sentQuote(await o.party('Công ty Có Logo'));
+    expect(withLogo.quote.hasSellerLogo).toBe(true);
+    const logoDoc = await o.query<QuoteDocumentData>(o.viewer, 'crm.quote.document', { quoteId: withLogo.quote.id });
+    const parsedLogo = readLogoImage(logoBytes, 'image/png');
+    expect(parsedLogo).not.toBeNull();
+    const withLogoPdf = renderQuotePdf({
+      quote: logoDoc.quote,
+      seller: logoDoc.seller,
+      buyer: logoDoc.buyer,
+      issuedOn: logoDoc.issuedOn,
+      logo: parsedLogo,
+    });
+    const withLogoPdfSha = sha256Hex(withLogoPdf);
+    expect(withLogoPdfSha).not.toBe(withLogo.quote.sentPdfSha256);
+
+    const rpc = createRpcHandler(
+      rt,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      null,
+      undefined,
+      null,
+      store,
+    );
+    const callAcceptRpc = async (body: Record<string, unknown>) => {
+      const context: RpcContext = {
+        orgSlug: o.slug,
+        user: {
+          userId: o.member,
+          email: 'member@order.test',
+          name: null,
+          aal: 'aal1',
+          sessionId: randomUUID(),
+          mfaAt: null,
+        },
+      };
+      const req = new Request('http://localhost/api/rpc/crm/quotes/accept', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: body }),
+      });
+      const matched = await rpc.handle(req, { prefix: '/api/rpc', context });
+      if (!matched.matched) throw new Error('crm/quotes/accept route not matched');
+      return matched.response;
+    };
+
+    const mismatchEnv = await o.seedQuoteEnvelope(withLogo.quote.id, { status: 'completed', sha256: 'd'.repeat(64) });
+    const badRes = await callAcceptRpc({
+      quoteId: withLogo.quote.id,
+      version: withLogo.quote.version,
+      acceptedVia: 'esign',
+      acceptedEnvelopeId: mismatchEnv,
+    });
+    expect(badRes.status).toBe(422);
+    expect(await badRes.json()).toMatchObject({ json: { code: 'ACCEPT_ENVELOPE_PDF_MISMATCH' } });
+
+    const logoEnv = await o.seedQuoteEnvelope(withLogo.quote.id, { status: 'completed', sha256: withLogoPdfSha });
+    // Transient BlobStore outage returns retryable 503 QUOTE_LOGO_UNAVAILABLE rather than misclassifying the envelope as mismatched.
+    store.failNextRead = new Error('transient blob read failure');
+    const unavailableRes = await callAcceptRpc({
+      quoteId: withLogo.quote.id,
+      version: withLogo.quote.version,
+      acceptedVia: 'esign',
+      acceptedEnvelopeId: logoEnv,
+    });
+    expect(unavailableRes.status).toBe(503);
+    expect(await unavailableRes.json()).toMatchObject({ json: { code: 'QUOTE_LOGO_UNAVAILABLE' } });
+
+    // Canonical lowercase UUID normalization lets an uppercase quoteId match the DB quote.id attestation key.
+    const okRes = await callAcceptRpc({
+      quoteId: withLogo.quote.id.toUpperCase(),
+      version: withLogo.quote.version,
+      acceptedVia: 'esign',
+      acceptedEnvelopeId: logoEnv,
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toMatchObject({
+      json: { quoteId: withLogo.quote.id, status: 'accepted' },
+    });
   });
 });

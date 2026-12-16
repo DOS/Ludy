@@ -9,6 +9,11 @@ import {
   serverAllowed,
   type ServerPolicy,
 } from '../../config.ts';
+import {
+  AUDIO_SKIP_SECONDS,
+  clampAudioSeconds,
+  type MeetingAudioErrorReason,
+} from '../../platform/audio-player.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
@@ -303,6 +308,7 @@ export function buildTranscriptWindow(
   segments: readonly MeetingTranscriptSegment[],
   options?: {
     focusedSegmentId?: string | null;
+    activeSegmentId?: string | null;
     windowSize?: number;
     extraBefore?: number;
     extraAfter?: number;
@@ -314,6 +320,9 @@ export function buildTranscriptWindow(
   const extraAfter = Math.max(0, Math.trunc(options?.extraAfter ?? 0));
   const focusedId = resolveFocusedSegmentId(segments, options?.focusedSegmentId);
   const focusedIndex = focusedId ? segments.findIndex((s) => s.id === focusedId) : -1;
+  const activeId = resolveFocusedSegmentId(segments, options?.activeSegmentId);
+  const activeIndex = activeId ? segments.findIndex((s) => s.id === activeId) : -1;
+  const centerIndex = activeIndex >= 0 ? activeIndex : focusedIndex;
 
   if (total <= windowSize) {
     return {
@@ -329,9 +338,9 @@ export function buildTranscriptWindow(
 
   let baseStart = 0;
   let baseEnd = windowSize;
-  if (focusedIndex >= 0) {
+  if (centerIndex >= 0) {
     const beforeLead = Math.floor(windowSize * 0.35);
-    baseStart = Math.max(0, focusedIndex - beforeLead);
+    baseStart = Math.max(0, centerIndex - beforeLead);
     baseEnd = Math.min(total, baseStart + windowSize);
     if (baseEnd - baseStart < windowSize) {
       baseStart = Math.max(0, baseEnd - windowSize);
@@ -1663,6 +1672,165 @@ export function areMeetingTemplatesEqual(
       );
     })
   );
+}
+
+export function formatPlaybackClock(seconds: number | null | undefined, fallback = '00:00'): string {
+  return formatTranscriptClock(seconds) ?? fallback;
+}
+
+/**
+ * Finds the active transcript segment index for playback time `currentSeconds`, matching web
+ * (`activeTranscriptSegment`): the latest-starting segment whose `[startSeconds, endSeconds]`
+ * window contains `currentSeconds` (or `-1` when outside every segment or before start).
+ */
+export function findActiveSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  currentSeconds: number | null | undefined,
+): number {
+  if (currentSeconds === null || currentSeconds === undefined || !Number.isFinite(currentSeconds) || currentSeconds < 0) {
+    return -1;
+  }
+  let maxStarted = -Infinity;
+  for (const seg of segments) {
+    if (Number.isFinite(seg.startSeconds) && seg.startSeconds <= currentSeconds && seg.startSeconds > maxStarted) {
+      maxStarted = seg.startSeconds;
+    }
+  }
+  if (maxStarted === -Infinity) return -1;
+
+  let matchedIndex = -1;
+  let matchedStart = -Infinity;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || !Number.isFinite(seg.startSeconds) || seg.startSeconds > currentSeconds) continue;
+    const hasWindow = Number.isFinite(seg.endSeconds) && seg.endSeconds > seg.startSeconds;
+    if (hasWindow) {
+      if (currentSeconds > seg.endSeconds) continue;
+    } else if (seg.startSeconds < maxStarted) {
+      continue;
+    }
+    if (matchedIndex === -1 || seg.startSeconds >= matchedStart) {
+      matchedIndex = i;
+      matchedStart = seg.startSeconds;
+    }
+  }
+  return matchedIndex;
+}
+
+/**
+ * Resolves a transcript segment index to scroll to when seeking via an action-item timestamp:
+ * uses `findActiveSegmentIndex` first, then falls back to the first segment at or after
+ * `targetSeconds`, or the latest preceding segment.
+ */
+export function findNearestTranscriptSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  targetSeconds: number | null | undefined,
+): number {
+  if (segments.length === 0 || targetSeconds === null || targetSeconds === undefined || !Number.isFinite(targetSeconds) || targetSeconds < 0) {
+    return -1;
+  }
+  const active = findActiveSegmentIndex(segments, targetSeconds);
+  if (active >= 0) return active;
+
+  let firstAtOrAfter = -1;
+  let lastBefore = -1;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || !Number.isFinite(seg.startSeconds)) continue;
+    if (seg.startSeconds >= targetSeconds) {
+      if (firstAtOrAfter === -1 || seg.startSeconds < (segments[firstAtOrAfter]?.startSeconds ?? Infinity)) {
+        firstAtOrAfter = i;
+      }
+    } else if (lastBefore === -1 || seg.startSeconds >= (segments[lastBefore]?.startSeconds ?? -Infinity)) {
+      lastBefore = i;
+    }
+  }
+  return firstAtOrAfter >= 0 ? firstAtOrAfter : lastBefore;
+}
+
+export function computeAudioProgressRatio(currentSeconds: number, durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  if (!Number.isFinite(currentSeconds) || currentSeconds <= 0) return 0;
+  return Math.min(1, Math.max(0, currentSeconds / durationSeconds));
+}
+
+export function seekSecondsFromTrackTap(
+  locationX: number,
+  trackWidth: number,
+  durationSeconds: number,
+): number | null {
+  if (!Number.isFinite(locationX) || !Number.isFinite(trackWidth) || trackWidth <= 0) return null;
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  const ratio = Math.min(1, Math.max(0, locationX / trackWidth));
+  return Math.round(ratio * durationSeconds * 10) / 10;
+}
+
+/**
+ * Computes the clamped target position (in seconds) when VoiceOver or TalkBack
+ * invokes `increment` or `decrement` on the adjustable playback scrubber.
+ */
+export function seekSecondsFromAccessibilityAction(
+  actionName: string,
+  currentSeconds: number,
+  durationSeconds: number,
+  stepSeconds = AUDIO_SKIP_SECONDS,
+): number | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  if (!Number.isFinite(stepSeconds) || stepSeconds <= 0) return null;
+  const safeCurrent = Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
+  if (actionName === 'increment') {
+    return clampAudioSeconds(safeCurrent + stepSeconds, durationSeconds);
+  }
+  if (actionName === 'decrement') {
+    return clampAudioSeconds(safeCurrent - stepSeconds, durationSeconds);
+  }
+  return null;
+}
+
+export function canShowMeetingAudioPlayer(options: {
+  meeting: Pick<MeetingListItem, 'hasAudio'> | null | undefined;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+}): boolean {
+  return Boolean(
+    options.meeting?.hasAudio &&
+      options.role !== 'viewer' &&
+      !options.isModuleDisabled &&
+      !options.isNotFound &&
+      !options.isAuthError,
+  );
+}
+
+export function audioErrorMessageKey(
+  reason: MeetingAudioErrorReason,
+):
+  | 'meetings.detail.audio.offline'
+  | 'meetings.detail.audio.expired'
+  | 'meetings.detail.audio.unavailable'
+  | 'meetings.detail.audio.forbidden'
+  | 'meetings.detail.error.rateLimited'
+  | 'stepUp.kernel'
+  | 'meetings.detail.audio.playbackError' {
+  switch (reason) {
+    case 'offline':
+      return 'meetings.detail.audio.offline';
+    case 'audio-expired':
+    case 'meeting-not-found':
+      return 'meetings.detail.audio.expired';
+    case 'unavailable':
+    case 'module-disabled':
+      return 'meetings.detail.audio.unavailable';
+    case 'auth':
+      return 'meetings.detail.audio.forbidden';
+    case 'rate-limited':
+      return 'meetings.detail.error.rateLimited';
+    case 'kernel-step-up':
+      return 'stepUp.kernel';
+    case 'playback-error':
+      return 'meetings.detail.audio.playbackError';
+  }
 }
 
 export { isLikelyNetworkError };

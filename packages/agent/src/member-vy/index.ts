@@ -43,6 +43,7 @@ export * from './note-ai.ts';
 export * from './note-knowledge-qa.ts';
 export * from './note-selection-ai.ts';
 export * from './note-sop-standardize.ts';
+export * from './note-transcript.ts';
 export * from './note-wiki-audit.ts';
 export * from './daily-review.ts';
 export * from './todo-plan.ts';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 22 (S22-1, #8389): Recruiting interview/scorecard/offer follow-up queue & 1-click PDPL reminders.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_RECRUITING_FOLLOWUP_MILESTONES,
@@ -16,10 +16,14 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, Notice, TableSkeleton } from './ui.tsx';
+import { HrDataTableSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, Empty, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'min-h-11';
@@ -52,6 +56,7 @@ export function HrRecruitingFollowUpPanel({
   onReviewCandidate?: ((candidateId: string) => void) | undefined;
 }) {
   const t = useTranslations('hrRecruiting.followUpQueue');
+  const tRecruit = useTranslations('hrRecruiting');
   const f = useFormat();
   const [legalEntityId, setLegalEntityId] = useState(selectedEntityOverride ?? '');
   const [milestoneFilter, setMilestoneFilter] = useState<HrRecruitingFollowUpMilestone | ''>('');
@@ -77,7 +82,10 @@ export function HrRecruitingFollowUpPanel({
   const entityOptions = entities ?? [];
 
   const sendReminders = useMutation({
-    onMutate: () => setLastDispatch(null),
+    onMutate: () => {
+      setLastDispatch(null);
+      return { startedOrg: getCurrentOrg() };
+    },
     mutationFn: () =>
       client.hr.recruiting.sendFollowUpReminders({
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
@@ -85,9 +93,22 @@ export function HrRecruitingFollowUpPanel({
         horizonDays: FOLLOWUP_HORIZON_DAYS,
         dryRun: false,
       }),
-    onSuccess: async (res) => {
+    onSuccess: async (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setLastDispatch(res);
+      toast(
+        t('dispatchSummary', {
+          queued: f.number(res.queuedCount),
+          deduplicated: f.number(res.deduplicatedCount),
+          skipped: f.number(res.skippedNoChannelCount),
+        }),
+        'success',
+      );
       await queryClient.invalidateQueries({ queryKey: orpc.hr.recruiting.key() });
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -116,7 +137,7 @@ export function HrRecruitingFollowUpPanel({
     : [];
 
   return (
-    <Card className="mb-6 block space-y-4 p-4" data-testid="hr-recruiting-followup-panel">
+    <Card className="block space-y-4 p-4" data-testid="hr-recruiting-followup-panel">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -130,13 +151,13 @@ export function HrRecruitingFollowUpPanel({
               </Badge>
             )}
           </div>
-          <p className="text-xs text-subtle-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {entityOptions.length > 1 && (
             <div className="flex items-center gap-2">
-              <Label htmlFor="hr-recruiting-followup-entity" className="text-xs text-subtle-foreground">
+              <Label htmlFor="hr-recruiting-followup-entity" className="text-xs text-muted-foreground">
                 {t('legalEntityLabel')}
               </Label>
               <NativeSelect
@@ -144,8 +165,11 @@ export function HrRecruitingFollowUpPanel({
                 className={PHONE_SELECT}
                 value={activeLegalEntityId}
                 onChange={(e) => {
-                  setLegalEntityId(e.target.value);
-                  setLastDispatch(null);
+                  const nextEntity = e.target.value;
+                  startTransition(() => {
+                    setLegalEntityId(nextEntity);
+                    setLastDispatch(null);
+                  });
                 }}
                 data-testid="hr-recruiting-followup-entity"
               >
@@ -193,38 +217,47 @@ export function HrRecruitingFollowUpPanel({
       )}
 
       {queueOverride === undefined && errorOverride === undefined && queueQuery.isPending ? (
-        <TableSkeleton columns={6} rows={2} />
+        <HrDataTableSkeleton
+          columns={6}
+          rows={2}
+          showFilterBar
+          testId="hr-recruiting-followup-skeleton"
+        />
       ) : queryError ? (
         <div role="alert" data-testid="hr-recruiting-followup-error">
           <ErrorText>{errorMessage(queryError)}</ErrorText>
         </div>
       ) : !data ? null : (
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-2" data-testid="hr-recruiting-followup-filters">
-            <Button
-              type="button"
-              size="sm"
-              variant={milestoneFilter === '' ? 'default' : 'outline'}
-              className={PHONE_TARGET}
-              onClick={() => setMilestoneFilter('')}
+          <SegmentedControl
+            value={milestoneFilter || 'all'}
+            onValueChange={(next) =>
+              startTransition(() =>
+                setMilestoneFilter(next === 'all' ? '' : (next as HrRecruitingFollowUpMilestone)),
+              )
+            }
+            aria-label={t('title')}
+            className="flex h-auto max-w-full flex-wrap"
+            data-testid="hr-recruiting-followup-filters"
+          >
+            <SegmentedControlItem
+              value="all"
+              className="h-auto min-h-7 max-md:min-h-11 whitespace-normal py-1 text-left sm:text-center"
               data-testid="hr-recruiting-followup-filter-all"
             >
               {t('filterAll', { count: f.number(filterButtonCount('')) })}
-            </Button>
+            </SegmentedControlItem>
             {HR_RECRUITING_FOLLOWUP_MILESTONES.map((m) => (
-              <Button
+              <SegmentedControlItem
                 key={m}
-                type="button"
-                size="sm"
-                variant={milestoneFilter === m ? 'default' : 'outline'}
-                className={PHONE_TARGET}
-                onClick={() => setMilestoneFilter(m)}
+                value={m}
+                className="h-auto min-h-7 max-md:min-h-11 whitespace-normal py-1 text-left sm:text-center"
                 data-testid={`hr-recruiting-followup-filter-${m}`}
               >
                 {t(`filterMilestone.${m}`, { count: f.number(filterButtonCount(m)) })}
-              </Button>
+              </SegmentedControlItem>
             ))}
-          </div>
+          </SegmentedControl>
 
           {visibleItems.length === 0 ? (
             <Empty title={t('emptyTitle')} hint={t('emptyHint')} compact />
@@ -248,14 +281,14 @@ export function HrRecruitingFollowUpPanel({
                   <TableCell data-label={t('colCandidate')}>
                     <div className="space-y-0.5">
                       <span className="font-medium text-foreground">{item.displayName}</span>
-                      <p className="text-xs text-subtle-foreground">{item.candidateCode}</p>
+                      <p className="text-xs text-muted-foreground">{item.candidateCode}</p>
                     </div>
                   </TableCell>
                   <TableCell data-label={t('colOpeningDept')}>
                     <div className="space-y-0.5">
                       <span>{item.openingTitle ?? '-'}</span>
                       {item.departmentName && (
-                        <p className="text-xs text-subtle-foreground">{item.departmentName}</p>
+                        <p className="text-xs text-muted-foreground">{item.departmentName}</p>
                       )}
                     </div>
                   </TableCell>
@@ -277,7 +310,7 @@ export function HrRecruitingFollowUpPanel({
                               : t('readyViaOffer')}
                           </span>
                           {item.milestoneAt && (
-                            <p className="text-xs text-subtle-foreground">
+                            <p className="text-xs text-muted-foreground">
                               {f.dateTime(item.milestoneAt)}
                             </p>
                           )}
@@ -287,7 +320,7 @@ export function HrRecruitingFollowUpPanel({
                           <span>
                             {item.interviewStartsAt ? f.dateTime(item.interviewStartsAt) : '-'}
                           </span>
-                          <p className="text-xs text-subtle-foreground">
+                          <p className="text-xs text-muted-foreground">
                             {item.milestone === 'scorecard_overdue'
                               ? t('hoursOverdue', { hours: f.number(item.hoursDelta) })
                               : t('hoursRemaining', { hours: f.number(item.hoursDelta) })}

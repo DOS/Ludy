@@ -1186,6 +1186,14 @@ export type FixedAssetTable = Refine<
 
 // General journal vouchers (#888): phiếu kế toán khác, NVK. The insert trigger numbers each one per org (any number
 // given is replaced), and rows never change.
+export type AdInvoicePostingTable = Refine<
+  G.FinanceAdInvoicePostingTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 export type JournalVoucherTable = Refine<
   G.FinanceJournalVoucherTable,
   {
@@ -3785,6 +3793,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;
@@ -3974,6 +3983,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
@@ -4015,5 +4025,7 @@ type Refined = Tables<{
   'ludy_social.post_comment': SocialPostCommentTable;
 }>;
 
+type BaseDatabase = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+
 // Every table ludy_tenant may read: the generated table type, or its refinement above.
-export type Database = { [K in keyof G.Database]: K extends keyof Refined ? Refined[K] : G.Database[K] };
+export interface Database extends BaseDatabase {}
