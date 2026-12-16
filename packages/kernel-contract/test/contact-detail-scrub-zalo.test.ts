@@ -220,13 +220,21 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
     }
   });
 
-  it('leaves alone figures that are joined by different words or by a conjunction', () => {
+  it('leaves alone figures that are joined by different words, by a conjunction or by a unit', () => {
     for (const text of [
       'https://shop.vn \u0111\u01a1n 12345 v\u00e0 6789',
       'https://shop.vn l\u00f4 2024 s\u1ed1 1234 kho 5',
       'M\u00e3 HD 2026 s\u1ed1 001245 https://hd.vn',
       'zalo.me/g/abc nh\u00f3m 12 l\u1edbp 2026 c\u00f3 45 em',
       'zalo.me g\u00f3i 12 v\u00e0 34 v\u00e0 56 v\u00e0 789',
+      // Quantities with their unit and sizes with their unit (review of #9191).
+      'xem zalo.me 2083 c\u00e1i 13 c\u00e1i 99 c\u00e1i 9 c\u00e1i',
+      'https://shop.vn 15 kg 20 kg 30 kg 100 kg',
+      'https://shop.vn 12 tr 150 tr 2500 tr',
+      'https://shop.vn 5 g\u00f3i 10 g\u00f3i 20 g\u00f3i 100 g\u00f3i 500 g\u00f3i',
+      'https://shop.vn t\u1ee7 1200 x 600 x 1800 mm',
+      'T\u1ee7 1200 x 600 x 1800 mm, xem https://shop.vn',
+      'm\u00e0n 1920 x 1080 x 144 Hz zalo.me',
     ]) {
       expect(scrubContactDetails(text, 300), text).not.toBe('');
     }

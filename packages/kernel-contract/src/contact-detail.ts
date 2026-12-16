@@ -1050,6 +1050,8 @@ function windowKind(token: string): WindowKind {
 const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
 const WORDY_DIGITS_MAX = 12;
 const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'voi', 'hay', 'đến', 'den', 'tới', 'toi', 'and', 'or', 'to']);
+// Words that count or measure what the figure before them is ("2083 cái", "15 kg", "1200 x 600 mm"): a list of figures joined by one of them is a list of quantities.
+const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
 // The letters of a short word, in lower case (the signs inside it left out).
 const shortWordKey = (token: string): string => trimEdges(token, '(["\'\u201c', ')]"\'\u201d:;,.').replace(/[^\p{L}]/gu, '').toLowerCase();
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
@@ -1072,6 +1074,8 @@ function windowNumber(
   // The wordy reading (#9186): a short word may stand between the tokens of digits when it is the same word in every gap ("912 em 345 em 678") or a single letter ("0912 x 345 y 678"); the keys are the words of each gap.
   const gapKeys: string[] = [];
   let gapWords: string[] = [];
+  // The short word right in front of the first token of digits (the unit of sizes that are written before a link: "1200 x 600 x 1800 mm, xem https://...").
+  let leadWord = '';
   for (let i = at + step; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
     if (removed[i]) break;
     const token = tokens[i] as string;
@@ -1093,6 +1097,7 @@ function windowNumber(
       }
       if (ownTokens > 0) break;
       items.length = 0;
+      leadWord = kind === 'short' ? shortWordKey(token) : '';
       continue;
     }
     if (gapWords.length > 0 && (kind === 'digits' || kind === 'neutral' || kind === 'date')) {
@@ -1112,8 +1117,10 @@ function windowNumber(
     // Only a number with words among its groups is read here (the others are the window's), of three tokens of digits at least, and the words are the same in every gap or single letters.
     if (ownTokens < 3 || gapKeys.length === 0) return null;
     const key = gapKeys[0] as string;
-    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number.
-    if (WORDY_CONNECTORS.has(key)) return null;
+    // A list of figures joined by a conjunction ("12 và 34 và 56") is no number; nor is a list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them ("1200 x 600 x 1800 mm").
+    if (gapKeys.some((other) => other.split(' ').some((word) => WORDY_CONNECTORS.has(word) || WORDY_UNITS.has(word)))) return null;
+    if (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) return null;
+    if (WORDY_UNITS.has(leadWord)) return null;
     if (!gapKeys.every((other) => other === key) && !gapKeys.every((other) => other.length === 1)) return null;
   }
   // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
