@@ -1358,7 +1358,6 @@ export const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadDelay: ROUTE_PREFETCH_DELAY_MS,
   defaultPreloadStaleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
-  defaultViewTransition: typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 });
 
 declare module '@tanstack/react-router' {
