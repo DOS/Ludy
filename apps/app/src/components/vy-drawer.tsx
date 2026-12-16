@@ -119,8 +119,13 @@ export function VyDrawerBody({
     if (prompt) {
       setDraftText(prompt);
       composerRef.current?.focus();
+      // Auto-submit the initial prompt if ready
+      if (status === 'ready' && chatPanelRef.current && !chatPanelRef.current.isStreaming) {
+        chatPanelRef.current.submitMessage(prompt);
+        setDraftText('');
+      }
     }
-  }, [prompt]);
+  }, [prompt, status]);
 
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const effectivePrompt = draftText.trim() ? draftText : null;
@@ -128,15 +133,14 @@ export function VyDrawerBody({
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
       if (!draftText.trim()) return;
       
       if (status === 'ready' && chatPanelRef.current) {
         if (!chatPanelRef.current.isStreaming) {
-          if (!chatPanelRef.current?.isStreaming && status === 'ready') {
-          chatPanelRef.current?.submitMessage(draftText);
-        }
+          chatPanelRef.current.submitMessage(draftText);
+          setDraftText('');
         }
       } else {
         // Offline deterministic handling is inline in the feed. We keep the draftText so matched targets render.
@@ -236,7 +240,7 @@ export function VyDrawerBody({
                 canUseVy={canUseVy}
                 permissionsLoaded={permissionsLoaded}
                 aiMeter={aiMeter}
-                initialPrompt={prompt}
+                initialPrompt={null}
                 onClose={onClose}
                 embedded
                 hideComposer
