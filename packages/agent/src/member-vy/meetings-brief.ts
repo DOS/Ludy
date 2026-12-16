@@ -68,15 +68,36 @@ function wordsHold(sentence: CheckedSentence, facts: readonly { text: string }[]
   return numberWordsGrounded(sentence.text, cited) && dayWordsGrounded(sentence.text, cited);
 }
 
-// A fact the member can see, as the checks read it: the text, and its kind when the caller knows it (the digest holds only decisions and open items and gives none).
+// A fact the member can see, as the checks read it: the text, and its kind when the caller knows it (the digest gives decision or item; a caller that gives none is read as a decision, the text whole).
 type BriefCheckedFact = AskLine & { kind?: BriefFactInput['kind'] | undefined };
 
-// A fact whose text a person typed as a whole (a published decision, the title of an open item): an instruction there is an injected line. The other kinds are records of the page (a deal, a payable, an invoice, a contract)
-// whose fields a person typed (an invoice number, a contract name), so an instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data").
-const isFreeTextFact = (fact: BriefCheckedFact): boolean => fact.kind === undefined || fact.kind === 'decision' || fact.kind === 'item';
+// The kinds whose line is written by code around a title a person typed whole: `Open item: <title> (<parts>)`, `Open deal for X: <title> (<parts>)`, `eSign contract for X: <title> (<parts>)` (and the digest's
+// `<title> (<parts>)` for an item). A decision is the text itself. The other kinds are records of the page (a payable, a bill, an invoice, a receivable, an obligation) whose fields a person typed (an invoice number), so an
+// instruction-like word in one field is data inside a record the sentence may rightly restate ("keeps prompt injection inside invoice numbers as data"); that is a declared limit of #9388.
+const TITLE_KINDS: ReadonlySet<string> = new Set(['item', 'deal', 'sign_contract']);
+
+/** The text without the parenthesised parts code appends (`(accepted as a task; owner: Nam; due: ...)`), found by matching the closing parenthesis back; unbalanced text is kept whole. */
+function withoutPartsSuffix(text: string): string {
+  const end = text.trimEnd();
+  if (!end.endsWith(')')) return text;
+  let depth = 0;
+  for (let i = end.length - 1; i >= 0; i--) {
+    const c = end[i];
+    if (c === ')') depth++;
+    else if (c === '(' && --depth === 0) return end.slice(0, i);
+  }
+  return text;
+}
+
+// What the instruction check reads of a fact: the text a person typed. Code appends the parts after an item's, a deal's and a contract's title, so an honest title "Đừng bỏ qua quy tắc hai người ký" is not read
+// together with "(accepted as a task; owner: Nam)", which the allow list of #9308 would no longer excuse; a title cannot hide in the removed part, which code writes after it.
+function readText(fact: BriefCheckedFact): string | null {
+  if (fact.kind === undefined || fact.kind === 'decision') return fact.text;
+  return TITLE_KINDS.has(fact.kind) ? withoutPartsSuffix(fact.text) : null;
+}
 
 /**
- * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283), the cited facts read as instructions: a sentence whose every cited fact is a free-text fact (a decision, an open item) that reads like an instruction to
+ * `checkSentenceBase` and, on top of it (#9388, the pattern of #9283), the cited facts read as instructions: a sentence whose every cited fact is a free-text fact (a decision, or the title of an open item, a deal or a contract) that reads like an instruction to
  * the model (`readsLikeInstruction`: an override of the question or the rules that goes on to say what to answer, a prompt-override directive, prompt markup) is the model restating an injected fact, and is dropped, whatever
  * it says: its figures and names are grounded in that very fact, so no other check sees it. One that cites any other fact as well stays (a known gap). An honest fact such as "Đừng bỏ qua quy tắc hai người ký" is not an
  * instruction (the allow list of #9308).
@@ -84,7 +105,7 @@ const isFreeTextFact = (fact: BriefCheckedFact): boolean => fact.kind === undefi
 function checkBriefSentence(entry: unknown, facts: readonly BriefCheckedFact[], context: readonly string[] = []): CheckedSentence | null {
   const checked = checkSentenceBase(entry, facts, context);
   if (checked === null) return null;
-  if (checked.cites.every((n) => isFreeTextFact(facts[n - 1] as BriefCheckedFact) && readsLikeInstruction((facts[n - 1] as BriefCheckedFact).text))) return null;
+  if (checked.cites.every((n) => { const text = readText(facts[n - 1] as BriefCheckedFact); return text !== null && readsLikeInstruction(text); })) return null;
   return checked;
 }
 
