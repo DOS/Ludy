@@ -11,6 +11,6 @@ export function startSafeViewTransition(update: () => void | Promise<void>): voi
   }
   
   const t = document.startViewTransition(update);
-  t.ready.catch(() => {});
-  t.finished.catch(() => {});
+  t?.ready?.catch(() => {});
+  t?.finished?.catch(() => {});
 }
