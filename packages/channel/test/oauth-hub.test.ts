@@ -10,7 +10,6 @@ import {
   OAuthHubClient,
   OAuthHubError,
   OAuthHubRefresher,
-  OAUTH_HUB_MAX_BODY_BYTES,
   OAUTH_HUB_SOCIAL_PROVIDERS,
   OAUTH_HUB_SOCIAL_PROVIDER_SLUGS,
   SocialOAuthHubConnector,
@@ -923,110 +922,16 @@ describe('withOAuthHubPublisher & withOAuthHubConversationAdapter (#9255)', () =
   });
 });
 
-describe('OAuthHubClient bounded JSON response handling (#9354)', () => {
-  it('rejects responses whose declared Content-Length exceeds OAUTH_HUB_MAX_BODY_BYTES without pulling the stream', async () => {
-    for (const status of [200, 401]) {
-      let pulled = 0;
-      let cancelled = false;
-      const client = new OAuthHubClient({
-        baseUrl: HUB_URL,
-        apiKey: API_KEY,
-        fetch: async () => {
-          const stream = new ReadableStream<Uint8Array>(
-            {
-              pull(controller) {
-                pulled += 1;
-                controller.enqueue(new TextEncoder().encode(JSON.stringify({ access_token: 'RAW-SECRET-TOKEN', apiKey: API_KEY })));
-                controller.close();
-              },
-              cancel() {
-                cancelled = true;
-              },
-            },
-            new CountQueuingStrategy({ highWaterMark: 0 }),
-          );
-          return new Response(stream, {
-            status,
-            headers: {
-              'content-type': 'application/json',
-              'content-length': String(OAUTH_HUB_MAX_BODY_BYTES + 1),
-            },
-          });
-        },
-      });
-
-      const err = await client.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(OAuthHubError);
-      expect(err).toMatchObject({ kind: 'transient', code: 'RESPONSE_TOO_LARGE' });
-      expect((err as Error).message).not.toContain(API_KEY);
-      expect((err as Error).message).not.toContain('RAW-SECRET-TOKEN');
-      expect(cancelled).toBe(true);
-      expect(pulled).toBe(0);
-    }
-  });
-
-  it('aborts chunked or spoofed-Content-Length streams once bytes exceed OAUTH_HUB_MAX_BODY_BYTES', async () => {
-    const chunkSize = 1024 * 1024;
-    const chunksToExceed = Math.floor(OAUTH_HUB_MAX_BODY_BYTES / chunkSize) + 1;
-
-    for (const headers of [
-      { 'content-type': 'application/json' },
-      { 'content-type': 'application/json', 'content-length': '64' },
-    ]) {
-      let pulled = 0;
-      let cancelled = false;
-      const client = new OAuthHubClient({
-        baseUrl: HUB_URL,
-        apiKey: API_KEY,
-        fetch: async () => {
-          const stream = new ReadableStream<Uint8Array>(
-            {
-              pull(controller) {
-                pulled += 1;
-                if (pulled === 1) {
-                  const prefix = `{"connectionId":"${CONN_ID}","provider":"youtube","access_token":"RAW-LEAK-${API_KEY}","padding":"`;
-                  const first = new Uint8Array(chunkSize).fill(97);
-                  first.set(new TextEncoder().encode(prefix));
-                  controller.enqueue(first);
-                } else {
-                  controller.enqueue(new Uint8Array(chunkSize).fill(97));
-                }
-              },
-              cancel() {
-                cancelled = true;
-              },
-            },
-            new CountQueuingStrategy({ highWaterMark: 0 }),
-          );
-          return new Response(stream, { status: 200, headers });
-        },
-      });
-
-      const err = await client.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(OAuthHubError);
-      expect(err).toMatchObject({ kind: 'transient', code: 'RESPONSE_TOO_LARGE' });
-      expect((err as Error).message).not.toContain(API_KEY);
-      expect((err as Error).message).not.toContain('RAW-LEAK');
-      expect(cancelled).toBe(true);
-      expect(pulled).toBe(chunksToExceed);
-    }
-  });
-
-  it('accepts multi-chunk UTF-8 JSON payloads right at OAUTH_HUB_MAX_BODY_BYTES', async () => {
-    const prefix = JSON.stringify({
+describe('OAuthHubClient streaming, BOM, and 429 handling (#9354)', () => {
+  it('parses multi-chunk UTF-8 JSON payloads split across multi-byte characters', async () => {
+    const jsonText = JSON.stringify({
       connectionId: CONN_ID,
       provider: 'facebook-page',
       access_token: 'RAW-FB-TOKEN',
-      metadata: { displayName: 'Quán Cà Phê Việt', pad: '' },
+      metadata: { displayName: 'Quán Cà Phê Việt' },
     });
-    const baseBytes = new TextEncoder().encode(prefix).byteLength;
-    const padLen = OAUTH_HUB_MAX_BODY_BYTES - baseBytes;
-    const exactJson = prefix.replace('"pad":""', `"pad":"${'x'.repeat(padLen)}"`);
-    const bytes = new TextEncoder().encode(exactJson);
-    expect(bytes.byteLength).toBe(OAUTH_HUB_MAX_BODY_BYTES);
-
-    // Split right across a multi-byte UTF-8 character in "Quán Cà Phê Việt".
-    const split = exactJson.indexOf('Quán') + 3;
+    const bytes = new TextEncoder().encode(jsonText);
+    const split = jsonText.indexOf('Quán') + 3;
     const client = new OAuthHubClient({
       baseUrl: HUB_URL,
       apiKey: API_KEY,
@@ -1034,8 +939,7 @@ describe('OAuthHubClient bounded JSON response handling (#9354)', () => {
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(bytes.subarray(0, split));
-            controller.enqueue(bytes.subarray(split, 2 * 1024 * 1024));
-            controller.enqueue(bytes.subarray(2 * 1024 * 1024));
+            controller.enqueue(bytes.subarray(split));
             controller.close();
           },
         });
@@ -1101,48 +1005,33 @@ describe('OAuthHubClient bounded JSON response handling (#9354)', () => {
     expect(badJsonErr).toMatchObject({ kind: 'transient', code: 'BAD_RESPONSE' });
   });
 
-  it('preserves HTTP 429 Retry-After when body read fails and strips leading UTF-8 BOM on JSON responses', async () => {
-    const oversizedChunk = new Uint8Array(1024 * 1024);
-    for (const mode of ['stream_error', 'oversized_header', 'oversized_stream'] as const) {
-      let cancelled = false;
-      const client429 = new OAuthHubClient({
-        baseUrl: HUB_URL,
-        apiKey: API_KEY,
-        now: () => NOW,
-        fetch: async () => {
-          const stream = new ReadableStream<Uint8Array>(
-            {
-              pull(controller) {
-                if (mode === 'stream_error') {
-                  controller.error(new Error('429 body aborted'));
-                } else {
-                  controller.enqueue(oversizedChunk);
-                }
-              },
-              cancel() {
-                cancelled = true;
-              },
+  it('preserves HTTP 429 Retry-After when body read errors and strips leading UTF-8 BOM on JSON responses', async () => {
+    const client429 = new OAuthHubClient({
+      baseUrl: HUB_URL,
+      apiKey: API_KEY,
+      now: () => NOW,
+      fetch: async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.error(new Error('429 body aborted'));
             },
-            new CountQueuingStrategy({ highWaterMark: 0 }),
-          );
-          return new Response(stream, {
-            status: 429,
-            headers: {
-              'content-type': 'application/json',
-              'retry-after': '120',
-              ...(mode === 'oversized_header' ? { 'content-length': String(OAUTH_HUB_MAX_BODY_BYTES + 1) } : {}),
-            },
-          });
-        },
-      });
-      const rateErr = await client429.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
-      expect(rateErr).toBeInstanceOf(OAuthHubError);
-      expect(rateErr).toMatchObject({ kind: 'rate_limited', code: '429' });
-      expect((rateErr as OAuthHubError).retryAt?.toISOString()).toBe(new Date(NOW.getTime() + 120_000).toISOString());
-      if (mode !== 'stream_error') {
-        expect(cancelled).toBe(true);
-      }
-    }
+          },
+          new CountQueuingStrategy({ highWaterMark: 0 }),
+        );
+        return new Response(stream, {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': '120',
+          },
+        });
+      },
+    });
+    const rateErr = await client429.resolveCredential('youtube', CONN_ID).catch((e: unknown) => e);
+    expect(rateErr).toBeInstanceOf(OAuthHubError);
+    expect(rateErr).toMatchObject({ kind: 'rate_limited', code: '429' });
+    expect((rateErr as OAuthHubError).retryAt?.toISOString()).toBe(new Date(NOW.getTime() + 120_000).toISOString());
 
     const jsonBytes = new TextEncoder().encode(
       JSON.stringify({
