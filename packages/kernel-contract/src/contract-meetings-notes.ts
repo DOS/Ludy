@@ -143,6 +143,8 @@ import {
   zTodoFeedCreated,
   zNoteStandardizeSopInput,
   zNoteStandardizeSopResult,
+  zNoteTranscriptProposeInput,
+  zNoteTranscriptProposeResult,
   zNoteWikiAuditInput,
   zNoteWikiAuditResult,
   zTodoFeedIncludeTitlesUpdated,
@@ -568,6 +570,8 @@ export const notesContract = {
   exportMine: oc.input(z.strictObject({})).output(zNotesExport),
   // Member-scoped Vy for Notes (N8, #1677, ADR-0049): status, interactive summary & to-do suggestion, latest private results, author summary acceptance.
   vyStatus: oc.input(z.strictObject({})).output(zNoteVyStatus),
+  proposeFromTranscriptStatus: oc.input(z.strictObject({})).output(zNoteVyStatus),
+  proposeFromTranscript: oc.input(zNoteTranscriptProposeInput).output(zNoteTranscriptProposeResult),
   summarize: oc.input(zNoteSummarizeInput).output(zNoteSummarizeResult),
   suggestTodos: oc.input(zNoteSuggestTodosInput).output(zNoteSuggestTodosResult),
   // Notes v2 (T4b & E5b, #3563, ADR-0049): member-scoped Vy daily focus planner and unfiled inbox organizer.

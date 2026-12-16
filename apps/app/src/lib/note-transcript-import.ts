@@ -1,0 +1,897 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Client-side O(n) meeting transcript parser (.vtt / .srt / raw speaker-prefixed text), file validation,
+// 0ms deterministic note/action-item extractor with date provenance, Markdown formatter, and idempotency helpers
+// for Wave 23 Slice 3 (#9410, Refs #9407). Zero HTML sinks, zero backtracking regexes.
+import {
+  NOTE_BODY_MAX,
+  NOTE_TITLE_MAX,
+  NOTE_TRANSCRIPT_ACTION_ITEMS_MAX,
+  NOTE_TRANSCRIPT_ACTION_TITLE_MAX,
+  NOTE_TRANSCRIPT_BULLETS_MAX,
+  NOTE_TRANSCRIPT_BULLET_CHARS_MAX,
+  NOTE_TRANSCRIPT_DECISIONS_MAX,
+  NOTE_TRANSCRIPT_MAX_BYTES,
+  NOTE_TRANSCRIPT_MAX_CHARS,
+  NOTE_TRANSCRIPT_SPEAKERS_MAX,
+  NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX,
+  NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX,
+  isRealCalendarDate,
+  type NoteTranscriptActionItemProposal,
+  type NoteTranscriptDetectedFormat,
+  type NoteTranscriptProposal,
+  type NoteTranscriptSourceFormat,
+} from '@ludy/kernel-contract';
+
+export type TranscriptLanguage = 'vi' | 'en';
+
+export type TranscriptFileValidationErrorCode =
+  | 'UNSUPPORTED_TYPE'
+  | 'EMPTY_FILE'
+  | 'FILE_TOO_LARGE'
+  | 'INVALID_ENCODING';
+
+export class TranscriptFileValidationError extends Error {
+  readonly code: TranscriptFileValidationErrorCode;
+
+  constructor(code: TranscriptFileValidationErrorCode, message: string) {
+    super(message);
+    this.name = 'TranscriptFileValidationError';
+    this.code = code;
+  }
+}
+
+export interface ParsedTranscriptUtterance {
+  speaker: string | null;
+  text: string;
+}
+
+export interface ParsedTranscriptResult {
+  detectedFormat: NoteTranscriptDetectedFormat;
+  speakers: string[];
+  utterances: ParsedTranscriptUtterance[];
+  plainText: string;
+  truncated: boolean;
+}
+
+const MAX_UTTERANCES = 1_200;
+const INVISIBLE_FORMAT_RE = /[\u115F\u1160\u180B-\u180D\u2800\u3164\uFFA0\p{Cf}\p{Co}\p{Cn}\u{E0000}-\u{E007F}]|\u034F/gu;
+const ALLOWED_TRANSCRIPT_EXTENSIONS = new Set(['vtt', 'srt', 'txt']);
+const DANGEROUS_TAG_NAMES = ['script', 'style', 'iframe', 'object', 'embed', 'svg'] as const;
+const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
+  ['&nbsp;', ' '],
+  ['&amp;', '&'],
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&quot;', '"'],
+  ['&#39;', "'"],
+  ['&apos;', "'"],
+];
+
+const DECISION_MARKERS = [
+  'quyet dinh',
+  'chot:',
+  'da chot',
+  'thong nhat',
+  'dong y',
+  'agreed',
+  'decided',
+  'decision:',
+  'conclusion:',
+  'we will',
+  'chung ta se',
+] as const;
+
+const ACTION_PREFIXES = [
+  'action item:',
+  'action:',
+  'todo:',
+  'to-do:',
+  'next step:',
+  'task:',
+  'viec can lam:',
+  'hanh dong:',
+  'dau viec:',
+  'can lam:',
+] as const;
+
+const ACTION_VERBS = [
+  'se gui',
+  'se tao',
+  'se cap nhat',
+  'se chot',
+  'se kiem tra',
+  'se lien he',
+  'se hoan thanh',
+  'se chuan bi',
+  'phai ',
+  'can gui',
+  'can lam',
+  'can chot',
+  'can cap nhat',
+  'need to',
+  'needs to',
+  'will send',
+  'will prepare',
+  'will review',
+  'will update',
+  'will schedule',
+  'will share',
+  'will create',
+  'follow up',
+  'assign ',
+  'phu trach',
+] as const;
+
+const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/g;
+const DMY_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b/g;
+
+function foldAscii(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, (ch) => (ch === 'Đ' ? 'D' : 'd'))
+    .toLowerCase();
+}
+
+function stripControlsAndInvisible(raw: string): string {
+  const withoutInvisible = raw.replace(INVISIBLE_FORMAT_RE, '');
+  let out = '';
+  for (let i = 0; i < withoutInvisible.length; i += 1) {
+    const code = withoutInvisible.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = withoutInvisible.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += withoutInvisible[i]! + withoutInvisible[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      out += withoutInvisible[i]!;
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) {
+      out += ' ';
+      continue;
+    }
+    out += code === 0x2014 ? ' ' : withoutInvisible[i]!;
+  }
+  return out;
+}
+
+function collapseSpaces(raw: string): string {
+  let out = '';
+  let inSpace = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0b || code === 0x0c) {
+      if (!inSpace && out.length > 0) {
+        out += ' ';
+        inSpace = true;
+      }
+    } else {
+      out += raw[i]!;
+      inSpace = false;
+    }
+  }
+  return inSpace ? out.slice(0, -1) : out;
+}
+
+function clipText(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return trimmed.slice(0, maxChars).trimEnd();
+}
+
+function decodeHtmlEntities(raw: string): string {
+  let out = raw;
+  for (const [entity, ch] of HTML_ENTITIES) {
+    if (out.includes(entity)) {
+      out = out.split(entity).join(ch);
+    }
+  }
+  return out;
+}
+
+function stripDangerousTagBlocks(raw: string): string {
+  let current = raw;
+  for (const tag of DANGEROUS_TAG_NAMES) {
+    const openNeedle = `<${tag}`;
+    const closeNeedle = `</${tag}`;
+    const lower = current.toLowerCase();
+    let out = '';
+    let pos = 0;
+    while (pos < current.length) {
+      const idx = lower.indexOf(openNeedle, pos);
+      if (idx < 0) {
+        out += current.slice(pos);
+        break;
+      }
+      const nextCh = lower[idx + openNeedle.length];
+      if (nextCh !== undefined && !/[\s>/]/.test(nextCh)) {
+        out += current.slice(pos, idx + openNeedle.length);
+        pos = idx + openNeedle.length;
+        continue;
+      }
+      out += current.slice(pos, idx);
+      const endTag = lower.indexOf(closeNeedle, idx + openNeedle.length);
+      if (endTag < 0) {
+        pos = current.length;
+        break;
+      }
+      const closeGt = current.indexOf('>', endTag + closeNeedle.length);
+      pos = closeGt >= 0 ? closeGt + 1 : endTag + closeNeedle.length;
+      out += ' ';
+    }
+    current = out;
+  }
+  return current;
+}
+
+function isDigit(ch: string | undefined): boolean {
+  return ch !== undefined && ch >= '0' && ch <= '9';
+}
+
+function isAsciiDigits(raw: string): boolean {
+  if (raw.length === 0 || raw.length > 10) return false;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!isDigit(raw[i])) return false;
+  }
+  return true;
+}
+
+function isAsciiWordChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+function startsWithVttTimestamp(raw: string): boolean {
+  let i = 0;
+  let digits = 0;
+  while (i < raw.length && isDigit(raw[i]) && digits < 4) {
+    i += 1;
+    digits += 1;
+  }
+  if (digits < 2 || raw[i] !== ':') return false;
+  i += 1;
+  if (!isDigit(raw[i]) || !isDigit(raw[i + 1])) return false;
+  i += 2;
+  if (raw[i] === ':') {
+    i += 1;
+    if (!isDigit(raw[i]) || !isDigit(raw[i + 1])) return false;
+    i += 2;
+  }
+  return raw[i] === '.' || raw[i] === ',';
+}
+
+function isCueTimingLine(line: string): boolean {
+  const arrowIdx = line.indexOf('-->');
+  if (arrowIdx < 4) return false;
+  const left = line.slice(0, arrowIdx).trim();
+  const right = line.slice(arrowIdx + 3).trim();
+  return startsWithVttTimestamp(left) && startsWithVttTimestamp(right);
+}
+
+function stripInlineTagsAndCaptureSpeaker(rawLine: string): {
+  text: string;
+  voiceSpeaker: string | null;
+} {
+  const safeInput = stripDangerousTagBlocks(rawLine);
+  let out = '';
+  let voiceSpeaker: string | null = null;
+  let cachedGt = -2;
+  let i = 0;
+
+  while (i < safeInput.length) {
+    const ch = safeInput[i]!;
+    if (ch === '<') {
+      const next = safeInput[i + 1];
+      if (
+        cachedGt !== -1 &&
+        (next === '/' ||
+          next === '!' ||
+          next === '?' ||
+          isAsciiWordChar(next) ||
+          isDigit(next))
+      ) {
+        const gt = safeInput.indexOf('>', i + 1);
+        if (gt < 0) {
+          cachedGt = -1;
+        } else {
+          const inner = safeInput.slice(i + 1, gt).trim();
+          const lower = inner.toLowerCase();
+          if (voiceSpeaker === null && (lower === 'v' || lower.startsWith('v ') || lower.startsWith('v.'))) {
+            let sp = inner.slice(1);
+            if (sp.startsWith('.')) {
+              const firstSpace = sp.indexOf(' ');
+              sp = firstSpace >= 0 ? sp.slice(firstSpace + 1) : '';
+            }
+            const candidate = clipText(collapseSpaces(sp), NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX);
+            if (candidate.length > 0) {
+              voiceSpeaker = candidate;
+            }
+          }
+          i = gt + 1;
+          out += ' ';
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return {
+    text: collapseSpaces(decodeHtmlEntities(out)),
+    voiceSpeaker,
+  };
+}
+
+function stripLeadingTimestampPrefix(line: string): string {
+  let s = line.trimStart();
+  if (s.startsWith('[')) {
+    const close = s.indexOf(']');
+    if (close > 1 && close <= 16 && startsWithVttTimestamp(s.slice(1, close).trim())) {
+      s = s.slice(close + 1).trimStart();
+    }
+  } else if (s.startsWith('(')) {
+    const close = s.indexOf(')');
+    if (close > 1 && close <= 16 && startsWithVttTimestamp(s.slice(1, close).trim())) {
+      s = s.slice(close + 1).trimStart();
+    }
+  } else if (startsWithVttTimestamp(s)) {
+    const sp = s.indexOf(' ');
+    if (sp > 0 && sp <= 16) {
+      s = s.slice(sp + 1).trimStart();
+    }
+  }
+  return s;
+}
+
+function cleanSpeakerCandidate(raw: string): string | null {
+  let s = raw.trim();
+  if (s.startsWith('- ') || s.startsWith('* ')) s = s.slice(2).trim();
+  if (s.startsWith('**') && s.endsWith('**') && s.length > 4) s = s.slice(2, -2).trim();
+  if (s.startsWith('[') && s.endsWith(']') && s.length > 2) s = s.slice(1, -1).trim();
+  s = collapseSpaces(s);
+  if (s.length < 2 || s.length > NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX) return null;
+  if (isAsciiDigits(s) || s.includes('-->')) return null;
+  const lower = foldAscii(s);
+  if (
+    lower === 'http' ||
+    lower === 'https' ||
+    lower === 'mailto' ||
+    lower === 'note' ||
+    lower === 'summary' ||
+    lower === 'tom tat' ||
+    lower === 'quyet dinh' ||
+    lower === 'decision' ||
+    lower === 'action item' ||
+    lower === 'action' ||
+    lower === 'todo' ||
+    lower === 'task'
+  ) {
+    return null;
+  }
+  return s;
+}
+
+function extractSpeakerPrefix(line: string): { speaker: string | null; text: string } {
+  const withoutTs = stripLeadingTimestampPrefix(line);
+  const colonIdx = withoutTs.indexOf(':');
+  if (colonIdx >= 2 && colonIdx <= 64) {
+    const before = withoutTs.slice(0, colonIdx);
+    const after = withoutTs.slice(colonIdx + 1).trim();
+    if (!before.includes('/') && !before.includes('\\') && !before.includes('://')) {
+      const candidate = cleanSpeakerCandidate(before);
+      if (candidate && after.length > 0) {
+        return { speaker: candidate, text: after };
+      }
+    }
+  }
+  return { speaker: null, text: withoutTs };
+}
+
+function detectFormat(lines: readonly string[], requested: NoteTranscriptSourceFormat): NoteTranscriptDetectedFormat {
+  if (requested === 'vtt' || requested === 'srt' || requested === 'txt') return requested;
+  for (let i = 0; i < Math.min(lines.length, 40); i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === '') continue;
+    if (trimmed === 'WEBVTT' || trimmed.startsWith('WEBVTT ') || trimmed.startsWith('WEBVTT\t')) {
+      return 'vtt';
+    }
+    break;
+  }
+  for (let i = 0; i < Math.min(lines.length, 80); i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (isCueTimingLine(trimmed)) {
+      const arrow = trimmed.indexOf('-->');
+      const left = trimmed.slice(0, arrow);
+      if (left.includes(',') && !left.includes('.')) return 'srt';
+      return 'vtt';
+    }
+  }
+  return 'txt';
+}
+
+function isVttMetadataBlockHeader(trimmed: string): boolean {
+  return (
+    trimmed === 'NOTE' ||
+    trimmed.startsWith('NOTE ') ||
+    trimmed.startsWith('NOTE\t') ||
+    trimmed === 'STYLE' ||
+    trimmed.startsWith('STYLE ') ||
+    trimmed === 'REGION' ||
+    trimmed.startsWith('REGION ')
+  );
+}
+
+/** Measures UTF-8 byte length safely in browser or Node runtimes without Node Buffer. */
+export function measureUtf8Bytes(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length;
+  }
+  return text.length * 3;
+}
+
+/** Returns detected format extension for uploaded transcript filename, or null when unsupported. */
+export function transcriptFormatFromFilename(filename: string): NoteTranscriptDetectedFormat | null {
+  const dot = filename.lastIndexOf('.');
+  if (dot < 0 || dot === filename.length - 1) return null;
+  const ext = filename.slice(dot + 1).trim().toLowerCase();
+  if (!ALLOWED_TRANSCRIPT_EXTENSIONS.has(ext)) return null;
+  if (ext === 'vtt') return 'vtt';
+  if (ext === 'srt') return 'srt';
+  return 'txt';
+}
+
+/** Derives a clean default meeting note title hint from an uploaded file name. */
+export function suggestTranscriptTitleFromFilename(filename: string): string {
+  const base = filename.split(/[\\/]/).pop() ?? filename;
+  const dot = base.lastIndexOf('.');
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return clipText(collapseSpaces(stem.replace(/[_-]+/g, ' ')), NOTE_TITLE_MAX);
+}
+
+/** Validates file extension and byte size BEFORE reading file bytes into memory. */
+export function validateTranscriptUploadFile(file: { name: string; size: number }): NoteTranscriptDetectedFormat {
+  const format = transcriptFormatFromFilename(file.name);
+  if (!format) {
+    throw new TranscriptFileValidationError(
+      'UNSUPPORTED_TYPE',
+      'Only .vtt, .srt, or .txt transcript files are supported',
+    );
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) {
+    throw new TranscriptFileValidationError('EMPTY_FILE', 'Transcript file is empty');
+  }
+  if (file.size > NOTE_TRANSCRIPT_MAX_BYTES) {
+    throw new TranscriptFileValidationError('FILE_TOO_LARGE', 'Transcript file exceeds maximum allowed size');
+  }
+  return format;
+}
+
+/** Decodes uploaded transcript bytes strictly as UTF-8, rejecting UTF-16 BOMs and NUL/malformed bytes. */
+export function decodeTranscriptFileBytes(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) {
+    throw new TranscriptFileValidationError('EMPTY_FILE', 'Transcript file is empty');
+  }
+  if (bytes.byteLength > NOTE_TRANSCRIPT_MAX_BYTES) {
+    throw new TranscriptFileValidationError('FILE_TOO_LARGE', 'Transcript file exceeds maximum allowed size');
+  }
+  if (
+    (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) ||
+    (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff)
+  ) {
+    throw new TranscriptFileValidationError('INVALID_ENCODING', 'UTF-16 encoded transcript files are not supported');
+  }
+  const hasUtf8Bom = bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const slice = hasUtf8Bom ? bytes.subarray(3) : bytes;
+  for (let i = 0; i < slice.byteLength; i += 1) {
+    if (slice[i] === 0) {
+      throw new TranscriptFileValidationError('INVALID_ENCODING', 'Transcript contains NUL bytes');
+    }
+  }
+  let decoded: string;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(slice);
+  } catch {
+    throw new TranscriptFileValidationError('INVALID_ENCODING', 'Transcript file must be valid UTF-8 text');
+  }
+  if (decoded.trim().length === 0) {
+    throw new TranscriptFileValidationError('EMPTY_FILE', 'Transcript file contains no readable text');
+  }
+  return decoded;
+}
+
+/** Parses WebVTT (.vtt), SubRip (.srt), and speaker-prefixed transcripts strictly in O(n) time. */
+export function parseTranscriptLinearClient(
+  rawInput: string,
+  requestedFormat: NoteTranscriptSourceFormat = 'auto',
+): ParsedTranscriptResult {
+  const truncatedByChars = rawInput.length > NOTE_TRANSCRIPT_MAX_CHARS;
+  const boundedInput = truncatedByChars ? rawInput.slice(0, NOTE_TRANSCRIPT_MAX_CHARS) : rawInput;
+  const normalized = stripControlsAndInvisible(boundedInput).replace(/\r\n?/g, '\n');
+  const rawLines = normalized.split('\n');
+  const detectedFormat = detectFormat(rawLines, requestedFormat);
+
+  const speakers: string[] = [];
+  const speakerSeen = new Set<string>();
+  const recordSpeaker = (speaker: string | null) => {
+    if (!speaker) return;
+    const key = speaker.toLowerCase();
+    if (!speakerSeen.has(key) && speakers.length < NOTE_TRANSCRIPT_SPEAKERS_MAX) {
+      speakerSeen.add(key);
+      speakers.push(speaker);
+    }
+  };
+
+  const utterances: ParsedTranscriptUtterance[] = [];
+  let inVttHeaderMeta = false;
+  let inCue = detectedFormat === 'txt';
+  let sawWebVttHeader = false;
+  let activeSpeaker: string | null = null;
+  let currentCueParts: string[] = [];
+
+  const flushCue = () => {
+    if (currentCueParts.length === 0) return;
+    const joined = collapseSpaces(currentCueParts.join(' '));
+    currentCueParts = [];
+    if (!joined) {
+      activeSpeaker = null;
+      return;
+    }
+    const { speaker: textSpeaker, text } = extractSpeakerPrefix(joined);
+    const finalSpeaker = activeSpeaker ?? textSpeaker;
+    const cleanText = collapseSpaces(text);
+    activeSpeaker = null;
+    if (!cleanText) return;
+    recordSpeaker(finalSpeaker);
+    const prev = utterances[utterances.length - 1];
+    if (prev && prev.speaker === finalSpeaker && prev.text.length + cleanText.length + 1 <= 600) {
+      prev.text = `${prev.text} ${cleanText}`;
+    } else if (utterances.length < MAX_UTTERANCES) {
+      utterances.push({ speaker: finalSpeaker, text: cleanText });
+    }
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const trimmed = rawLines[i]!.trim();
+
+    if (detectedFormat === 'vtt' || detectedFormat === 'srt') {
+      if (trimmed === '') {
+        inVttHeaderMeta = false;
+        flushCue();
+        inCue = false;
+        continue;
+      }
+
+      if (detectedFormat === 'vtt' && !sawWebVttHeader && (trimmed === 'WEBVTT' || trimmed.startsWith('WEBVTT '))) {
+        sawWebVttHeader = true;
+        continue;
+      }
+
+      if (detectedFormat === 'vtt' && isVttMetadataBlockHeader(trimmed) && !inCue) {
+        inVttHeaderMeta = true;
+        continue;
+      }
+
+      if (inVttHeaderMeta) continue;
+
+      if (isCueTimingLine(trimmed)) {
+        flushCue();
+        inCue = true;
+        activeSpeaker = null;
+        continue;
+      }
+
+      if (!inCue && isAsciiDigits(trimmed)) {
+        const nextLine = rawLines[i + 1]?.trim() ?? '';
+        if (isCueTimingLine(nextLine)) continue;
+      }
+
+      if (!inCue) {
+        const nextLine = rawLines[i + 1]?.trim() ?? '';
+        if (isCueTimingLine(nextLine)) continue;
+      }
+
+      const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
+      if (stripped.voiceSpeaker && !activeSpeaker) {
+        activeSpeaker = stripped.voiceSpeaker;
+      }
+      if (stripped.text) {
+        currentCueParts.push(stripped.text);
+      }
+    } else {
+      if (trimmed === '') continue;
+      const stripped = stripInlineTagsAndCaptureSpeaker(trimmed);
+      if (!stripped.text) continue;
+      const { speaker: textSpeaker, text } = extractSpeakerPrefix(stripped.text);
+      const finalSpeaker = stripped.voiceSpeaker ?? textSpeaker;
+      const cleanText = collapseSpaces(text);
+      if (!cleanText) continue;
+      recordSpeaker(finalSpeaker);
+      const prev = utterances[utterances.length - 1];
+      if (prev && prev.speaker === finalSpeaker && prev.text.length + cleanText.length + 1 <= 600) {
+        prev.text = `${prev.text} ${cleanText}`;
+      } else if (utterances.length < MAX_UTTERANCES) {
+        utterances.push({ speaker: finalSpeaker, text: cleanText });
+      }
+    }
+  }
+
+  flushCue();
+
+  const plainLines = utterances.map((u) => (u.speaker ? `${u.speaker}: ${u.text}` : u.text));
+  return {
+    detectedFormat,
+    speakers,
+    utterances,
+    plainText: plainLines.join('\n'),
+    truncated: truncatedByChars,
+  };
+}
+
+function addLocalDays(isoDate: string, deltaDays: number): string | null {
+  if (!isRealCalendarDate(isoDate)) return null;
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const ms = Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + deltaDays);
+  const d = new Date(ms);
+  const year = String(d.getUTCFullYear()).padStart(4, '0');
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const out = `${year}-${month}-${day}`;
+  return isRealCalendarDate(out) ? out : null;
+}
+
+/** Extracts an explicit YYYY-MM-DD / DD-MM(-YYYY) or relative weekday date grounded in `text`. */
+export function extractGroundedDueDate(text: string, today: string): string | null {
+  ISO_DATE_RE.lastIndex = 0;
+  const isoMatch = ISO_DATE_RE.exec(text);
+  if (isoMatch?.[1] && isRealCalendarDate(isoMatch[1])) {
+    return isoMatch[1];
+  }
+
+  const todayYear = Number(today.slice(0, 4));
+  DMY_DATE_RE.lastIndex = 0;
+  let dmyMatch: RegExpExecArray | null;
+  while ((dmyMatch = DMY_DATE_RE.exec(text)) !== null) {
+    const dayNum = Number(dmyMatch[1]);
+    const monthNum = Number(dmyMatch[2]);
+    let yearNum = dmyMatch[3] ? Number(dmyMatch[3]) : todayYear;
+    if (dmyMatch[3] && dmyMatch[3].length === 2) yearNum += 2000;
+    if (dayNum >= 1 && dayNum <= 31 && monthNum >= 1 && monthNum <= 12) {
+      const candidate = `${String(yearNum).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      if (isRealCalendarDate(candidate)) return candidate;
+    }
+  }
+
+  const folded = foldAscii(text);
+  if (folded.includes('hom nay') || folded.includes('today')) {
+    return isRealCalendarDate(today) ? today : null;
+  }
+  if (folded.includes('ngay mai') || folded.includes('tomorrow')) {
+    return addLocalDays(today, 1);
+  }
+  if (folded.includes('ngay kia')) {
+    return addLocalDays(today, 2);
+  }
+  if (!isRealCalendarDate(today)) return null;
+
+  const weekdayTargets: ReadonlyArray<readonly [string, number]> = [
+    ['thu hai', 1],
+    ['thu ba', 2],
+    ['thu tu', 3],
+    ['thu nam', 4],
+    ['thu sau', 5],
+    ['thu bay', 6],
+    ['chu nhat', 0],
+    ['monday', 1],
+    ['tuesday', 2],
+    ['wednesday', 3],
+    ['thursday', 4],
+    ['friday', 5],
+    ['saturday', 6],
+    ['sunday', 0],
+  ];
+  for (const [label, targetDow] of weekdayTargets) {
+    if (folded.includes(label)) {
+      const [yStr, mStr, dStr] = today.split('-');
+      const currentDow = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr))).getUTCDay();
+      let delta = (targetDow - currentDow + 7) % 7;
+      if (delta === 0 || folded.includes('tuan sau') || folded.includes('next ')) {
+        delta = delta === 0 ? 7 : delta;
+      }
+      return addLocalDays(today, delta);
+    }
+  }
+
+  return null;
+}
+
+function isActionableUtterance(text: string): { matched: boolean; strippedTitle: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { matched: false, strippedTitle: '' };
+
+  if (trimmed.startsWith('- [ ] ') || trimmed.startsWith('* [ ] ')) {
+    return { matched: true, strippedTitle: trimmed.slice(6).trim() };
+  }
+
+  const folded = foldAscii(trimmed);
+  for (const prefix of ACTION_PREFIXES) {
+    if (folded.startsWith(prefix)) {
+      return { matched: true, strippedTitle: trimmed.slice(prefix.length).trim() };
+    }
+  }
+  for (const verb of ACTION_VERBS) {
+    if (folded.includes(verb)) {
+      return { matched: true, strippedTitle: trimmed };
+    }
+  }
+  return { matched: false, strippedTitle: trimmed };
+}
+
+function isDecisionUtterance(text: string): boolean {
+  const folded = foldAscii(text);
+  for (const marker of DECISION_MARKERS) {
+    if (folded.includes(marker)) return true;
+  }
+  return false;
+}
+
+function defaultMeetingTitle(language: TranscriptLanguage): string {
+  return language === 'en' ? 'Meeting notes from transcript' : 'Biên bản từ bản ghi cuộc họp';
+}
+
+/** 0ms deterministic client preview matching the server deterministic extractor. */
+export function buildClientTranscriptProposalPreview(input: {
+  transcript: string;
+  titleHint?: string | undefined;
+  format?: NoteTranscriptSourceFormat | undefined;
+  today: string;
+  language?: TranscriptLanguage | undefined;
+}): NoteTranscriptProposal {
+  const language: TranscriptLanguage = input.language ?? 'vi';
+  const parsed = parseTranscriptLinearClient(input.transcript, input.format ?? 'auto');
+  const titleHint = input.titleHint ? clipText(collapseSpaces(stripControlsAndInvisible(input.titleHint)), NOTE_TITLE_MAX) : '';
+  const title = titleHint || defaultMeetingTitle(language);
+
+  const decisions: string[] = [];
+  const bullets: string[] = [];
+  const actionItems: NoteTranscriptActionItemProposal[] = [];
+  const seenBullets = new Set<string>();
+  const seenDecisions = new Set<string>();
+  const seenActions = new Set<string>();
+
+  for (const u of parsed.utterances) {
+    if (isDecisionUtterance(u.text) && decisions.length < NOTE_TRANSCRIPT_DECISIONS_MAX) {
+      const decText = clipText(u.speaker ? `${u.speaker}: ${u.text}` : u.text, NOTE_TRANSCRIPT_BULLET_CHARS_MAX);
+      const dKey = decText.toLowerCase();
+      if (decText && !seenDecisions.has(dKey)) {
+        seenDecisions.add(dKey);
+        decisions.push(decText);
+      }
+    }
+
+    const action = isActionableUtterance(u.text);
+    if (action.matched && actionItems.length < NOTE_TRANSCRIPT_ACTION_ITEMS_MAX) {
+      const actionTitle = clipText(action.strippedTitle, NOTE_TRANSCRIPT_ACTION_TITLE_MAX);
+      const actKey = `${u.speaker?.toLowerCase() ?? ''}:${actionTitle.toLowerCase()}`;
+      if (actionTitle && !seenActions.has(actKey)) {
+        seenActions.add(actKey);
+        actionItems.push({
+          title: actionTitle,
+          speaker: u.speaker ? clipText(u.speaker, NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX) : null,
+          dueOn: extractGroundedDueDate(u.text, input.today),
+        });
+      }
+    }
+
+    if (bullets.length < NOTE_TRANSCRIPT_BULLETS_MAX) {
+      const bulletText = clipText(
+        u.speaker ? `${u.speaker}: ${u.text}` : u.text,
+        NOTE_TRANSCRIPT_BULLET_CHARS_MAX,
+      );
+      const bKey = bulletText.toLowerCase();
+      if (bulletText.length >= 4 && !seenBullets.has(bKey)) {
+        seenBullets.add(bKey);
+        bullets.push(bulletText);
+      }
+    }
+  }
+
+  let summary = '';
+  if (parsed.utterances.length > 0) {
+    const lead = bullets.slice(0, 3);
+    const speakerPart =
+      parsed.speakers.length > 0
+        ? language === 'en'
+          ? `Participants: ${parsed.speakers.slice(0, 6).join(', ')}. `
+          : `Thành phần trao đổi: ${parsed.speakers.slice(0, 6).join(', ')}. `
+        : '';
+    summary = clipText(`${speakerPart}${lead.join(' ')}`, NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX);
+  }
+
+  return {
+    detectedFormat: parsed.detectedFormat,
+    title,
+    summary,
+    bullets,
+    decisions,
+    speakers: parsed.speakers,
+    actionItems,
+  };
+}
+
+/** Builds clean Markdown note body bounded within NOTE_BODY_MAX (zero HTML, zero em dashes). */
+export function formatTranscriptNoteMarkdown(params: {
+  summary: string;
+  bullets: readonly string[];
+  decisions: readonly string[];
+  actionItems: readonly NoteTranscriptActionItemProposal[];
+  speakers: readonly string[];
+  detectedFormat: NoteTranscriptDetectedFormat;
+  language: TranscriptLanguage;
+}): string {
+  const isEn = params.language === 'en';
+  const sections: string[] = [];
+
+  const metaParts: string[] = [
+    isEn ? `Format: ${params.detectedFormat.toUpperCase()}` : `Định dạng: ${params.detectedFormat.toUpperCase()}`,
+  ];
+  const cleanSpeakers = params.speakers.map((s) => s.trim()).filter(Boolean);
+  if (cleanSpeakers.length > 0) {
+    metaParts.push(
+      isEn ? `Speakers: ${cleanSpeakers.join(', ')}` : `Người tham gia: ${cleanSpeakers.join(', ')}`,
+    );
+  }
+  sections.push(`_${metaParts.join(' · ')}_`);
+
+  const summaryTrim = params.summary.trim();
+  if (summaryTrim) {
+    sections.push(`${isEn ? '## Summary' : '## Tóm tắt'}\n${summaryTrim}`);
+  }
+
+  const cleanBullets = params.bullets.map((b) => b.trim()).filter(Boolean);
+  if (cleanBullets.length > 0) {
+    sections.push(`${isEn ? '## Key points' : '## Nội dung chính'}\n${cleanBullets.map((b) => `- ${b}`).join('\n')}`);
+  }
+
+  const cleanDecisions = params.decisions.map((d) => d.trim()).filter(Boolean);
+  if (cleanDecisions.length > 0) {
+    sections.push(
+      `${isEn ? '## Decisions' : '## Quyết định'}\n${cleanDecisions.map((d) => `- ${d}`).join('\n')}`,
+    );
+  }
+
+  const cleanActions = params.actionItems.filter((item) => item.title.trim().length > 0);
+  if (cleanActions.length > 0) {
+    const lines = cleanActions.map((item) => {
+      const sp = item.speaker?.trim();
+      const due = item.dueOn?.trim();
+      const spPrefix = sp ? `[${sp}] ` : '';
+      const dueSuffix = due ? ` (${due})` : '';
+      return `- [ ] ${spPrefix}${item.title.trim()}${dueSuffix}`;
+    });
+    sections.push(`${isEn ? '## Action items' : '## Công việc cần làm'}\n${lines.join('\n')}`);
+  }
+
+  const full = sections.join('\n\n');
+  if (full.length <= NOTE_BODY_MAX) return full;
+  return full.slice(0, NOTE_BODY_MAX - 3).trimEnd() + '...';
+}
+
+export interface TranscriptIdempotencyEntry {
+  signature: string;
+  key: string;
+}
+
+export function resolveTranscriptIdempotencyKey(
+  current: TranscriptIdempotencyEntry | null,
+  signature: string,
+  createKey: () => string = () => crypto.randomUUID(),
+): TranscriptIdempotencyEntry {
+  if (current && current.signature === signature) return current;
+  return { signature, key: createKey() };
+}

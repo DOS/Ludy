@@ -50,6 +50,8 @@ import {
   auditWikiDeterministic, buildWikiAuditSummaryDeterministic, normalizeWikiTitleForAudit, runNoteWikiAudit,
   type NoteWikiAuditDoc,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
+  NOTE_TRANSCRIPT_LIMITS, NoteTranscriptError, parseTranscriptLinear, parseTranscriptToNoteDeterministic,
+  proposeNoteFromTranscript, sanitizeTranscriptProposalForFallback,
   OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice, hasBareLink, inventsLink,
   ProjectStatusError, writeProjectStatus,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
@@ -101,6 +103,7 @@ import {
   type NoteWikiAuditFinding, type NoteWikiAuditInput, type NoteWikiAuditResult,
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
+  NOTE_TRANSCRIPT_MAX_BYTES, type NoteTranscriptProposeInput, type NoteTranscriptProposeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
   type ProjectKickoffFromNoteStatus, type ProjectKickoffProposeInput, type ProjectKickoffProposeResult,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
@@ -186,6 +189,7 @@ async function invokeNoteAiModel(
     usage: { inputTokens?: number | undefined; outputTokens?: number | undefined };
   }>,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
   if (
     prompt === null ||
@@ -215,7 +219,8 @@ async function invokeNoteAiModel(
     throw new NoteAiModelError('failed');
   }
   const safePrompt = { system, user };
-  const signal = AbortSignal.timeout(Math.min(timeoutMs, NOTE_AI_TIMEOUT_MS));
+  const timeoutSignal = AbortSignal.timeout(Math.min(timeoutMs, NOTE_AI_TIMEOUT_MS));
+  const signal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
   try {
     const result = await call(safePrompt, signal);
     return {
@@ -322,7 +327,7 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
         case 'notes.todo_plan':
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateTodoPlanText(config, safePrompt, signal), timeoutMs);
         case 'notes.organize':
-          return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteOrganizeText(config, safePrompt, signal), timeoutMs);
+          return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteOrganizeText(config, safePrompt, signal), timeoutMs, options?.signal);
         case 'meetings.live_summary':
           return generateMeetingSummaryText(config, prompt, timeoutMs, options?.signal, 'meetings.live_summary');
         // The summary and the notes enhance name no feature: they are the port's own, metered as meetings.summary (the enhance is a meetings.summary run).
@@ -7413,6 +7418,184 @@ export async function runMeetingSpeakerGuess(
       guesses: verifiedGuesses,
       dropped,
     });
+  } finally {
+    if (!keepTicket) ticket.refund?.();
+    ticket.release();
+  }
+}
+
+function notesTranscriptCodeOf(error: unknown): string {
+  if (error instanceof NoteTranscriptError) return error.code;
+  if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'PROPOSAL_TIMEOUT' : 'PROPOSAL_FAILED';
+  if (error instanceof SummaryModelError && error.kind === 'timeout') return 'PROPOSAL_TIMEOUT';
+  return notesAiCodeOf(error);
+}
+
+// Member-scoped @Vy meeting transcript refinement into a structured Note & action items (Wave 23 Slice 3, #9410, Refs #9407):
+// checks status (vy.use, kill switches, budget), returns a 0ms deterministic extract when empty, too long, or AI is off/busy/exhausted,
+// runs metered AI under feature 'notes.organize' storing COUNTS ONLY in member_vy_result (ADR-0049: zero transcript/speaker text),
+// and preserves deterministic fallback when malformed or stopped mid-flight.
+export async function runNotesProposeFromTranscript(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteTranscriptProposeInput,
+): Promise<NoteTranscriptProposeResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const today = zonedDate(input.timeZone ?? DEFAULT_TIME_ZONE, Date.now());
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const boundedTranscript = clipUtf8Bytes(input.transcript, NOTE_TRANSCRIPT_LIMITS.maxBytes);
+  const parsedBounded = parseTranscriptLinear(boundedTranscript, input.format ?? 'auto');
+  const buildDeterministicFallback = (
+    fallbackReason: string,
+    sanitizeFallback = false,
+  ): NoteTranscriptProposeResult => {
+    const raw = parseTranscriptToNoteDeterministic({
+      transcript: boundedTranscript,
+      titleHint: input.titleHint,
+      format: input.format,
+      today,
+      language,
+    });
+    return {
+      source: 'deterministic',
+      fallbackReason,
+      proposal: sanitizeFallback
+        ? sanitizeTranscriptProposalForFallback(raw, parsedBounded.plainText || boundedTranscript, language)
+        : raw,
+    };
+  };
+
+  if (parsedBounded.utterances.length === 0 || parsedBounded.plainText.trim().length === 0) {
+    return buildDeterministicFallback('empty');
+  }
+
+  const sourceBytes = Buffer.byteLength(input.transcript, 'utf8');
+  if (sourceBytes > NOTE_TRANSCRIPT_MAX_BYTES) {
+    return buildDeterministicFallback('transcript_too_long');
+  }
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    return buildDeterministicFallback(status.reason ?? 'off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return buildDeterministicFallback('busy');
+  }
+
+  let keepTicket = false;
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      ticket.refund?.();
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return buildDeterministicFallback(error.code === 'VY_RUN_BUSY' ? 'busy' : 'budget');
+      }
+      throw error;
+    }
+    keepTicket = true;
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof proposeNoteFromTranscript>>;
+    try {
+      result = await withDeadline(
+        (signal) =>
+          withAiScope({ orgId, memberRunId: runId, meter }, () =>
+            proposeNoteFromTranscript(
+              {
+                transcript: input.transcript,
+                titleHint: input.titleHint,
+                format: input.format,
+                today,
+                language,
+              },
+              ports,
+              { signal },
+            ),
+          ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesTranscriptCodeOf(error);
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-transcript-propose] failed result not stored: ${notesTranscriptCodeOf(storeError)}`);
+      }
+      console.error(`[notes-transcript-propose] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return buildDeterministicFallback('budget');
+      }
+      const isUnsafe = error instanceof NoteTranscriptError && error.code === 'PROPOSAL_UNSAFE';
+      return buildDeterministicFallback('unavailable', isUnsafe);
+    }
+
+    if (result.usedFallback) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'PROPOSAL_UNPARSABLE' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-transcript-propose] malformed result not stored: ${notesTranscriptCodeOf(storeError)}`);
+      }
+      return {
+        source: 'deterministic',
+        fallbackReason: result.fallbackReason ?? 'malformed',
+        proposal: result.proposal,
+      };
+    }
+
+    // Store counts ONLY in member_vy_result (ADR-0049: zero transcript/note/speaker/action text).
+    const bodyJson = JSON.stringify({
+      v: 1,
+      kind: 'transcript_propose',
+      detectedFormat: result.proposal.detectedFormat,
+      bullets: result.proposal.bullets.length,
+      decisions: result.proposal.decisions.length,
+      actionItems: result.proposal.actionItems.length,
+      speakers: result.proposal.speakers.length,
+      droppedItems: result.droppedItems,
+    });
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-transcript-propose', runId, bodyJson, 1);
+    if (stoppedCode !== null) {
+      return buildDeterministicFallback('paused');
+    }
+
+    return {
+      source: 'ai',
+      fallbackReason: null,
+      proposal: result.proposal,
+    };
   } finally {
     if (!keepTicket) ticket.refund?.();
     ticket.release();

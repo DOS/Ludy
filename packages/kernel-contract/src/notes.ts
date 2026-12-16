@@ -2509,3 +2509,93 @@ export interface ProjectEmbedsResolveResult {
   tasks: ProjectEmbedTaskMeta[];
   projects: NoteEmbeddedProject[];
 }
+
+// Wave 23 Slice 3 (#9410, Refs #9407): Instant meeting transcript drop (.vtt/.srt/raw) into Notes with @Vy proposal.
+export const NOTE_TRANSCRIPT_SOURCE_FORMATS = ['auto', 'vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptSourceFormat = (typeof NOTE_TRANSCRIPT_SOURCE_FORMATS)[number];
+export const NOTE_TRANSCRIPT_DETECTED_FORMATS = ['vtt', 'srt', 'txt'] as const;
+export type NoteTranscriptDetectedFormat = (typeof NOTE_TRANSCRIPT_DETECTED_FORMATS)[number];
+
+export const NOTE_TRANSCRIPT_MAX_BYTES = 120_000;
+export const NOTE_TRANSCRIPT_MAX_CHARS = 120_000;
+export const NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX = 1_500;
+export const NOTE_TRANSCRIPT_BULLETS_MAX = 8;
+export const NOTE_TRANSCRIPT_DECISIONS_MAX = 8;
+export const NOTE_TRANSCRIPT_BULLET_CHARS_MAX = 300;
+export const NOTE_TRANSCRIPT_SPEAKERS_MAX = 30;
+export const NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX = 60;
+export const NOTE_TRANSCRIPT_ACTION_ITEMS_MAX = 20;
+export const NOTE_TRANSCRIPT_ACTION_TITLE_MAX = 300;
+
+export interface NoteTranscriptProposeInput {
+  transcript: string;
+  titleHint?: string | undefined;
+  format?: NoteTranscriptSourceFormat | undefined;
+  timeZone?: string | undefined;
+  language?: NoteAiLanguage | undefined;
+}
+
+export interface NoteTranscriptProposeParsed {
+  transcript: string;
+  titleHint?: string | undefined;
+  format: NoteTranscriptSourceFormat;
+  timeZone: string;
+  language: NoteAiLanguage;
+}
+
+export const zNoteTranscriptProposeInput: z.ZodType<NoteTranscriptProposeParsed, NoteTranscriptProposeInput> =
+  z.strictObject({
+    transcript: z.string().min(1).max(NOTE_TRANSCRIPT_MAX_CHARS),
+    titleHint: z.string().trim().max(NOTE_TITLE_MAX).optional(),
+    format: z.enum(NOTE_TRANSCRIPT_SOURCE_FORMATS).default('auto'),
+    timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+    language: zNoteAiLanguage.default('vi'),
+  });
+
+export interface NoteTranscriptActionItemProposal {
+  title: string;
+  speaker: string | null;
+  dueOn: string | null;
+}
+
+export const zNoteTranscriptActionItemProposal: z.ZodType<
+  NoteTranscriptActionItemProposal,
+  NoteTranscriptActionItemProposal
+> = z.strictObject({
+  title: z.string().min(1).max(NOTE_TRANSCRIPT_ACTION_TITLE_MAX),
+  speaker: z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX).nullable(),
+  dueOn: zDay.nullable(),
+});
+
+export interface NoteTranscriptProposal {
+  detectedFormat: NoteTranscriptDetectedFormat;
+  title: string;
+  summary: string;
+  bullets: string[];
+  decisions: string[];
+  speakers: string[];
+  actionItems: NoteTranscriptActionItemProposal[];
+}
+
+export const zNoteTranscriptProposal: z.ZodType<NoteTranscriptProposal, NoteTranscriptProposal> = z.strictObject({
+  detectedFormat: z.enum(NOTE_TRANSCRIPT_DETECTED_FORMATS),
+  title: z.string().min(1).max(NOTE_TITLE_MAX),
+  summary: z.string().max(NOTE_TRANSCRIPT_SUMMARY_CHARS_MAX),
+  bullets: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_BULLETS_MAX),
+  decisions: z.array(z.string().max(NOTE_TRANSCRIPT_BULLET_CHARS_MAX)).max(NOTE_TRANSCRIPT_DECISIONS_MAX),
+  speakers: z.array(z.string().max(NOTE_TRANSCRIPT_SPEAKER_CHARS_MAX)).max(NOTE_TRANSCRIPT_SPEAKERS_MAX),
+  actionItems: z.array(zNoteTranscriptActionItemProposal).max(NOTE_TRANSCRIPT_ACTION_ITEMS_MAX),
+});
+
+export interface NoteTranscriptProposeResult {
+  source: 'deterministic' | 'ai';
+  fallbackReason: string | null;
+  proposal: NoteTranscriptProposal;
+}
+
+export const zNoteTranscriptProposeResult: z.ZodType<NoteTranscriptProposeResult, NoteTranscriptProposeResult> =
+  z.strictObject({
+    source: z.enum(['deterministic', 'ai']),
+    fallbackReason: z.string().nullable(),
+    proposal: zNoteTranscriptProposal,
+  });
