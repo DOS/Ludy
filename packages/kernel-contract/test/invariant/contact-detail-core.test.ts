@@ -699,8 +699,8 @@ describe('holdsContactDetail: separators, invisible characters and phone words (
   });
 
   // HIGH-1 and LOW-2 of the fourth-round re-review of #8987.
-  // The unit project's default test timeout is 5 s (vitest.config.ts) and a test below runs several shapes of 100k to 300k characters one after the other: on a busy shard the total can pass 5 s although each shape stays under its own
-  // bound. Each has its own limit of 60 s, as in #9173; the per-shape bounds decide whether the scrub is linear.
+  // The unit project (vitest.config.ts) sets no testTimeout, so vitest's default of 5 s applies, and the tests below run several large inputs one after another: on a busy shard the total can pass 5 s although the time bounds in the
+  // tests still hold. Each has its own limit of 60 s, as in #9173; the time bounds in the tests decide whether the scrub is linear.
   it('stays linear on a long chain of spaced thousands groups (HIGH-1)', () => {
     // Each call of a text of 300,000 characters takes well under a second; a quadratic walk takes tens of seconds, so a generous bound per call is no flake.
     for (const text of ['1' + ', 000'.repeat(60_000), '1' + ' , 000'.repeat(60_000), '1' + ' \u00b7 000'.repeat(60_000), '0912' + ', 345'.repeat(60_000)]) {
