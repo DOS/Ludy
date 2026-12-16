@@ -7,6 +7,7 @@ import { createSharePort } from '../src/platform/share.ts';
 import {
   agendaJoinHostLabel,
   areMeetingTemplatesEqual,
+  audioErrorMessageKey,
   buildMeetingListInput,
   buildMeetingsListWebPath,
   buildMeetingWebPath,
@@ -22,11 +23,16 @@ import {
   canManageMeetingMinutesLinks,
   canPublishMeetingDraft,
   canRunTranscriptSearch,
+  canShowMeetingAudioPlayer,
   collectUnreadDraftReviewTargets,
+  computeAudioProgressRatio,
   createMeetingSearchDebouncer,
+  findActiveSegmentIndex,
+  findNearestTranscriptSegmentIndex,
   foldSearchWord,
   formatActionItemDue,
   formatMeetingDuration,
+  formatPlaybackClock,
   formatPublishedMinutesForShare,
   formatTranscriptClock,
   isMeetingForbiddenError,
@@ -67,6 +73,7 @@ import {
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
   SECTION_TEXT_MAX,
+  seekSecondsFromTrackTap,
   selectCleanActionItems,
   shouldAutoCopyVySummary,
   splitMatchedSnippetParts,
@@ -1263,5 +1270,121 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
         { summaryTemplate: 'custom', minutesTemplate: null },
       ),
     ).toBe(false);
+  });
+
+  it('computes active transcript segment, nearest tap-to-seek target, window anchoring, and audio UI helpers (Slice 3g)', () => {
+    const segs = [
+      { id: '00000000-0000-4000-8000-000000000001', startSeconds: 5, endSeconds: 12 },
+      { id: '00000000-0000-4000-8000-000000000002', startSeconds: 15, endSeconds: 22 },
+      { id: '00000000-0000-4000-8000-000000000003', startSeconds: 20, endSeconds: 30 },
+      { id: '00000000-0000-4000-8000-000000000004', startSeconds: 35, endSeconds: 35 },
+    ];
+
+    expect(findActiveSegmentIndex(segs, null)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, -1)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, Number.NaN)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, 2)).toBe(-1);
+    expect(findActiveSegmentIndex(segs, 5)).toBe(0);
+    expect(findActiveSegmentIndex(segs, 10)).toBe(0);
+    expect(findActiveSegmentIndex(segs, 13.5)).toBe(-1);
+    // Overlapping windows [15, 22] and [20, 30] pick the latest-starting match.
+    expect(findActiveSegmentIndex(segs, 21)).toBe(2);
+    // Zero-duration segment matches once it is the latest started segment.
+    expect(findActiveSegmentIndex(segs, 40)).toBe(3);
+
+    expect(findNearestTranscriptSegmentIndex(segs, 13.5)).toBe(1);
+    expect(findNearestTranscriptSegmentIndex(segs, 2)).toBe(0);
+    expect(findNearestTranscriptSegmentIndex(segs, 50)).toBe(3);
+    expect(findNearestTranscriptSegmentIndex([], 10)).toBe(-1);
+
+    const manySegs = Array.from({ length: 150 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      startSeconds: idx * 5,
+      endSeconds: idx * 5 + 4,
+      speakerLabel: 'An',
+      text: `Dòng ${idx + 1}`,
+      stage: 'published' as const,
+      corrected: false,
+      source: 'machine' as const,
+    }));
+    const focusedWin = buildTranscriptWindow(manySegs, {
+      focusedSegmentId: manySegs[10]?.id,
+      activeSegmentId: manySegs[120]?.id,
+      windowSize: 40,
+    });
+    expect(focusedWin.focusedIndex).toBe(10);
+    expect(focusedWin.items.some((s) => s.id === manySegs[120]?.id)).toBe(true);
+
+    expect(formatPlaybackClock(0)).toBe('00:00');
+    expect(formatPlaybackClock(125)).toBe('02:05');
+    expect(formatPlaybackClock(null)).toBe('00:00');
+    expect(computeAudioProgressRatio(30, 120)).toBe(0.25);
+    expect(computeAudioProgressRatio(150, 120)).toBe(1);
+    expect(computeAudioProgressRatio(10, 0)).toBe(0);
+    expect(seekSecondsFromTrackTap(100, 200, 120)).toBe(60);
+    expect(seekSecondsFromTrackTap(-10, 200, 120)).toBe(0);
+    expect(seekSecondsFromTrackTap(100, 0, 120)).toBeNull();
+
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'member',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(true);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'viewer',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: false },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAudioPlayer({
+        meeting: { hasAudio: true },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: true,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+
+    expect(audioErrorMessageKey('offline')).toBe('meetings.detail.audio.offline');
+    expect(audioErrorMessageKey('audio-expired')).toBe('meetings.detail.audio.expired');
+    expect(audioErrorMessageKey('meeting-not-found')).toBe('meetings.detail.audio.expired');
+    expect(audioErrorMessageKey('auth')).toBe('meetings.detail.audio.forbidden');
+    expect(audioErrorMessageKey('rate-limited')).toBe('meetings.detail.error.rateLimited');
+    expect(audioErrorMessageKey('kernel-step-up')).toBe('stepUp.kernel');
+    expect(audioErrorMessageKey('playback-error')).toBe('meetings.detail.audio.playbackError');
+
+    const meetingsDir = join(import.meta.dirname, '..', 'src', 'screens', 'meetings');
+    const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const miniPlayerSource = readFileSync(join(meetingsDir, 'AudioMiniPlayerCard.tsx'), 'utf8');
+
+    expect(detailSource).toContain('AudioMiniPlayerCard');
+    expect(detailSource).toContain('findActiveSegmentIndex');
+    expect(detailSource).toContain('findNearestTranscriptSegmentIndex');
+    expect(detailSource).toContain('AUDIO_SKIP_SECONDS');
+    expect(detailSource).toContain('handleSeekAndPlay');
+    expect(detailSource).toContain('onSeekTo');
+    expect(detailSource).toContain('isSameTenantEpoch');
+    expect(detailSource).toContain('setAutoFollow(false)');
+    expect(miniPlayerSource).toContain('minHeight: 48');
+    expect(miniPlayerSource).toContain('tabular-nums');
+    expect(miniPlayerSource).toContain('onCycleRate');
+    expect(miniPlayerSource).toContain('onToggleAutoFollow');
   });
 });
