@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react';
-import { Button } from './ui/button.tsx';
-import { Print } from './icons.tsx';
+import { Button } from './ui/button';
+import { Printer as Print } from 'lucide-react';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { rpc } from '../lib/rpc.ts';
+import { rpc } from '../lib/rpc';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {

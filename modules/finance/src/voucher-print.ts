@@ -110,7 +110,6 @@ export const printPayload = defineQuery({
     const pd = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .leftJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
-      .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'v.org_id'))
       .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'd.org_id'))
       .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'd.org_id').onRef('e.id', '=', 'd.legal_entity_id'))
       .leftJoin('ludy_finance.journal_entry as j', (join) =>
@@ -195,7 +194,7 @@ export const printPayload = defineQuery({
         template,
         companyName: pd.company_name ?? '',
         companyTaxCode: pd.company_tax_code ?? null,
-        companyAddress: cv.is_default_entity ? (cv.tenant_address ?? null) : null,
+        companyAddress: pd.is_default_entity ? (pd.tenant_address ?? null) : null,
         voucherCode: pd.invoice_series ? `${pd.invoice_series}${pd.invoice_number}` : pd.invoice_number,
         voucherDate: pd.invoice_date instanceof Date ? pd.invoice_date.toISOString().slice(0, 10) : String(pd.invoice_date),
         partyName: pd.party_name ?? null,
@@ -212,7 +211,7 @@ export const printPayload = defineQuery({
 
     const prop = await ctx.trx
       .selectFrom('ludy_kernel.proposal as p')
-      .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'v.org_id'))
+      .leftJoin('ludy_kernel.tenant as t', (j) => j.onRef('t.org_id', '=', 'p.org_id'))
       .leftJoin('ludy_kernel.legal_entity as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.legal_entity_id'))
       .select(['p.kind', 'p.payload', 'e.name as company_name',
         'e.is_default as is_default_entity',
@@ -254,7 +253,7 @@ export const printPayload = defineQuery({
         template,
         companyName: prop.company_name ?? '',
         companyTaxCode: prop.company_tax_code ?? null,
-        companyAddress: cv.is_default_entity ? (cv.tenant_address ?? null) : null,
+        companyAddress: prop.is_default_entity ? (prop.tenant_address ?? null) : null,
         voucherCode: '',
         voucherDate: payload.date,
         partyName: payload.party ? `${payload.party.name}${payload.personName ? ` (Ng: ${payload.personName})` : ''}` : payload.personName ?? null,

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { orgActor } from './support/actors.ts';
-import { useDbFixture } from './support/db-fixture.ts';
-import { setupFinanceOrg } from './support/finance.ts';
-import { rpc } from '../src/rpc.ts';
+import { orgActor } from './support/actors';
+import { useDbFixture } from './support/db-fixture';
+import { setupFinanceOrg } from './support/finance';
+import { rpc } from '../src/rpc';
 
 describe('finance.voucher.print_payload', () => {
   const fix = useDbFixture();
