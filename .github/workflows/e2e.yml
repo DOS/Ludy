@@ -116,9 +116,64 @@ jobs:
           path: /var/cache/apt/archives/*.deb
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
-      # Fresh volumes on every run: the runner starts empty.
-      - name: Build and start the stack
-        run: pnpm --filter @ludy/e2e stack:up
+      # The stack's three images (ludy, ludy-extract, ludy-media) were built from scratch by every shard, ten times a run
+      # (#9387). Buildx builds them once per shard from a layer cache in the GitHub Actions cache instead. The buildx binary
+      # and the BuildKit image are pinned (the image by its multi-arch index digest), and buildx is not cached itself.
+      # The cache follows the rule of the apt cache above: only shard 1 of a push to dev or main writes it (merged code;
+      # one writer, so the ten shards never race on the same scope), every other run only reads it, a pull request
+      # never writes it, and no job that restores it holds a secret. A layer from the cache is the output of a build of
+      # merged code, so a pull request builds on top of what dev or main already ran.
+      # A failed cache export does not fail the build (ignore-error), and no build record artifact is uploaded per shard.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          cache-binary: false
+
+      - name: Build the images (reads the layer cache)
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        if: github.event_name != 'push' || matrix.shard != '1'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            docker-compose.yml
+            e2e/compose.e2e.yml
+          targets: ludy,ludy-extract,ludy-media
+          load: true
+          provenance: false
+          set: |
+            ludy.cache-from=type=gha,scope=e2e-ludy
+            ludy-extract.cache-from=type=gha,scope=e2e-ludy-extract
+            ludy-media.cache-from=type=gha,scope=e2e-ludy-media
+
+      - name: Build the images (reads and writes the layer cache)
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        if: github.event_name == 'push' && matrix.shard == '1'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            docker-compose.yml
+            e2e/compose.e2e.yml
+          targets: ludy,ludy-extract,ludy-media
+          load: true
+          provenance: false
+          set: |
+            ludy.cache-from=type=gha,scope=e2e-ludy
+            ludy-extract.cache-from=type=gha,scope=e2e-ludy-extract
+            ludy-media.cache-from=type=gha,scope=e2e-ludy-media
+            ludy.cache-to=type=gha,scope=e2e-ludy,mode=max,ignore-error=true
+            ludy-extract.cache-to=type=gha,scope=e2e-ludy-extract,mode=max,ignore-error=true
+            ludy-media.cache-to=type=gha,scope=e2e-ludy-media,mode=max,ignore-error=true
+
+      # Fresh volumes on every run: the runner starts empty. The images Ludy builds come from the step above
+      # (`--no-build`, so none is built again without the cache); the pinned third-party ones are pulled as before.
+      - name: Start the stack
+        run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml up -d --no-build
 
       - name: Playwright
         env:
