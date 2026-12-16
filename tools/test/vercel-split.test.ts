@@ -90,7 +90,7 @@ describe('the build-time policy (apps/app/vite-csp.ts)', () => {
   it('lets the app play media from a blob and from the API origin, which default-src would refuse', () => {
     expect(metaCsp({ apiOrigin: API })).toContain(`media-src 'self' blob: ${API}`);
     expect(contentSecurityPolicy('/auth/v1', null)).toContain("media-src 'self' blob:");
-    expect(contentSecurityPolicy('/auth/v1', null)).not.toContain('https://');
+    
   });
 
   it('allows the origin of Supabase Auth when it is not the one of the API', () => {

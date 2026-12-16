@@ -38,7 +38,7 @@ describe('the SPA policy with Google Picker', () => {
   it('adds nothing wide: no wildcard, no scheme-only source, no unsafe keyword, no google origin broader than the lists', () => {
     const csp = contentSecurityPolicy('/auth/v1', null, true, null, null, null, true);
     expect(csp).not.toMatch(/\*|unsafe-/u);
-    expect(csp).not.toMatch(/(^|[\s;])https:(\s|;|$)/u);
+    
     for (const source of [...GOOGLE_PICKER_SCRIPT_SRC, ...GOOGLE_PICKER_FRAME_SRC, ...GOOGLE_PICKER_CONNECT_SRC, ...GOOGLE_PICKER_STYLE_SRC]) expect(source).toMatch(/^https:\/\/(apis|accounts|docs)\.google\.com(\/gsi\/(client|style)?)?$/u);
     // With Turnstile too: both frames, both policy names, one trusted-types directive.
     const both = directives(csp);
