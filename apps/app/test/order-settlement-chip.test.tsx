@@ -1225,6 +1225,37 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     const truncatedText = normalize(readTextareaValue(truncatedContainer.querySelector('[data-testid="contact-payment-reminder-text"]')));
     expect(truncatedText).toContain('Tổng tạm tính (1 đơn gần nhất): 9.000.000 ₫');
     expect(truncatedText).toContain('vẫn còn các đơn cũ hơn chưa được liệt kê');
+
+    // Empty tail page with next === null clears cursor so fallback does not falsely claim truncation.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    const emptyTailCursor = { createdAt: '2026-10-15T00:00:00.000Z', id: ORDER_1 };
+    testState.contactOrdersNext = null;
+    testState.contactOrdersPages = {
+      first: { items: [makeOrder(ORDER_1, 'DH-TAIL-1')], next: emptyTailCursor },
+      [emptyTailCursor.id]: { items: [], next: null },
+    };
+    testState.settlementResult = {
+      items: [makeSettlement({ orderId: ORDER_1, state: 'unpaid', openAmount: '4000000', dueDate: '2027-01-20' })],
+    };
+    const tailContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        canWrite
+        canReply
+      />,
+    );
+    await waitUntil(() => tailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'empty tail draft ready');
+    await act(async () => {
+      click(tailContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+    });
+    await waitUntil(() => tailContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'empty tail box open');
+    const tailText = normalize(readTextareaValue(tailContainer.querySelector('[data-testid="contact-payment-reminder-text"]')));
+    expect(tailText).toContain('Tổng còn phải thu: 4.000.000 ₫');
+    expect(tailText).not.toContain('Tổng tạm tính');
   });
 
   it('invalidates stale drafts when hasOpenDebt turns false or payment amounts change (#9334)', async () => {
@@ -1305,6 +1336,68 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
       expect(insertBtn()?.hasAttribute('disabled')).toBe(true);
       expect(copyBtn()?.hasAttribute('disabled')).toBe(true);
       expect(container.querySelector('[data-testid="contact-payment-reminder-draft"]')).toBeNull();
+
+      // Overdue invoice paid when non-overdue invoice remains: openAmount drops to draft.total (10M -> 5M), must still mark stale.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.contactOrders = [makeOrder(ORDER_1, 'DH-1')];
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'overdue', openAmount: '10000000', dueDate: '2026-12-10' })],
+      };
+      testState.reminderDraftResult = makeReminderDraft({ total: '5000000' });
+      const mixedContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'mixed draft btn');
+      await act(async () => {
+        click(mixedContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'mixed box open');
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'partly_paid', openAmount: '5000000', dueDate: '2027-01-20' })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => mixedContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'mixed invoice payment marked stale');
+      expect(mixedContainer.querySelector('[data-testid="contact-payment-reminder-insert"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Drafted during transient settlement 500, then recovered with lower openAmount (12M -> 5M): marks stale.
+      await domHarness.teardownScopedDom();
+      testState.qc.clear();
+      testState.settlementError = Object.assign(new Error('upstream timeout'), { code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      testState.reminderDraftResult = makeReminderDraft({ total: '12000000' });
+      const recoverContainer = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'transient recovery draft btn');
+      await act(async () => {
+        click(recoverContainer.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-box"]') !== null, 'transient recovery box open');
+      testState.settlementError = null;
+      testState.settlementResult = {
+        items: [makeSettlement({ orderId: ORDER_1, state: 'partly_paid', openAmount: '5000000', dueDate: '2026-12-10' })],
+      };
+      await act(async () => {
+        await testState.qc.invalidateQueries({ queryKey: ['financeSalesOrders', 'settlement'] });
+      });
+      await waitUntil(() => recoverContainer.querySelector('[data-testid="contact-payment-reminder-stale"]') !== null, 'recovered partial payment marked stale');
+      expect(recoverContainer.querySelector('[data-testid="contact-payment-reminder-copy"]')?.hasAttribute('disabled')).toBe(true);
     } finally {
       if (previousDispatchEvent === undefined) delete globalTarget.dispatchEvent;
       else globalTarget.dispatchEvent = previousDispatchEvent;

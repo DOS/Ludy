@@ -179,6 +179,16 @@ describe('SocialChannelsPage queue save invalidation (#9334)', () => {
     await domHarness.teardownScopedDom();
   });
 
+  async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+    for (let i = 0; i < maxAttempts; i += 1) {
+      if (predicate()) return;
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+  }
+
   it('invalidates orpc.social.channelSets.key() when saving a custom channel queue', async () => {
     const body = domHarness.installScopedDom();
     state.qc.setQueryData(['me', 'get'], { userId: 'u1', orgs: [{ slug: 'hoa-mai', role: 'owner' }] });
@@ -246,37 +256,40 @@ describe('SocialChannelsPage queue save invalidation (#9334)', () => {
           </IntlProvider>
         </QueryClientProvider>,
       );
-      await new Promise((r) => setTimeout(r, 10));
     });
 
-    expect(container.textContent).toContain('1/1 kênh đang theo lịch nhóm');
+    await waitUntil(() => container.textContent.includes('1/1 kênh đang theo lịch nhóm'), 'channel set follower count rendered');
 
-    const settingsBtn = container.querySelectorAll('button').find((b) => b.textContent.includes(viMessages.social.channelSettings));
+    const settingsBtn = container
+      .querySelectorAll('button')
+      .find((b) => b.getAttribute('data-slot') !== 'tabs-trigger' && b.textContent.trim() === viMessages.social.channelSettings);
     expect(settingsBtn).toBeDefined();
     await act(async () => {
       settingsBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      await new Promise((r) => setTimeout(r, 10));
     });
 
-    const addSlotBtn = container.querySelectorAll('button').find((b) => b.textContent === viMessages.social.addSlot);
+    await waitUntil(
+      () => container.querySelectorAll('button').some((b) => b.textContent.trim() === viMessages.social.addSlot),
+      'queue editor sheet opened',
+    );
+    const addSlotBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.social.addSlot);
     expect(addSlotBtn).toBeDefined();
     await act(async () => {
       addSlotBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
 
-    const saveQueueBtn = container.querySelectorAll('button').find((b) => b.textContent === viMessages.social.saveQueue);
+    const saveQueueBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.social.saveQueue);
     expect(saveQueueBtn).toBeDefined();
     expect(saveQueueBtn!.hasAttribute('disabled')).toBe(false);
     await act(async () => {
       saveQueueBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      await new Promise((r) => setTimeout(r, 20));
     });
 
+    await waitUntil(() => container.textContent.includes('0/1 kênh đang theo lịch nhóm'), 'channel set follower count refreshed');
     expect(state.queueSetCalls).toHaveLength(1);
     const invalidatedKeys = invalidateSpy.mock.calls.map(([opts]) => opts?.queryKey);
     expect(invalidatedKeys).toContainEqual(['social', 'queues']);
     expect(invalidatedKeys).toContainEqual(['social', 'posts']);
     expect(invalidatedKeys).toContainEqual(['social', 'channelSets']);
-    expect(container.textContent).toContain('0/1 kênh đang theo lịch nhóm');
   });
 });
