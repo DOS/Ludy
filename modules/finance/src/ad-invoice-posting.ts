@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type HandlerContext } from '@ludy/kernel';
+import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import Decimal from 'decimal.js';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 
-export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
+export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
   const { adInvoiceId, rate } = req.adInvoicePosting;
 
   // Read ads.invoice.posting_source via ctx.query (ZERO SQL on ludy_ads!).
@@ -20,7 +21,7 @@ export async function adInvoicePostingVoucherRequest(ctx: HandlerContext, req: A
   
   const vndAmount = money(source.amount)
     .times(rate ?? 1)
-    .toDecimalPlaces(0, money.ROUND_HALF_UP)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
     .toString();
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).

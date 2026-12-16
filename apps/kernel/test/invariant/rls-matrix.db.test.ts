@@ -167,6 +167,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
   // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; Refs #9093): the link of a posted ad invoice to its journal voucher (unique per invoice, freed on reversal). Lands before its table.
+  'ludy_finance.ad_invoice_posting',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -213,7 +214,8 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
+  // #9180 (eSign Slice 95b, ADR-0069, step 0): non-PII post-seal hash anchor receipt per sealed envelope (org_id, apply_tenant_rls). Lands before its table.
+  'ludy_sign.envelope_anchor_receipt',
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
@@ -1144,9 +1146,9 @@ let calendarHour = 0;
 // A bank account number is unique per org (#2183): every factory row takes the next one.
 let bankAccountNumber = 0;
 // A pipeline stage's place is unique per org (#2225): every factory row takes the next one.
-let _stagePosition = 1;
+let stagePosition = 1;
 // A staged import row's number is unique per batch (#2229): each factory row takes the next one.
-let _importRowNo = 1;
+let importRowNo = 1;
 // An org's weekly digest is marked sent once per ISO week (#1104): each row its own year.
 let digestWeekYear = 2000;
 // #2878: a media file row of a meeting the way the upload command writes it: the matching meeting source, created by the member who links it. The segment and video
@@ -1580,7 +1582,7 @@ const openingEntries = new Map<string, string>();
 // seeds both the linked voucher and one spare unlinked posted voucher cached here; every later probe links a fresh bank_line to the cached spare voucher and rolls back.
 const bankLineLinkProbeVouchers = new Map<string, string>();
 // An ad invoice posting (#9174) names a posted journal voucher (tenant roles hold no INSERT on journal_entry) and its proposal: the first factory call for an org (beforeAll, as admin) seeds both and caches them here.
-const adInvoicePostingProbeRefs = new Map<string, { voucher: string }>();
+const adInvoicePostingProbeRefs = new Map<string, { voucher: string; proposal: string }>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -1597,27 +1599,1448 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_ads.ad_account': {
     update: { set: 'name = name' },
     make: (o) => {
-      const invoiceId = randomUUID();
-      const accountId = randomUUID();
-      const row = (seeded: { voucher: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher });
       const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' },
+      };
+    },
+  },
+  // The post rows of the automated Boost (W6, #6511): one per published post a rule looked at, launched or waiting for a person. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Written by the system context alone in the rule's run; only the launch id is set afterwards, so the update probes assign it to itself.
+  'ludy_ads.ad_autoboost_post': {
+    update: { set: 'launch_id = launch_id' },
+    noInsertControl: 'only the system inserts a post row, in the automated Boost run of an enabled rule; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      const rule = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          {
+            table: 'ludy_ads.ad_autoboost_rule',
+            values: { org_id: o.id, id: rule, ad_account_id: account, currency: 'VND', monthly_cap: '1000000', daily_budget: '100000', days: 3, objective: 'traffic', audience: 'vn_all', page_connection_id: page.id, threshold: '2', within_days: 7 },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), rule_id: rule, ad_account_id: account, post_id: randomUUID(), outcome: 'needs_approval', amount: '300000' },
+      };
+    },
+  },
+  // The automated Boost rule of an ad account (W6, #6511): one per account, with the frozen values its standing approval covers. The entity is the account's (b_legal_entity, the composite
+  // foreign key). Tenant roles update some columns only (a column grant; the guard holds who changes what), so the update probes assign the daily budget to itself. A rule is written
+  // only by the execution of its approved ads.autoboost.enable proposal (turning on) or by an owner or admin (turning off); the seed rows are inserted outside any org context.
+  'ludy_ads.ad_autoboost_rule': {
+    update: { set: 'daily_budget = daily_budget' },
+    noInsertControl: 'only the execution of an approved ads.autoboost.enable proposal inserts a rule, in a context of its org; every other context of the org is refused by its guard (ads-autoboost.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const page = channelConnectionRow(o);
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.channel_connection', values: page },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          currency: 'VND',
+          monthly_cap: '1000000',
+          daily_budget: '100000',
+          days: 3,
+          objective: 'traffic',
+          audience: 'vn_all',
+          page_connection_id: page.id,
+          threshold: '2',
+          within_days: 7,
+        },
+      };
+    },
+  },
+  // A campaign draft of an ad account (W1, #2295): one campaign with its ad set and its ad, the plan an owner or admin submits for approval. The
+  // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update the plan's columns and its status (the guard trigger
+  // holds the status to its transitions and freezes a submitted plan), so the update probes assign the name to itself.
+  'ludy_ads.ad_campaign_draft': {
+    update: { set: 'name = name' },
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, name: 'RLS matrix draft', objective: 'traffic', created_by: o.owner },
+      };
+    },
+  },
+  // A request to the AI coworker for a campaign draft (W1b, #2295): the member's brief and objective for one ad account, in the account's
+  // entity (b_legal_entity, the composite foreign key). A member inserts it in their own name (the guard stamps who and when and holds the
+  // state to requested); only the system context settles it, and no tenant role updates or deletes a row, so there is no update probe.
+  'ludy_ads.ad_campaign_request': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, objective: 'traffic', brief: 'RLS matrix request', requested_by: o.owner },
+      };
+    },
+  },
+  // The org's one row of spend-flag thresholds (#2378): how many days of a month must be over before the pace is judged, and by what factor a
+  // day or a campaign's cost per result may exceed its share or its median. A NULL threshold means the default. Org-wide, so no entity. Tenant
+  // roles update the thresholds and who set them only (a column grant), so the update probes assign a threshold to itself.
+  'ludy_ads.ad_flag_setting': {
+    update: { set: 'pace_min_days = pace_min_days' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (ads.db.test.ts tests it)',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // A platform-issued monthly billing invoice of an ad account (Ads slice D, #6735, step 0): the entity is the account's
+  // (b_legal_entity, and the composite foreign key). Tenant roles update the invoice fields and stored file link only
+  // (a column grant), never the keys, so the update probes assign amount to itself.
+  'ludy_ads.ad_invoice': {
+    update: { set: 'amount = amount' },
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          external_invoice_id: `inv-${tag()}`,
+          month: '2026-10',
+          amount: '1000000',
+          currency: 'VND',
+        },
+      };
+    },
+  },
+  // The launch ledger (W2-2, #2296): the row an approved plan of an ad account leaves behind, with the commitment it holds against the spend caps. The
+  // entity is the account's (b_legal_entity, the composite foreign key). Tenant roles update its state columns only (a column grant; the guard holds the
+  // moves), so the update probes assign the step to itself. A launch is inserted by the execution of the approved proposal of its plan alone.
+  'ludy_ads.ad_launch': {
+    update: { set: 'step = step' },
+    noInsertControl: 'only the execution of an approved ads.campaign.launch proposal inserts a launch, in a context of its org; every other context of the org is refused by its guard (ads-launch-ledger.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      const draft = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix launch', objective: 'traffic', created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          ad_account_id: account,
+          draft_id: draft,
+          proposal_id: randomUUID(),
+          plan_hash: `sha256:${hex64()}`,
+          currency: 'VND',
+          daily_budget: '100000',
+          start_on: '2031-01-01',
+          end_on: '2031-01-10',
+          amount: '1000000',
+          commit_until: '2031-01-10',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // The changes of a running ad (W4, #3835): one row per requested change of a live launch's campaign, ad set or ad (pause, resume, archive, a lower or raised daily budget,
+  // a shorter or longer schedule), with the values it moves from and to and its state. The entity is the account's (b_legal_entity, the composite foreign key). Tenant roles
+  // update its state columns only (a column grant; the guard holds who moves what), so the update probes assign the state to itself. A row is inserted by an owner or an admin
+  // for a change that cannot raise spend, or by the execution of the approved proposal of its own command, for a live launch with a recorded object, and nothing else.
+  'ludy_ads.ad_manage_change': {
+    update: { set: 'state = state' },
+    noInsertControl: 'only an owner or an admin inserts a change, in a context of its org, for a live launch with a recorded object, and the ones that can raise spend only inside the execution of their approved proposal; every other context of the org is refused by its guard (ads.db.test.ts and ads-manage.db.test.ts test it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      const draft = randomUUID();
+      const launch = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix change', objective: 'traffic', created_by: o.owner } },
+          {
+            table: 'ludy_ads.ad_launch',
+            values: {
+              org_id: o.id,
+              id: launch,
+              ad_account_id: account,
+              draft_id: draft,
+              proposal_id: randomUUID(),
+              plan_hash: `sha256:${hex64()}`,
+              currency: 'VND',
+              daily_budget: '100000',
+              start_on: '2031-01-01',
+              end_on: '2031-01-10',
+              amount: '1000000',
+              commit_until: '2031-01-10',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, launch_id: launch, kind: 'pause', slot: 'campaign', level: 'campaign', object_id: `rls-${randomUUID()}`, requested_by: o.owner },
+      };
+    },
+  },
+  // What a launch created at the platform (W2-3, #2296): one row per object of a launch (campaign, ad set, creative, ad) with the platform's id and the name
+  // that carries the launch's tag, written by the launch job's record step alone. The entity is the account's (b_legal_entity, the composite foreign key);
+  // tenant roles update the status columns only (a column grant), so the update probes assign the configured status to itself.
+  'ludy_ads.ad_object': {
+    update: { set: 'configured_status = configured_status' },
+    noInsertControl: "only the system inserts an object, in the launch job's record step, for a launch that is running; every other context of the org is refused by its guard (the W2-3 tests cover it)",
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      const draft = randomUUID();
+      const launch = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+          { table: 'ludy_ads.ad_campaign_draft', values: { org_id: o.id, id: draft, ad_account_id: account, name: 'RLS matrix object', objective: 'traffic', created_by: o.owner } },
+          {
+            table: 'ludy_ads.ad_launch',
+            values: {
+              org_id: o.id,
+              id: launch,
+              ad_account_id: account,
+              draft_id: draft,
+              proposal_id: randomUUID(),
+              plan_hash: `sha256:${hex64()}`,
+              currency: 'VND',
+              daily_budget: '100000',
+              start_on: '2031-01-01',
+              end_on: '2031-01-10',
+              amount: '1000000',
+              commit_until: '2031-01-10',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, launch_id: launch, slot: 'campaign', level: 'campaign', external_id: `rls-${randomUUID()}`, name: 'RLS matrix object ludy:0000000000' },
+      };
+    },
+  },
+  // Running ads (ADR-0043, #2294, W0): the org's one row of switches, the write switch and the block on launches. Org-wide, so no
+  // entity. Tenant roles update the two switches and who set them only (a column grant), so the update probes assign the write
+  // switch to itself.
+  'ludy_ads.ad_org_setting': {
+    update: { set: 'write_enabled = write_enabled' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); the seed already holds it',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // A spend cap of the org or of one ad account, a row per change (the history, the latest is the cap): written once and never
+  // changed or deleted by a tenant role.
+  'ludy_ads.ad_spend_cap': {
+    noInsertControl: 'only a signed-in owner of the org inserts a cap, and the database stamps its id, who and when; every other context of the org is refused by its guard (ads.db.test.ts tests it)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), scope: 'account', ad_account_id: account, period: 'daily', amount: '1000000', currency: 'VND', set_by: o.owner },
+      };
+    },
+  },
+  // A day of one object of an ad account, as its platform reported it: the entity is the account's (b_legal_entity, and the
+  // composite foreign key). Tenant roles update the figures and the object's name only, never the keys (a column grant), so the
+  // update probes assign the spend to itself: a column the role is granted, so a refusal can only come from the row policy.
+  'ludy_ads.ad_spend_day': {
+    update: { set: 'spend = spend' },
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, level: 'account', external_object_id: connection.external_account_id, day: '2026-10-01', currency: 'VND', spend: '1000', impressions: 10, clicks: 1 },
+      };
+    },
+  },
+  // One sync of an ad account: written once, never changed or deleted by a tenant role (the worker's prune deletes it).
+  'ludy_ads.ad_sync_run': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const account = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), ad_account_id: account, status: 'ok' },
+      };
+    },
+  },
+  // The revoke at the platform of a closed ads connection's token (W2-1, #2296): its state, count and next try, never the token (that is in
+  // ludy_ads.ad_token_seal, definer-only). Written by definers alone (the system's command calls one): no tenant role inserts, updates or deletes a row.
+  'ludy_ads.ad_token_revoke': {
+    systemWritesOnly: 'only the system context and the revoke definers write the state of a revoke (#2296); a member context is refused',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandboxwrite_ads' };
+      return {
+        setup: [{ table: 'ludy_kernel.channel_connection', values: connection }],
+        row: { org_id: o.id, id: randomUUID(), connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' },
+      };
+    },
+  },
+  // The sealed copy of that token (W2-1, #2296): one row per revoke, with the key and the envelope, definer-only like ludy_kernel.credential.
+  'ludy_ads.ad_token_seal': {
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'sandboxwrite_ads' };
+      const revoke = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_ads.ad_token_revoke', values: { org_id: o.id, id: revoke, connection_id: connection.id, provider: 'sandboxwrite_ads', external_account_id: connection.external_account_id, kind: 'write', reason: 'switch_off' } },
+        ],
+        row: { org_id: o.id, revoke_id: revoke, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): deterministic anomaly alert with optional AI summary.
+  'ludy_analytics.anomaly_alert': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS analytics ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          source_id: source,
+          metric_key: `revenue_${tag()}`,
+          metric_date: '2026-12-01',
+          baseline_numeric: '1000000.000000',
+          actual_numeric: '1250000.000000',
+          delta_pct: '25.0000',
+          currency_code: 'VND',
+          severity: 'warning',
+        },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): pre-aggregated cohort retention row (D1/D7/D30).
+  'ludy_analytics.cohort_retention_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ga4', layer: 'rollup', name: `RLS cohort ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), source_id: source, cohort_date: '2026-12-01', day_offset: 7, cohort_size: 100, retained_count: 42 },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): configured analytics data source (rollup, live_query, or fallback).
+  'ludy_analytics.data_source': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'ludy_internal', layer: 'rollup', name: `RLS source ${tag()}` },
+    }),
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): Layer 1 daily metric rollup row.
+  'ludy_analytics.metric_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS metric ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          source_id: source,
+          metric_date: '2026-12-01',
+          metric_key: 'revenue_total',
+          dimension_hash: `dim_${tag()}`,
+          value_numeric: '2500000.000000',
+          currency_code: 'VND',
+          sample_count: 10,
+        },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): daily Layer 2 live-query byte budget tracker (D-3: 1 GiB/query, 10 GiB/day defaults).
+  'ludy_analytics.query_usage_daily': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'bigquery', layer: 'live_query', name: `RLS bq ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), connection_id: source, usage_date: '2026-12-01', query_count: 1, bytes_billed: 1048576 },
+      };
+    },
+  },
+  // #9060 (Analytics V1 Wave 1 Slice 1, step 0 of 2): saved read-only analytics view.
+  'ludy_analytics.saved_view': {
+    make: (o) => {
+      const source = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_analytics.data_source', values: { org_id: o.id, id: source, kind: 'ludy_internal', layer: 'rollup', name: `RLS view ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), source_id: source, name: `RLS view ${tag()}`, chart_type: 'line', created_by: o.owner },
+      };
+    },
+  },
+  // #1318: a visitor's booking of an event type, holding an event on the host's calendar.
+  'ludy_crm.booking': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          event_type_id: eventType,
+          calendar_event_id: event,
+          starts_at: start.toISOString(),
+          ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+          status: 'confirmed',
+          visitor_name: 'RLS matrix visitor',
+          email: 'visitor@rls.example',
+          time_zone: 'Asia/Ho_Chi_Minh',
+        },
+      };
+    },
+  },
+  // #1382: a member's booking feed address (the SHA-256 of its token); the member makes and revokes it.
+  'ludy_crm.booking_feed': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, token_sha256: hex64() } }) },
+  // #6829 (Zalo ZNS booking reminders, step 0b): one row per org (UNIQUE (org_id)) holding the owner-approved fixed template and monthly VND cap. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only the org owner with fresh MFA writes it through crm.booking.zns_config_set (crm-booking-zns.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          enabled: 'false',
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          template_name: 'RLS booking reminder',
+          template_preview: 'Reminder for {{customer_name}}',
+          unit_cost_vnd: '350.00',
+          monthly_cap_vnd: '10000.00',
+          approved_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6829 (Zalo ZNS booking reminders, step 0b): monthly VND cap ledger and delivery state per ZNS booking reminder send. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.booking_zns_send': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const conn = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS ZNS event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS ZNS visitor',
+              email: 'zns@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          booking_id: booking,
+          channel_connection_id: conn,
+          template_id: 'rls_tmpl_1',
+          month_key: '2026-12',
+          lead: '24h',
+          cost_vnd: '350.00',
+          status: 'queued',
+        },
+      };
+    },
+  },
+  // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
+  // it whole but who created it and its ids, so the update probe assigns a column they may change.
+  'ludy_crm.deal': {
+    make: (o) => {
+      const stage = randomUUID();
+      return {
+        setup: [{ table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }],
+        row: { org_id: o.id, id: randomUUID(), party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner },
+      };
+    },
+    update: { set: 'title = title' },
+  },
+  // The next step the daily stale-deal rule raises for a deal (#2381): a reason code and dates on an open deal of the org, no text. Only the system
+  // context inserts one (the row policy, so a member context's insert is refused and has no control here); a member with a write role marks it done
+  // or snoozes it (the guard trigger holds each actor to its transitions), so the update probes assign a column to itself. One open step per deal (a
+  // partial unique index): every row gets an open deal of its own, in a stage made for it.
+  'ludy_crm.deal_next_step': {
+    update: { set: 'snoozed_until = snoozed_until' },
+    noInsertControl: 'only the system context raises a next step (the daily rule); a member context is refused (crm-stale-deals.db.test.ts tests it)',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), deal_id: deal, reason: 'no_activity', assignee_user_id: o.owner, since_on: '2026-10-01' },
+      };
+    },
+  },
+  // The org's one row of deal settings (#2381): after how many days without a change an open deal raises a next step. Tenant roles update the days and
+  // who set them only (a column grant), so the update probes assign the days to themselves.
+  'ludy_crm.deal_setting': {
+    update: { set: 'stale_days = stale_days' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #1314: a booking page's event type, hosted by a member; slugs are unique per org.
+  'ludy_crm.event_type': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
+  },
+  // A contact import in progress (#2229): a staged batch made by a member (the file is read in the browser and never stored). Tenant roles read and
+  // write it whole; the import commands are the only writers.
+  'ludy_crm.import_batch': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), filename: 'rls-matrix.csv', created_by: o.owner } }),
+  },
+  // One staged row of that import: the fields as read, how it was classified and why. A row number is unique per batch, so
+  // every factory row gets a batch of its own.
+  'ludy_crm.import_row': {
+    make: (o) => {
+      const batch = randomUUID();
+      return {
+        setup: [{ table: 'ludy_crm.import_batch', values: { org_id: o.id, id: batch, filename: 'rls-matrix.csv', created_by: o.owner } }],
+        row: { org_id: o.id, id: randomUUID(), batch_id: batch, row_no: importRowNo++, name: 'RLS matrix import row', outcome: 'new' },
+      };
+    },
+  },
+  // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.order_zns_template': {
+    noInsertControl: 'at most three rows per org (UNIQUE (org_id, notice_type)); only the org owner with fresh MFA writes it through crm.order.zns_template_set (crm-order-zns.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        notice_type: 'order_confirmed',
+        enabled: 'false',
+        template_id: 'rls_order_tmpl_1',
+        template_name: 'RLS order confirmed',
+        template_preview: 'Order {{order_number}} confirmed',
+        param_map: '{}',
+        unit_cost_vnd: '350.00',
+        approved_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // Per-member seen mark for a contact attention item (#4993): user context alone for owner/admin/member, column update on seen_event_at/seen_at, no delete.
+  'ludy_crm.party_attention_seen': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        party_id: o.party,
+        kind: 'quote_viewed',
+        target_id: randomUUID(),
+        seen_event_at: '2026-10-01T00:00:00Z',
+      },
+    }),
+    update: { set: 'seen_event_at = seen_event_at' },
+  },
+  // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_zns_consent': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS ZNS consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          phone_hash: hex64(),
+          consent_version: '2026-12-zns-order-v1',
+          consent_source: 'manual',
+          confirmed_by: o.owner,
+          confirmed_at: '2026-12-12T00:00:00Z',
+        },
+      };
+    },
+  },
+  // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
+  'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
+  // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
+  // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
+  // (owners, admins and members); a viewer never reaches the table.
+  'ludy_crm.quote': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner },
+      };
+    },
+    update: { set: 'remarks = remarks' },
+  },
+  // A line of a quote: it names its quote (a composite key) and carries the amounts the quote's totals are the sum of.
+  'ludy_crm.quote_line': {
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_crm.quote', values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), quote_id: quote, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+      };
+    },
+    update: { set: 'description = description' },
+  },
+  // A public link to a sent quote (Q2 of docs/plan/crm-quotes.md, #2694): the hash of its token, its expiry and who made it. The quote it names has left
+  // `draft` (a link is made for a sent quote only), so the factory seeds it as the database owner would after a send.
+  'ludy_crm.quote_link': {
+    noInsertControl: 'a link is made for a quote that has been sent, which only the send command makes (a guard trigger), so the own-org insert control cannot build its setup as a login role; crm-quote-send.db.test.ts tests the link insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link' },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), quote_id: quote, token_sha256: hex64(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), created_by: o.owner },
+      };
+    },
+  },
+  // #9084 (step 0): reusable CRM-local quote item preset (name, description, unit, unit_price numeric(24,8), vat_rate, active; REVOKE DELETE, archived via active = false). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.quote_preset': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS quote preset ${tag()}`,
+        description: 'RLS quote preset line item',
+        unit: 'gói',
+        unit_price: '100000',
+        vat_rate: '10%',
+        active: 'true',
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'name = name' },
+  },
+  // The org's one row of quote settings (Q1): the days a quote stays valid, the VAT rate of a new line and the default terms. Tenant roles update those and who
+  // set them (a column grant), so the update probes assign the days to themselves.
+  'ludy_crm.quote_setting': {
+    update: { set: 'valid_days = valid_days' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // The sales order of an accepted quote (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): one per quote, in the quote's issuing entity (named by issuer_entity_id, so it
+  // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
+  // (the order's insert policy holds it; the accept command makes the order and takes the quote to `accepted` in one transaction). Tenant roles update the cancellation columns only (a column grant), so the update probes
+  // assign the cancel reason to itself.
+  'ludy_crm.sales_order': {
+    noInsertControl: 'an order is made for a sent quote of the same deal, customer and issuing entity, and the quote is sent only by the send command (a guard trigger), so the own-org insert control cannot build its setup as a login role; crm-sales-orders.db.test.ts tests the order insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          quote_id: quote,
+          deal_id: deal,
+          party_id: o.party,
+          issuer_entity_id: entity,
+          number: `DH-RLS-${tag()}`,
+          order_date: '2031-02-01',
+          buyer_name: 'RLS matrix buyer',
+          created_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'cancel_reason = cancel_reason' },
+  },
+  // The delivery of a sales order line, or its reversal (Q4b, #2697, ADR-0050 point 4): append-only, it names its line (a composite key on order and line number). The
+  // factory row is a delivery (a date, no reversed row); a reversal names the delivery it reverses and has no date. Nothing updates or deletes it (APPEND_ONLY).
+  'ludy_crm.sales_order_delivery': {
+    noInsertControl: 'a delivery needs a confirmed order, which needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-sales-order-delivery.db.test.ts tests the delivery as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.sales_order_line',
+            values: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'delivery', delivered_on: '2031-02-02', created_by: o.owner },
+      };
+    },
+  },
+  // A line of a sales order (Q4): it names its order (a composite key) and is the frozen copy of a quote line; nothing updates or deletes it (APPEND_ONLY).
+  'ludy_crm.sales_order_line': {
+    noInsertControl: 'a line joins an order made in the same transaction, and that order needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-sales-orders.db.test.ts tests the accept as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: {
+              org_id: o.id,
+              id: order,
+              quote_id: quote,
+              deal_id: deal,
+              party_id: o.party,
+              issuer_entity_id: entity,
+              number: `DH-RLS-${tag()}`,
+              order_date: '2031-02-01',
+              buyer_name: 'RLS matrix buyer',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), order_id: order, line_no: 1, kind: 'item', description: 'RLS matrix line', quantity: '1', unit_price: '100', vat_rate: '10%', amount: '100', vat_amount: '10' },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): shipment rows linked to a confirmed sales order and sealed carrier channel connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_order_shipment': {
+    noInsertControl: 'a shipment needs a confirmed order, which needs a sent quote, which only the send command makes, so the own-org insert control cannot build its setup as a login role; crm-shipping.db.test.ts tests the shipment insert as the runtime login',
+    make: (o) => {
+      const stage = randomUUID();
+      const deal = randomUUID();
+      const quote = randomUUID();
+      const entity = randomUUID();
+      const order = randomUUID();
+      const conn = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_crm.pipeline_stage', values: { org_id: o.id, id: stage, name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } },
+          { table: 'ludy_crm.deal', values: { org_id: o.id, id: deal, party_id: o.party, title: 'RLS matrix deal', stage_id: stage, sort_key: 'V', created_by: o.owner } },
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: 'RLS matrix order entity', kind: 'branch', created_by: o.owner } },
+          {
+            table: 'ludy_crm.quote',
+            values: { org_id: o.id, id: quote, deal_id: deal, party_id: o.party, valid_until: '2031-01-31', created_by: o.owner, status: 'sent', number: `BG-RLS-${tag()}`, sent_at: new Date().toISOString(), sent_via: 'link', issuer_entity_id: entity },
+          },
+          {
+            table: 'ludy_crm.sales_order',
+            values: { org_id: o.id, id: order, quote_id: quote, deal_id: deal, party_id: o.party, issuer_entity_id: entity, number: `DH-RLS-${tag()}`, order_date: '2031-02-01', buyer_name: 'RLS matrix buyer', created_by: o.owner },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          order_id: order,
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          status: 'queued',
+          quoted_fee_vnd: '25000.00',
+          cod_amount_vnd: '0.00',
+          weight_grams: 500,
+          service_type_id: 2,
+          recipient_name: 'RLS shipment recipient',
+          recipient_phone: '0901234567',
+          recipient_address: '123 Le Loi, Q1',
+          to_district_id: 1442,
+          to_ward_code: '20101',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.shipping_carrier_config': {
+    noInsertControl: 'one row per org per carrier (UNIQUE (org_id, carrier)); only owner or admin writes it through crm.shipping.carrier_config_set (crm-shipping.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'shipping_ghn', external_account_id: `rls-ghn-${tag()}`, display_name: 'RLS GHN Shop', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          carrier: 'ghn',
+          channel_connection_id: conn,
+          shop_id: 'rls-ghn-shop-1',
+          enabled: 'true',
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): campaign audiences (manual/imported lists and saved-filter segments). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner },
+    }),
+  },
+  // #544 (Email E7, step 1 of 2): contact points belonging to a list audience (insert and delete only; UPDATE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_email.audience_member': {
+    make: (o) => {
+      const audience = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `am-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): email marketing campaigns (starts in draft at revision 1; guard freezes immutable fields and allows updated_at = updated_at). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS campaign ${tag()}`,
+          topic_id: topic,
+          audience_id: audience,
+          subject: '[QC] RLS campaign subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+          content_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): append-only R2 campaign review and approval decisions (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_approval': {
+    noInsertControl: 'a campaign approval requires an in_review campaign (b_campaign_guard keeps non-staff inserts in draft), so the role-gate test below seeds an in_review parent as admin and verifies owner/admin vs member/viewer/system',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          content_hash: hash,
+          decision: 'approved',
+          decided_by: o.owner,
+          snapshot: JSON.stringify({}),
+        },
+      };
+    },
+  },
+  // #545 (Email E8, step 1 of 2): campaign recorded clickable links and click counts (zero PII; system-inserted, definer-incremented, tenant-SELECTable). Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_link': {
+    noInsertControl: 'campaign_link rows are system-inserted for an approved sending campaign and incremented only by the redirect definer; non-system roles cannot directly insert, update, or delete',
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const hash = hex64();
+      const targetUrl = `https://example.com/campaign/${tag()}`;
+      const urlSha256 = createHash('sha256').update(targetUrl).digest('hex');
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          revision: 1,
+          url_sha256: urlSha256,
+          target_url: targetUrl,
+          click_count: 0,
+        },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): per-campaign deduplicated recipient snapshot and delivery tracking. Lands in PENDING_TABLES before its migration.
+  'ludy_email.campaign_recipient': {
+    noInsertControl: 'a campaign recipient snapshot requires an approved, sending campaign (b_campaign_guard keeps non-staff inserts in draft), so adminTx seeds the eligible sending campaign and subscribed audience member',
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const audience = randomUUID();
+      const campaign = randomUUID();
+      const contactPoint = randomUUID();
+      const consentEvent = randomUUID();
+      const hash = hex64();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          { table: 'ludy_email.audience', values: { org_id: o.id, id: audience, kind: 'list', name: `RLS audience ${tag()}`, created_by: o.owner } },
+          {
+            table: 'ludy_email.campaign',
+            values: {
+              org_id: o.id,
+              id: campaign,
+              name: `RLS campaign ${tag()}`,
+              topic_id: topic,
+              audience_id: audience,
+              subject: '[QC] RLS campaign subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS campaign body' }]),
+              status: 'in_review',
+              content_hash: hash,
+              created_by: o.owner,
+            },
+          },
+          {
+            table: 'ludy_email.campaign_approval',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              campaign_id: campaign,
+              revision: 1,
+              content_hash: hash,
+              decision: 'approved',
+              decided_by: o.owner,
+              snapshot: JSON.stringify({}),
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `cr-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.audience_member', values: { org_id: o.id, id: randomUUID(), audience_id: audience, contact_point_id: contactPoint, added_by: o.owner } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: consentEvent,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+          {
+            table: 'ludy_email.subscription',
+            values: {
+              org_id: o.id,
+              id: randomUUID(),
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              status: 'subscribed',
+              latest_event_id: consentEvent,
+            },
+          },
+        ],
+        setupUpdates: [
+          { table: 'ludy_email.campaign', set: { status: 'approved' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'scheduled' }, where: { org_id: o.id, id: campaign } },
+          { table: 'ludy_email.campaign', set: { status: 'sending' }, where: { org_id: o.id, id: campaign } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          campaign_id: campaign,
+          contact_point_id: contactPoint,
+        },
+      };
+    },
+  },
+  // #542 (Email E5): append-only consent ledger (opt_in, confirm, opt_out) with basis, source and evidence (Decree 91/2020, PDPL). Lands in PENDING_TABLES and APPEND_ONLY before its migration.
+  'ludy_email.consent_event': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `ce-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          action: 'opt_in',
+          basis: 'in_person',
+          source: `member:${o.owner}`,
+          evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+          occurred_at: '2026-11-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // The sealed DKIM key of such a domain (#540): definer-only, so the matrix proves its grants and its RLS; the row names a domain of its own.
+  'ludy_email.dkim_key': {
+    make: (o) => {
+      const domain = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #544 (Email E7, step 1 of 2): org-level email marketing settings (four-eyes, [QC] label, warm-up daily cap) and bounce/complaint guard state. One row per org (UNIQUE (org_id)). Lands in PENDING_TABLES before its migration.
+  'ludy_email.marketing_setting': {
+    update: { set: 'updated_at = updated_at' },
+    noInsertControl: 'one row per org (UNIQUE (org_id)); the seed already holds it',
+    make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only, never plaintext). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.opt_in_token': {
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `oi-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          token_sha256: hex64(),
+          expires_at: '2099-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // Email sender domains (#540, E3): a domain the org sends from, pending until the
+  // worker's check proves it. The row starts pending and unchecked (the guard b_sender_domain_guard refuses anything else on insert), and a tenant role updates only the check's columns
+  // (a column grant): the system moves the result, a user only next_check_at, so the update probes assign updated_at to itself. A domain is unique per org; each seeded one takes a name of
+  // its own, and none is verified, so the one-org-per-verified-domain index is not touched.
+  'ludy_email.sender_domain': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      setup: [],
+      row: { org_id: o.id, id: randomUUID(), domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) },
+    }),
+  },
+  // #8770 (Email drip sequences, step 0): multi-step drip email automation sequences (starts in draft; R2 approval required before active). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS sequence ${tag()}`,
+          topic_id: topic,
+          trigger_kind: 'topic_subscribed',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): per-contact enrollment and step cursor in a drip sequence (ON DELETE CASCADE from sequence and contact_point). Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_enrollment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `se-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          contact_point_id: contactPoint,
+          status: 'active',
+          current_step: 0,
+          next_send_at: '2027-01-01T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #8770 (Email drip sequences, step 0): ordered step definitions (1..10) belonging to a drip sequence. Lands in PENDING_TABLES before its migration.
+  'ludy_email.sequence_step': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const sequence = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.sequence',
+            values: {
+              org_id: o.id,
+              id: sequence,
+              name: `RLS sequence ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          sequence_id: sequence,
+          step_order: 1,
+          delay_hours: 0,
+          locale: 'vi',
+          subject: '[QC] RLS step subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS step body' }]),
+          content_hash: hex64(),
+        },
+      };
+    },
+  },
+  // #542 (Email E5): hosted signup form configuration for /-/f/<form> (topic, consent text, double opt-in default). Lands in PENDING_TABLES before its migration.
+  'ludy_email.signup_form': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          slug: `form-${tag()}`,
+          title: 'RLS signup form',
+          topic_id: topic,
+          consent_text: 'Tôi đồng ý nhận email',
+          consent_text_version: 'v1',
+        },
+      };
+    },
+  },
+  // #542 (Email E5): topic subscription derived from its latest consent_event; requires a consent_event on creation and every state change. Lands in PENDING_TABLES before its migration.
+  'ludy_email.subscription': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const contactPoint = randomUUID();
+      const topic = randomUUID();
+      const event = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `sub-${tag()}@rls.test`, source_trust: 'user' } },
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.consent_event',
+            values: {
+              org_id: o.id,
+              id: event,
+              contact_point_id: contactPoint,
+              topic_id: topic,
+              action: 'confirm',
+              basis: 'double_opt_in',
+              source: `member:${o.owner}`,
+              evidence: JSON.stringify({ consentTextVersion: 'v1' }),
+              occurred_at: '2026-11-01T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          contact_point_id: contactPoint,
+          topic_id: topic,
+          status: 'subscribed',
+          latest_event_id: event,
+        },
+      };
+    },
+  },
+  // #541 (Email E4): an org's email template (transactional slot override or campaign) and its draft content.
+  // Tenant roles read, insert, update (name, subject, preheader, blocks, published_version, archived_at, updated_at only, via column grant), and delete unpublished drafts;
+  // published_version stays null on insert (a guard trigger refuses publishing on insert, and freezes kind, slot, locale, created_by, and created_at).
+  'ludy_email.template': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        kind: 'campaign',
+        locale: 'vi',
+        name: `RLS matrix template ${tag()}`,
+        subject: 'RLS matrix subject',
+        blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #541 (Email E4): an immutable published version of an email template (APPEND_ONLY: SELECT and INSERT only, no UPDATE or DELETE for any tenant role).
+  // Each row seeds a parent template of its own; version 1 starts at 1 for that template.
+  'ludy_email.template_version': {
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_email.template',
+            values: {
+              org_id: o.id,
+              id: template,
+              kind: 'campaign',
+              locale: 'vi',
+              name: `RLS matrix template ${tag()}`,
+              subject: 'RLS matrix subject',
+              blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          template_id: template,
+          version: 1,
+          subject: 'RLS matrix subject',
+          blocks: JSON.stringify([{ type: 'text', text: 'RLS matrix body' }]),
+          text_body: 'RLS matrix body',
+          content_sha256: hex64(),
+          published_by: o.owner,
+        },
+      };
+    },
+  },
+  // #542 (Email E5): subscription topic per org with preference-page text. Lands in PENDING_TABLES before its migration.
+  'ludy_email.topic': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' },
+    }),
+  },
+  // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only, never raw tokens). Definer-only MACHINERY, lands in PENDING_TABLES before its migration.
+  'ludy_email.unsubscribe_revocation': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
+    }),
+  },
+  // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; docs/plan/cross-app-deep-linking.md 4.2): the link of an ad invoice (ludy_ads.ad_invoice, by id only, no cross-schema
+  // foreign key) to the journal voucher its approved proposal posted. One row per invoice (UNIQUE (org_id, ad_invoice_id)), so every row gets an invoice id of its own; the entity is
+  // filled by b_legal_entity (the org's default). The voucher (with its balanced entry) and the proposal are real rows, so the probe stays valid whether or not the migration adds
+  // foreign keys to them. Tenant roles hold no INSERT on journal_entry or journal_line, so the first call for an org (the seed, as the database owner) writes them and every later
+  // probe names the cached voucher and proposal, which any number of links may share. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.ad_invoice_posting': {
+    make: (o) => {
+      const invoiceId = randomUUID();
+      const account = randomUUID();
+      const connection = { ...channelConnectionRow(o), provider: 'sandbox_ads' };
+      const row = (seeded: { voucher: string; proposal: string }) => ({ org_id: o.id, id: randomUUID(), ad_invoice_id: invoiceId, journal_voucher_id: seeded.voucher, proposal_id: seeded.proposal });
       const setupInvoice = [
         { table: 'ludy_kernel.channel_connection', values: connection },
-        { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: accountId, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
-        { table: 'ludy_ads.ad_invoice', values: { org_id: o.id, id: invoiceId, ad_account_id: accountId, external_invoice_id: invoiceId, month: '2026-10', amount: 100, currency: 'VND' } }
+        { table: 'ludy_ads.ad_account', values: { org_id: o.id, id: account, channel_connection_id: connection.id, provider: 'sandbox_ads', external_account_id: connection.external_account_id, name: 'RLS matrix ads', backfill_from: '2025-10-01' } },
+        { table: 'ludy_ads.ad_invoice', values: { org_id: o.id, id: invoiceId, ad_account_id: account, external_invoice_id: `inv-${tag()}`, month: '2026-10', amount: '1000000', currency: 'VND' } }
       ];
       const cached = adInvoicePostingProbeRefs.get(o.id);
       if (cached) return { setup: setupInvoice, row: row(cached) };
-      const seeded = { voucher: randomUUID() };
+      const seeded = { voucher: randomUUID(), proposal: randomUUID() };
       const entry = randomUUID();
       adInvoicePostingProbeRefs.set(o.id, seeded);
       return {
         setup: [
+          ...setupInvoice,
           { table: 'ludy_finance.journal_voucher', values: { org_id: o.id, id: seeded.voucher, voucher_date: '2026-10-01', description: 'RLS matrix ad invoice' } },
           { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, source_type: 'finance.journal_voucher', source_id: seeded.voucher } },
           balancingLine(o.id, entry, 1, 'debit'),
           balancingLine(o.id, entry, 2, 'credit'),
-          ...setupInvoice,
+          {
+            table: 'ludy_kernel.proposal',
+            values: { org_id: o.id, id: seeded.proposal, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
+          },
         ],
         row: row(seeded),
       };
