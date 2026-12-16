@@ -62,16 +62,21 @@ suite('finance.debt_offset', () => {
     const { id: le1 } = await rt.execute<{ id: string }>('kernel.legal_entity.create', { name: 'LE1', kind: 'company', taxCode: null, parentId: null }, { actor: asUser(u1), orgId: org1 });
     const { partyId: p1 } = await rt.execute<{ partyId: string }>('kernel.party.create', { name: 'Party 1', kind: 'person' }, { actor: asUser(u1), orgId: org1 });
 
-    await rt.execute('finance.journal_voucher.record', {
-      date: TODAY,
-      description: 'Setup',
-      legalEntityId: le1,
-      lines: [
-        { account: '1311', partyId: p1, debit: '1000000', credit: '0' },
-        { account: '3311', partyId: p1, debit: '0', credit: '400000' },
-        { account: '1111', partyId: null, debit: '400000', credit: '1000000' }
-      ]
-    }, { actor: asUser(u1), orgId: org1 });
+    const { proposalId } = await rt.execute<{ proposalId: string }>('kernel.proposal.request', {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: TODAY,
+        description: 'Setup',
+        legalEntityId: le1,
+        lines: [
+          { account: '1311', partyId: p1, debit: '1000000', credit: '0' },
+          { account: '3311', partyId: p1, debit: '0', credit: '400000' },
+          { account: '1111', partyId: null, debit: '400000', credit: '1000000' }
+        ]
+      }
+    }, { actor: asUser(u1), orgId: org1, idempotencyKey: randomUUID() });
+
+    await rt.execute('kernel.proposal.approve', { id: proposalId, revision: 1 }, { actor: asUser(u1), orgId: org1 });
 
     const cands = await rt.query<DebtOffsetCandidates>('finance.debt_offset.candidates', { legalEntityId: le1 }, { actor: asUser(u1), orgId: org1 });
     expect(cands.candidates).toHaveLength(1);

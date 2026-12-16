@@ -46,7 +46,7 @@ export function DebtOffsetAdvancePanel({ slug, legalEntityId, ready }: { slug: s
           <Button variant="outline" onClick={() => debtQuery.refetch()}>Thử lại</Button>
         </div>
       ) : debtQuery.isLoading ? (
-        <div className="animate-pulse h-11 bg-muted rounded" />
+        <div className="animate-pulse motion-reduce:animate-none h-11 bg-muted rounded" />
       ) : (debtQuery.data as any)?.candidates?.length ? (
         <div className="flex flex-col gap-2">
           {(debtQuery.data as any).candidates.map((c: any) => (
