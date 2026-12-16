@@ -62,18 +62,27 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .ludy-bar-enter {
-    animation: ludy-bar-enter 220ms ease-out both;
-    animation-timing-function: linear(0, 0.35 12%, 0.88 32%, 1.04 54%, 0.99 76%, 1);
+    animation:
+      ludy-bar-fade 150ms ease-out both,
+      ludy-bar-slide 220ms ease-out both;
+    animation-timing-function: ease-out, linear(0, 0.35 12%, 0.88 32%, 1.04 54%, 0.99 76%, 1);
   }
 }
 
-@keyframes ludy-bar-enter {
+@keyframes ludy-bar-fade {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.98);
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes ludy-bar-slide {
+  from {
+    transform: translate3d(0, 10px, 0) scale(0.98);
+  }
+  to {
     transform: translate3d(0, 0, 0) scale(1);
   }
 }

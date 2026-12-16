@@ -305,7 +305,11 @@ export function restoreQueryCaches(snapshots: QueryCacheSnapshot | undefined): v
   const qc = queryClient as QueryCacheClientOps;
   if (typeof qc.setQueryData !== 'function') return;
   for (const [key, data] of snapshots) {
-    if (qc.getQueryState?.(key)?.status === 'error') continue;
+    if (data === undefined || qc.getQueryState?.(key)?.status === 'error') continue;
+    if (typeof qc.getQueryData === 'function') {
+      const current = qc.getQueryData(key);
+      if (current === undefined || current === data) continue;
+    }
     qc.setQueryData(key, data);
   }
 }

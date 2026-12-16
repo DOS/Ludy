@@ -570,6 +570,12 @@ describe('optimistic cache helpers and safety invariants (#9224)', () => {
     const orgAResult = await applyOptimisticConversationStatus([id(1)], 'resolve');
     expect(testState.qc.getQueryState(errDetailKey)?.status).toBe('error');
 
+    // A purged (#3673) entry with removeQueries must not be resurrected by restoreQueryCaches.
+    const purgedSnap = await snapshotQueryCaches([orpc.conversations.get.key()]);
+    testState.qc.removeQueries({ queryKey: okDetailKey, exact: true });
+    restoreQueryCaches(purgedSnap);
+    expect(testState.qc.getQueryData(okDetailKey)).toBeUndefined();
+
     // Switch org to shop-b and clear cache (mirroring enterOrg): org-a rollback must be a no-op!
     testState.qc.clear();
     testState.org = 'shop-b';
