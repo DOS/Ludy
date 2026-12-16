@@ -871,6 +871,7 @@ test('compact popup fits Start button inside 600px viewport, collapses options w
       <title>Meet - upq-uhaz-ibm</title>
       <div role="log"><span>7:59 PM | Chat Noise Title</span></div>
       <div data-participant-id="p1"><span>Alice Nguyen</span></div>
+      <div style="position: fixed; top: 8px; left: 8px;">7:59 PM | <span role="log">Chat Subtree Leak</span></div>
       <div style="position: fixed; bottom: 12px; left: 16px;">
         <span>7:59 PM | BD Meeting</span>
       </div>

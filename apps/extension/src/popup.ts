@@ -122,6 +122,7 @@ let draft = {
 let titleAutoFilled = false;
 let titleEditedByUser = false;
 let titleAutoFilledFallback = false;
+let cachedRoomTitle: { key: string; title: string } | null = null;
 let consentMethodLoaded = false;
 let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
@@ -202,6 +203,15 @@ function resetMeetingFormPreferences(): void {
   draft.summaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   draft.language = DEFAULT_MEETING_LANGUAGE;
   draft.visibility = DEFAULT_MEETING_VISIBILITY;
+}
+
+function resetMeetingDraftIsolation(): void {
+  draft.title = '';
+  draft.consentMethod = '';
+  draft.consentAgreed = false;
+  agendaNote = '';
+  cachedRoomTitle = null;
+  resetMeetingFormPreferences();
 }
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
@@ -792,20 +802,25 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
 async function signedInView(
   state: State,
   onMount: Array<() => void>,
-  currentTab?: chrome.tabs.Tab,
+  currentTab?: chrome.tabs.Tab | undefined,
   hasInitRecording = false,
 ): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account) return [];
   const out: Node[] = [];
   const detectedTab = state.enabled.meetings === true && !hasInitRecording ? detectActiveMeetingTab(currentTab) : null;
+  const roomCacheKey = detectedTab && currentTab?.id !== undefined && currentTab.url ? `${currentTab.id}\0${currentTab.url}` : null;
   const roomTitlePromise =
     detectedTab && currentTab?.id !== undefined
-      ? extractLiveMeetingTitle(currentTab, {
-          permissions: chrome.permissions,
-          scripting: chrome.scripting,
-          activeTabJustGranted: activeTab.isJustGranted(),
-        })
+      ? roomCacheKey && cachedRoomTitle?.key === roomCacheKey
+        ? Promise.resolve(cachedRoomTitle.title)
+        : extractLiveMeetingTitle(currentTab, {
+            permissions: chrome.permissions,
+            scripting: chrome.scripting,
+          }).then((title) => {
+            if (title && roomCacheKey) cachedRoomTitle = { key: roomCacheKey, title };
+            return title;
+          })
       : Promise.resolve(null);
   const orgs = Object.values(state.accounts);
   const picker = h('select', {
@@ -823,7 +838,7 @@ async function signedInView(
           resetDiscardState();
           resetLiveNoteState();
           await clearSessionLiveNotes(chrome.storage.session);
-          resetMeetingFormPreferences();
+          resetMeetingDraftIsolation();
         }
         captureDrafts.syncState(next);
         await saveState(area, next);
@@ -864,9 +879,8 @@ async function signedInView(
               notice = '';
               const next = withoutAccount(current, account.orgId);
               captureDrafts.syncState(next);
-              resetMeetingFormPreferences();
+              resetMeetingDraftIsolation();
               if (!activeAccount(next)) {
-                draft.consentMethod = '';
                 await clearLastConsentMethod(area).catch(() => undefined);
                 await clearLastSummaryTemplate(area).catch(() => undefined);
               }
@@ -936,6 +950,11 @@ async function signedInView(
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
+      resetMeetingDraftIsolation();
+      if (!activeAccount(next)) {
+        await clearLastConsentMethod(area).catch(() => undefined);
+        await clearLastSummaryTemplate(area).catch(() => undefined);
+      }
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
       if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording);
@@ -1029,7 +1048,7 @@ async function signedInView(
         recovery.hasRecording,
         onMount,
         hasNotes && !recovery.hasRecording,
-        { currentTab, detectedTab, extractedRoomTitle },
+        { ...(currentTab ? { currentTab } : {}), detectedTab, extractedRoomTitle },
       )
     : [];
   const notesNodes = hasNotes ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0) : [];
@@ -1403,7 +1422,7 @@ async function saveQuickCapture(state: State, orgId: string, token: string): Pro
 }
 
 interface LiveCallProbe {
-  currentTab?: chrome.tabs.Tab;
+  currentTab?: chrome.tabs.Tab | undefined;
   detectedTab: DetectedMeeting | null;
   extractedRoomTitle: string | null;
 }
@@ -1702,6 +1721,7 @@ async function meetingsView(
         h('div', {}, h('label', { class: 'block', for: 'meeting-language' }, T.meetingLanguage), languageSelect),
         h('div', {}, h('label', { class: 'block', for: 'meeting-visibility' }, T.meetingVisibility), visibilitySelect),
       ),
+      h('p', { class: 'note note-compact', id: 'meeting-visibility-hint' }, T.meetingVisibilityHint),
       ...linkTargetFields,
     ),
   );
@@ -2158,10 +2178,10 @@ function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
 }
 
 async function dismissLost(): Promise<void> {
-  await area.remove(LOST_KEY);
-  // The "!" of the badge goes with it; nothing is recording.
+  // Clear "!" before removing LOST_KEY so background storage.onChanged can upgrade to live-call badge without racing.
   await chrome.action.setBadgeText({ text: '' });
   await chrome.action.setTitle({ title: 'Ludy' });
+  await area.remove(LOST_KEY);
   await render();
 }
 
@@ -2217,6 +2237,7 @@ async function turnOff(): Promise<void> {
       .catch(() => false);
   }
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
+  cachedRoomTitle = null;
   resetMeetingFormPreferences();
   draft.consentMethod = '';
   await clearLastConsentMethod(area).catch(() => undefined);

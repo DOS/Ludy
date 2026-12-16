@@ -4,7 +4,7 @@
 // a recording begins only from the popup's message after the member's click, checks the consent gate and the browser
 // permissions again, and has the offscreen document capture the one tab the member clicked.
 import { consentBlocker, type ConsentMethod } from './consent.ts';
-import { loadState, saveState, activeAccount } from './state.ts';
+import { activeAccount, loadState, readState, saveState } from './state.ts';
 import { recordRecentMeeting, recentMeetingsAccountKey } from './recent-meetings.ts';
 import { clearSessionLiveNotes } from './live-notes-session.ts';
 import {
@@ -97,14 +97,17 @@ async function refreshLiveMeetingBadge(): Promise<void> {
   if (typeof chrome.tabs?.query !== 'function' || typeof chrome.action?.setBadgeText !== 'function') return;
   const gen = ++badgeGeneration;
   try {
-    const [stored, state] = await Promise.all([
-      chrome.storage.local.get([RECORDING_KEY, LOST_KEY]).catch(() => ({} as Record<string, unknown>)),
-      loadState(chrome.storage.local).catch(() => null),
-    ]);
+    let stored: Record<string, unknown>;
+    try {
+      stored = await chrome.storage.local.get([RECORDING_KEY, LOST_KEY, 'ludy-extension-state']);
+    } catch {
+      return;
+    }
     if (gen !== badgeGeneration) return;
     if (stored[RECORDING_KEY] || stored[LOST_KEY]) return;
 
-    if (state?.enabled.meetings !== true) {
+    const state = readState(stored['ludy-extension-state']);
+    if (state.enabled.meetings !== true) {
       await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
       await chrome.action.setTitle?.({ title: 'Ludy' }).catch(() => undefined);
       return;
@@ -116,9 +119,12 @@ async function refreshLiveMeetingBadge(): Promise<void> {
     }
     if (gen !== badgeGeneration) return;
 
-    const latestStored = await chrome.storage.local
-      .get([RECORDING_KEY, LOST_KEY])
-      .catch(() => ({} as Record<string, unknown>));
+    let latestStored: Record<string, unknown>;
+    try {
+      latestStored = await chrome.storage.local.get([RECORDING_KEY, LOST_KEY]);
+    } catch {
+      return;
+    }
     if (gen !== badgeGeneration || latestStored[RECORDING_KEY] || latestStored[LOST_KEY]) return;
 
     const detected = detectActiveMeetingTab(tabs[0]);
@@ -156,9 +162,10 @@ async function markLost(lost: LostState): Promise<void> {
           ...(existing.tokenId ? { tokenId: existing.tokenId } : {}),
         }
       : { ...lost, ...(address ? { address } : {}) };
+  // Persist LOST_KEY before deleting RECORDING_KEY so storage.onChanged never sees both absent.
+  await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
   await chrome.storage.local.remove(RECORDING_KEY);
   await clearSessionLiveNotes(chrome.storage.session);
-  await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
   if (lost.uploaded) {
     await chrome.storage.local.remove(pendingScopeKey(lost.meetingId)).catch(() => undefined);
     const matchingAccount = scopedLost.orgId ? state.accounts[scopedLost.orgId] : undefined;
@@ -197,6 +204,7 @@ async function markLost(lost: LostState): Promise<void> {
       })
       .catch(() => undefined);
   }
+  badgeGeneration += 1;
   await chrome.action.setBadgeText({ text: '!' });
   await chrome.action.setBadgeBackgroundColor({ color: '#b54708' });
   await chrome.action.setTitle({ title: T.lostTitle });

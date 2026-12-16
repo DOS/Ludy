@@ -81,7 +81,7 @@ describe('detectActiveMeetingTab & platform labels', () => {
     expect(detectActiveMeetingTab({ url: 'https://notzoom.us/j/987654321' })).toBeNull();
   });
 
-  it('matches Microsoft Teams URLs and rejects lookalikes, non-https, ports, and embedded credentials', () => {
+  it('matches active Microsoft Teams call URLs and rejects non-call pages, lookalikes, non-https, ports, and embedded credentials', () => {
     expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_1/0' })).toEqual({
       platform: 'teams',
       roomCode: null,
@@ -92,11 +92,20 @@ describe('detectActiveMeetingTab & platform labels', () => {
       roomCode: '912345678',
       url: 'https://teams.live.com/meet/912345678',
     });
-    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/' })).toEqual({
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/_#/pre-join-calling/19%3ameeting_1' })).toEqual({
+      platform: 'teams',
+      roomCode: null,
+      url: 'https://teams.microsoft.com/_',
+    });
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?meetingjoin=true' })).toEqual({
       platform: 'teams',
       roomCode: null,
       url: 'https://teams.microsoft.com/v2/',
     });
+    // Teams chat, calendar, and bare home routes must NOT be flagged as live calls.
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.live.com/v2/' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'http://meet.google.com/upq-uhaz-ibm' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'https://user:pass@meet.google.com/upq-uhaz-ibm' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'https://meet.google.com:8443/upq-uhaz-ibm' })).toBeNull();
@@ -120,7 +129,10 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
     expect(cleanExtractedRoomTitle('google_meet', 'A'.repeat(250))).toHaveLength(200);
     expect(cleanExtractedRoomTitle('zoom', 'Product Weekly - Zoom Workplace')).toBe('Product Weekly');
     expect(cleanExtractedRoomTitle('zoom', 'Zoom')).toBeNull();
-    expect(cleanExtractedRoomTitle('teams', 'Chat | Q4 Sync | Microsoft Teams')).toBe('Q4 Sync');
+    expect(cleanExtractedRoomTitle('teams', 'Chat | Alice | Microsoft Teams')).toBeNull();
+    expect(cleanExtractedRoomTitle('teams', 'Calendar | Q4 Review | Microsoft Teams')).toBeNull();
+    expect(cleanExtractedRoomTitle('teams', 'Meet | Q4 Sync | Microsoft Teams')).toBe('Q4 Sync');
+    expect(cleanExtractedRoomTitle('teams', 'Q4 Sync | Microsoft Teams')).toBe('Q4 Sync');
     expect(cleanExtractedRoomTitle('teams', 'Microsoft Teams')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', 123)).toBeNull();
   });
@@ -130,38 +142,49 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
     expect(resolveLiveBannerDetail(meet, 'Meet - upq-uhaz-ibm', 'BD Meeting')).toBe('BD Meeting');
     expect(resolveLiveBannerDetail(meet, 'Meet - upq-uhaz-ibm', null)).toBe('upq-uhaz-ibm');
     expect(resolveLiveBannerDetail(meet, 'Họp tuần - Google Meet', null)).toBe('Họp tuần');
-    const teams = detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/' })!;
+    const teams = detectActiveMeetingTab({ url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_1/0' })!;
     expect(resolveLiveBannerDetail(teams, 'Microsoft Teams', null)).toBeNull();
   });
 
-  it('scrapes BD Meeting safely from DOM while ignoring chat logs, participant lists, hidden nodes, and codes', () => {
+  it('scrapes BD Meeting safely from DOM while ignoring chat logs, descendant chat/hidden subtrees, participant lists, and codes', () => {
     interface MockEl {
       textContent: string;
       children: MockEl[];
+      childNodes?: Array<{ nodeType: number; textContent?: string | null; childNodes?: unknown[]; matches?: (s: string) => boolean }>;
       attrs: Record<string, string>;
       hidden: boolean;
       noise: boolean;
+      hasDescendantNoise?: boolean;
       getAttribute(name: string): string | null;
       closest(selector: string): MockEl | null;
+      querySelector?(selector: string): MockEl | null;
     }
     const makeEl = (opts: {
       text?: string;
       attrs?: Record<string, string>;
       children?: MockEl[];
+      childNodes?: MockEl['childNodes'];
       hidden?: boolean;
       noise?: boolean;
+      hasDescendantNoise?: boolean;
     }): MockEl => ({
       textContent: opts.text ?? '',
       children: opts.children ?? [],
+      ...(opts.childNodes ? { childNodes: opts.childNodes } : {}),
       attrs: opts.attrs ?? {},
       hidden: opts.hidden ?? false,
       noise: opts.noise ?? false,
+      ...(opts.hasDescendantNoise ? { hasDescendantNoise: true } : {}),
       getAttribute(name: string) {
         return Object.hasOwn(this.attrs, name) ? this.attrs[name]! : null;
       },
       closest(selector: string) {
         if (selector.includes('[role="log"]') && this.noise) return this;
         if (selector.includes('[hidden]') && this.hidden) return this;
+        return null;
+      },
+      querySelector(selector: string) {
+        if (selector.includes('[role="log"]') && this.hasDescendantNoise) return this;
         return null;
       },
     });
@@ -179,12 +202,23 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
     });
     expect(scrapeLiveMeetingTitle('google_meet')).toBe('BD Meeting');
 
-    // 2. Bottom-left clock + pipe element extracts BD Meeting while ignoring chat/participants/codes.
+    // 2. Bottom-left clock + pipe element extracts BD Meeting while ignoring chat/descendant-chat/participants/codes.
     installDoc({
       '[data-meeting-title]': [makeEl({ attrs: { 'data-meeting-title': 'upq-uhaz-ibm' } })],
       '[data-call-title]': [],
       'span, div, p, button': [
         makeEl({ text: '7:59 PM | Chat Secret', noise: true }),
+        makeEl({
+          text: '7:59 PM | Private Descendant Chat',
+          childNodes: [
+            { nodeType: 3, textContent: '7:59 PM | ' },
+            {
+              nodeType: 1,
+              matches: (sel: string) => sel.includes('[role="log"]'),
+              childNodes: [{ nodeType: 3, textContent: 'Private Descendant Chat' }],
+            },
+          ],
+        }),
         makeEl({ text: '7:59 PM | Hidden Title', hidden: true }),
         makeEl({ text: '7:59 PM | upq-uhaz-ibm' }),
         makeEl({ text: '7:59 PM | BD Meeting' }),
@@ -213,7 +247,7 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
     expect(scrapeLiveMeetingTitle('teams')).toBe('Q1 Planning');
   });
 
-  it('extractLiveMeetingTitle checks scripting + host permissions and sanitizes executeScript output', async () => {
+  it('extractLiveMeetingTitle requires both scripting and pinned meeting host permissions and sanitizes output', async () => {
     const tab = { id: 7, url: 'https://meet.google.com/upq-uhaz-ibm' };
     expect(
       await extractLiveMeetingTitle(tab, {
@@ -222,13 +256,20 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
       }),
     ).toBeNull();
 
+    // Never runs executeScript using Web Clipper's scripting permission when pinned meeting origins are not opted into.
+    let executedWithoutOrigins = false;
     expect(
       await extractLiveMeetingTitle(tab, {
         permissions: { contains: async ({ origins }) => (origins ? false : true) },
-        scripting: { executeScript: async () => [{ result: 'BD Meeting' }] },
-        activeTabJustGranted: true,
+        scripting: {
+          executeScript: async () => {
+            executedWithoutOrigins = true;
+            return [{ result: 'BD Meeting' }];
+          },
+        },
       }),
     ).toBeNull();
+    expect(executedWithoutOrigins).toBe(false);
 
     expect(
       await extractLiveMeetingTitle(tab, {
@@ -429,6 +470,8 @@ describe('background live meeting badge lifecycle', () => {
     let badgeText = opts.hasRecording ? 'REC' : opts.hasLost ? '!' : '';
     let badgeColor = '';
     let badgeTitle = 'Ludy';
+    let failStorageGet = false;
+    const msgListeners: Array<(msg: unknown, sender: unknown, respond: (r: unknown) => void) => boolean | void> = [];
     const tabUpdated: Array<(tabId: number, info: { url?: string; status?: string }, tab: { url?: string; active?: boolean }) => void> = [];
     const tabActivated: Array<() => void> = [];
     const windowFocused: Array<(windowId: number) => void> = [];
@@ -441,18 +484,27 @@ describe('background live meeting badge lifecycle', () => {
       i18n: { getUILanguage: () => (opts.lang === 'en' ? 'en-US' : 'vi') },
       runtime: {
         id: 'test-ext',
-        onMessage: { addListener: () => undefined },
+        onMessage: { addListener: (fn: typeof msgListeners[number]) => msgListeners.push(fn) },
       },
+      offscreen: { closeDocument: async () => undefined },
       storage: {
         local: {
           get: async (keys: string | string[]) => {
+            if (failStorageGet) throw new Error('storage unavailable');
             const list = Array.isArray(keys) ? keys : [keys];
             return Object.fromEntries(list.filter((k) => k in storageData).map((k) => [k, storageData[k]]));
           },
-          set: async (items: Record<string, unknown>) => Object.assign(storageData, items),
-          remove: async (key: string) => void delete storageData[key],
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(storageData, items);
+            for (const fn of storageChanged) fn(Object.fromEntries(Object.keys(items).map((k) => [k, { newValue: items[k] }])), 'local');
+          },
+          remove: async (key: string) => {
+            delete storageData[key];
+            for (const fn of storageChanged) fn({ [key]: {} }, 'local');
+          },
           setAccessLevel: async () => undefined,
         },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
         onChanged: {
           addListener: (fn: (changes: Record<string, unknown>, areaName: string) => void) => storageChanged.push(fn),
         },
@@ -515,6 +567,15 @@ describe('background live meeting badge lifecycle', () => {
         for (const fn of storageChanged) fn({ 'ludy-extension-state': {} }, 'local');
         await settle();
       },
+      setFailStorageGet: (fail: boolean) => {
+        failStorageGet = fail;
+      },
+      fireLost: async () => {
+        for (const fn of msgListeners) {
+          fn({ type: 'lost', reason: 'tab_closed', meetingId: 'm-rec', title: 'Live', uploaded: true }, { id: 'test-ext' }, () => undefined);
+        }
+        await settle();
+      },
     };
   }
 
@@ -558,7 +619,7 @@ describe('background live meeting badge lifecycle', () => {
     expect(enBg.getBadge().badgeText).toBe('');
   });
 
-  it('never overwrites REC or ! badges while recording or lost notice is active', async () => {
+  it('never overwrites REC or ! badges on active/failed storage reads or markLost storage transitions', async () => {
     const recBg = await bootBackground({
       lang: 'vi',
       activeTab: { id: 1, url: 'https://meet.google.com/upq-uhaz-ibm' },
@@ -567,6 +628,14 @@ describe('background live meeting badge lifecycle', () => {
     expect(recBg.getBadge().badgeText).toBe('REC');
     await recBg.fireTabActivated();
     expect(recBg.getBadge().badgeText).toBe('REC');
+    recBg.setFailStorageGet(true);
+    await recBg.fireTabActivated();
+    expect(recBg.getBadge().badgeText).toBe('REC');
+    recBg.setFailStorageGet(false);
+
+    // markLost writes LOST_KEY before removing RECORDING_KEY so synchronous storage.onChanged never clears '!'.
+    await recBg.fireLost();
+    expect(recBg.getBadge().badgeText).toBe('!');
 
     const lostBg = await bootBackground({
       lang: 'vi',
@@ -682,6 +751,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     getTab: () => { id: number; url?: string; title?: string };
     extractedTitle?: string | null;
     agendaOff?: boolean;
+    twoOrgs?: boolean;
+    expireFirstOrgOnNextMe?: () => boolean;
   }) {
     vi.resetModules();
     const heldPerms = new Set(opts.initialPermissions);
@@ -690,12 +761,16 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     const removedPerms: Array<{ permissions?: string[]; origins?: string[] }> = [];
     const sentMessages: unknown[] = [];
     const callOrder: string[] = [];
+    let executeScriptCalls = 0;
     const storageData: Record<string, unknown> = {
       'ludy-extension-state': {
         appAddress: 'https://app.ludy.vn',
         apiAddress: 'https://api.ludy.vn',
         accounts: {
           org1: { orgId: 'org1', orgSlug: 'dos', token: 'crx_t', expiresAt: '2027-01-01T00:00:00Z', tokenId: 'tok-1' },
+          ...(opts.twoOrgs
+            ? { org2: { orgId: 'org2', orgSlug: 'other', token: 'crx_t2', expiresAt: '2027-01-01T00:00:00Z', tokenId: 'tok-2' } }
+            : {}),
         },
         activeOrg: 'org1',
         enabled: { meetings: true },
@@ -742,13 +817,18 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
       permissions: { query: async () => ({ state: 'granted' }) },
       clipboard: { writeText: async () => undefined },
     });
-    vi.stubGlobal('fetch', async (url: string) => {
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/extension/me')) {
         callOrder.push('me');
+        const auth = new Headers(init?.headers).get('authorization');
+        if (auth === 'Bearer crx_t' && opts.expireFirstOrgOnNextMe?.()) {
+          return new Response('{}', { status: 401 });
+        }
+        const isSecond = auth === 'Bearer crx_t2';
         return new Response(
           JSON.stringify({
-            tokenId: 'tok-1',
-            orgId: 'org1',
+            tokenId: isSecond ? 'tok-2' : 'tok-1',
+            orgId: isSecond ? 'org2' : 'org1',
             scopes: ['meetings', 'agenda'],
             expiresAt: '2027-01-01T00:00:00Z',
             features: { meetings: true, agenda: true, notes: false },
@@ -809,7 +889,10 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
         create: async () => undefined,
       },
       scripting: {
-        executeScript: async () => [{ result: opts.extractedTitle ?? null }],
+        executeScript: async () => {
+          executeScriptCalls += 1;
+          return [{ result: opts.extractedTitle ?? null }];
+        },
       },
     });
 
@@ -817,7 +900,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     await vi.waitFor(() => {
       expect(idMap.get('start')).toBeDefined();
     });
-    return { idMap, root, requestedPerms, removedPerms, sentMessages, callOrder, heldPerms, heldOrigins };
+    return { idMap, root, requestedPerms, removedPerms, sentMessages, callOrder, getExecuteScriptCalls: () => executeScriptCalls, heldPerms, heldOrigins };
   }
 
   it('queries active tab before /me, extracts BD Meeting, shows live banner, suppresses agenda-off, and sends language/visibility', async () => {
@@ -837,6 +920,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
 
     const optionsDetails = ui.idMap.get('recording-options')!;
     expect('open' in optionsDetails.attributes).toBe(false);
+    expect(ui.idMap.get('meeting-visibility-hint')?.textContentValue()).toBe(VIETNAMESE.meetingVisibilityHint);
+    expect(ui.getExecuteScriptCalls()).toBe(1);
 
     ui.idMap.get('meeting-language')!.selectOption('en');
     ui.idMap.get('meeting-visibility')!.selectOption('org');
@@ -858,6 +943,9 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     await vi.waitFor(() => {
       expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
     });
+    // Re-rendering without changing tabId/url reuses the cached extracted room title without re-running executeScript.
+    expect(ui.getExecuteScriptCalls()).toBe(1);
+    expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
     const langOpts = ui.idMap.get('meeting-language')!.children as FakeEl[];
     const visOpts = ui.idMap.get('meeting-visibility')!.children as FakeEl[];
     expect(langOpts.find((o) => o.attributes.value === 'vi' && (o as unknown as { selected?: boolean }).selected)).toBeDefined();
@@ -882,6 +970,36 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     });
     expect(ui.removedPerms[0]?.permissions?.sort()).toEqual([...MEETINGS_OPTIONAL_PERMISSIONS].sort());
     expect(ui.removedPerms[0]?.origins?.sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
+  });
+
+  it('resets visibility, language, and consent when 401 automatically falls back to another signed-in org', async () => {
+    let expire = false;
+    const ui = await mountPopup({
+      initialPermissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
+      initialOrigins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
+      getTab: () => ({ id: 1, url: 'https://meet.google.com/upq-uhaz-ibm', title: 'Meet - upq-uhaz-ibm' }),
+      extractedTitle: 'BD Meeting',
+      twoOrgs: true,
+      expireFirstOrgOnNextMe: () => expire,
+    });
+
+    ui.idMap.get('meeting-visibility')!.selectOption('org');
+    ui.idMap.get('meeting-language')!.selectOption('en');
+    ui.idMap.get('agreed')!.setChecked(true);
+
+    expire = true;
+    ui.idMap.get('org')!.selectOption('org1');
+
+    await vi.waitFor(() => {
+      const orgOpts = ui.idMap.get('org')!.children as FakeEl[];
+      const activeOrg2 = orgOpts.find((o) => o.attributes.value === 'org2' && (o as unknown as { selected?: boolean }).selected);
+      expect(activeOrg2).toBeDefined();
+    });
+    const visOpts = ui.idMap.get('meeting-visibility')!.children as FakeEl[];
+    const langOpts = ui.idMap.get('meeting-language')!.children as FakeEl[];
+    expect(visOpts.find((o) => o.attributes.value === 'attendees' && (o as unknown as { selected?: boolean }).selected)).toBeDefined();
+    expect(langOpts.find((o) => o.attributes.value === 'vi' && (o as unknown as { selected?: boolean }).selected)).toBeDefined();
+    expect(ui.idMap.get('agreed')?.checked).toBe(false);
   });
 
   it('keeps recording unlocked for existing upgraded users, upgrades fallback to BD Meeting on 1-click auto-detect, and never latches undefined tab.url', async () => {
