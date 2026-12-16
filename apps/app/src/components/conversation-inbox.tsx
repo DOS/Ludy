@@ -183,6 +183,12 @@ function matchesCountScope(
   return true;
 }
 
+function matchesIntentFilter(intent: ConversationIntent | null, filter: unknown): boolean {
+  if (typeof filter !== 'string' || filter === '') return true;
+  if (filter === 'none') return intent === null;
+  return intent === filter;
+}
+
 type SavedRemovedListRow = { row: ConversationSummary; pageIndex: number; rowIndex: number };
 
 export interface OptimisticStatusResult {
@@ -415,6 +421,7 @@ export function rollbackOptimisticConversationStatus(
     const input = queryInputOf(key);
     const listStatus = input?.status as ConversationStatus | undefined;
     const assigneeFilter = input?.assignee as 'me' | 'none' | undefined;
+    const intentFilter = input?.intent;
     const savedList = result.removedLists.get(JSON.stringify(key));
     const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
       let pageChanged = false;
@@ -436,6 +443,7 @@ export function rollbackOptimisticConversationStatus(
             const live = liveById.get(cid);
             // If detail was concurrently changed to another status, skip re-inserting stale row.
             if (live && info.statusKnown && live.status !== info.prevStatus && live.status !== info.nextStatus) return false;
+            if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
             const targetAssignee = live ? live.assigneeUserId : saved.row.assigneeUserId;
             if (assigneeFilter === 'none' && targetAssignee !== null) return false;
             if (
@@ -454,7 +462,7 @@ export function rollbackOptimisticConversationStatus(
           const live = liveById.get(cid);
           const restored: ConversationSummary = {
             ...saved.row,
-            ...(live ? { assigneeUserId: live.assigneeUserId } : {}),
+            ...live,
             status: info.prevStatus,
           };
           out.splice(Math.min(saved.rowIndex, out.length), 0, restored);
@@ -621,6 +629,7 @@ export function rollbackOptimisticConversationAssignee(
     if (!data || typeof data !== 'object' || qc.getQueryState?.(key)?.status === 'error') continue;
     const input = queryInputOf(key);
     const listStatus = input?.status as ConversationStatus | undefined;
+    const intentFilter = input?.intent;
     const savedList = result.removedLists.get(JSON.stringify(key));
     const { nextData, changed } = transformConversationList(data, (rows, pageIndex, pageCount) => {
       let pageChanged = false;
@@ -638,8 +647,9 @@ export function rollbackOptimisticConversationAssignee(
           .filter(([cid, saved]) => {
             if (!revertIds.has(cid) || seenIds.has(cid)) return false;
             const live = liveById.get(cid);
-            // If conversation status concurrently moved away from this tab or assignee changed again, skip re-insertion.
+            // If conversation status or intent concurrently moved away from this view, or assignee changed again, skip re-insertion.
             if (live && listStatus && live.status !== listStatus) return false;
+            if (live && !matchesIntentFilter(live.intent, intentFilter)) return false;
             if (live && live.assigneeUserId !== result.targetAssignee && live.assigneeUserId !== result.assigneeMeta.get(cid)?.prevAssignee) {
               return false;
             }
@@ -651,7 +661,7 @@ export function rollbackOptimisticConversationAssignee(
           const live = liveById.get(cid);
           const restored: ConversationSummary = {
             ...saved.row,
-            ...(live ? { status: live.status } : {}),
+            ...live,
             assigneeUserId: meta.prevAssignee,
           };
           out.splice(Math.min(saved.rowIndex, out.length), 0, restored);

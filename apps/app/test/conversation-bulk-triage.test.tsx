@@ -335,6 +335,19 @@ function patchDomGlobals(body: FakeDomNode): () => void {
   };
   setGlobal('scrollTo', () => undefined);
   setGlobal('scrollY', 0);
+  setGlobal('getComputedStyle', () => ({
+    overflowY: 'visible',
+    direction: 'ltr',
+    animationName: 'none',
+    animationDuration: '0s',
+    transitionDuration: '0s',
+    getPropertyValue: (prop: string) =>
+      prop === 'animation-name'
+        ? 'none'
+        : prop === 'animation-duration' || prop === 'transition-duration'
+          ? '0s'
+          : '',
+  }));
   const doc = g.document as Record<string, unknown>;
   doc.oninput = null;
   doc.onchange = null;

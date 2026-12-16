@@ -431,6 +431,19 @@ function patchDomGlobals(body: FakeDomNode): () => void {
   setGlobal('addEventListener', () => undefined);
   setGlobal('removeEventListener', () => undefined);
   setGlobal('scrollTo', () => undefined);
+  setGlobal('getComputedStyle', () => ({
+    overflowY: 'visible',
+    direction: 'ltr',
+    animationName: 'none',
+    animationDuration: '0s',
+    transitionDuration: '0s',
+    getPropertyValue: (prop: string) =>
+      prop === 'animation-name'
+        ? 'none'
+        : prop === 'animation-duration' || prop === 'transition-duration'
+          ? '0s'
+          : '',
+  }));
 
   // Set oninput/onchange on document before importing react-dom/client so React 19 does not fall back to the IE8 input polyfill on keydown.
   const doc = g.document as Record<string, unknown>;
