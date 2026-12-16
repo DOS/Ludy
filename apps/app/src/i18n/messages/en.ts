@@ -36045,6 +36045,9 @@ export const en = {
       },
     },
     finance: {
+      ad_invoice: {
+        posting_status: 'Read the posting status of ad invoices',
+      },
       sales_order: {
         settlement: 'Read sales order details, payment documents, and remaining amount',
       },

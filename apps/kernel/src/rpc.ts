@@ -7076,6 +7076,11 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.search', input, { actor, orgId })),
       ),
     },
+    adInvoicePosting: {
+      postingStatus: os.adInvoicePosting.postingStatus.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
+      ),
+    },
     journal: {
       list: os.journal.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.list', input, { actor, orgId })),
