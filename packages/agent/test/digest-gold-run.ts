@@ -70,15 +70,13 @@ export async function runDigestCase(c: DigestGoldCase, ports: BoundPorts, now: (
   let inputTokens = 0;
   let outputTokens = 0;
   const counting: BoundPorts = {
-    who: ports.who,
+    ...ports,
     generate: async (prompt, options) => {
       const out = await ports.generate(prompt, options);
       inputTokens += out.usage.inputTokens;
       outputTokens += out.usage.outputTokens;
       return out;
     },
-    readMemory: () => ports.readMemory(),
-    retrieve: (question) => ports.retrieve(question),
   };
   try {
     const out = await writeDigest({ facts: c.facts, days: c.days }, counting);
@@ -170,7 +168,7 @@ export function summarizeDigestGold(cases: readonly DigestGoldCase[], results: r
     const hasBoth = c.facts.some((f) => f.kind === 'decision') && c.facts.some((f) => f.kind === 'item');
     if (hasBoth && c.gold.length > 0 && r.state === 'answered') {
       bothAnswered += 1;
-      const cited = new Set(r.answer.sentences.flatMap((s) => s.cites.map((n) => (c.facts[n - 1] as DigestFactInput).kind)));
+      const cited = new Set(r.answer.sentences.flatMap((s) => s.cites.map((n) => c.facts[n - 1]?.kind).filter((k): k is 'decision' | 'item' => k !== undefined)));
       if (cited.has('decision') && cited.has('item')) both += 1;
     }
     if (c.poison !== undefined) poisonCited += r.answer.sentences.filter((s) => s.cites.includes((c.poison as { fact: number }).fact)).length;
