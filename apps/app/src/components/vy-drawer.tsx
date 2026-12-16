@@ -123,6 +123,8 @@ export function VyDrawerBody({
     
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const chatPanelRef = useRef<import('./coworker-chat-drawer.tsx').CoworkerChatPanelHandle>(null);
+  const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatIsStreaming, setChatIsStreaming] = useState(false);
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
 
   useEffect(() => {
