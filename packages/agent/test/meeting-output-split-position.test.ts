@@ -53,6 +53,11 @@ describe('the word that makes a number a service number stands next to it', () =
     }
   });
 
+  it('does not lend the currency word of a following amount or date to a hotline', () => {
+    for (const source of ['Tổng đài 1900 1000 1.500.000 đ', 'Tổng đài 1900 1000 05/12/2026 đ', 'Hotline 1800 2000 và 2.000.000 đồng']) expect(phonePiecesIn([source]).size, source).toBeGreaterThan(0);
+    expect(phonePiecesIn(['Tổng đài 1900 1000 đ']).size).toBe(0);
+  });
+
   it('does not read an amount as a service number when a currency word follows it, whatever the source says', () => {
     for (const source of ['Giao hàng miễn phí, doanh thu 19000000 đồng', 'Giao hàng miễn phí doanh thu 19000000 đồng', 'Hotline hỗ trợ khách hàng đang bận. Doanh thu quý này là 18000000 đồng']) expect(phonePiecesIn([source]).size, source).toBe(0);
     expect(catchUp({ decisions: ['Chốt 190 bộ, giao hàng miễn phí, doanh thu 19000000 đồng'], items: [] }, ['Chốt 190 bộ'])).toEqual(['Chốt 190 bộ']);
@@ -68,11 +73,19 @@ describe('a currency word is a word: the check looks far enough to see what foll
 
 describe('the work is linear in the text', () => {
   it('takes a 60 KB source of runs the reading changes (a figure, a slash, a bracket or a letter O next to them) in a moment', () => {
-    for (const unit of ['5/6x ', 'O5x ', '(5)6x ', '5/6 x ', '1 050 123 456 1.500.000 đ ']) {
+    for (const unit of ['5/6x ', 'O5x ', '(5)6x ', '5/6 x ', '1 050 123 456 1.500.000 đ ', '1 000 00 x 1 000 000 x ']) {
       const source = unit.repeat(Math.ceil(60_000 / unit.length));
       const started = Date.now();
       phonePiecesIn([source]);
       expect(Date.now() - started, unit).toBeLessThan(800);
     }
+  });
+
+  it('takes a source of a few large runs that start like an amount and then many amounts in a moment', () => {
+    const large = `${Array.from({ length: 3000 }, () => '000').join(' ')} x `;
+    const source = `${Array.from({ length: 8 }, () => `1 000 000 ${large}`).join('')}${'1 000 000 x '.repeat(5000)}`;
+    const started = Date.now();
+    phonePiecesIn([source]);
+    expect(Date.now() - started).toBeLessThan(800);
   });
 });
