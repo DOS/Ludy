@@ -92,8 +92,8 @@ suite('finance.voucher.print_payload', () => {
     if (!res) throw new Error('Expected result');
     expect(res.template).toBe('02-TT');
     expect(res.lines).toHaveLength(1);
-    expect(res.lines[0].debitAccount).toBe('331');
-    expect(res.lines[0].creditAccount).toBe('1111');
+    expect(res.lines[0]!.debitAccount).toBe('331');
+    expect(res.lines[0]!.creditAccount).toBe('1111');
     expect(res.draftWatermark).toBe(false);
   });
 
