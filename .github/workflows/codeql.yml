@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# CodeQL (Advanced Setup, #9385). Runs on pushes to dev and main, weekly and on demand, never on pull requests,
+# so the ~23 minute analysis is off every PR's critical path. It replaces GitHub's CodeQL Default Setup, which must be
+# switched to "not-configured" when this lands (otherwise the SARIF upload of this workflow is rejected).
+name: CodeQL
+
+on:
+  push:
+    branches: [dev, main]
+  schedule:
+    # Mondays 02:17 UTC (09:17 Asia/Ho_Chi_Minh).
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  # A newer push to the same branch supersedes a running analysis; the newest commit is the one that matters.
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same languages Default Setup scanned: workflows, the TypeScript sources and the one native desktop file.
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: c-cpp
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:${{ matrix.language }}"

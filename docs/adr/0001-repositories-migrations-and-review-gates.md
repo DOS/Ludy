@@ -84,7 +84,7 @@ The plan's CI gates table (§10) records each gate's detail and which parts are 
 | G6 protected | "Invariant suite (from base)"; "Security review (agent)" | Section 4. |
 | e2e | "Playwright on docker compose" | Sign up, create an org, upload an e-invoice, approve, the lists and the export, on `docker compose up`. |
 | Images | "Kernel image (boots, no parser packages)"; "crove-extract image (parse in the container, no egress)"; "Split api and worker on S3 (end to end)"; "Backup and restore drill" | The built images and the split deployment, as ADR-0018 describes them. |
-| Code scanning | "Analyze (actions)", "Analyze (javascript-typescript)", "CodeQL" | GitHub's CodeQL, configured in GitHub, not in a workflow file of this repository. |
+| Code scanning | None (#9385) | CodeQL in Advanced Setup ([`codeql.yml`](../../.github/workflows/codeql.yml), config in `.github/codeql/codeql-config.yml`): the jobs "Analyze (actions)", "Analyze (javascript-typescript)" and "Analyze (c-cpp)" run on every push to `dev` and `main`, weekly and on demand, never on a pull request, so the analysis is off the PR critical path; tests, end-to-end specs and generated types are not scanned. GitHub's Default Setup is switched off, since both cannot upload together. |
 
 Other workflows: `ai-eval` runs the extraction eval on pull requests that change the extractor and passes without running when the AI secrets are missing, as on a fork; `nightly-canaries` runs the unit tests on Bun and the typecheck on the next TypeScript on a schedule and never blocks a pull request.
 

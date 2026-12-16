@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# CodeQL configuration for .github/workflows/codeql.yml (#9385).
+# Scan what ships: tests, end-to-end specs and generated types are left out.
+name: Ludy CodeQL
+
+paths-ignore:
+  - "**/test/**"
+  - "**/tests/**"
+  - "e2e/**"
+  - "packages/db/src/generated/**"
+  - "**/node_modules/**"
