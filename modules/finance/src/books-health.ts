@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defineQuery } from '@ludy/kernel-runtime';
-import { type FinanceBooksHealthResult, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, zFinanceBooksHealthInput, type VatFilingPeriod } from '@ludy/kernel-contract';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeMonthClose } from './month-close.ts';
-import { filingPeriod } from './domain/vat-return.ts';
 import { vatMarkPeriod } from './domain/month-close.ts';
 import type { MemberRole } from '@ludy/db';
 
@@ -124,7 +123,8 @@ export const financeBooksHealthSummary = defineQuery({
     }
 
     // Get missing purchase invoices
-    const kind = await filingPeriod(ctx);
+    const orgRow = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const kind = (orgRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
     const vPeriod = vatMarkPeriod(currentMonth, kind);
     let missingPurchaseInvoices = 0;
     if (vPeriod) {
