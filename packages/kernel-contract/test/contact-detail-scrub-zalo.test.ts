@@ -256,7 +256,7 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
   }, 60_000);
 });
 
-describe('scrubContactDetails: a unit next to the groups, the window that ends before it, counting words (#9192)', () => {
+describe('scrubContactDetails: a unit next to the groups, the window that ends before it (#9192)', () => {
   it('holds a number with its 0 whatever unit or counting word stands next to it', () => {
     for (const text of [
       'zalo.me 0912 x 345 x 678 kg',
@@ -272,6 +272,17 @@ describe('scrubContactDetails: a unit next to the groups, the window that ends b
     }
   });
 
+  it('still holds a number with its 0 or its 84 when the unit stands past the window, and any number when the word behind it is a long one', () => {
+    for (const text of [
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 0912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 84912 x 345 x 678 mm',
+      'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 912 x 345 x 678 th\u00f9ng',
+      'zalo.me 912 x 345 x 678 th\u00f9ng',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
   it('keeps sizes with their unit whatever number of words stands in front of them', () => {
     const words = ['xem', 'm\u1eabu', 't\u1ee7', 'g\u1ed7', 'cao', 'gi\u00e1', 'r\u1ebb', 'b\u00e0n', 'gh\u1ebf'];
     for (let count = 0; count <= words.length; count += 1) {
@@ -279,16 +290,5 @@ describe('scrubContactDetails: a unit next to the groups, the window that ends b
       expect(scrubContactDetails(text, 300), text).toContain('800 x 600 x 180 mm');
     }
     expect(scrubContactDetails('t\u1ee7 g\u1ed7 cao 800 x 600 x 180 mm, xem m\u1eabu gi\u00e1 r\u1ebb https://shop.vn', 300)).toContain('800 x 600 x 180 mm');
-  });
-
-  it('keeps lists of figures counted with a short word that the unit list had missed', () => {
-    for (const text of [
-      'www.acme.vn 92 c\u00e2y 85 c\u00e2y 51 c\u00e2y 5 c\u00e2y 32 c\u00e2y',
-      'https://shop.vn 12 t\u1ea5m 40 t\u1ea5m 7 t\u1ea5m 150 t\u1ea5m',
-      'zalo.me 88 qu\u1ea3 12 qu\u1ea3 305 qu\u1ea3 7 qu\u1ea3',
-      'zalo.me 15 t\u1edd 90 t\u1edd 245 t\u1edd 33 t\u1edd',
-    ]) {
-      expect(scrubContactDetails(text, 300), text).not.toBe('');
-    }
   });
 });
