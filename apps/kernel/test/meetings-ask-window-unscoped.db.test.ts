@@ -121,7 +121,7 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
     await meeting('Unscoped recent', daysAgo(5), 'Zephyra quillon chốt 5 triệu');
     await meeting('Unscoped middle', daysAgo(40), 'Zephyra quillon chốt 4 triệu');
     await meeting('Unscoped old', daysAgo(120), 'Zephyra quillon chốt 3 triệu');
-    const question = 'Zephyra quillon đã chốt bao nhiêu?';
+    const question = 'Zephyra quillon?';
     expect(titlesOf(await readLines(question, 'days30'))).toEqual(['Unscoped recent']);
     expect(titlesOf(await readLines(question, 'days90'))).toEqual(['Unscoped middle', 'Unscoped recent']);
     expect(titlesOf(await readLines(question, 'all'))).toEqual(['Unscoped middle', 'Unscoped old', 'Unscoped recent']);
@@ -140,22 +140,22 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
     const first = askWindowStartDay('days30', vnToday()) as string;
     await meeting('Unscoped edge inside', `${first}T00:01:00+07:00`, 'Marlowe tinsel chốt 5 triệu');
     await meeting('Unscoped edge outside', `${dayBefore(first)}T23:59:00+07:00`, 'Marlowe tinsel chốt 4 triệu');
-    expect(titlesOf(await readLines('Marlowe tinsel chốt bao nhiêu?', 'days30'))).toEqual(['Unscoped edge inside']);
-    expect(titlesOf(await readLines('Marlowe tinsel chốt bao nhiêu?', 'all'))).toEqual(['Unscoped edge inside', 'Unscoped edge outside']);
+    expect(titlesOf(await readLines('Marlowe tinsel?', 'days30'))).toEqual(['Unscoped edge inside']);
+    expect(titlesOf(await readLines('Marlowe tinsel?', 'all'))).toEqual(['Unscoped edge inside', 'Unscoped edge outside']);
   });
 
   it('this quarter reads from the first day of the calendar quarter', async () => {
     const first = askWindowStartDay('quarter', vnToday()) as string;
     await meeting('Unscoped quarter inside', `${first}T00:01:00+07:00`, 'Thistle ovenbird chốt 5 triệu');
     await meeting('Unscoped quarter outside', `${dayBefore(first)}T23:59:00+07:00`, 'Thistle ovenbird chốt 4 triệu');
-    expect(titlesOf(await readLines('Thistle ovenbird chốt bao nhiêu?', 'quarter'))).toEqual(['Unscoped quarter inside']);
+    expect(titlesOf(await readLines('Thistle ovenbird?', 'quarter'))).toEqual(['Unscoped quarter inside']);
   });
 
   it('the window never widens what the member reads: a meeting they do not read and one past its text date stay out whatever the window', async () => {
     await meeting('Unscoped own mine', daysAgo(3), 'Obsidian pelican chốt 5 triệu');
     await meeting('Unscoped own hidden', daysAgo(2), 'Obsidian pelican chốt 15 triệu riêng', { readers: [] });
     await meeting('Unscoped own expired', daysAgo(4), 'Obsidian pelican chốt 9 triệu', { retention: 'current_date - 1' });
-    const question = 'Obsidian pelican chốt bao nhiêu?';
+    const question = 'Obsidian pelican?';
     for (const window of [undefined, 'all', 'days90', 'days30', 'quarter'] as const) expect(titlesOf(await readLines(question, window)), String(window)).toEqual(['Unscoped own mine']);
     // A member who reads none of them gets nothing, in any window.
     expect((await readLines(question, 'days90', 'outsider')).lines).toEqual([]);
@@ -165,7 +165,7 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
     // 205 matching lines in a meeting inside the window, and one older meeting the reach never comes to.
     await manyLines('Unscoped cap recent', daysAgo(2), 'Kestrel mortimer', 205);
     await meeting('Unscoped cap old', daysAgo(120), 'Kestrel mortimer chốt 3 triệu');
-    const question = 'Kestrel mortimer đã chốt bao nhiêu?';
+    const question = 'Kestrel mortimer?';
     const read = await readLines(question, 'days30');
     expect(read.cut).toBe(true);
     expect(titlesOf(read)).toEqual(['Unscoped cap recent']);
@@ -181,7 +181,7 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
   it('paging stops at the window\'s start: with fewer lines inside the window than the reach there is no note, and the older meeting is not read', async () => {
     await manyLines('Unscoped near recent', daysAgo(2), 'Larkspur nimbus', 60);
     await meeting('Unscoped near old', daysAgo(120), 'Larkspur nimbus chốt 3 triệu');
-    const question = 'Larkspur nimbus đã chốt bao nhiêu?';
+    const question = 'Larkspur nimbus?';
     const read = await readLines(question, 'days30');
     expect(read.cut).toBeUndefined();
     expect(titlesOf(read)).toEqual(['Unscoped near recent']);
@@ -204,6 +204,6 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
   });
 
   it('a window with one meeting is still refused', async () => {
-    await expect(runtime.query('meetings.ask.lines', { question: 'Zephyra quillon bao nhiêu?', meetingId: randomUUID(), window: 'days30' }, { actor: asUser('attendee'), orgId })).rejects.toThrow();
+    await expect(runtime.query('meetings.ask.lines', { question: 'Zephyra quillon?', meetingId: randomUUID(), window: 'days30' }, { actor: asUser('attendee'), orgId })).rejects.toThrow();
   });
 });

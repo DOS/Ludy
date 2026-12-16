@@ -200,8 +200,9 @@ export const askLines = defineQuery({
       return zAskLines.parse({ lines: read.lines, ...(read.cut ? { cut: true } : {}) });
     }
     const queries = askQueries(words);
-    // A window (#9236, A3e) keeps only the lines of meetings that started on or after its first Vietnam day: each pass pages deeper into the same search (newest first, up to its reach of 200 hits) until a hit
-    // older than the window shows or the reach is used up, and only the hits inside the window go on. No window (or `all`) reads the first page of each pass, as before.
+    // A window (#9236, A3e) keeps only the lines of meetings that started on or after its first Vietnam day. The first pass (all the words) pages deeper into the same search (newest first, up to its reach of 200
+    // hits) until a hit older than the window shows or the reach is used up, and only the hits inside the window go on. A later pass (a few words, only a few lines of each) reads the same first page as before and
+    // keeps its hits inside the window, so it stays as small as it was. No window (or `all`) reads the first page of each pass, as before.
     const firstDay = askWindowStartDay(input.window, vnDay(new Date()));
     const startMs = firstDay === null ? null : Date.parse(vnDayStart(firstDay));
     let cut = false;
@@ -210,11 +211,13 @@ export const askLines = defineQuery({
       // The first pass takes up to the most lines; a later pass only adds while there is room, and only a few lines of a common word.
       if (index > 0 && found.size >= ASK_LINES_MAX) break;
       let hits: ReadonlyArray<MeetingSearchHit>;
-      if (startMs === null) hits = (await findSearchHits(ctx.trx, ctx.orgId, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0)).hits;
-      else {
+      if (startMs !== null && index === 0) {
         const paged = await pageWithinWindow((offset) => findSearchHits(ctx.trx, ctx.orgId, q, WINDOW_PAGE, offset), startMs);
         hits = paged.hits;
-        if (paged.cut) cut = true;
+        cut = paged.cut;
+      } else {
+        hits = (await findSearchHits(ctx.trx, ctx.orgId, q, index === 0 ? ASK_LINES_MAX : SINGLE_PASS_LINES, 0)).hits;
+        if (startMs !== null) hits = hits.filter((hit) => Date.parse(hit.heldAt) >= startMs);
       }
       for (const hit of hits) if (!found.has(hit.segmentId)) found.set(hit.segmentId, hit);
     }
