@@ -1146,7 +1146,8 @@ function windowNumber(
     // A list of quantities with their unit ("15 kg 20 kg 30 kg"), or sizes with a unit behind them or in front of them ("1200 x 600 x 1800 mm") is no number: the caller drops it when its digits are the 9 of a mobile number without its 0
     // (or 84 and 9 or 10 digits, for a unit inside the window); a unit past the window counts for the 9 digits only.
     unit = gapKeys.some((other) => other.split(' ').some((word) => WORDY_UNITS.has(word))) || (gapWords.length > 0 && WORDY_UNITS.has(gapWords[0] as string)) || WORDY_UNITS.has(leadWord);
-    unitBeyond = WORDY_UNITS.has(beyond);
+    // Past the window only the sign of a size counts: the figures are joined by an x ("800 x 600 x 180 mm"); other letters and words stay held as on dev (the independent review of #9266).
+    unitBeyond = WORDY_UNITS.has(beyond) && gapKeys.every((other) => other === 'x');
   }
   // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
   while (items.length > 0 && (items[0] as { kind: WindowKind }).kind !== 'digits') items.shift();

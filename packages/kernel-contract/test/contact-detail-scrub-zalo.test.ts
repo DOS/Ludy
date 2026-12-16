@@ -278,6 +278,10 @@ describe('scrubContactDetails: a unit next to the groups, the window that ends b
       'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 84912 x 345 x 678 mm',
       'zalo.me xem m\u1eabu t\u1ee7 g\u1ed7 cao 912 x 345 x 678 th\u00f9ng',
       'zalo.me 912 x 345 x 678 th\u00f9ng',
+      // Past the window only an x between the groups counts (the independent review of #9266): other letters and the same word stay held.
+      'https://shop.vn w w w w w 886 y 3610 y 31 kg',
+      'https://shop.vn w w w w w 886 em 3610 em 31 kg',
+      'https://shop.vn xem m\u1eabu t\u1ee7 g\u1ed7 cao 989 y 186 y 113 mm',
     ]) {
       expect(scrubContactDetails(text, 300), text).toBe('');
     }
