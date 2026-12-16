@@ -195,9 +195,9 @@ suite('eSign Slice 95d hash anchor receipt product flow on PostgreSQL 17 (#9230)
          completed_at, created_by
        )
        VALUES (
-         $1, $2, $3, 'completed', 'sequential', 'upload',
+         $1, $2, $3, 'completed', 'sequential', 'standalone',
          $4, $5, $6, $7,
-         'ready', 1,
+         'passed', 1,
          $8, $9, $10, $11, 'sealed',
          $12, $13, $14, $15, $16,
          now(), $17

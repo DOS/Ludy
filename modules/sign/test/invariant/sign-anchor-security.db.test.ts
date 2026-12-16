@@ -63,7 +63,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
   async function seedEnvelope(params: {
     orgId: string;
     ownerId: string;
-    sourceKind: 'upload' | 'hr_contract' | 'meeting_minutes';
+    sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes';
     certCode: string;
     seed: string;
   }): Promise<{ envelopeId: string; sealedSha256: string }> {
@@ -118,7 +118,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
        VALUES (
          $1, $2, $3, 'completed', 'sequential', $4,
          $5, $6, $7, $8,
-         'ready', 1,
+         'passed', 1,
          $9, $10, $11, $12, 'sealed',
          $13, $14, $15, $16, $17,
          now(), $18
@@ -201,7 +201,7 @@ suite('eSign hash anchor security invariants (ADR-0069, #9230)', () => {
     const a = await seedEnvelope({
       orgId: orgA,
       ownerId: ownerA,
-      sourceKind: 'upload',
+      sourceKind: 'standalone',
       certCode: 'CS-INVA-0001-AAAA',
       seed: 'inv-a',
     });

@@ -143,9 +143,9 @@ suite('eSign Slice 95d two-stage post-seal anchor worker E2E on PostgreSQL 17 (#
          completed_at, created_by
        )
        VALUES (
-         $1, $2, 'Worker Anchor Contract', 'completed', 'sequential', 'upload',
+         $1, $2, 'Worker Anchor Contract', 'completed', 'sequential', 'standalone',
          $3, $4, $5, $6,
-         'ready', 1,
+         'passed', 1,
          $7, $8, $9, $10, 'sealed',
          $11, $12, $13, $14, $15,
          now(), $16
