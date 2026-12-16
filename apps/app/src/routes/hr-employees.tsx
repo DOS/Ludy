@@ -380,7 +380,7 @@ export function TermsFields({
       </div>
       <div className="space-y-1">
         <Label htmlFor={`${id}-contract`}>{t('contractType')}</Label>
-        <NativeSelect id={`${id}-contract`} value={value.contractType} onChange={(e) => onChange({ contractType: e.target.value as HrContractType })}>
+        <NativeSelect id={`${id}-contract`} className="w-full max-w-full" value={value.contractType} onChange={(e) => onChange({ contractType: e.target.value as HrContractType })}>
           {HR_CONTRACT_TYPES.map((k) => (
             <NativeSelectOption key={k} value={k}>
               {t(`contracts.${k}`)}
@@ -390,7 +390,7 @@ export function TermsFields({
       </div>
       <div className="space-y-1">
         <Label htmlFor={`${id}-region`}>{t('region')}</Label>
-        <NativeSelect id={`${id}-region`} value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
+        <NativeSelect id={`${id}-region`} className="w-full max-w-full" value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
           {HR_REGIONS.map((k) => (
             <NativeSelectOption key={k} value={k}>
               {t('regionOption', { region: k })}
@@ -400,7 +400,7 @@ export function TermsFields({
       </div>
       <div className="space-y-1">
         <Label htmlFor={`${id}-function`}>{t('payFunction')}</Label>
-        <NativeSelect id={`${id}-function`} value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
+        <NativeSelect id={`${id}-function`} className="w-full max-w-full" value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
           {HR_PAY_FUNCTIONS.map((k) => (
             <NativeSelectOption key={k} value={k}>
               {t(`payFunctions.${k}`)}
@@ -412,6 +412,7 @@ export function TermsFields({
         <Label htmlFor={`${id}-pay-basis`}>{t('payBasis')}</Label>
         <NativeSelect
           id={`${id}-pay-basis`}
+          className="w-full max-w-full"
           value={value.payBasis}
           onChange={(e) => onChange({ payBasis: e.target.value as HrPayBasis })}
           data-testid="hr-terms-pay-basis"
@@ -487,6 +488,7 @@ export function TermsFields({
         <Label htmlFor={`${id}-tax-resident`}>{t('taxResidency')}</Label>
         <NativeSelect
           id={`${id}-tax-resident`}
+          className="w-full max-w-full"
           value={value.taxResident ? 'resident' : 'non_resident'}
           onChange={(e) => onChange({ taxResident: e.target.value === 'resident' })}
           data-testid="hr-terms-tax-resident"
@@ -1734,6 +1736,7 @@ export function AddForm({
             <Label htmlFor={`${id}-legal-entity`}>{t('legalEntity')}</Label>
             <NativeSelect
               id={`${id}-legal-entity`}
+              className="w-full max-w-full"
               value={targetEntityId}
               onChange={(e) => {
                 setLegalEntityId(e.target.value);
@@ -1754,6 +1757,7 @@ export function AddForm({
           <Label htmlFor={`${id}-department`}>{t('departments.field')}</Label>
           <NativeSelect
             id={`${id}-department`}
+            className="w-full max-w-full"
             value={departmentId}
             onChange={(e) => {
               const nextId = e.target.value;
@@ -3620,7 +3624,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                               {t('renewal.quickBtn')}
                             </Button>
                           )}
-                          <Button variant="ghost" size="sm" className={PHONE_TARGET} onClick={() => openEmployeeDetail(r.id)} data-testid="hr-employee-open">
+                          <Button variant="ghost" size="sm" className={`${PHONE_TARGET} max-md:min-w-11`} onClick={() => openEmployeeDetail(r.id)} data-testid="hr-employee-open">
                             {t('open')}
                           </Button>
                         </div>
