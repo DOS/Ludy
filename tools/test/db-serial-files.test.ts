@@ -30,6 +30,9 @@ describe('serial database test files', () => {
     expect(serialReasons('ALTER SYSTEM SET log_statement = all')).toContain('server settings');
     expect(serialReasons("process.env['LUDY_SHARED_DATABASE'] = 'true'")).toContain('shared-database mode');
     expect(serialReasons('server.listen(8787)')).toContain('fixed port');
+    expect(serialReasons('const t = performance.now();')).toContain('wall-clock limit');
+    expect(serialReasons('expect(elapsed).toBeLessThan(5000);')).toContain('wall-clock limit');
+    expect(serialReasons('await applyRolePasswords(client, [[\'ludy_app\', \'test-app-pw\']]);')).toContain('role password without the cluster lock');
   });
 
   it('lets a file that grants on its own database objects and sets the shared passwords run beside others', () => {
@@ -64,6 +67,8 @@ describe('serial database test files', () => {
     // Two files that set their own passwords under computed role names (codex review).
     expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-attribution.db.test.ts');
     expect(serial).toContain('apps/kernel/test/invariant/mcp-ads-drafts.db.test.ts');
+    // Time limits (security review): the p95 search check and the scan limits.
+    for (const f of ['apps/kernel/test/finance-search.db.test.ts', 'apps/kernel/test/text-detect.db.test.ts', 'apps/kernel/test/finance-today.db.test.ts']) expect(serial).toContain(f);
     expect(serial.length).toBeLessThan(all.length / 2);
   });
 

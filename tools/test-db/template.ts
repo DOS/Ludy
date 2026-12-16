@@ -208,8 +208,8 @@ async function cloneInto(root: pg.ClientBase, target: string, template: string, 
 export interface WrapOptions {
   // The repository's migrations directory: only a call for it can take the template.
   dir: string;
-  // The template's name, or undefined when the globalSetup turned the template off. It is built on the first clone, so
-  // a file that migrates for real before any clone still starts from a cluster no migration has touched (#9386 review).
+  // The template's name, or undefined when the globalSetup turned the template off. It is built on the first clone (in
+  // the `db` project, under the cluster lock); the files that migrate for real run after it, in `db-serial`.
   template: string | undefined;
   contextTokenKey: string | undefined;
   // LUDY_TEST_ADMIN_URL: the server and the maintenance database the clone is made from.

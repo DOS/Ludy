@@ -38,6 +38,8 @@ export const SERIAL_PATTERNS = Object.freeze([
   ['shared-database mode', /LUDY_SHARED_DATABASE|sharedDatabase\s*:\s*true/],
   ['whole bucket', /ListObjects|DeleteBucket|CreateBucket|emptyBucket/],
   ['fixed port', /\.listen\(\s*\d{2,5}\b/],
+  // A time limit on a query or a scan would fail at random beside another file's load on the same CPU and server.
+  ['wall-clock limit', /performance\.now\(\)|expect\(\s*(?:elapsed|duration|took)\w*\b|Date\.now\(\)\s*-\s*\w+\s*\)\s*\.toBeLessThan/i],
 ]);
 
 // Test helpers whose only cluster-wide write is the role password their callers pass: setup.ts runs that write under the
@@ -60,7 +62,9 @@ const PASSWORD_ENTRY = /\b((?:ludy|crove)_[a-z_]+)['"]?\s*:\s*([^,}\n]+)/g;
 export function serialReasons(source) {
   const reasons = [];
   for (const [why, re] of SERIAL_PATTERNS) if (re.test(source)) reasons.push(why);
-  if (/\b(?:setRolePasswords|applyRolePasswords|setActiveRolePasswords)\b/.test(source)) {
+  // applyRolePasswords sets passwords on a client of its own, outside setup.ts's cluster lock: always serial.
+  if (/\bapplyRolePasswords\b/.test(source)) reasons.push('role password without the cluster lock');
+  if (/\b(?:setRolePasswords|setActiveRolePasswords)\b/.test(source)) {
     // A role name computed in the key (`[ids.role('app')]: ...`) is not known to get the shared password.
     if (COMPUTED_KEY_ENTRY.test(source)) reasons.push('role password under a computed name');
     for (const m of source.matchAll(PASSWORD_ENTRY)) {
