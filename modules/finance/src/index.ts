@@ -184,6 +184,7 @@ import { supplierPaymentCommands, supplierPaymentQueries } from './supplier-paym
 import { supplierPaymentPayableQueries } from './supplier-payment-payable.ts';
 import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from './supplier-payment-bank-file.ts';
 import { supplierPaymentSettleCommands, supplierPaymentSettleQueries } from './supplier-payment-settle.ts';
+import { bankMultiMatchCandidates } from './bank-multi-match.ts';
 import { einvoiceIssueCommands, einvoiceIssueQueries } from './einvoice-issue.ts';
 import { einvoiceJobCommands } from './einvoice-job.ts';
 export { EINVOICE_DUE_PAGE, einvoiceDue } from './einvoice-job.ts';
@@ -714,6 +715,7 @@ export const financeQueries: FinanceQueryList = [
   bankInternalTransferMatches,
   bankBalanceCheck,
   bankOpenLines,
+  bankMultiMatchCandidates,
   ...bankGroupQueries,
   ...bankVoucherLinkQueries,
   ...bankAccountRuleQueries,
