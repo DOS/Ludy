@@ -29,6 +29,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SheetBody, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
@@ -57,6 +58,7 @@ export interface HrEmployeeBulkModalProps {
   onImported: () => Promise<void> | void;
   initialTab?: 'import' | 'export';
   initialExportSummary?: HrBulkExportSummary | null;
+  inSheet?: boolean;
 }
 
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -246,6 +248,7 @@ export function HrEmployeeBulkModal({
   onImported,
   initialTab = 'import',
   initialExportSummary = null,
+  inSheet = false,
 }: HrEmployeeBulkModalProps) {
   const t = useTranslations('hrEmployees.bulk');
   const defaultEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? '';
@@ -365,6 +368,330 @@ export function HrEmployeeBulkModal({
     });
   };
 
+  const tabsBar = (
+    <div className="flex flex-wrap gap-2 border-b pb-3">
+      <Button
+        type="button"
+        size="sm"
+        variant={tab === 'import' ? 'default' : 'outline'}
+        aria-pressed={tab === 'import'}
+        className={PHONE_TARGET}
+        onClick={() => setTab('import')}
+        data-testid="hr-bulk-tab-import"
+      >
+        {t('importTab')}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant={tab === 'export' ? 'default' : 'outline'}
+        aria-pressed={tab === 'export'}
+        className={PHONE_TARGET}
+        onClick={() => setTab('export')}
+        data-testid="hr-bulk-tab-export"
+      >
+        {t('exportTab')}
+      </Button>
+    </div>
+  );
+
+  const tabBody =
+    tab === 'import' ? (
+      <div className="space-y-4">
+        <div className="rounded-md border bg-muted/20 p-3">
+          <p className="text-xs text-muted-foreground">{t('templateHint')}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              loading={downloadTemplate.isPending}
+              onClick={() => downloadTemplate.mutate('xlsx')}
+              data-testid="hr-bulk-template-xlsx"
+            >
+              {t('templateXlsx')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              loading={downloadTemplate.isPending}
+              onClick={() => downloadTemplate.mutate('csv')}
+              data-testid="hr-bulk-template-csv"
+            >
+              {t('templateCsv')}
+            </Button>
+          </div>
+          {downloadTemplate.error && <ErrorText>{errorMessage(downloadTemplate.error)}</ErrorText>}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {entities.length > 0 && (
+            <div className="space-y-1">
+              <Label htmlFor="hr-bulk-default-entity">{t('defaultEntity')}</Label>
+              <NativeSelect
+                id="hr-bulk-default-entity"
+                value={importEntityId}
+                onChange={(e) => setImportEntityId(e.target.value)}
+                data-testid="hr-bulk-default-entity"
+              >
+                {entities.map((entity) => (
+                  <NativeSelectOption key={entity.id} value={entity.id}>
+                    {entity.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          <div className="space-y-1">
+            <Label htmlFor="hr-bulk-file-input">{t('fileLabel')}</Label>
+            <Input
+              id="hr-bulk-file-input"
+              type="file"
+              accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              className={PHONE_TARGET}
+              disabled={runPreview.isPending}
+              onChange={onFilePick}
+              data-testid="hr-bulk-file-input"
+            />
+            <p className="text-xs text-muted-foreground">{t('fileHint')}</p>
+          </div>
+        </div>
+
+        {runPreview.isPending && <p className="text-xs text-muted-foreground">{t('previewLoading')}</p>}
+        {parseError && <ErrorText>{parseError}</ErrorText>}
+
+        {commitResult && (
+          <p className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm text-foreground" data-testid="hr-bulk-commit-success">
+            {t('commitSuccess', { count: String(commitResult.importedCount), linked: String(commitResult.linkedMemberCount) })}
+          </p>
+        )}
+
+        {preview && (
+          <div className="space-y-3" data-testid="hr-bulk-preview">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{t('summaryTotal', { count: String(preview.totalRows) })}</Badge>
+              <Badge variant="success">{t('summaryValid', { count: String(preview.validCount) })}</Badge>
+              <Badge variant={preview.errorCount > 0 ? 'destructive' : 'secondary'}>
+                {t('summaryErrors', { count: String(preview.errorCount) })}
+              </Badge>
+            </div>
+
+            {preview.errors.length > 0 && (
+              <ul
+                className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+                data-testid="hr-bulk-errors"
+              >
+                {preview.errors.map((err, i) => (
+                  <li key={`${err.rowNumber}-${err.field}-${i}`}>
+                    #{err.rowNumber} ({err.field}): {err.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="rounded-md border">
+              <Table className="min-w-[640px] text-xs">
+                <TableHeader>
+                  <TableRow className="bg-muted/40">
+                    <TableHead scope="col">{t('colRow')}</TableHead>
+                    <TableHead scope="col">{t('colName')}</TableHead>
+                    <TableHead scope="col">{t('colEntity')}</TableHead>
+                    <TableHead scope="col">{t('colDepartment')}</TableHead>
+                    <TableHead scope="col">{t('colContract')}</TableHead>
+                    <TableHead scope="col" className="text-right">{t('colWage')}</TableHead>
+                    <TableHead scope="col">{t('colId')}</TableHead>
+                    <TableHead scope="col">{t('colStatus')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {preview.previewRows.map((row) => (
+                    <TableRow key={row.rowNumber} data-testid="hr-bulk-preview-row">
+                      <TableCell className="tabular-nums">{row.rowNumber}</TableCell>
+                      <TableCell className="font-medium text-foreground">{row.displayName || '-'}</TableCell>
+                      <TableCell>{row.legalEntityName ?? '-'}</TableCell>
+                      <TableCell>{row.departmentName ?? '-'}</TableCell>
+                      <TableCell>{row.contractType ?? '-'}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.baseWage ?? '-'}</TableCell>
+                      <TableCell className="tabular-nums">{row.identityMasked ?? '-'}</TableCell>
+                      <TableCell>
+                        <Badge variant={row.valid ? 'success' : 'destructive'}>
+                          {row.valid ? t('statusValid') : t('statusInvalid')}
+                        </Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                className={PHONE_TARGET}
+                disabled={preview.errorCount > 0 || preview.commitRows.length === 0 || runCommit.isPending}
+                loading={runCommit.isPending}
+                onClick={() => runCommit.mutate()}
+                data-testid="hr-bulk-commit"
+              >
+                {t('commitButton', { count: String(preview.commitRows.length) })}
+              </Button>
+              {runCommit.error && <ErrorText>{errorMessage(runCommit.error)}</ErrorText>}
+            </div>
+          </div>
+        )}
+      </div>
+    ) : (
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="space-y-1">
+            <Label htmlFor="hr-bulk-export-format">{t('exportFormat')}</Label>
+            <NativeSelect
+              id="hr-bulk-export-format"
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as HrBulkFileFormat)}
+              data-testid="hr-bulk-export-format"
+            >
+              <NativeSelectOption value="xlsx">{t('formatXlsx')}</NativeSelectOption>
+              <NativeSelectOption value="csv">{t('formatCsv')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-bulk-export-entity">{t('exportEntity')}</Label>
+            <NativeSelect
+              id="hr-bulk-export-entity"
+              value={exportEntityId}
+              onChange={(e) => setExportEntityId(e.target.value)}
+              data-testid="hr-bulk-export-entity"
+            >
+              <NativeSelectOption value="">{t('allEntities')}</NativeSelectOption>
+              {entities.map((entity) => (
+                <NativeSelectOption key={entity.id} value={entity.id}>
+                  {entity.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="hr-bulk-export-status">{t('exportStatus')}</Label>
+            <NativeSelect
+              id="hr-bulk-export-status"
+              value={exportStatus}
+              onChange={(e) => setExportStatus(e.target.value as '' | 'active' | 'ended')}
+              data-testid="hr-bulk-export-status"
+            >
+              <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
+              <NativeSelectOption value="active">{t('statusActive')}</NativeSelectOption>
+              <NativeSelectOption value="ended">{t('statusEnded')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+        </div>
+
+        <div className="space-y-2" role="group" aria-labelledby="hr-bulk-export-cols-label">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Label id="hr-bulk-export-cols-label">{t('columnsLabel')}</Label>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => setExportCols([...HR_EMPLOYEE_DEFAULT_EXPORT_COLUMNS])}
+              >
+                {t('selectSafeOnly')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => setExportCols([...HR_EMPLOYEE_EXPORT_COLUMNS])}
+              >
+                {t('selectAll')}
+              </Button>
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {HR_EMPLOYEE_EXPORT_COLUMNS.map((col) => {
+              const checked = exportCols.includes(col);
+              const sensitive = SENSITIVE_COL_SET.has(col);
+              return (
+                <label
+                  key={col}
+                  className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs text-foreground"
+                >
+                  <span className="flex items-center gap-2">
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={() => toggleExportColumn(col)}
+                      data-testid={`hr-bulk-col-${col}`}
+                    />
+                    {t(`columns.${col}`)}
+                  </span>
+                  {sensitive && <Badge variant="warning">{t('sensitiveColumnTag')}</Badge>}
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            className={PHONE_TARGET}
+            loading={runExport.isPending}
+            onClick={() => runExport.mutate()}
+            data-testid="hr-bulk-export-submit"
+          >
+            {t('exportButton')}
+          </Button>
+          {exportSummary !== null && (
+            <span className="text-xs text-foreground" data-testid="hr-bulk-export-done">
+              {t('exportDone', { count: String(exportSummary.exportedCount) })}
+            </span>
+          )}
+          {runExport.error && <ErrorText>{errorMessage(runExport.error)}</ErrorText>}
+        </div>
+
+        {exportSummary?.truncated && (
+          <Alert
+            className="border-warning/40 bg-warning/10 text-foreground"
+            data-testid="hr-bulk-export-truncated"
+          >
+            <AlertTitle>{t('exportTruncatedTitle')}</AlertTitle>
+            <AlertDescription className="text-foreground">
+              {t('exportTruncatedWarning', {
+                exported: String(exportSummary.exportedCount),
+                limit: String(exportSummary.limit),
+              })}
+            </AlertDescription>
+          </Alert>
+        )}
+      </div>
+    );
+
+  if (inSheet) {
+    return (
+      <>
+        <SheetHeader>
+          <SheetTitle>{t('title')}</SheetTitle>
+          <SheetDescription>{t('subtitle')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody className="space-y-4">
+          {tabsBar}
+          {tabBody}
+        </SheetBody>
+        <SheetFooter>
+          <Button type="button" variant="ghost" className={PHONE_TARGET} onClick={onClose} data-testid="hr-bulk-close">
+            {t('close')}
+          </Button>
+        </SheetFooter>
+      </>
+    );
+  }
+
   return (
     <Card className="mb-6 block p-4" aria-label={t('title')} data-testid="hr-employee-bulk-modal">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -377,306 +704,8 @@ export function HrEmployeeBulkModal({
         </Button>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2 border-b pb-3">
-        <Button
-          type="button"
-          size="sm"
-          variant={tab === 'import' ? 'default' : 'outline'}
-          aria-pressed={tab === 'import'}
-          className={PHONE_TARGET}
-          onClick={() => setTab('import')}
-          data-testid="hr-bulk-tab-import"
-        >
-          {t('importTab')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={tab === 'export' ? 'default' : 'outline'}
-          aria-pressed={tab === 'export'}
-          className={PHONE_TARGET}
-          onClick={() => setTab('export')}
-          data-testid="hr-bulk-tab-export"
-        >
-          {t('exportTab')}
-        </Button>
-      </div>
-
-      {tab === 'import' ? (
-        <div className="mt-4 space-y-4">
-          <div className="rounded-md border bg-muted/20 p-3">
-            <p className="text-xs text-muted-foreground">{t('templateHint')}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={PHONE_TARGET}
-                loading={downloadTemplate.isPending}
-                onClick={() => downloadTemplate.mutate('xlsx')}
-                data-testid="hr-bulk-template-xlsx"
-              >
-                {t('templateXlsx')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={PHONE_TARGET}
-                loading={downloadTemplate.isPending}
-                onClick={() => downloadTemplate.mutate('csv')}
-                data-testid="hr-bulk-template-csv"
-              >
-                {t('templateCsv')}
-              </Button>
-            </div>
-            {downloadTemplate.error && <ErrorText>{errorMessage(downloadTemplate.error)}</ErrorText>}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            {entities.length > 0 && (
-              <div className="space-y-1">
-                <Label htmlFor="hr-bulk-default-entity">{t('defaultEntity')}</Label>
-                <NativeSelect
-                  id="hr-bulk-default-entity"
-                  value={importEntityId}
-                  onChange={(e) => setImportEntityId(e.target.value)}
-                  data-testid="hr-bulk-default-entity"
-                >
-                  {entities.map((entity) => (
-                    <NativeSelectOption key={entity.id} value={entity.id}>
-                      {entity.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-            )}
-            <div className="space-y-1">
-              <Label htmlFor="hr-bulk-file-input">{t('fileLabel')}</Label>
-              <Input
-                id="hr-bulk-file-input"
-                type="file"
-                accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                className={PHONE_TARGET}
-                disabled={runPreview.isPending}
-                onChange={onFilePick}
-                data-testid="hr-bulk-file-input"
-              />
-              <p className="text-xs text-muted-foreground">{t('fileHint')}</p>
-            </div>
-          </div>
-
-          {runPreview.isPending && <p className="text-xs text-muted-foreground">{t('previewLoading')}</p>}
-          {parseError && <ErrorText>{parseError}</ErrorText>}
-
-          {commitResult && (
-            <p className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm text-foreground" data-testid="hr-bulk-commit-success">
-              {t('commitSuccess', { count: String(commitResult.importedCount), linked: String(commitResult.linkedMemberCount) })}
-            </p>
-          )}
-
-          {preview && (
-            <div className="space-y-3" data-testid="hr-bulk-preview">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{t('summaryTotal', { count: String(preview.totalRows) })}</Badge>
-                <Badge variant="success">{t('summaryValid', { count: String(preview.validCount) })}</Badge>
-                <Badge variant={preview.errorCount > 0 ? 'destructive' : 'secondary'}>
-                  {t('summaryErrors', { count: String(preview.errorCount) })}
-                </Badge>
-              </div>
-
-              {preview.errors.length > 0 && (
-                <ul
-                  className="max-h-48 space-y-1 overflow-y-auto rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
-                  data-testid="hr-bulk-errors"
-                >
-                  {preview.errors.map((err, i) => (
-                    <li key={`${err.rowNumber}-${err.field}-${i}`}>
-                      #{err.rowNumber} ({err.field}): {err.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <div className="rounded-md border">
-                <Table className="min-w-[640px] text-xs">
-                  <TableHeader>
-                    <TableRow className="bg-muted/40">
-                      <TableHead scope="col">{t('colRow')}</TableHead>
-                      <TableHead scope="col">{t('colName')}</TableHead>
-                      <TableHead scope="col">{t('colEntity')}</TableHead>
-                      <TableHead scope="col">{t('colDepartment')}</TableHead>
-                      <TableHead scope="col">{t('colContract')}</TableHead>
-                      <TableHead scope="col" className="text-right">{t('colWage')}</TableHead>
-                      <TableHead scope="col">{t('colId')}</TableHead>
-                      <TableHead scope="col">{t('colStatus')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {preview.previewRows.map((row) => (
-                      <TableRow key={row.rowNumber} data-testid="hr-bulk-preview-row">
-                        <TableCell className="tabular-nums">{row.rowNumber}</TableCell>
-                        <TableCell className="font-medium text-foreground">{row.displayName || '-'}</TableCell>
-                        <TableCell>{row.legalEntityName ?? '-'}</TableCell>
-                        <TableCell>{row.departmentName ?? '-'}</TableCell>
-                        <TableCell>{row.contractType ?? '-'}</TableCell>
-                        <TableCell className="text-right tabular-nums">{row.baseWage ?? '-'}</TableCell>
-                        <TableCell className="tabular-nums">{row.identityMasked ?? '-'}</TableCell>
-                        <TableCell>
-                          <Badge variant={row.valid ? 'success' : 'destructive'}>
-                            {row.valid ? t('statusValid') : t('statusInvalid')}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  className={PHONE_TARGET}
-                  disabled={preview.errorCount > 0 || preview.commitRows.length === 0 || runCommit.isPending}
-                  loading={runCommit.isPending}
-                  onClick={() => runCommit.mutate()}
-                  data-testid="hr-bulk-commit"
-                >
-                  {t('commitButton', { count: String(preview.commitRows.length) })}
-                </Button>
-                {runCommit.error && <ErrorText>{errorMessage(runCommit.error)}</ErrorText>}
-              </div>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="mt-4 space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="space-y-1">
-              <Label htmlFor="hr-bulk-export-format">{t('exportFormat')}</Label>
-              <NativeSelect
-                id="hr-bulk-export-format"
-                value={exportFormat}
-                onChange={(e) => setExportFormat(e.target.value as HrBulkFileFormat)}
-                data-testid="hr-bulk-export-format"
-              >
-                <NativeSelectOption value="xlsx">{t('formatXlsx')}</NativeSelectOption>
-                <NativeSelectOption value="csv">{t('formatCsv')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-bulk-export-entity">{t('exportEntity')}</Label>
-              <NativeSelect
-                id="hr-bulk-export-entity"
-                value={exportEntityId}
-                onChange={(e) => setExportEntityId(e.target.value)}
-                data-testid="hr-bulk-export-entity"
-              >
-                <NativeSelectOption value="">{t('allEntities')}</NativeSelectOption>
-                {entities.map((entity) => (
-                  <NativeSelectOption key={entity.id} value={entity.id}>
-                    {entity.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="hr-bulk-export-status">{t('exportStatus')}</Label>
-              <NativeSelect
-                id="hr-bulk-export-status"
-                value={exportStatus}
-                onChange={(e) => setExportStatus(e.target.value as '' | 'active' | 'ended')}
-                data-testid="hr-bulk-export-status"
-              >
-                <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
-                <NativeSelectOption value="active">{t('statusActive')}</NativeSelectOption>
-                <NativeSelectOption value="ended">{t('statusEnded')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-          </div>
-
-          <div className="space-y-2" role="group" aria-labelledby="hr-bulk-export-cols-label">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label id="hr-bulk-export-cols-label">{t('columnsLabel')}</Label>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className={PHONE_TARGET}
-                  onClick={() => setExportCols([...HR_EMPLOYEE_DEFAULT_EXPORT_COLUMNS])}
-                >
-                  {t('selectSafeOnly')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className={PHONE_TARGET}
-                  onClick={() => setExportCols([...HR_EMPLOYEE_EXPORT_COLUMNS])}
-                >
-                  {t('selectAll')}
-                </Button>
-              </div>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {HR_EMPLOYEE_EXPORT_COLUMNS.map((col) => {
-                const checked = exportCols.includes(col);
-                const sensitive = SENSITIVE_COL_SET.has(col);
-                return (
-                  <label
-                    key={col}
-                    className="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs text-foreground"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={() => toggleExportColumn(col)}
-                        data-testid={`hr-bulk-col-${col}`}
-                      />
-                      {t(`columns.${col}`)}
-                    </span>
-                    {sensitive && <Badge variant="warning">{t('sensitiveColumnTag')}</Badge>}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="button"
-              className={PHONE_TARGET}
-              loading={runExport.isPending}
-              onClick={() => runExport.mutate()}
-              data-testid="hr-bulk-export-submit"
-            >
-              {t('exportButton')}
-            </Button>
-            {exportSummary !== null && (
-              <span className="text-xs text-foreground" data-testid="hr-bulk-export-done">
-                {t('exportDone', { count: String(exportSummary.exportedCount) })}
-              </span>
-            )}
-            {runExport.error && <ErrorText>{errorMessage(runExport.error)}</ErrorText>}
-          </div>
-
-          {exportSummary?.truncated && (
-            <Alert
-              className="border-warning/40 bg-warning/10 text-foreground"
-              data-testid="hr-bulk-export-truncated"
-            >
-              <AlertTitle>{t('exportTruncatedTitle')}</AlertTitle>
-              <AlertDescription className="text-foreground">
-                {t('exportTruncatedWarning', {
-                  exported: String(exportSummary.exportedCount),
-                  limit: String(exportSummary.limit),
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-        </div>
-      )}
+      <div className="mt-3">{tabsBar}</div>
+      <div className="mt-4">{tabBody}</div>
     </Card>
   );
 }
