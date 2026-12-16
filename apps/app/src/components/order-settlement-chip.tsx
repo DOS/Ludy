@@ -519,11 +519,27 @@ interface ReminderDraftBoxState {
   wordingNotice: PaymentReminderWording['ai'] | null;
 }
 
+export function canShowVerifiedSettlement(params: {
+  partyLinkedBy?: 'person' | 'grant' | undefined;
+  conversationKind: ConversationKind;
+  senderUnverified?: boolean | undefined;
+}): boolean {
+  // Refuse unconfirmed connected-app grant links and unverified senders (lead forms, typed bio inquiries,
+  // or unverified emails) before loading or inserting private customer invoice/payment reminder details.
+  if (params.partyLinkedBy === 'grant') return false;
+  if (params.conversationKind === 'lead') return false;
+  if (params.senderUnverified === true) return false;
+  if (params.conversationKind === 'email' && params.senderUnverified !== false) return false;
+  return true;
+}
+
 interface ContactOrderSettlementSectionProps {
   conversationId: string;
   partyId: string;
   partyName: string;
   conversationKind: ConversationKind;
+  partyLinkedBy?: 'person' | 'grant' | undefined;
+  senderUnverified?: boolean | undefined;
   canWrite: boolean;
   canWriteThread?: boolean | undefined;
   canReply: boolean;
@@ -598,6 +614,8 @@ export function ContactOrderSettlementSection({
   partyId,
   partyName,
   conversationKind,
+  partyLinkedBy,
+  senderUnverified,
   canWrite,
   canWriteThread = canWrite,
   canReply,
@@ -608,7 +626,8 @@ export function ContactOrderSettlementSection({
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const financeOn = financeModuleEnabled();
   const streamLive = useStreamLive();
-  const active = financeOn && !paused;
+  const verifiedRecipient = canShowVerifiedSettlement({ partyLinkedBy, conversationKind, senderUnverified });
+  const active = financeOn && !paused && verifiedRecipient;
 
   const ordersQuery = useQuery({
     ...orpc.crm.salesOrders.list.queryOptions({ input: { partyId, status: 'confirmed', limit: SALES_ORDER_SETTLEMENT_ORDERS_MAX } }),

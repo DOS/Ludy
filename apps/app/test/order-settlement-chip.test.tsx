@@ -200,6 +200,7 @@ const {
   DealSettlementSummary,
   OrderSettlementChip,
   aggregateOrderSettlements,
+  canShowVerifiedSettlement,
   errorCodeOf,
   financeModuleEnabled,
   formatChipFallbackReminderText,
@@ -413,6 +414,17 @@ describe('OrderSettlementChip SSR states & bilingual copy', () => {
     const enHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement()} undatedAmount="1500000" />, 'en');
     expect(enHtml).toContain('data-testid="order-settlement-estimate"');
     expect(enHtml).toContain('Estimate');
+  });
+
+  it('requires verified recipient and non-grant contact link before enabling CS settlement UI', () => {
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'grant', conversationKind: 'direct', senderUnverified: false })).toBe(false);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'direct', senderUnverified: true })).toBe(false);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'lead', senderUnverified: false })).toBe(false);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'email', senderUnverified: undefined })).toBe(false);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'email', senderUnverified: true })).toBe(false);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'email', senderUnverified: false })).toBe(true);
+    expect(canShowVerifiedSettlement({ partyLinkedBy: 'person', conversationKind: 'direct', senderUnverified: false })).toBe(true);
+    expect(canShowVerifiedSettlement({ conversationKind: 'direct' })).toBe(true);
   });
 });
 
@@ -946,6 +958,52 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     expect(testState.settlementCalls.length).toBeGreaterThan(0);
     expect(raceContainer.querySelector('[data-testid="contact-payment-reminder-box"]')).toBeNull();
     expect(raceContainer.textContent).toContain('Đã thu');
+
+    // Unconfirmed grant link (`partyLinkedBy: 'grant'`) and unverified sender (`senderUnverified: true`)
+    // must fire zero CRM/finance/reminder calls and render empty.
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.contactOrdersCalls = [];
+    testState.settlementCalls = [];
+    const grantLinkContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="direct"
+        partyLinkedBy="grant"
+        senderUnverified={false}
+        canWrite
+        canReply
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(testState.contactOrdersCalls).toEqual([]);
+    expect(testState.settlementCalls).toEqual([]);
+    expect(grantLinkContainer.textContent).toBe('');
+
+    await domHarness.teardownScopedDom();
+    testState.qc.clear();
+    const unverifiedEmailContainer = await mountNode(
+      <ContactOrderSettlementSection
+        conversationId={CONVERSATION_ID}
+        partyId={PARTY_ID}
+        partyName="Công ty An Phát"
+        conversationKind="email"
+        partyLinkedBy="person"
+        canWrite
+        canReply
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(testState.contactOrdersCalls).toEqual([]);
+    expect(testState.settlementCalls).toEqual([]);
+    expect(unverifiedEmailContainer.textContent).toBe('');
 
     // Cursor `next !== null` on paid recent orders shows partial paid status and keeps draft reminder button available.
     await domHarness.teardownScopedDom();
