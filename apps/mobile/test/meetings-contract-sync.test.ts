@@ -7,13 +7,22 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
-import { ACTION_ITEM_TITLE_MAX, MEETING_SEARCH_MAX } from '../src/screens/meetings/model.ts';
+import {
+  ACTION_ITEM_TITLE_MAX,
+  AGENDA_PREP_ACTIONS_MAX,
+  AGENDA_PREP_DECISIONS_MAX,
+  AGENDA_PREP_LINE_MAX,
+  AGENDA_PREP_MAX_ITEMS,
+  MEETING_SEARCH_MAX,
+  OPEN_ACTIONS_OFFSET_MAX,
+} from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
   CONSENT_NOTICE_VERSION,
   DIRECT_MEETING_UPLOAD_MAX_BYTES,
   LIVE_CONSENT_METHODS,
   MAX_MEETING_AUDIO_BYTES,
+  MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
@@ -41,6 +50,10 @@ interface ContractSchema {
 }
 
 interface ContractExports {
+  AGENDA_NEXT_MAX: number;
+  AGENDA_PREP_ACTIONS_MAX: number;
+  AGENDA_PREP_DECISIONS_MAX: number;
+  AGENDA_PREP_LINE_MAX: number;
   CONSENT_NOTICE_VERSION: string;
   DIRECT_UPLOAD_MAX_BYTES: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
@@ -49,16 +62,21 @@ interface ContractExports {
   LIVE_CONSENT_METHODS: readonly string[];
   MAX_MEETING_AUDIO_BYTES: number;
   MEETING_AUDIO_TYPES: readonly string[];
+  MEETING_SUMMARY_TEMPLATES: readonly string[];
   MEETING_TITLE_MAX: number;
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
+  OPEN_ACTIONS_OFFSET_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
+  zActionItemDismiss: ContractSchema;
+  zAgendaPrep: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
   zNotesAppend: ContractSchema;
+  zOpenActionItemsInput: ContractSchema;
 }
 
 interface RecorderExports {
@@ -249,6 +267,44 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect([...LIVE_CONSENT_METHODS].sort()).toEqual([...contract.LIVE_CONSENT_METHODS].sort());
     expect([...WRITTEN_CONSENT_METHODS].sort()).toEqual([...contract.WRITTEN_CONSENT_METHODS].sort());
     expect([...ACCEPTED_MEETING_AUDIO_MIME_TYPES].sort()).toEqual([...contract.MEETING_AUDIO_TYPES].sort());
+    expect([...MEETING_SUMMARY_TEMPLATES]).toEqual([...contract.MEETING_SUMMARY_TEMPLATES]);
+
+    expect(AGENDA_PREP_MAX_ITEMS).toBe(contract.AGENDA_NEXT_MAX);
+    expect(AGENDA_PREP_DECISIONS_MAX).toBe(contract.AGENDA_PREP_DECISIONS_MAX);
+    expect(AGENDA_PREP_ACTIONS_MAX).toBe(contract.AGENDA_PREP_ACTIONS_MAX);
+    expect(AGENDA_PREP_LINE_MAX).toBe(contract.AGENDA_PREP_LINE_MAX);
+    expect(OPEN_ACTIONS_OFFSET_MAX).toBe(contract.OPEN_ACTIONS_OFFSET_MAX);
+
+    expect(
+      contract.zAgendaPrep.safeParse({
+        enabled: true,
+        items: [
+          {
+            agendaId: POSITION_ID,
+            previousMeetingId: MEETING_ID,
+            previousMeetingTitle: 'Hop giao ban tuan',
+            previousMeetingDate: '2026-12-01T08:00:00.000Z',
+            decisions: ['Chot gia'],
+            openActions: [{ title: 'Gui bao gia', dueDate: '2026-12-05' }],
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      contract.zOpenActionItemsInput.safeParse({
+        ownerScope: 'mine',
+        limit: 30,
+        offset: 0,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      contract.zActionItemDismiss.safeParse({
+        itemId: FILE_ID,
+        confirmed: true,
+      }).success,
+    ).toBe(true);
   });
 });
 
@@ -492,6 +548,52 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(capturedNotes).toHaveLength(2);
     for (const notePayload of capturedNotes) {
       expect(contract.zNotesAppend.safeParse(notePayload).success).toBe(true);
+    }
+  });
+
+  it('validates uploadMeetingRecordingToServer payload for non-default Vietnamese summary templates', async () => {
+    clearCaptureConfigCache();
+    const contract = await loadContract();
+
+    for (const template of ['briefing', 'customer', 'supplier', 'one_on_one'] as const) {
+      const captured: { create: Record<string, unknown> | null } = { create: null };
+      const { fn: fetchFn } = scriptedFetch({
+        [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+        [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+      });
+
+      const outcome = await uploadMeetingRecordingToServer(
+        {
+          createClient: () =>
+            ({
+              meetings: {
+                create: async (input: Record<string, unknown>) => {
+                  captured.create = input;
+                  return { meetingId: MEETING_ID };
+                },
+              },
+            }) as unknown as LudyClient,
+          fetchFn,
+          getAccessToken: async () => 'token-valid',
+          blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+          now: () => 1_764_700_000_000,
+        },
+        {
+          scope: SCOPE,
+          item: makeQueuedItem({ summaryTemplate: template }),
+          memoryBytes: null,
+        },
+      );
+
+      expect(outcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
+      expect(captured.create).not.toBeNull();
+      const body = captured.create;
+      if (!body) throw new Error('expected meetings.create payload');
+      expect(body).toMatchObject({ summaryTemplate: template });
+      expect(contract.zMeetingCreateCall.safeParse(body).success).toBe(true);
+      const { idempotencyKey, ...cmd } = body;
+      expect(idempotencyKey).toBeUndefined();
+      expect(contract.zMeetingCreate.safeParse(cmd).success).toBe(true);
     }
   });
 });

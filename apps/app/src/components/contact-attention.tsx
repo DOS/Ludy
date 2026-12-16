@@ -9,8 +9,9 @@ import { useTranslations } from 'use-intl';
 import type { FollowupDraftInput, PartyAttentionItem, PartyAttentionMarkSeen, PartyAttentionSeenKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { FollowupDraftAction } from './followup-draft.tsx';
-import { ErrorText } from './ui.tsx';
+import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
@@ -86,22 +87,19 @@ export function ContactAttentionView({
           </Badge>
         )}
       </div>
-      {isLoading && (
-        <p className="text-xs text-muted-foreground" role="status">
-          {t('loading')}
-        </p>
-      )}
+      {isLoading && <RowsSkeleton rows={2} />}
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
       {markError ? <ErrorText>{errorMessage(markError)}</ErrorText> : null}
       {!isLoading && !error && items.length === 0 && (
-        <p className="text-xs text-muted-foreground" data-testid="contact-attention-empty">
-          {t('empty')}
-        </p>
+        <div data-testid="contact-attention-empty">
+          <Empty compact title={t('empty')} />
+        </div>
       )}
       {items.length > 0 && (
         <ul className="divide-y divide-border rounded-md border border-border bg-card">
           {items.map((item) => {
             const key = `${item.kind}:${item.targetId}`;
+            const isPending = pendingKey === key;
             const kindLabel = t(`kind.${item.kind}`);
             const formattedDate = f.dateTime(item.eventAt);
             const draftInput = followupInputFor(item);
@@ -111,7 +109,12 @@ export function ContactAttentionView({
             return (
               <li
                 key={key}
-                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2.5 py-1.5 text-sm"
+                data-dismissing={isPending ? 'true' : undefined}
+                aria-busy={isPending || undefined}
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2.5 py-1.5 text-sm motion-safe:transition-[opacity,transform] motion-safe:duration-150',
+                  isPending && 'pointer-events-none opacity-40 motion-safe:scale-[0.98]',
+                )}
                 data-testid="contact-attention-item"
                 data-kind={item.kind}
               >
@@ -161,7 +164,7 @@ export function ContactAttentionView({
                       variant="ghost"
                       className="max-md:min-h-11 max-md:min-w-11"
                       disabled={pendingKey !== null}
-                      loading={pendingKey === key}
+                      loading={isPending}
                       aria-label={t('markSeenOf', { kind: kindLabel, date: formattedDate })}
                       onClick={() =>
                         onMarkSeen({
@@ -217,11 +220,21 @@ export function ContactAttention({ partyId, canEdit }: { partyId: string; canEdi
       onMutate: (variables) => {
         setPendingKey(`${variables.kind}:${variables.targetId}`);
       },
-      onSuccess: (_data, variables) => {
-        void invalidateAfterSeen(variables.partyId);
+      onSuccess: async (_data, variables) => {
+        const key = `${variables.kind}:${variables.targetId}`;
+        const attentionKey = orpc.crm.contacts.attention.queryKey({ input: { partyId: variables.partyId } });
+        await queryClient.cancelQueries({ queryKey: attentionKey });
+        const previous = queryClient.getQueryData<{ items: PartyAttentionItem[] }>(attentionKey);
+        if (previous) {
+          queryClient.setQueryData<{ items: PartyAttentionItem[] }>(attentionKey, {
+            ...previous,
+            items: previous.items.filter((item) => `${item.kind}:${item.targetId}` !== key),
+          });
+        }
       },
-      onSettled: () => {
+      onSettled: (_data, _error, variables) => {
         setPendingKey(null);
+        void invalidateAfterSeen(variables.partyId);
       },
     }),
   );

@@ -25,7 +25,7 @@ function SheetOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
     <DialogPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-foreground/30 duration-150 motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-foreground/30 data-closed:pointer-events-none",
         className
       )}
       {...props}
@@ -46,10 +46,7 @@ function SheetContent({
   side?: "left" | "right"
   showCloseButton?: boolean
 }) {
-  const sideClasses =
-    side === "left"
-      ? "inset-y-0 left-0 motion-safe:data-open:slide-in-from-left-8 motion-safe:data-closed:slide-out-to-left-8"
-      : "inset-y-0 right-0 motion-safe:data-open:slide-in-from-right-8 motion-safe:data-closed:slide-out-to-right-8"
+  const sideClasses = side === "left" ? "inset-y-0 left-0" : "inset-y-0 right-0"
   return (
     <DialogPrimitive.Portal data-slot="sheet-portal">
       <SheetOverlay />
@@ -57,7 +54,7 @@ function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "fixed z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 duration-150 outline-none sm:max-w-md motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0",
+          "fixed z-50 flex h-dvh w-full flex-col bg-popover text-sm text-popover-foreground shadow-sm [--tw-inset-shadow:var(--specular-top)] ring-1 ring-foreground/10 outline-none overscroll-contain data-closed:pointer-events-none sm:max-w-md",
           sideClasses,
           className
         )}

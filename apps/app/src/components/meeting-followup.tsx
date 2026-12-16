@@ -53,6 +53,22 @@ function Label({ htmlFor, children }: { htmlFor: string; children: React.ReactNo
   );
 }
 
+export function handleExtraAddressKeyDown(
+  e: {
+    key: string;
+    keyCode?: number | undefined;
+    nativeEvent: { isComposing?: boolean | undefined; keyCode?: number | undefined };
+    preventDefault: () => void;
+  },
+  onSubmit: () => void,
+): void {
+  if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    onSubmit();
+  }
+}
+
 function buildPersonalNoteStarter(draft: FollowupDraft): string {
   const parts: string[] = [draft.words.greeting, '', draft.words.lead];
   if (draft.facts.summary.trim() !== '') {
@@ -676,7 +692,7 @@ export function FollowupForm({
             placeholder={t('addAddress')}
             maxLength={254}
             onChange={(e) => { setExtraText(e.target.value); setExtraError(false); }}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addExtra(); } }}
+            onKeyDown={(e) => handleExtraAddressKeyDown(e, addExtra)}
           />
           <Button variant="outline" size="sm" onClick={addExtra} disabled={extraText.trim() === ''}>
             {t('add')}

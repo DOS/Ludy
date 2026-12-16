@@ -7,6 +7,15 @@ interface SegmentedControlContextValue {
   onValueChange: (value: string) => void
   disabled: boolean
   size: "sm" | "default"
+  hasIndicator: boolean
+}
+
+interface IndicatorBox {
+  x: number
+  y: number
+  width: number
+  height: number
+  animate: boolean
 }
 
 const SegmentedControlContext = React.createContext<SegmentedControlContextValue | null>(null)
@@ -31,6 +40,9 @@ function SegmentedControl<Value extends string = string>({
   ...props
 }: SegmentedControlProps<Value>) {
   const groupRef = React.useRef<HTMLDivElement>(null)
+  const measuredRef = React.useRef(false)
+  const prevValueRef = React.useRef<Value>(value)
+  const [indicator, setIndicator] = React.useState<IndicatorBox | null>(null)
 
   React.useEffect(() => {
     const root = groupRef.current
@@ -39,6 +51,80 @@ function SegmentedControl<Value extends string = string>({
     const active = radios.find((el) => el.getAttribute("aria-checked") === "true") ?? radios[0]
     for (const el of radios) el.tabIndex = el === active ? 0 : -1
   }, [value, disabled, children])
+
+  const measure = React.useCallback((animate: boolean) => {
+    const root = groupRef.current
+    if (!root) return
+    const active = root.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]')
+    if (!active) {
+      setIndicator(null)
+      return
+    }
+    let x = active.offsetLeft
+    let y = active.offsetTop
+    let width = active.offsetWidth
+    let height = active.offsetHeight
+    if (width <= 0 || height <= 0) {
+      const rect = active.getBoundingClientRect()
+      const rootRect = root.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      width = rect.width
+      height = rect.height
+      x = rect.left - rootRect.left - root.clientLeft
+      y = rect.top - rootRect.top - root.clientTop
+    }
+    const nextAnimate = measuredRef.current && animate
+    measuredRef.current = true
+    setIndicator((prev) => {
+      if (prev && prev.x === x && prev.y === y && prev.width === width && prev.height === height) {
+        if (!nextAnimate || prev.animate) return prev
+        return { ...prev, animate: true }
+      }
+      return { x, y, width, height, animate: nextAnimate }
+    })
+  }, [])
+
+  React.useLayoutEffect(() => {
+    const valueChanged = prevValueRef.current !== value
+    prevValueRef.current = value
+    measure(valueChanged)
+  }, [value, size, measure])
+
+  React.useLayoutEffect(() => {
+    const root = groupRef.current
+    if (!root) return
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => measure(false)) : null
+    const observeRadios = () => {
+      if (!resizeObserver) return
+      resizeObserver.disconnect()
+      resizeObserver.observe(root)
+      for (const el of root.querySelectorAll<HTMLElement>('[role="radio"]')) {
+        resizeObserver.observe(el)
+      }
+    }
+    observeRadios()
+    const isIndicatorNode = (node: Node) =>
+      node instanceof HTMLElement && node.getAttribute("data-slot") === "segmented-control-indicator"
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver((mutations) => {
+            const itemsChanged = mutations.some(
+              (m) =>
+                m.type === "characterData" ||
+                [...m.addedNodes, ...m.removedNodes].some((n) => !isIndicatorNode(n))
+            )
+            if (!itemsChanged) return
+            observeRadios()
+            measure(false)
+          })
+        : null
+    mutationObserver?.observe(root, { childList: true, subtree: true, characterData: true })
+    return () => {
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+    }
+  }, [measure])
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     onKeyDown?.(event)
@@ -64,14 +150,17 @@ function SegmentedControl<Value extends string = string>({
     target.click()
   }
 
+  const hasIndicator = indicator !== null
+
   const contextValue = React.useMemo<SegmentedControlContextValue>(
     () => ({
       value,
       onValueChange: (next) => onValueChange(next as Value),
       disabled,
       size,
+      hasIndicator,
     }),
-    [value, onValueChange, disabled, size]
+    [value, onValueChange, disabled, size, hasIndicator]
   )
 
   return (
@@ -84,12 +173,27 @@ function SegmentedControl<Value extends string = string>({
         aria-disabled={disabled || undefined}
         onKeyDown={handleKeyDown}
         className={cn(
-          "inline-flex w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground",
+          "relative inline-flex w-fit items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground",
           size === "sm" ? "h-7 max-md:h-auto" : "h-8 max-md:h-auto",
           className
         )}
         {...props}
       >
+        {indicator ? (
+          <span
+            aria-hidden="true"
+            data-slot="segmented-control-indicator"
+            style={{
+              width: indicator.width,
+              height: indicator.height,
+              translate: `${indicator.x}px ${indicator.y}px`,
+            }}
+            className={cn(
+              "pointer-events-none absolute top-0 left-0 z-0 rounded-md bg-background shadow-xs",
+              indicator.animate && "motion-safe:transition-[translate,width,height] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)"
+            )}
+          />
+        ) : null}
         {children}
       </div>
     </SegmentedControlContext.Provider>
@@ -124,9 +228,9 @@ function SegmentedControlItem({ className, value, disabled: itemDisabled = false
         if (!event.defaultPrevented && !isDisabled && !checked) ctx.onValueChange(value)
       }}
       className={cn(
-        "inline-flex items-center justify-center gap-1 rounded-md border border-transparent font-medium whitespace-nowrap outline-none select-none motion-safe:transition-[color,background-color,box-shadow] focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        "ludy-tactile relative z-[1] inline-flex items-center justify-center gap-1 rounded-md border border-transparent font-medium whitespace-nowrap select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 max-md:min-w-11 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         ctx.size === "sm" ? "h-6 min-w-7 px-2 text-xs [&_svg:not([class*='size-'])]:size-3.5" : "h-7 min-w-8 px-2.5 text-sm [&_svg:not([class*='size-'])]:size-4",
-        checked ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+        checked ? (ctx.hasIndicator ? "text-foreground" : "bg-background text-foreground shadow-xs") : "text-muted-foreground hover:text-foreground",
         className
       )}
       {...props}

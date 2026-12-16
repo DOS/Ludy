@@ -114,12 +114,17 @@ function devLineReading(text: string): string {
  * "0912:345:678", "(090) 123 4567") written as spaces, and a letter O next to a digit written as a zero ("O9O1 234 567"). The shared contact rule reads all of these; the agent does not import it, so the readings that
  * matter for a number split over lines are repeated here.
  */
-function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber = false): string {
+function phoneReading(text: string, joiners: string = JOINERS, bracketsEndNumber = false, bracketsTakeSpace = false): string {
   // Spaces of every kind are a space and the invisible characters go ("090\u200b123\u00a04567"), as the shared contact rule reads them.
   const folded = stripInvisibleFormat(asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' '));
   // A bracket that opens right after a digit starts something else ("0901 234 567 (12 bộ còn thiếu)"); any other bracket is a space ("(090) 123 4567").
   const marked = blankDates(maskGroupedAmounts(folded));
-  const plain = (bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked).replace(/[()[\]{}]/g, ' ');
+  const ended = bracketsEndNumber ? marked.replace(/(?<=[0-9])[ \t]*[([{]/g, ' ~ ') : marked;
+  // Each bracket is a space (the reading before #9235, which the lines are read with and the source is read with too), or, as a reading of its own for the source, a run of brackets and the spaces around them is one space:
+  // "(090) 123 4567. 70" and "0901 (234 567)" are then runs of single-space groups, which two spaces (a bracket between groups) ended, and the shared rule reads a figure after the number as part of it (twelve digits, not
+  // phone-shaped), so neither saw the number (#9235). The match starts only at the start of a run of spaces, or a long run of them with no bracket after it would be tried again from every place in it (quadratic: the Codex
+  // review of #9239), and it takes the whole run (the look-behind sees the text before the replacement, so a bracket right after spaces a match has taken would be left behind: ") )").
+  const plain = bracketsTakeSpace ? ended.replace(/(?<![ \t])[ \t]*(?:[()[\]{}][ \t]*)+/g, ' ') : ended.replace(/[()[\]{}]/g, ' ');
   const joined = joiners === '' ? plain : plain.replace(new RegExp(`(?<=[0-9])[ \\t]*[${joiners}][ \\t]*(?=[0-9])`, 'g'), ' ');
   return joined.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0');
 }
@@ -130,15 +135,21 @@ const JOINERS_NO_STOPS = '/:_|\\\\·•';
 // A separator ends a number: "0901 234 567, 15 phút" is a number and then a figure, not twelve digits. The text is read in pieces between these (the reading above joins what stands on both sides of one).
 const NUMBER_BREAKS_RE = /[()[\]{}/:_|\\·•;,\p{Cf}]/u;
 
-/** The readings of a source text a phone number is taken from: the one before #9155, the joined one, and the text read in pieces between the separators and the invisible characters (each phone-shaped run that ends before one). */
-function sourceReadings(text: string): string[] {
+/**
+ * The readings of a source text a phone number is taken from: the one before #9155, the joined one, and the text read in pieces between the separators and the invisible characters (each phone-shaped run that ends before one).
+ * The pieces are listed apart and in the order of the text, none left out as a copy of another: the runs of the source are matched to them in that order with one cursor (#9232), so a source with many amounts in
+ * its pieces is matched piece by piece from where the last piece left off and not from the start of the list each time.
+ */
+function sourceReadings(text: string): { whole: string[]; pieces: string[] } {
   const ascii = asciiDigitsAndMinus(text).replace(/[\p{Zs}\p{Zl}\p{Zp}]/gu, ' ');
   const blanked = blankDates(maskGroupedAmounts(ascii));
-  const readings = new Set<string>([blankDates(devLineReading(text))]);
+  const whole = new Set<string>([blankDates(devLineReading(text))]);
   // The signs between groups of digits joined, joined except a comma and a semicolon, or not joined; and a bracket after a digit ending the number or not.
-  for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) readings.add(phoneReading(text, joiners, ends));
-  for (const piece of blanked.split(NUMBER_BREAKS_RE)) if (/[0-9]/.test(piece)) readings.add(piece.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0'));
-  return [...readings];
+  // Both bracket readings: the pieces are a superset of the ones before #9235 by construction.
+  for (const joiners of [JOINERS, JOINERS_NO_STOPS, '']) for (const ends of [false, true]) for (const takes of [false, true]) whole.add(phoneReading(text, joiners, ends, takes));
+  const pieces: string[] = [];
+  for (const piece of blanked.split(NUMBER_BREAKS_RE)) if (/[0-9]/.test(piece)) pieces.push(piece.replace(/(?<=[0-9])[Oo]|[Oo](?=[0-9])/g, '0'));
+  return { whole: [...whole], pieces };
 }
 
 // A figure written right after a number with a sign between ("0912/345/678/12", "0912:345:678/12") joins it in the reading above: the digits of the groups are taken from the start of a run of groups that make a phone-shaped
@@ -163,21 +174,25 @@ function flatRunsIn(text: string): FlatRun[] {
   }
   return runs;
 }
-function phoneShapedRuns(reading: string, flatRuns: readonly FlatRun[]): string[] {
+// Where the next run (and the next 1800/1900 number) of the reading is looked for in the lists of the source; the pieces of one source share one, so each is matched from the place of the one before it.
+interface RunCursor {
+  next: number;
+  service: number;
+}
+function phoneShapedRuns(reading: string, flatRuns: readonly FlatRun[], cursor: RunCursor = { next: 0, service: 0 }): string[] {
   const phones: string[] = [];
-  let next = 0;
   for (const match of reading.matchAll(/[0-9]+(?: [0-9]+)*/g)) {
     const run = match[0];
     // A run that is an amount written with its currency ("1 050 123 456 đồng": one to three digits, then groups of three, then a currency word right after it) has no number inside it: only the run as a whole is looked at
     // (the Codex review of #9158). Any other run is scanned from every group, since a number may follow a small figure ("Phòng 12 0901 234 567") and a number may look like an amount ("84 912 345 678", "3 090 123 456").
     let amount = false;
     if (AMOUNT_RUN_RE.test(run)) {
-      for (let k = next; k < Math.min(flatRuns.length, next + FLAT_LOOKAHEAD); k += 1) {
+      for (let k = cursor.next; k < Math.min(flatRuns.length, cursor.next + FLAT_LOOKAHEAD); k += 1) {
         const own = flatRuns[k] as FlatRun;
         // The same run, or a run that the blanking of a date or an amount cut short (the source's run goes on after it): only the first has a flag of its own.
         if (own.text !== run && !own.text.startsWith(`${run} `)) continue;
         amount = own.text === run && own.currency;
-        next = k + 1;
+        cursor.next = k + 1;
         break;
       }
     }
@@ -220,20 +235,23 @@ export function phonePiecesIn(texts: readonly string[]): ReadonlySet<string> {
   for (const text of texts) {
     const flatRuns = flatRunsIn(text);
     const flatServices = flatServicesIn(text);
-    for (const reading of sourceReadings(text)) {
+    const { whole, pieces: segments } = sourceReadings(text);
+    const segmentCursor: RunCursor = { next: 0, service: 0 };
+    const scan = (reading: string, cursor: RunCursor): void => {
       for (const contact of contactsIn(reading)) {
         if (!contact.startsWith('tel:')) continue;
         const phone = contact.slice(4);
         if (PHONE_SHAPE_RE.test(phone)) addPieces(phone);
       }
-      let nextService = 0;
       for (const match of reading.matchAll(SERVICE_NUMBER_RE)) {
-        const found = isServiceNumber(match[0], text, flatServices, nextService);
-        nextService = found.next;
+        const found = isServiceNumber(match[0], text, flatServices, cursor.service);
+        cursor.service = found.next;
         if (found.service) addPieces(match[0].replace(/[^0-9]/g, ''));
       }
-      for (const phone of phoneShapedRuns(reading, flatRuns)) addPieces(phone);
-    }
+      for (const phone of phoneShapedRuns(reading, flatRuns, cursor)) addPieces(phone);
+    };
+    for (const reading of whole) scan(reading, { next: 0, service: 0 });
+    for (const reading of segments) scan(reading, segmentCursor);
   }
   return pieces;
 }

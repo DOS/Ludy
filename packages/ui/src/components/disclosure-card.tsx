@@ -2,6 +2,7 @@
 import * as React from "react"
 import { cn } from "cn"
 import { ChevronRight } from "lucide-react"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./collapsible.tsx"
 
 interface DisclosureCardProps extends Omit<React.ComponentProps<"div">, "title"> {
   title: React.ReactNode
@@ -33,35 +34,32 @@ function DisclosureCard({
   const triggerId = React.useId()
   const contentId = React.useId()
 
-  function handleToggle() {
-    const next = !isOpen
+  function handleOpenChange(next: boolean) {
     if (!isControlled) setUncontrolledOpen(next)
     onOpenChange?.(next)
   }
 
   return (
-    <div
+    <Collapsible
       data-slot="disclosure-card"
-      data-open={isOpen ? "" : undefined}
+      open={isOpen}
+      onOpenChange={handleOpenChange}
+      render={<div {...props} />}
       className={cn(
         "overflow-hidden rounded-xl border border-border bg-card text-card-foreground",
         className
       )}
-      {...props}
     >
-      <button
+      <CollapsibleTrigger
         id={triggerId}
-        type="button"
-        aria-expanded={isOpen}
         aria-controls={contentId}
-        onClick={handleToggle}
-        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
       >
         <span className="flex min-w-0 flex-1 items-start gap-2.5">
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+              "mt-0.5 size-4 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo)",
               isOpen && "rotate-90"
             )}
           />
@@ -73,20 +71,20 @@ function DisclosureCard({
           </span>
         </span>
         {badge ? <span className="shrink-0">{badge}</span> : null}
-      </button>
-      {isOpen || keepMounted ? (
-        <div
-          id={contentId}
-          role="region"
-          aria-labelledby={triggerId}
-          data-slot="disclosure-card-content"
-          hidden={!isOpen}
-          className={cn("border-t border-border px-4 py-3 text-sm", !isOpen && "hidden")}
-        >
+      </CollapsibleTrigger>
+      <CollapsibleContent
+        id={contentId}
+        role="region"
+        aria-labelledby={triggerId}
+        data-slot="disclosure-card-content"
+        keepMounted={keepMounted}
+        className="text-sm"
+      >
+        <div className="border-t border-border px-4 py-3">
           {children}
         </div>
-      ) : null}
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 

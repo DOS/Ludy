@@ -29,6 +29,7 @@ import { isMeetingForbiddenError, isMeetingsModuleUnavailableError } from './mod
 import {
   DIRECT_MEETING_UPLOAD_MAX_BYTES,
   MAX_MEETING_AUDIO_BYTES,
+  normalizeSummaryTemplate,
   sanitizePendingRecordingNotes,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
@@ -453,7 +454,7 @@ async function createMeetingWithFallback(
     visibility: item.visibility,
     keepVideo: false,
     liveNotes: false,
-    summaryTemplate: 'general' as const,
+    summaryTemplate: normalizeSummaryTemplate(item.summaryTemplate),
     consentMethod: item.consentMethod,
     consentNoticeVersion: item.consentNoticeVersion,
     ...(item.lengthSeconds !== null && item.lengthSeconds > 0 ? { lengthSeconds: item.lengthSeconds } : {}),
@@ -696,6 +697,7 @@ export interface MeetingRecordingController {
       title: string;
       language: MeetingLanguage;
       visibility: MeetingVisibility;
+      summaryTemplate?: string | null | undefined;
       consentMethod: string | null | undefined;
       consentConfirmed: boolean;
       consentPolicy: MeetingConsentPolicy;
@@ -1169,6 +1171,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         title: consent.value.title,
         language: consent.value.language,
         visibility: consent.value.visibility,
+        summaryTemplate: normalizeSummaryTemplate(input.summaryTemplate),
         consentMethod: consent.value.consentMethod,
         consentNoticeVersion: consent.value.consentNoticeVersion,
         consentConfirmed: true,

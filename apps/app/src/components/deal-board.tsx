@@ -11,9 +11,11 @@ import { useTranslations } from 'use-intl';
 import { BOARD_CLOSED_DAYS, DEAL_LOST_REASON_MAX, type Board, type BoardColumn, type CrmHygieneBatchItem, type Deal, type FilterAst } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import { cn } from '@ludy/ui/lib/utils';
 import { CompanyAvatar } from './company-avatar.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from './crm-hygiene-badge.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from './deal-form.tsx';
@@ -122,7 +124,12 @@ function Card({
       }}
       onDragEnd={onDragEnd}
       onDragOver={onDragOver}
-      className={`rounded-lg border border-border bg-card text-sm ${dragging ? 'opacity-40' : ''} ${dropBefore ? 'border-t-2 border-t-primary' : ''}`}
+      data-dragging={dragging ? 'true' : undefined}
+      className={cn(
+        'rounded-lg border border-border bg-card text-sm motion-safe:transition-[transform,box-shadow,opacity,border-color] motion-safe:duration-150',
+        'data-[dragging=true]:border-primary/50 data-[dragging=true]:opacity-60 data-[dragging=true]:shadow-sm motion-safe:data-[dragging=true]:-translate-y-0.5 motion-safe:data-[dragging=true]:scale-[1.01]',
+        dropBefore && 'border-t-2 border-t-primary bg-primary/5',
+      )}
     >
       {/* The card is one click target: it opens the deal's sheet (details, quotes, bookings), and everything there is one tap from the card (#3648). */}
       {/* A div with the button role, not a <button>: Firefox cannot start a drag on a button inside a draggable card. Its name is its content, so the customer, the amount and the next step are read with the title. */}
@@ -210,6 +217,7 @@ export function DealBoard({
   onShowAll?: ((kind: 'won' | 'lost') => void) | undefined;
 }) {
   const t = useTranslations('deals');
+  const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   // A saved view's filter (K3): the board shows the deals the list shows for it, and its cache entry is the view's own.
   const boardInput = filters ? { filters } : {};
@@ -305,37 +313,55 @@ export function DealBoard({
 
   return (
     <div className="space-y-3">
-      {losing && (
-        <form
-          className="flex flex-wrap items-end gap-2 rounded-lg border border-border p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(losing.deal, losing.drop, reason.trim() || null);
+      <Dialog
+        open={losing !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
             setLosing(null);
             setReason('');
-          }}
-        >
-          <Field label={t('board.lostFor', { title: losing.deal.title })} className="min-w-64">
-            {(c) => <Input {...c} autoFocus maxLength={DEAL_LOST_REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />}
-          </Field>
-          <Button type="submit" size="sm">
-            {t('markLost')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setLosing(null);
-              setReason('');
-            }}
-          >
-            {t('form.cancel')}
-          </Button>
-        </form>
-      )}
+          }
+        }}
+      >
+        <DialogContent closeLabel={common('close')} data-testid="deal-lost-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('markLost')}</DialogTitle>
+            {losing && <DialogDescription>{losing.deal.title}</DialogDescription>}
+          </DialogHeader>
+          {losing && (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                send(losing.deal, losing.drop, reason.trim() || null);
+                setLosing(null);
+                setReason('');
+              }}
+            >
+              <Field label={t('board.lostFor', { title: losing.deal.title })}>
+                {(c) => <Input {...c} autoFocus maxLength={DEAL_LOST_REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />}
+              </Field>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    setLosing(null);
+                    setReason('');
+                  }}
+                >
+                  {t('form.cancel')}
+                </Button>
+                <Button type="submit" className="max-md:min-h-11">
+                  {t('markLost')}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
       {failure !== null && <ErrorText>{errorMessage(failure)}</ErrorText>}
-      <div ref={scroller} className={`grid auto-cols-[minmax(10rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-3 ${dragging ? '' : 'snap-x'}`} data-testid="deal-board" onDragOver={(e) => scrollNearEdge(e.clientX)}>
+      <div ref={scroller} className={cn('scroll-fade-x grid auto-cols-[minmax(10rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-3', !dragging && 'snap-x')} data-testid="deal-board" onDragOver={(e) => scrollNearEdge(e.clientX)}>
         {cells.map((cell) => {
           const sections = cell.map((column) => (
           <section
@@ -343,7 +369,10 @@ export function DealBoard({
             aria-label={column.stage.name}
             data-testid="deal-column"
             data-stage-id={column.stage.id}
-            className={`min-w-0 snap-start rounded-lg bg-muted/40 p-2 ${over?.stageId === column.stage.id && over.beforeDealId === null ? 'ring-2 ring-primary/50' : ''}`}
+            className={cn(
+              'min-w-0 snap-start rounded-lg bg-muted/40 p-2 [content-visibility:auto] [contain-intrinsic-size:auto_280px_auto_520px] not-supports-[content-visibility:auto]:[contain:layout_style_paint] motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150',
+              over?.stageId === column.stage.id && over.beforeDealId === null && 'bg-primary/5 ring-2 ring-inset ring-primary/60',
+            )}
             onDragOver={(e) => {
               if (!dragging) return;
               e.preventDefault();
@@ -360,7 +389,9 @@ export function DealBoard({
           >
             <header className="mb-2 flex items-baseline justify-between gap-2 px-1">
               <h2 className="text-sm font-semibold text-foreground">{column.stage.name}</h2>
-              <Badge variant="outline">{column.count}</Badge>
+              <Badge variant="outline" className="tabular-nums">
+                {column.count}
+              </Badge>
             </header>
             <p className="mb-2 px-1 text-xs text-muted-foreground">
               <MoneyText>{formatMoney(column.total, locale)}</MoneyText>
@@ -369,7 +400,7 @@ export function DealBoard({
               <p className="mb-2 flex flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
                 <span>{t('board.lastDays', { days: String(BOARD_CLOSED_DAYS) })}</span>
                 {onShowAll && (
-                  <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" aria-label={t('board.showAllLabel', { stage: column.stage.name })} onClick={() => onShowAll(column.stage.kind as 'won' | 'lost')}>
+                  <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs max-md:min-h-11" aria-label={t('board.showAllLabel', { stage: column.stage.name })} onClick={() => onShowAll(column.stage.kind as 'won' | 'lost')}>
                     {t('board.showAll')}
                   </Button>
                 )}

@@ -24,12 +24,26 @@ import {
   session,
   t,
 } from '../../runtime.ts';
-import { Badge, Banner, Body, LinkButton, PrimaryButton, SecondaryButton, Title } from '../../ui/parts.tsx';
+import {
+  Badge,
+  Banner,
+  Body,
+  ChoiceChip,
+  LinkButton,
+  PrimaryButton,
+  SecondaryButton,
+  Title,
+} from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { buildWebUrl, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { createSearchDebouncer } from '../contacts/model.ts';
 import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversations/model.ts';
-import { listMeetings, type MeetingActionFailureReason } from './actions.ts';
+import {
+  listMeetings,
+  loadAgendaPrep,
+  type LoadedAgendaPrep,
+  type MeetingActionFailureReason,
+} from './actions.ts';
 import type { CachedMeetingsSnapshot } from './cache.ts';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
 import {
@@ -44,6 +58,8 @@ import {
   normalizeMeetingSearchQuery,
   type MeetingListItem,
 } from './model.ts';
+import { OpenActionsView } from './OpenActionsView.tsx';
+import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
 
@@ -67,6 +83,8 @@ interface MeetingsCursor {
   afterStartedAt: string;
   afterId: string;
 }
+
+type MeetingsSubTab = 'meetings' | 'actions';
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -106,6 +124,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
+  const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
@@ -139,6 +159,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
+    setSubTab('meetings');
+    setOpenActionsTotal(null);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -340,6 +362,48 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     staleTime: 15_000,
   });
 
+  const prepQueryKey = useMemo(
+    () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const prepQuery = useQuery<LoadedAgendaPrep, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: prepQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadAgendaPrep(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+
+      const cur = session.state();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        meetingsCache.epoch() === startEpoch;
+
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && role !== 'viewer',
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
   async function handleOpenWeb() {
     setWebFeedback(null);
     const url = buildWebUrl(serverUrl, orgSlug, buildMeetingsListWebPath(), SERVER_POLICY);
@@ -353,8 +417,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }
 
   const handleRecordingUploaded = useCallback(() => {
-    void qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] });
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+    ]);
   }, [qc, serverUrl, orgSlug]);
+
+  function handleOpenMeetingById(targetMeetingId: string) {
+    const matched = displayedItems.find((item) => item.id === targetMeetingId) ?? null;
+    setSelectedMeetingSummary(matched);
+    setSelectedMeetingId(targetMeetingId);
+  }
+
+  function handleRefreshMeetings() {
+    void meetingsQuery.refetch();
+    if (role !== 'viewer') {
+      void prepQuery.refetch();
+    }
+  }
 
   if (recordingOpen) {
     return (
@@ -410,6 +491,63 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     : liveItems;
 
   const cachedTimeLabel = cachedSnapshot ? formatDateTimeShort(cachedSnapshot.savedAt, locale) : '';
+  const openActionsTabLabel =
+    openActionsTotal !== null
+      ? t('meetings.tabs.openActionsCount', { count: String(openActionsTotal) })
+      : t('meetings.tabs.openActions');
+
+  const sharedHeader = (
+    <View style={{ gap: 12 }}>
+      <View style={styles.row}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Title>{t('meetings.title')}</Title>
+          <Body tone="muted">{t('meetings.subtitle')}</Body>
+        </View>
+        {canSwitchOrg ? (
+          <LinkButton label={t('approvals.orgSwitch')} onPress={onSwitchOrg} />
+        ) : null}
+      </View>
+
+      <Text style={[styles.meta, { color: palette.muted }]}>
+        {t('home.org', { org: orgName })}
+      </Text>
+
+      <View accessibilityRole="tablist" style={styles.actionsRow}>
+        <ChoiceChip
+          accessibilityRole="tab"
+          label={t('meetings.tabs.list')}
+          selected={subTab === 'meetings'}
+          onPress={() => setSubTab('meetings')}
+        />
+        <ChoiceChip
+          accessibilityRole="tab"
+          label={openActionsTabLabel}
+          selected={subTab === 'actions'}
+          onPress={() => setSubTab('actions')}
+        />
+      </View>
+    </View>
+  );
+
+  if (subTab === 'actions') {
+    return (
+      <OpenActionsView
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && subTab === 'actions'}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onAllCountChange={setOpenActionsTotal}
+      />
+    );
+  }
+
+  const prepErrorReason = prepQuery.isError ? (prepQuery.error.reason ?? null) : null;
+  const prepIsOffline = isReadOnly || prepErrorReason === 'offline';
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -421,24 +559,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         refreshControl={
           <RefreshControl
             refreshing={meetingsQuery.isFetching && !meetingsQuery.isPending && !meetingsQuery.isFetchingNextPage}
-            onRefresh={() => void meetingsQuery.refetch()}
+            onRefresh={handleRefreshMeetings}
           />
         }
         ListHeaderComponent={
           <View style={{ gap: 12, marginBottom: 4 }}>
-            <View style={styles.row}>
-              <View style={{ flex: 1, gap: 2 }}>
-                <Title>{t('meetings.title')}</Title>
-                <Body tone="muted">{t('meetings.subtitle')}</Body>
-              </View>
-              {canSwitchOrg ? (
-                <LinkButton label={t('approvals.orgSwitch')} onPress={onSwitchOrg} />
-              ) : null}
-            </View>
-
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {t('home.org', { org: orgName })}
-            </Text>
+            {sharedHeader}
 
             <View style={{ gap: 8 }}>
               <TextInput
@@ -465,7 +591,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                   <SecondaryButton
                     label={t('meetings.refresh')}
                     busy={meetingsQuery.isFetching && !meetingsQuery.isPending}
-                    onPress={() => void meetingsQuery.refetch()}
+                    onPress={handleRefreshMeetings}
                   />
                 ) : null}
                 <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
@@ -508,6 +634,19 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {role !== 'viewer' && !isModuleDisabled && !isForbidden && debouncedQuery === '' ? (
+              <PreMeetingPrepCard
+                prep={prepQuery.data ?? null}
+                isLoading={prepQuery.isPending && !isReadOnly}
+                isError={prepQuery.isError}
+                errorReason={prepErrorReason}
+                isOffline={prepIsOffline}
+                locale={locale}
+                onRetry={() => void prepQuery.refetch()}
+                onOpenMeeting={handleOpenMeetingById}
+              />
             ) : null}
           </View>
         }

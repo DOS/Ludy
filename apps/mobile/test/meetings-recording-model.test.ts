@@ -10,19 +10,24 @@ import {
   consentMethodAllowedForPolicy,
   consentMethodLabelKey,
   countNotesBodyPoints,
+  DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
   formatNoteTimestamp,
   formatQuickNoteLine,
   formatRecordingClock,
+  isBuiltInSummaryTemplate,
   MAX_MEETING_AUDIO_BYTES,
+  MEETING_SUMMARY_TEMPLATES,
   MEETING_TITLE_MAX,
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   normalizeMeetingAudioMimeType,
+  normalizeSummaryTemplate,
   RECORDING_NOTICE_TEXT,
   sanitizeAudioFilename,
   sanitizePendingRecordingNotes,
   sanitizeQuickNoteText,
+  summaryTemplateLabelKey,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
 } from '../src/screens/meetings/recording-model.ts';
@@ -361,5 +366,41 @@ describe('Slice 3b wiring and safety guards', () => {
     expect(recordScreenSource).toContain('recorderStatus.durationMs');
     expect(recordScreenSource).toContain('minHeight: 48');
     expect(recordScreenSource).not.toContain('accessibilityLiveRegion');
+  });
+
+  it('normalizes the 5 Vietnamese summary templates, maps i18n keys, persists selection in activeRecordingStore, and wires Slice 3d picker', () => {
+    expect(MEETING_SUMMARY_TEMPLATES).toEqual(['general', 'briefing', 'customer', 'supplier', 'one_on_one']);
+    expect(DEFAULT_SUMMARY_TEMPLATE).toBe('general');
+
+    for (const tpl of MEETING_SUMMARY_TEMPLATES) {
+      expect(isBuiltInSummaryTemplate(tpl)).toBe(true);
+      expect(normalizeSummaryTemplate(tpl)).toBe(tpl);
+      expect(summaryTemplateLabelKey(tpl)).toBe(`meetings.record.template.${tpl}`);
+    }
+
+    expect(isBuiltInSummaryTemplate('custom')).toBe(false);
+    expect(isBuiltInSummaryTemplate('unknown')).toBe(false);
+    expect(normalizeSummaryTemplate(undefined)).toBe('general');
+    expect(normalizeSummaryTemplate(null)).toBe('general');
+    expect(normalizeSummaryTemplate('custom')).toBe('general');
+
+    const store = createActiveRecordingStore();
+    store.set({
+      serverUrl: 'https://ludy.test',
+      orgId: '11111111-1111-4111-8111-111111111111',
+      orgSlug: 'acme',
+      userId: 'user-1',
+      title: 'Họp nhà cung cấp',
+      language: 'vi',
+      visibility: 'attendees',
+      summaryTemplate: 'supplier',
+      consentMethod: 'in_writing',
+      consentPolicy: 'strict',
+    });
+    expect(store.get()?.summaryTemplate).toBe('supplier');
+
+    expect(recordScreenSource).toContain('MEETING_SUMMARY_TEMPLATES');
+    expect(recordScreenSource).toContain('summaryTemplateLabelKey');
+    expect(recordScreenSource).toContain('summaryTemplate: meta.summaryTemplate ?? DEFAULT_SUMMARY_TEMPLATE');
   });
 });
