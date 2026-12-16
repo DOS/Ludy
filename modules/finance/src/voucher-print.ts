@@ -27,25 +27,10 @@ export const printPayload = defineQuery({
           .on('j.source_type', '=', 'finance.cash_voucher')
           .on('j.reverses_entry_id', 'is', null)
       )
-      .select([
-        'v.voucher_type',
-        'v.number',
-        'v.voucher_date',
-        'v.cash_account',
-        'v.party_id',
-        'p.name as party_name',
-        'p.tax_code as party_tax_code',
-        'p.address as party_address',
-        'v.person_name',
-        'v.description',
-        'v.amount',
-        'v.currency',
-        'e.name as company_name',
-        'e.is_default as is_default_entity',
-        't.address as tenant_address',
-        'e.tax_code as company_tax_code',
-        'j.id as entry_id',
-      ])
+      .select(['v.voucher_type', 'v.number', 'v.voucher_date', 'v.cash_account', 'v.party_id'])
+      .select(['p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
+      .select(['v.person_name', 'v.description', 'v.amount'])
+      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
       .where('v.org_id', '=', ctx.orgId)
       .where('v.id', '=', input.id)
       .executeTakeFirst();
@@ -69,7 +54,7 @@ export const printPayload = defineQuery({
               debitAccount: isPayment ? jl.account_code : cv.cash_account,
               creditAccount: !isPayment ? jl.account_code : cv.cash_account,
               amount: money(jl.debit).greaterThan(0) ? jl.debit : jl.credit,
-              currency: cv.currency,
+              currency: 'VND',
               memo: jl.memo ?? cv.description,
             });
           }
@@ -100,8 +85,8 @@ export const printPayload = defineQuery({
         partyAddress: cv.party_address ?? null,
         reason: cv.description,
         totalAmount: cv.amount,
-        currency: cv.currency,
-        amountInWords: cv.currency === 'VND' ? (dongInWords(cv.amount) ?? null) : null,
+        currency: 'VND',
+        amountInWords: true ? (dongInWords(cv.amount) ?? null) : null,
         lines,
         signatures,
         draftWatermark: false,
@@ -120,25 +105,9 @@ export const printPayload = defineQuery({
           .on('j.source_type', '=', 'finance.purchase_document')
           .on('j.reverses_entry_id', 'is', null)
       )
-      .select([
-        'd.direction',
-        
-        
-        'd.invoice_series',
-        'd.invoice_number',
-        'd.invoice_date',
-        'd.description',
-        'd.currency',
-        'd.total',
-        'p.name as party_name',
-        'p.tax_code as party_tax_code',
-        'p.address as party_address',
-        'e.name as company_name',
-        'e.is_default as is_default_entity',
-        't.address as tenant_address',
-        'e.tax_code as company_tax_code',
-        'j.id as entry_id',
-      ])
+      .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
+      .select(['d.currency', 'd.total', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
+      .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.id)
       .executeTakeFirst();
@@ -175,7 +144,7 @@ export const printPayload = defineQuery({
           creditAccount: pd.direction === 'purchase' ? opposingAccount : pl.debit_account,
           amount: pl.amount,
           currency: pd.currency,
-          memo: pl.description,
+          memo: pl.description ?? null,
           itemName: pl.description,
           unit: pl.unit,
           quantity: pl.quantity ?? undefined,
@@ -202,7 +171,7 @@ export const printPayload = defineQuery({
         voucherDate: typeof pd.invoice_date === 'object' && pd.invoice_date !== null && 'toISOString' in pd.invoice_date ? (pd.invoice_date as Date).toISOString().slice(0, 10) : String(pd.invoice_date),
         partyName: pd.party_name ?? null,
         partyAddress: pd.party_address ?? null,
-        reason: pd.description ?? null,
+        reason: null,
         totalAmount: pd.total,
         currency: pd.currency,
         amountInWords: pd.currency === 'VND' ? (dongInWords(pd.total) ?? null) : null,

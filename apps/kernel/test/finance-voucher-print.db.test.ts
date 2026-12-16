@@ -37,16 +37,17 @@ describe('finance.voucher.print_payload', () => {
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries]
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries]
     });
   });
 
   afterAll(async () => {
     if (pool) await pool.end();
-    if (adminClient) {
-      await adminClient.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await adminClient.end();
-    }
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
   });
 
   it('prints a cash voucher (02-TT) and checks draftWatermark', async () => {
