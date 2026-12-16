@@ -9,6 +9,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   formatAnchorProviderLabel,
+  formatAnchorTimestampSafe,
   sanitizeAnchorExplorerUrl,
   shouldDisplayAnchorReceipt,
   truncateAnchorHex,
@@ -98,7 +99,7 @@ export function SignVerifyAnchorBlock({
   const cleanTxId = receipt.txId?.trim() ?? '';
   const cleanBlockRef = receipt.blockRef?.trim() ?? '';
   const cleanMerkleRoot = receipt.merkleRoot?.trim() ?? '';
-  const formattedAnchoredAt = receipt.anchoredAt ? f.dateTime(receipt.anchoredAt) : '';
+  const formattedAnchoredAt = formatAnchorTimestampSafe(receipt.anchoredAt, (iso) => f.dateTime(iso));
   const safeExplorerUrl = sanitizeAnchorExplorerUrl(receipt.explorerUrl);
 
   const handleCopyTxId = async () => {

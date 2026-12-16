@@ -10,6 +10,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   buildAnchorProofSummaryLines,
+  formatAnchorTimestampSafe,
   type SignHashAnchorReceipt,
 } from '../../lib/sign-anchor-display.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
@@ -238,7 +239,7 @@ export function SignVerifyProofCard({
   const effectiveCode = (verdict?.certificateCode ?? certificateCode).trim().toUpperCase();
   const formattedVerifiedAt = verifiedAt ? f.dateTime(verifiedAt) : '';
   const formattedCompletedAt = verdict?.completedAt ? f.dateTime(verdict.completedAt) : '';
-  const formattedAnchoredAt = anchorReceipt?.anchoredAt ? f.dateTime(anchorReceipt.anchoredAt) : '';
+  const formattedAnchoredAt = formatAnchorTimestampSafe(anchorReceipt?.anchoredAt, (iso) => f.dateTime(iso));
 
   const proofText = useMemo(() => {
     if (!verdict || !normComputed) return '';

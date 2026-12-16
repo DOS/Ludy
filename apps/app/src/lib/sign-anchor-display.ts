@@ -158,6 +158,21 @@ export function shouldDisplayAnchorReceipt(
   return receipt.status === 'anchored' || receipt.status === 'pending';
 }
 
+// Safely formats an external anchor timestamp without throwing on malformed date strings.
+export function formatAnchorTimestampSafe(
+  value: string | null | undefined,
+  formatter: (iso: string) => string,
+): string {
+  const clean = (value ?? '').trim();
+  if (!clean) return '';
+  if (Number.isNaN(Date.parse(clean))) return clean;
+  try {
+    return formatter(clean);
+  } catch {
+    return clean;
+  }
+}
+
 // Formats a calm, Web2-friendly provider label without crypto wallet jargon.
 export function formatAnchorProviderLabel(
   receipt: Pick<SignHashAnchorReceipt, 'providerId' | 'providerKind'>,

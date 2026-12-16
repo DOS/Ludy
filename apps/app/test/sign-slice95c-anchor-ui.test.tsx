@@ -245,17 +245,19 @@ describe('eSign Slice 95c SSR rendering and i18n parity (#9181)', () => {
     expect(html).toContain('không thay thế chữ ký số CA công cộng');
   });
 
-  it('omits explorer link when explorerUrl fails strict https public-host sanitization', () => {
+  it('omits explorer link when explorerUrl fails strict https public-host sanitization and handles invalid anchoredAt without crashing', () => {
     const html = renderWithIntl(
       <SignVerifyAnchorBlock
         receipt={{
           ...ANCHORED_RECEIPT,
+          anchoredAt: 'not-a-valid-date',
           explorerUrl: 'javascript:alert(1)',
         }}
       />,
       'en',
     );
     expect(html).toContain('data-testid="verify-hash-anchor-block"');
+    expect(html).toContain('not-a-valid-date');
     expect(html).not.toContain('data-testid="verify-anchor-explorer-link"');
     expect(html).not.toContain('javascript:');
   });
