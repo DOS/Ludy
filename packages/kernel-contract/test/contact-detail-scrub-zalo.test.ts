@@ -235,6 +235,10 @@ describe('scrubContactDetails: the same short word, or a single letter, between 
       'https://shop.vn t\u1ee7 1200 x 600 x 1800 mm',
       'T\u1ee7 1200 x 600 x 1800 mm, xem https://shop.vn',
       'm\u00e0n 1920 x 1080 x 144 Hz zalo.me',
+      // Sizes and rooms that do not have the shape of a phone number (the shape gate of the PO review of #9191).
+      'khung 2000 x 1000 x 50 zalo.me',
+      'zalo.me ph\u00f2ng 101 a 102 b 103 c',
+      'https://shop.vn 8917 b\u1ed9 69 b\u1ed9 67 b\u1ed9 848 b\u1ed9',
     ]) {
       expect(scrubContactDetails(text, 300), text).not.toBe('');
     }

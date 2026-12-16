@@ -1049,6 +1049,7 @@ function windowKind(token: string): WindowKind {
 }
 const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
 const WORDY_DIGITS_MAX = 12;
+const WORDY_PHONE_SHAPE = /^(?:0\d{9,10}|[35789]\d{8}|84\d{9,10})$/u;
 const WORDY_CONNECTORS: ReadonlySet<string> = new Set(['và', 'va', 'với', 'voi', 'hay', 'đến', 'den', 'tới', 'toi', 'and', 'or', 'to']);
 // Words that count or measure what the figure before them is ("2083 cái", "15 kg", "1200 x 600 mm"): a list of figures joined by one of them is a list of quantities.
 const WORDY_UNITS: ReadonlySet<string> = new Set(['cái', 'cai', 'chiếc', 'chiec', 'hộp', 'hop', 'gói', 'goi', 'bộ', 'bo', 'con', 'ly', 'đôi', 'doi', 'ml', 'l', 'k', 'tr', 'tỷ', 'ty', 'đ', 'd', 'm', 'kg', 'g', 'cm', 'mm', 'km', 'h', 'hz', 'gb', 'mb', 'tb', 'thùng', 'thung', 'xe', 'ca', 'lô', 'lo', 'sp', 'mét', 'met']);
@@ -1196,6 +1197,12 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           if (found === null || found.groups < 2 || found.digits < (found.letters || placed === 'wordy' ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
           // The wordy reading reads the size of a phone number only (9 to 12 digits): a list of quantities joined by the same unit ("2083 cái 13 cái 99 cái") is longer or shorter.
           if (placed === 'wordy' && found.digits > WORDY_DIGITS_MAX) continue;
+          // And the shape of one: a 0 and 9 or 10 digits, a mobile number without its 0 (3, 5, 7, 8 or 9 and 8 more) or 84 and 9 or 10 digits: "1200 x 600 x 1800" (12006001800) is a size, no phone number.
+          if (placed === 'wordy') {
+            let joined = '';
+            for (let i = found.first; i <= found.last; i += 1) if (!removedAt[i]) joined += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+            if (!WORDY_PHONE_SHAPE.test(joined)) continue;
+          }
           // Tokens of digits with only spaces and signs between them ("1903 4567 8901") are one run that the phone runs strip whole: nothing to read.
           let plainRun = true;
           for (let i = found.first; i <= found.last && plainRun; i += 1) plainRun = kinds[i] === 'digits' || kinds[i] === 'filler' || tokens[i] === '';
