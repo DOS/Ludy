@@ -1116,12 +1116,12 @@ function scheduleShaped(chain: readonly string[]): boolean {
 }
 // (#9346, item 10) Times of day written in a row next to a link ("zalo.me 7:09, 2:37, 2:35", "9h08, 15h55, 16h51 zalo.me", "9 giờ 08 phút, 15 giờ 55 phút, 16 giờ 51 phút") carry the digits of a number as well as a number written
 // in groups does: the window does not read them (a time of day is no group of a number, a unit or a long word ends a run). Their digits are joined here, in order, and the run is held when they form an assigned mobile number: with its 0
-// (9 or 10 digits after it), without it (9 digits), or with 84 in front, from the first time or without it (one time of junk in front, as in #9319). Only a run that has a time stamp
+// (9 or 10 digits after it), without it (9 digits), or with 84 in front, from the first time or without it (one time of junk in front, as in #9319); a run of time stamps only is read from any time to any later one. Only a run that has a time stamp
 // ("7:09", "9h08") or a word of time ("giờ", "phút") in it is read; it only adds holds, and a range that dev holds already is left to dev.
 const TIME_STAMP = /^(\d{1,2})(?::|[hg])(\d{2})$/iu;
 const SMALL_NUMBER = /^\d{1,2}$/u;
 const TIME_MARK_WORDS: ReadonlySet<string> = new Set(['giờ', 'gio', 'h', 'g', 'phút', 'phut', 'p', 'ph']);
-const TIME_OTHER_WORDS: ReadonlySet<string> = new Set(['lúc', 'luc', 'và', 'va', 'đến', 'den', 'tới', 'toi', 'sáng', 'sang', 'chiều', 'chieu', 'tối', 'trưa', 'trua', 'đêm', 'dem', 'to', 'and', 'am', 'pm']);
+const TIME_OTHER_WORDS: ReadonlySet<string> = new Set(['lúc', 'luc', 'và', 'va', 'đến', 'den', 'tới', 'toi', 'sáng', 'sang', 'chiều', 'chieu', 'tối', 'trưa', 'trua', 'đêm', 'dem', 'to', 'and', 'or', 'hoặc', 'hoac', 'rồi', 'roi', 'then', 'am', 'pm']);
 function assignedMobileShape(digits: string): boolean {
   // The size of a number, not the start of a longer run: a list of times written with two digits each ("08:30 - 09:30 - 14:00 - 15:00") starts with a 0 and an assigned prefix all the time.
   if (/^0\d{9,10}$/u.test(digits)) return ASSIGNED_MOBILE.test(digits);
@@ -1132,6 +1132,7 @@ function assignedMobileShape(digits: string): boolean {
 function timeListNumber(tokens: readonly string[], removed: readonly boolean[], at: number, step: 1 | -1): { first: number; last: number } | null {
   const parts: string[] = [];
   const spans: number[] = [];
+  let glued = true;
   let marked = false;
   let hops = 0;
   for (let i = at + step; i >= 0 && i < tokens.length && hops < 4 * TOKENS_IN_WINDOW && parts.length < 3 * TOKENS_IN_WINDOW; i += step) {
@@ -1141,31 +1142,49 @@ function timeListNumber(tokens: readonly string[], removed: readonly boolean[], 
     if (token === '') continue;
     const core = trimEdges(token, '(["\'“', ')]"\'”:;,.');
     if (core === '' || !/[\p{L}\p{N}]/u.test(core)) continue;
-    const stamp = TIME_STAMP.exec(core);
-    if (stamp !== null) {
-      if (Number(stamp[1]) > 23 || Number(stamp[2]) > 59) break;
-      parts.push(`${stamp[1]}${stamp[2]}`);
-      spans.push(i);
-      marked = true;
-    } else if (SMALL_NUMBER.test(core)) {
-      parts.push(core);
-      spans.push(i);
-    } else if (/[0-9０-９]/u.test(core)) {
-      break;
-    } else {
-      const word = core.toLowerCase();
-      if (TIME_MARK_WORDS.has(word)) marked = marked || parts.length > 0;
-      else if (!TIME_OTHER_WORDS.has(word) && parts.length > 0) break;
+    // Times glued by a comma or a dash ("2:37,2:35", "-2:37") are read one after the other, in the order of the walk.
+    const pieces = core.split(/[,;\u2013\u2014-]+/u).filter((piece) => piece !== '');
+    if (step === -1) pieces.reverse();
+    let stop = false;
+    for (const piece of pieces) {
+      const stamp = TIME_STAMP.exec(piece);
+      if (stamp !== null) {
+        if (Number(stamp[1]) > 23 || Number(stamp[2]) > 59) stop = true;
+        else {
+          parts.push(`${stamp[1]}${stamp[2]}`);
+          spans.push(i);
+          marked = true;
+        }
+      } else if (SMALL_NUMBER.test(piece)) {
+        parts.push(piece);
+        spans.push(i);
+        glued = false;
+      } else if (/[0-9\uff10-\uff19]/u.test(piece)) {
+        stop = true;
+      } else {
+        const word = piece.toLowerCase();
+        if (TIME_MARK_WORDS.has(word)) marked = marked || parts.length > 0;
+        else if (!TIME_OTHER_WORDS.has(word) && parts.length > 0) stop = true;
+      }
+      if (stop) break;
     }
+    if (stop) break;
   }
   if (!marked || parts.length < 3) return null;
   if (step === -1) {
     parts.reverse();
     spans.reverse();
   }
-  // The whole run, or the run without its first time (one time of junk in front, as in #9319): the end of the run is the end of the number, as in the wordy reading of dev.
-  for (let from = 0; from <= 1 && from + 3 <= parts.length; from += 1) {
-    if (assignedMobileShape(parts.slice(from).join(''))) return { first: spans[from] as number, last: spans[parts.length - 1] as number };
+  // A run made only of time stamps ("7:09", "9h08") is read from any time to any later one: a time in front or behind does not hide the number. A run with words of time ("giờ", "phút") is read whole, or without its first part (one
+  // junk hour in front, as in #9319): a pad of words costs ordinary schedules too much (#9346, item 12). The end of the number is the end of the slice, as in the wordy reading of dev.
+  const slices: [number, number][] = [];
+  if (glued) {
+    for (let from = 0; from + 3 <= parts.length; from += 1) for (let to = from + 3; to <= parts.length; to += 1) slices.push([from, to]);
+  } else {
+    slices.push([0, parts.length], [1, parts.length]);
+  }
+  for (const [from, to] of slices) {
+    if (to - from >= 3 && assignedMobileShape(parts.slice(from, to).join(''))) return { first: spans[from] as number, last: spans[to - 1] as number };
   }
   return null;
 }

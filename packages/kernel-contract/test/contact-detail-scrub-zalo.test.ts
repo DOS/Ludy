@@ -462,6 +462,23 @@ describe('scrubContactDetails: times of day in a row that join to an assigned mo
     }
   });
 
+  it('holds a run of time stamps whatever times stand in front of it or behind it', () => {
+    // Stamps only (H:MM, HhMM): any time to any later one is read, so a padding time does not hide the number. Times with words (giờ, phút) are read whole or without their first part (#9346, item 12).
+    for (const text of [
+      'zalo.me họp 7:09, 2:37, 2:35, 10:00',
+      'zalo.me họp 7:09, 2:37, 2:35, 10:00, 11:30',
+      'họp 11:00, 7:09, 2:37, 2:35 zalo.me',
+      '11:00, 10:00, 8h15, 9h30, 9h45 zalo.me',
+      'zalo.me 8h15, 9h30, 9h45, 10h00, 11h00',
+      'zalo.me 12:00 - 8h15 - 9h30 - 9h45 - 10:30',
+      'zalo.me 7:09, 2:37,2:35',
+      'zalo.me 7:09 -2:37 -2:35',
+      'zalo.me 9:12, 3:45 hoặc 6:18',
+    ]) {
+      expect(scrubContactDetails(text, 300), text).toBe('');
+    }
+  });
+
   it('keeps schedules that do not join to an assigned mobile number', () => {
     // No assertion here requires a phone-shaped figure to be returned: these runs start with 1.
     expect(scrubContactDetails('zalo.me họp 14:00, 15:30', 300)).not.toBe('');
