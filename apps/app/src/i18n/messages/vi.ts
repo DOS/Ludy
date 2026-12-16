@@ -35215,6 +35215,8 @@ export const vi = {
       },
       bigquery: {
         query: 'Chạy truy vấn BigQuery chỉ đọc',
+        reserve: 'Giữ trước hạn mức dung lượng quét BigQuery trong ngày',
+        release: 'Hoàn trả hạn mức dung lượng quét BigQuery khi truy vấn lỗi',
         usage: 'Xem dung lượng quét BigQuery và hạn mức trong ngày',
         budget: {
           set: 'Cập nhật hạn mức dung lượng quét BigQuery theo truy vấn và theo ngày',

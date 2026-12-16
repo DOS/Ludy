@@ -35211,6 +35211,8 @@ export const en = {
       },
       bigquery: {
         query: 'Run a read-only BigQuery analytics query',
+        reserve: 'Reserve daily BigQuery scan-byte quota before a live query',
+        release: 'Release unused BigQuery scan-byte quota after a failed query',
         usage: 'View daily BigQuery scan usage and caps',
         budget: {
           set: 'Update BigQuery per-query and daily scan-byte caps',

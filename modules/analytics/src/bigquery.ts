@@ -754,7 +754,6 @@ export const analyticsBigQueryRelease = defineCommand({
     }
 
     const authoritativeReservedBytes = existing.response.reservedBytes;
-    const jobId = existing.response.jobId;
 
     await ctx.trx
       .updateTable('ludy_kernel.idempotency_key')
@@ -765,6 +764,8 @@ export const analyticsBigQueryRelease = defineCommand({
       .where('command', '=', IDEMPOTENCY_COMMAND_NAME)
       .execute();
 
+    let actualReleasedBytes = 0;
+    let totalBytesBilledToday = 0;
     if (authoritativeReservedBytes > 0) {
       const locked = (await ctx.trx
         .selectFrom('ludy_analytics.query_usage_daily')
@@ -779,7 +780,8 @@ export const analyticsBigQueryRelease = defineCommand({
         const currentBytes = BigInt(locked.bytes_billed);
         const reserved = BigInt(authoritativeReservedBytes);
         const nextBytes = currentBytes > reserved ? currentBytes - reserved : 0n;
-        await ctx.trx
+        actualReleasedBytes = parsePgBigInt((currentBytes - nextBytes).toString());
+        const updatedRow = (await ctx.trx
           .updateTable('ludy_analytics.query_usage_daily')
           .set({
             bytes_billed: nextBytes.toString(),
@@ -788,21 +790,23 @@ export const analyticsBigQueryRelease = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('connection_id', '=', source.id)
           .where('usage_date', '=', input.usageDate)
-          .execute();
+          .returning(['bytes_billed'])
+          .executeTakeFirst()) as { bytes_billed: string } | undefined;
+        totalBytesBilledToday = updatedRow ? parsePgBigInt(updatedRow.bytes_billed) : 0;
       }
     }
 
     ctx.audit({
       connectionId: source.id,
       usageDate: input.usageDate,
-      jobId,
-      releasedBytes: authoritativeReservedBytes,
+      jobId: input.jobId ?? null,
+      totalBytesBilledToday,
     });
 
     return {
       connectionId: source.id,
       usageDate: input.usageDate,
-      releasedBytes: authoritativeReservedBytes,
+      releasedBytes: actualReleasedBytes,
     };
   },
 });
