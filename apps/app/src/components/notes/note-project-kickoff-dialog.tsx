@@ -603,16 +603,16 @@ export function NoteProjectKickoffDialog({
                 type="button"
                 size="sm"
                 variant="outline"
-                loading={proposeMutation.isPending || settlingRefine}
+                loading={isRefining}
                 blockedReason={blockedText}
-                blockedReasonId={fallbackBannerMessage ? fallbackBannerId : undefined}
+                {...(fallbackBannerMessage !== null ? { blockedReasonId: fallbackBannerId } : {})}
                 disabled={confirmMutation.isPending}
                 onClick={() => void handleRefineWithVy()}
                 className="gap-1.5 max-md:min-h-11"
                 data-testid="note-kickoff-refine-btn"
               >
                 <ProjectIcon name="sparkles" className="size-3.5" />
-                <span>{proposeMutation.isPending || settlingRefine ? t('refining') : t('refineWithVy')}</span>
+                <span>{isRefining ? t('refining') : t('refineWithVy')}</span>
               </AiActionButton>
             </div>
 
