@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react';
-import { Button } from './ui.tsx';
+import { Button } from '@ludy/ui/components/button';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { client } from '../lib/api.ts';
