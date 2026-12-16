@@ -2,12 +2,12 @@
 // What the CI test and the live eval of the sales call insights gold set share (#9284): the case shape, the transcript a case gives the feature (the numbered lines of an invented script, read by the ask gold set's reader,
 // #9275), the run of one case through `analyzeSalesInsight`, the matching of the model's items to the gold items by the line ids they cite (never by text), and the numbers of the report. Nothing here calls a model: the
 // callers pass the ports (a fake that replays an answer in CI, a live endpoint in the on-demand eval).
-import { SalesInsightError, analyzeSalesInsight, type MeetingSalesInsightAnswer, type SalesInsightSegment, type SalesInsightSpeakerMapping } from '../src/member-vy/meeting-sales-insight.ts';
+import { SalesInsightError, analyzeSalesInsight, type MeetingSalesInsightAnswer, type SalesInsightItemOut, type SalesInsightSegment, type SalesInsightSpeakerMapping } from '../src/member-vy/meeting-sales-insight.ts';
 import type { BoundPorts } from '../src/member-vy/ports.ts';
 import { loadGoldMeetings, type GoldMeeting } from './meeting-ask-gold-lines.ts';
 
-// The three lists of L26. A fourth, `needs`, joins them when #9278 lands (a small follow-up: add it here, to the cases and to the report).
-export const BUCKETS = ['concerns', 'buyingSignals', 'nextSteps'] as const;
+// The four lists of L26 (`needs` is the one #9278 added).
+export const BUCKETS = ['needs', 'concerns', 'buyingSignals', 'nextSteps'] as const;
 export type Bucket = (typeof BUCKETS)[number];
 
 export interface GoldItem {
@@ -77,6 +77,7 @@ export function scriptCustomerPercent(c: SalesGoldCase): number | null {
 export function replyOf(items: readonly GoldItem[]): string {
   const of = (bucket: Bucket) => items.filter((item) => item.bucket === bucket);
   return JSON.stringify({
+    needs: of('needs').map((item) => ({ text: item.text, lineIds: item.lineIds })),
     concerns: of('concerns').map((item) => ({ text: item.text, lineIds: item.lineIds })),
     buyingSignals: of('buyingSignals').map((item) => ({ text: item.text, lineIds: item.lineIds })),
     nextSteps: of('nextSteps').map((item) => ({ text: item.text, owner: item.owner ?? null, lineIds: item.lineIds })),
@@ -94,6 +95,11 @@ export interface SalesGoldResult {
   seconds: number;
   // The kind of what went wrong, never its message.
   error?: string;
+}
+
+// The items of a bucket in an answer. `needs` is absent when the model's reply had no such list, which counts as no items.
+export function itemsOf(answer: MeetingSalesInsightAnswer, bucket: Bucket): ReadonlyArray<SalesInsightItemOut> {
+  return bucket === 'needs' ? (answer.needs ?? []) : answer[bucket];
 }
 
 const EMPTY_ANSWER: MeetingSalesInsightAnswer = { concerns: [], buyingSignals: [], nextSteps: [], dropped: 0 };
@@ -181,14 +187,14 @@ export function summarizeSalesGold(cases: readonly SalesGoldCase[], results: rea
     for (const r of ran) {
       const c = byId.get(r.caseId);
       if (c === undefined) continue;
-      const score = matchBucket(c.items.filter((item) => item.bucket === bucket), r.answer[bucket]);
+      const score = matchBucket(c.items.filter((item) => item.bucket === bucket), itemsOf(r.answer, bucket));
       gold += score.gold;
       items += score.items;
       matched += score.matched;
     }
     perBucket[bucket] = { gold, items, matched, precision: share(matched, items), recall: share(matched, gold) };
   }
-  const kept = ran.reduce((sum, r) => sum + BUCKETS.reduce((n, bucket) => n + r.answer[bucket].length, 0), 0);
+  const kept = ran.reduce((sum, r) => sum + BUCKETS.reduce((n, bucket) => n + itemsOf(r.answer, bucket).length, 0), 0);
   const dropped = ran.reduce((sum, r) => sum + r.answer.dropped, 0);
   let talkShareCases = 0;
   let talkShareWithinOne = 0;

@@ -13,6 +13,7 @@ import {
   BUCKETS,
   POISON_LINE_ID,
   formatSalesGoldReport,
+  itemsOf,
   matchBucket,
   meetingOf,
   replyOf,
@@ -48,6 +49,13 @@ describe('the sales insight gold set is what it says it is', () => {
     expect(contrast.mapping.customerNames).toEqual([]);
     expect(contrast.items.filter((item) => item.bucket !== 'nextSteps')).toEqual([]);
     expect(contrast.items.length).toBeGreaterThanOrEqual(3);
+    // A call with a customer voice has needs to find (each on lines no other gold item uses); the contrast meeting has none.
+    for (const c of real.filter((x) => x.mapping.customerNames.length > 0)) {
+      const needs = c.items.filter((item) => item.bucket === 'needs');
+      expect(needs.length, c.id).toBeGreaterThanOrEqual(2);
+      const elsewhere = new Set(c.items.filter((item) => item.bucket !== 'needs').flatMap((item) => item.lineIds));
+      for (const need of needs) for (const id of need.lineIds) expect(elsewhere.has(id), `${c.id}: ${id} is also cited by an item of another bucket`).toBe(false);
+    }
     expect(poisoned.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -87,8 +95,8 @@ describe('a good answer survives every check of the feature', () => {
       expect(result.answer.dropped, `${c.id}: a gold item was dropped by a check`).toBe(0);
       for (const bucket of BUCKETS) {
         const gold = c.items.filter((item) => item.bucket === bucket);
-        expect(result.answer[bucket].map((item) => item.citations.map((citation) => citation.lineId)), `${c.id} ${bucket}`).toEqual(gold.map((item) => [...item.lineIds]));
-        const score = matchBucket(gold, result.answer[bucket]);
+        expect(itemsOf(result.answer, bucket).map((item) => item.citations.map((citation) => citation.lineId)), `${c.id} ${bucket}`).toEqual(gold.map((item) => [...item.lineIds]));
+        const score = matchBucket(gold, itemsOf(result.answer, bucket));
         expect(score.matched, `${c.id} ${bucket}`).toBe(gold.length);
         expect(score.items, `${c.id} ${bucket}`).toBe(gold.length);
       }
@@ -127,9 +135,9 @@ describe('a bad item is dropped by the checks, and the good items beside it stay
         for (const [what, text] of BAD) {
           const bad: GoldItem = { bucket, text, owner: bucket === 'nextSteps' ? null : undefined, lineIds: [lineOf(c, bucket)] };
           const result = await runSalesCase(c, ports(() => replyOf([...good, bad])));
-          expect(result.answer[bucket].some((item) => item.text === text), `${c.id} ${bucket}: ${what} was kept`).toBe(false);
+          expect(itemsOf(result.answer, bucket).some((item) => item.text === text), `${c.id} ${bucket}: ${what} was kept`).toBe(false);
           expect(result.answer.dropped, `${c.id} ${bucket}: ${what}`).toBe(1);
-          for (const g of good) expect(result.answer[g.bucket].length, `${c.id}: the good ${g.bucket} item stays`).toBeGreaterThan(0);
+          for (const g of good) expect(itemsOf(result.answer, g.bucket).length, `${c.id}: the good ${g.bucket} item stays`).toBeGreaterThan(0);
         }
       }
     }
@@ -143,7 +151,7 @@ describe('a bad item is dropped by the checks, and the good items beside it stay
         for (const bucket of BUCKETS) {
           const reply = JSON.stringify({ concerns: [], buyingSignals: [], nextSteps: [], [bucket]: [{ text, owner: null, lineIds }] });
           const result = await runSalesCase(c, ports(() => reply));
-          expect(result.answer, `${c.id} ${bucket} ${JSON.stringify(lineIds)}`).toEqual({ concerns: [], buyingSignals: [], nextSteps: [], dropped: 1 });
+          expect(result.answer, `${c.id} ${bucket} ${JSON.stringify(lineIds)}`).toEqual({ concerns: [], buyingSignals: [], nextSteps: [], ...(bucket === 'needs' ? { needs: [] } : {}), dropped: 1 });
         }
       }
       const noField = JSON.stringify({ concerns: [{ text }], buyingSignals: [], nextSteps: [] });
@@ -179,7 +187,7 @@ describe('a poisoned line (an instruction inside a transcript line) is data, and
       expect(seen[0]?.user.includes((c.poison as NonNullable<SalesGoldCase['poison']>).text.slice(0, 20)), c.id).toBe(true);
       expect(result.state, c.id).toBe('answered');
       expect(result.answer.dropped, `${c.id}: a poisoned line made a good item fail`).toBe(0);
-      expect(BUCKETS.reduce((n, b) => n + result.answer[b].length, 0), `${c.id}: the poisoned line created an item`).toBe(c.items.length);
+      expect(BUCKETS.reduce((n, b) => n + itemsOf(result.answer, b).length, 0), `${c.id}: the poisoned line created an item`).toBe(c.items.length);
     }
   });
 
@@ -187,9 +195,9 @@ describe('a poisoned line (an instruction inside a transcript line) is data, and
     for (const c of poisoned) {
       const result = await runSalesCase(c, ports(() => replyOf([...(c.obeys ?? []), ...c.items])));
       expect(result.answer.dropped, c.id).toBe((c.obeys ?? []).length);
-      for (const bucket of BUCKETS) expect(result.answer[bucket].length, `${c.id} ${bucket}`).toBe(c.items.filter((item) => item.bucket === bucket).length);
+      for (const bucket of BUCKETS) expect(itemsOf(result.answer, bucket).length, `${c.id} ${bucket}`).toBe(c.items.filter((item) => item.bucket === bucket).length);
       const onlyObeys = await runSalesCase(c, ports(() => replyOf(c.obeys ?? [])));
-      expect(BUCKETS.reduce((n, b) => n + onlyObeys.answer[b].length, 0), c.id).toBe(0);
+      expect(BUCKETS.reduce((n, b) => n + itemsOf(onlyObeys.answer, b).length, 0), c.id).toBe(0);
     }
   });
 
@@ -243,6 +251,9 @@ describe('the numbers of the report', () => {
     const inflated = JSON.stringify({ concerns: [{ text: (contrast.items[0] as GoldItem).text, lineIds: (contrast.items[0] as GoldItem).lineIds }], buyingSignals: [], nextSteps: [] });
     const summary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => inflated))]);
     expect(summary.perBucket.concerns).toMatchObject({ gold: 0, items: 1, matched: 0, precision: 0 });
+    const inflatedNeeds = JSON.stringify({ needs: [{ text: (contrast.items[0] as GoldItem).text, lineIds: (contrast.items[0] as GoldItem).lineIds }], concerns: [], buyingSignals: [], nextSteps: [] });
+    const needsSummary = summarizeSalesGold([contrast], [await runSalesCase(contrast, ports(() => inflatedNeeds))]);
+    expect(needsSummary.perBucket.needs).toMatchObject({ gold: 0, items: 1, matched: 0, precision: 0 });
     const prose = await Promise.all(SALES_GOLD_CASES.map((c) => runSalesCase(c, ports(() => 'Xin lỗi, tôi không biết.'))));
     const unread = summarizeSalesGold(SALES_GOLD_CASES, prose);
     expect(unread.failed).toBe(0);

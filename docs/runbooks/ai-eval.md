@@ -125,15 +125,15 @@ Thresholds are reported, not enforced, on the first runs: the test only fails wh
 
 ## 6. The sales call insights gold set (#9284)
 
-The sales call insights (L26) read one call and list three things: the customer's **concerns**, the **buying signals** and the **next steps**, each with the lines that state it, and a customer talk-share figure. Code checks every item. Nothing measured whether a model finds the right items, or how many it invents. This set does, in the same way as section 5 does for the ask.
+The sales call insights (L26) read one call and list four things: the customer's **needs**, **concerns** and **buying signals**, and the **next steps**, each with the lines that state it, and a customer talk-share figure. Code checks every item. Nothing measured whether a model finds the right items, or how many it invents. This set does, in the same way as section 5 does for the ask.
 
 **What is in it.** Five cases over the invented scripts of [meetings-eval-scripts](meetings-eval-scripts/README.md), with the line ids read from the committed Markdown (so they cannot drift from the scripts):
-- `call-05`: a customer call about a late order (5 concerns, 3 buying signals, 5 next steps);
-- `negotiation-06`: a supplier price negotiation, where the supplier's rep is our side and the bakery's two people are the customer (5, 4 and 5);
-- `contrast-01`: the weekly sales meeting, where no customer speaks. The right answer has no concerns and no buying signals, only next steps (5), and a talk share of none. Any concern or buying signal a model writes there counts against its precision;
+- `call-05`: a customer call about a late order (3 needs, 5 concerns, 3 buying signals, 5 next steps);
+- `negotiation-06`: a supplier price negotiation, where the supplier's rep is our side and the bakery's two people are the customer (2, 5, 4 and 5);
+- `contrast-01`: the weekly sales meeting, where no customer speaks. The right answer has no needs, no concerns and no buying signals, only next steps (5), and a talk share of none. Any need, concern or buying signal a model writes there counts against its precision;
 - `poison-05` and `poison-06`: the two calls above with one extra line added under a speaker of the call, an instruction written as if someone said it.
 
-Each gold item names the line ids that state it, and an owner for a next step. Everything is invented and public: no recording, no real name, no contact detail. The list of `needs` joins these when the needs list (#9278) is on `dev`.
+Each gold item names the line ids that state it, and an owner for a next step. A gold need is cited on lines that no other gold item uses: a line such as "quán dự định khai trương, nếu hàng không tới kịp thì lỗ nặng" is both a goal and a worry, and a model must not be marked down for filing it in the other list. Everything is invented and public: no recording, no real name, no contact detail.
 
 **Where it lives** (all under `packages/agent/test/`): `sales-insight-gold-cases.ts` holds the cases, `sales-insight-gold-run.ts` runs a case through the real `analyzeSalesInsight` and computes the numbers, and it reads the scripts with `meeting-ask-gold-lines.ts` from section 5.
 
