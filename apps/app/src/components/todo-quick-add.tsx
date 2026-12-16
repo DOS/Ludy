@@ -131,6 +131,7 @@ export function TodoQuickAddBar({
   const valueRef = useRef(initialValue);
   valueRef.current = value;
   const draftVersionRef = useRef(0);
+  const pendingCreateIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const [dismissed, setDismissed] = useState<TodoQuickAddToken[]>([]);
   const [emptyWarning, setEmptyWarning] = useState(false);
@@ -189,6 +190,7 @@ export function TodoQuickAddBar({
       optimisticId: string;
     }) => client.notes.todos.create(v.payload),
     onMutate: async (v) => {
+      pendingCreateIdsRef.current.add(v.optimisticId);
       const originEpoch = getCacheEpoch(queryClient);
       const originSharedOrg = getCurrentOrg();
       let cleared = false;
@@ -226,6 +228,7 @@ export function TodoQuickAddBar({
     },
     // Swap temporary optimistic id with server id and notify host callback (e.g. closing Quick Capture only if draft stayed untouched).
     onSuccess: (created, sent, ctx) => {
+      pendingCreateIdsRef.current.delete(sent.optimisticId);
       updateTodoTx(queryClient, ctx?.handle, () =>
         reconcileOptimisticTodoId(
           queryClient,
@@ -239,11 +242,13 @@ export function TodoQuickAddBar({
       if (!mountedRef.current) return;
       const stillEmptySinceClear =
         Boolean(ctx?.cleared) &&
+        pendingCreateIdsRef.current.size === 0 &&
         valueRef.current.trim() === '' &&
         draftVersionRef.current === ctx?.clearedDraftVersion;
       onCreated?.(sent.payload.title, { cleared: stillEmptySinceClear });
     },
-    onError: (err, _sent, ctx) => {
+    onError: (err, sent, ctx) => {
+      pendingCreateIdsRef.current.delete(sent.optimisticId);
       rollbackTodoTx(queryClient, ctx?.handle);
       if (ctx) {
         if (getCacheEpoch(queryClient) !== ctx.originEpoch) return;
@@ -273,7 +278,8 @@ export function TodoQuickAddBar({
       }
       toast(errorMessage(err), 'error');
     },
-    onSettled: (_data, _err, _sent, ctx) => {
+    onSettled: (_data, _err, sent, ctx) => {
+      pendingCreateIdsRef.current.delete(sent.optimisticId);
       settleTodoTx(queryClient, ctx?.handle, refreshTodos);
     },
   });

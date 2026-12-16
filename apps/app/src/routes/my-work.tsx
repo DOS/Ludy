@@ -3642,7 +3642,9 @@ export function MyWorkPage() {
             showInlineSubmit={false}
             showHint={false}
             testIdPrefix={`day-${bucketDay}`}
-            onCreated={() => setInlineAddDay(null)}
+            onCreated={(_title, meta) => {
+              if (meta.cleared) setInlineAddDay(null);
+            }}
           />
         </div>
       );

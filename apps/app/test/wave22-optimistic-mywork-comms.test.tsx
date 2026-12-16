@@ -2359,6 +2359,94 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     }
   });
 
+  it('keeps day inline TodoQuickAddBar open when A finishes while B is still pending and restores B on failure (#9215)', async () => {
+    seedMyWork({
+      todos: [
+        makeTodo({
+          id: 'todo-today-anchor',
+          title: 'Việc hôm nay có sẵn',
+          priority: 2,
+          group: 'today',
+          dueOn: TEST_TODAY,
+        }),
+      ],
+    });
+    const deferA = createDeferred<{ todoId: string; revision: number }>();
+    const deferB = createDeferred<{ todoId: string; revision: number }>();
+    let callCount = 0;
+    testState.mutationHandlers.set('notes.todos.create', () => {
+      callCount += 1;
+      return callCount === 1 ? deferA.promise : deferB.promise;
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-tab-upcoming"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    await act(async () => {
+      container.querySelector(`[data-testid="day-bucket-quick-add-trigger-${TEST_TODAY}"]`)!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const dayInput = container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)!;
+    expect(dayInput).not.toBeNull();
+    const dayForm = dayInput.closest('form')!;
+
+    // Submit A (remains pending).
+    await act(async () => {
+      setFakeInputValue(dayInput, 'Việc theo ngày A');
+    });
+    await act(async () => {
+      dayForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(dayInput.value).toBe('');
+
+    // Submit B while A is still pending (both pending).
+    await act(async () => {
+      setFakeInputValue(dayInput, 'Việc theo ngày B');
+    });
+    await act(async () => {
+      dayForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(dayInput.value).toBe('');
+
+    // Resolve A first while B is still pending -> inline quick-add stays mounted!
+    await act(async () => {
+      deferA.resolve({ todoId: 'todo-day-a', revision: 1 });
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(dayInput);
+
+    // Reject B -> form is still mounted and restores B's exact draft + shows error toast!
+    await act(async () => {
+      deferB.reject(new Error('Create B failed'));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector(`[data-testid="day-${TEST_TODAY}-todo-quick-add-input"]`)).toBe(dayInput);
+    expect(dayInput.value).toBe('Việc theo ngày B');
+    expect(currentToasts().some((t) => t.tone === 'error' && t.message.includes('Create B failed'))).toBe(true);
+  });
+
   it('keeps TodoDetailModal strictly server-confirmed and blocks Save while optimistic quickUpdate fails (#9215)', async () => {
     seedMyWork();
     const detailTodo: Todo = {
