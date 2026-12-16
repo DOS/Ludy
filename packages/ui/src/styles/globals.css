@@ -856,3 +856,62 @@
     }
   }
 }
+
+@keyframes ludy-skeleton-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Compositor-only skeleton sheen (#9202): static muted fill under reduced motion and Windows forced-colors. */
+@utility ludy-skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklab, var(--foreground) 6%, transparent) 50%,
+      transparent 100%
+    );
+    transform: translateX(-100%);
+    animation: ludy-skeleton-shimmer 1.6s var(--ease-out-expo) infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &::after {
+      content: none;
+      animation: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    &::after {
+      content: none;
+      animation: none;
+    }
+  }
+}
+
+/* Below-the-fold layout/paint deferral utility (#9202) with containment fallback and print expansion. */
+@utility ludy-cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+
+  @supports not (content-visibility: auto) {
+    contain: layout style paint;
+  }
+
+  @media print {
+    content-visibility: visible;
+    contain: none;
+  }
+}
