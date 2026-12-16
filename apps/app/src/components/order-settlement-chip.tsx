@@ -88,6 +88,13 @@ function isSilentSettlementError(error: unknown): boolean {
   return code === SIGNAL_PARTIAL_VIEW_CODE || code === 'FORBIDDEN' || code === 'UNAUTHORIZED' || isModuleOff(error);
 }
 
+function settlementPollInterval(enabled: boolean, streamLive: boolean) {
+  return (query: { state: { error: unknown } }): number | false =>
+    !enabled || (query.state.error && isSilentSettlementError(query.state.error))
+      ? false
+      : pollEvery(streamLive, 60_000, SAFETY_POLL_MS);
+}
+
 function parseUtcDayMs(day: string): number | null {
   const match = ISO_DAY.exec(day.trim());
   if (!match) return null;
@@ -224,10 +231,7 @@ export function useOrderSettlements(orderIds: readonly string[], options?: { ena
     enabled,
     retry: false,
     staleTime: 60_000,
-    refetchInterval: (q) =>
-      !enabled || (q.state.error && isSilentSettlementError(q.state.error))
-        ? false
-        : pollEvery(streamLive, 60_000, SAFETY_POLL_MS),
+    refetchInterval: settlementPollInterval(enabled, streamLive),
   });
 
   const isPartialView = Boolean(query.isError && isPartialViewError(query.error));
@@ -360,10 +364,12 @@ export function OrderSettlementChip({
 
 export function DealSettlementSummary({ dealId }: { dealId: string }) {
   const financeOn = financeModuleEnabled();
+  const streamLive = useStreamLive();
   const orders = useQuery({
     ...orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId } }),
     enabled: financeOn,
     retry: false,
+    refetchInterval: settlementPollInterval(financeOn, streamLive),
   });
   const allOrders = orders.data ?? [];
   const confirmedIds = allOrders.filter((o) => o.status === 'confirmed').map((o) => o.id);
@@ -505,12 +511,14 @@ export function ContactOrderSettlementSection({
   const locale = useLocale() as Locale;
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const financeOn = financeModuleEnabled();
+  const streamLive = useStreamLive();
   const active = financeOn && !paused;
 
   const ordersQuery = useQuery({
     ...orpc.crm.salesOrders.list.queryOptions({ input: { partyId, status: 'confirmed', limit: SALES_ORDER_SETTLEMENT_ORDERS_MAX } }),
     enabled: active,
     retry: false,
+    refetchInterval: settlementPollInterval(active, streamLive),
   });
   const orders = ordersQuery.data?.items ?? [];
   const hasMoreOrders = Boolean(ordersQuery.data?.next);
