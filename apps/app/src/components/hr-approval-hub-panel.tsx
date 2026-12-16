@@ -485,7 +485,7 @@ export function HrApprovalHubPanel({
                   const next = e.target.value as HrApprovalHubKind | '';
                   startTransition(() => setKindFilter(next));
                 }}
-                className={PHONE_SELECT_TARGET}
+                className={`max-w-full ${PHONE_SELECT_TARGET}`}
                 data-testid="hr-hub-kind-filter"
               >
                 <NativeSelectOption value="">{t('allKinds')}</NativeSelectOption>
@@ -779,7 +779,7 @@ export function HrApprovalHubPanel({
                     setDelegateUserId(candidate?.userId ?? '');
                   }
                 }}
-                className={PHONE_SELECT_TARGET}
+                className={`w-full max-w-full ${PHONE_SELECT_TARGET}`}
                 data-testid="hr-del-delegator"
               >
                 <NativeSelectOption value="">{t('delegatorSelfOption')}</NativeSelectOption>
@@ -800,7 +800,7 @@ export function HrApprovalHubPanel({
               id="hr-del-delegate"
               value={delegateUserId}
               onChange={(e) => setDelegateUserId(e.target.value)}
-              className={PHONE_SELECT_TARGET}
+              className={`w-full max-w-full ${PHONE_SELECT_TARGET}`}
               data-testid="hr-del-delegate"
             >
               {memberOptions.map((m) => (

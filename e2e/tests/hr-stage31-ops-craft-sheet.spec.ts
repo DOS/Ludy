@@ -171,16 +171,23 @@ async function holdRpc(
   const seen = new Promise<void>((resolve) => {
     markSeen = resolve;
   });
+  const continuations: Array<Promise<void>> = [];
   const handler = async (route: Route) => {
     markSeen();
     await gate;
-    await route.continue().catch(() => undefined);
+    const p = route.continue().catch(() => undefined);
+    continuations.push(p);
+    await p;
   };
   await page.route(`**${rpcPath}`, handler);
   return {
     release,
     seen,
-    dispose: () => page.unroute(`**${rpcPath}`, handler),
+    dispose: async () => {
+      release();
+      await Promise.allSettled(continuations);
+      await page.unroute(`**${rpcPath}`, handler);
+    },
   };
 }
 
@@ -515,11 +522,10 @@ test('Stage 31 (S31-3, #9373): #9271 Add Employee & Bulk Sheets, optimistic /hr/
         contractType: 'fixed_term',
         contractForm: 'electronic',
         termMonths: 12,
-        contractEndOn: addDaysIso(todayVn, 320),
         fixedTermSequence: 1,
         probationRoleTier: 'college_or_above',
         probationEndOn: addDaysIso(todayVn, 5),
-        probationWage: '15000000',
+        probationWage: '16000000',
         region: 'I',
         baseWage: '18000000',
         payFunction: 'admin',
@@ -963,6 +969,17 @@ test('Stage 31 (S31-3, #9373): #9271 Add Employee & Bulk Sheets, optimistic /hr/
       await expectSettledVisible(tabPanel, `mobile 375px /hr/attendance ${tab}`);
       if (tab === 'shifts') {
         await expect(page.getByTestId('hr-shifts-grid')).toBeVisible();
+        const mobileGridContainer = page
+          .locator('#hr-attendance-tabpanel-shifts [data-slot="table-container"]')
+          .filter({ has: page.getByTestId('hr-shifts-grid') });
+        await mobileGridContainer.focus();
+        await expect(mobileGridContainer).toBeFocused();
+        await page.keyboard.press('ArrowRight');
+        await expect
+          .poll(() => mobileGridContainer.evaluate((el) => el.scrollLeft), {
+            message: 'hr-shifts-grid should scroll horizontally on ArrowRight at 375px',
+          })
+          .toBeGreaterThan(0);
       }
       await assertZeroDocumentOverflow(page, `mobile 375px /hr/attendance ${tab}`);
       await assertMinTouchTargets(

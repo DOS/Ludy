@@ -3527,7 +3527,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                     </Label>
                     <NativeSelect
                       id="hr-emp-dept-filter"
-                      className={PHONE_SELECT_TARGET}
+                      className={`max-w-full ${PHONE_SELECT_TARGET}`}
                       value={visibleDepartmentFilter}
                       onChange={(e) => {
                         const nextDept = e.target.value;

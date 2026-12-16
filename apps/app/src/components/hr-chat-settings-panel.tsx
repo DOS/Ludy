@@ -352,7 +352,7 @@ export function HrChatSettingsPanel({
             type="button"
             variant="secondary"
             size="sm"
-            className={PHONE_TARGET}
+            className={`${PHONE_TARGET} max-w-full max-sm:h-auto max-sm:whitespace-normal max-sm:py-2 max-sm:text-left`}
             loading={runRemindersM.isPending}
             disabled={channels.every((c) => !c.enabled)}
             onClick={() => {
@@ -374,6 +374,7 @@ export function HrChatSettingsPanel({
             <div className={PHONE_SELECT_TARGET}>
               <NativeSelect
                 id="hr-chat-kind"
+                className="w-full max-w-full"
                 value={kind}
                 onChange={(e) => setKind(e.target.value as HrChatChannelKind)}
               >
