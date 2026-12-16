@@ -39589,6 +39589,9 @@ export const en = {
         list: 'List eSign folders and visible envelope counts',
         rename: 'Rename or recolor a custom eSign folder',
       },
+      anchor: {
+        record: 'Record the outcome of a post-seal hash anchor attempt (system)',
+      },
       hook: {
         delivery: 'Read a queued signing webhook delivery (system)',
         queued: 'Mark a signing webhook delivery handed to the worker queue (system)',

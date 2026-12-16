@@ -39593,6 +39593,9 @@ export const vi = {
         list: 'Xem danh sách thư mục hồ sơ ký và số lượng hồ sơ được phép xem',
         rename: 'Đổi tên hoặc đổi màu thư mục hồ sơ ký',
       },
+      anchor: {
+        record: 'Ghi nhận kết quả neo mã băm độc lập sau khi niêm phong PDF (hệ thống)',
+      },
       hook: {
         delivery: 'Đọc thông tin bản ghi gửi webhook ký kết đang chờ (hệ thống)',
         queued: 'Đánh dấu bản ghi webhook ký kết đã chuyển vào hàng đợi gửi (hệ thống)',

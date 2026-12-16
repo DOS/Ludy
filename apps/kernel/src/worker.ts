@@ -177,6 +177,17 @@ import {
   type SignHookJob,
 } from './sign-hook.ts';
 import {
+  SIGN_ANCHOR_JOB_EXPIRE_SECONDS,
+  SIGN_ANCHOR_RETRY_DELAY_SECONDS,
+  SIGN_ANCHOR_RETRY_LIMIT,
+  SIGN_ANCHOR_SWEEP_CRON,
+  SIGN_ANCHOR_SWEEP_EXPIRE_SECONDS,
+  getSignHashAnchorProvider,
+  runSignAnchorSubmit,
+  runSignAnchorSweep,
+  type SignAnchorSubmitJob,
+} from './sign-anchor.ts';
+import {
   PERIOD_BALANCE_VERIFY_CRON,
   runPeriodBalanceReconciliation,
   type PeriodBalanceReconciliationOptions,
@@ -2737,6 +2748,43 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.signHookSweep, SIGN_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: SIGN_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
     await dropCron(QUEUES.signHookSweep);
+  }
+
+  // Post-seal eSign independent hash anchoring (ADR-0069, #9230): two-stage worker mirroring sign-hook.
+  // Default SIGN_HASH_ANCHOR_PROVIDER=none leaves the sweep unscheduled with zero network calls and zero DB writes.
+  if (deps.runtime.installed('sign') && getSignHashAnchorProvider().kind !== 'none') {
+    await boss.work<SignAnchorSubmitJob>(QUEUES.signAnchorSubmit, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runSignAnchorSubmit(
+        { runtime: deps.runtime },
+        job.data,
+        { retryCount: job.retryCount, retryLimit: SIGN_ANCHOR_RETRY_LIMIT },
+      );
+    });
+    await boss.work(QUEUES.signAnchorSweep, { batchSize: 1 }, async () => {
+      const done = await runSignAnchorSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: SignAnchorSubmitJob) =>
+          boss.send(QUEUES.signAnchorSubmit, job, {
+            singletonKey: jobKey(job.orgId, QUEUES.signAnchorSubmit, job.batchId),
+            retryLimit: SIGN_ANCHOR_RETRY_LIMIT,
+            retryDelay: SIGN_ANCHOR_RETRY_DELAY_SECONDS,
+            retryBackoff: true,
+            expireInSeconds: SIGN_ANCHOR_JOB_EXPIRE_SECONDS,
+          }),
+      });
+      if (done.batches + done.failures > 0) {
+        console.log(`[sign-anchor-sweep] batches=${done.batches} envelopes=${done.envelopes} failures=${done.failures}`);
+      }
+    });
+    await boss.schedule(QUEUES.signAnchorSweep, SIGN_ANCHOR_SWEEP_CRON, null, {
+      tz: MEMBER_VY_SWEEP_TZ,
+      missed: 'once',
+      expireInSeconds: SIGN_ANCHOR_SWEEP_EXPIRE_SECONDS,
+    });
+  } else {
+    await dropCron(QUEUES.signAnchorSweep);
   }
 
   // Projects GitHub Integration webhooks and hydration (#5158, ADR-0060):

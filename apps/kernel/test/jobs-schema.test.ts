@@ -44,7 +44,8 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.meetingsImport ||
                 name === QUEUES.projectsGithubHydrate ||
                 name === QUEUES.projectsGithubOutbound ||
-                name === QUEUES.signHookDeliver
+                name === QUEUES.signHookDeliver ||
+                name === QUEUES.signAnchorSubmit
               ? 'stately'
               : 'standard',
         ]),

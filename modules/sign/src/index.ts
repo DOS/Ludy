@@ -240,6 +240,7 @@ export {
   type RenderedSignMail,
 } from './sign-mail.ts';
 export {
+  buildAuditCertificateAnchorLines,
   buildCanonicalCertificateArtifact,
   buildPdfSealCertificate,
   buildPdfSealFields,
@@ -252,6 +253,7 @@ export {
   hashSignPasscode,
   hashSigningToken,
   maskEmail,
+  type CanonicalCertificateAnchorReceipt,
   type CanonicalCertificateArtifactInput,
   type CanonicalCertificateEvent,
   type SignFieldForSeal,
@@ -281,6 +283,7 @@ export {
   signWebhookCommands,
   signWebhookQueries,
 } from './webhooks.ts';
+export { signAnchorCommands } from './anchor.ts';
 export {
   DEFAULT_VIETNAM_SME_PLAYBOOK_RULES,
   SIGN_MAX_PLAYBOOK_RULES,
