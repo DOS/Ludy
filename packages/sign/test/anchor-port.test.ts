@@ -451,6 +451,45 @@ describe('HttpHashAnchorProvider', () => {
     ).rejects.toMatchObject({ kind: 'unsafe_url' });
   });
 
+  
+  it('enforces strict explicit UTC/offset ISO-8601 validation for anchoredAt', async () => {
+    const root = sha256Of('validation-test-root');
+
+    const runWithTime = async (time: string) => {
+      const p = new HttpHashAnchorProvider({
+        endpointUrl: 'https://tsa.example.com/v1/anchor',
+        fetch: async () => new Response(JSON.stringify({
+          txId: 'tx-1',
+          merkleRoot: root,
+          anchoredAt: time,
+        }), { status: 200 })
+      });
+      return p.anchorBatch(root);
+    };
+
+    // Valid formats
+    await expect(runWithTime('2026-12-16T00:00:00Z')).resolves.toMatchObject({ anchoredAt: '2026-12-16T00:00:00.000Z' });
+    await expect(runWithTime('2026-12-16T07:00:00.123Z')).resolves.toMatchObject({ anchoredAt: '2026-12-16T07:00:00.123Z' });
+    await expect(runWithTime('2026-12-16T14:00:00+07:00')).resolves.toMatchObject({ anchoredAt: '2026-12-16T07:00:00.000Z' });
+    await expect(runWithTime('2026-12-16T01:30:00-05:30')).resolves.toMatchObject({ anchoredAt: '2026-12-16T07:00:00.000Z' });
+    
+    // Leap year valid
+    await expect(runWithTime('2028-02-29T23:59:59Z')).resolves.toMatchObject({ anchoredAt: '2028-02-29T23:59:59.000Z' });
+
+    // Reject non-leap year
+    await expect(runWithTime('2026-02-29T00:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response', message: 'anchoredAt must be a valid ISO-8601 timestamp' });
+    // Reject rollover
+    await expect(runWithTime('2026-02-30T00:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' });
+    await expect(runWithTime('2026-04-31T12:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' });
+
+    // Reject invalid formats
+    await expect(runWithTime('2026-12-16T10:00:00')).rejects.toMatchObject({ kind: 'invalid_response' }); // timezone-less
+    await expect(runWithTime('Dec 16, 2026')).rejects.toMatchObject({ kind: 'invalid_response' }); // non-ISO
+    await expect(runWithTime('2026-12-16 10:00:00Z')).rejects.toMatchObject({ kind: 'invalid_response' }); // space separator
+    await expect(runWithTime('2026-12-16T14:00:00+25:00')).rejects.toMatchObject({ kind: 'invalid_response' }); // invalid offset hours
+    await expect(runWithTime('2026-12-16T14:00:00+07:60')).rejects.toMatchObject({ kind: 'invalid_response' }); // invalid offset minutes
+  });
+
   it('verifies locally when verifyUrl is omitted and remotely when verifyUrl is configured', async () => {
     const d0 = sha256Of('verify-doc-0');
     const d1 = sha256Of('verify-doc-1');
