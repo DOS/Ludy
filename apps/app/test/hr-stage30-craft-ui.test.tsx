@@ -29,6 +29,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   toastSpy: vi.fn(),
+  currentOrg: 'demo-org' as string | null,
   readConsoleImpl: null as null | (() => Promise<HrTeamManagerConsoleResult>),
   batchDecideImpl: null as null | ((input: HrApprovalsBatchDecide) => Promise<HrApprovalsBatchDecideResult>),
   coworkerPrepareImpl: null as null | (() => Promise<HrCoworkerPrepared>),
@@ -142,7 +143,7 @@ vi.mock('../src/lib/api.ts', async () => {
     uploadFiles: vi.fn(),
     fetchFile: vi.fn(),
     takeOrgLeftNotice: () => null,
-    getCurrentOrg: () => 'demo-org',
+    getCurrentOrg: () => testState.currentOrg,
     queryClient: testState.queryClient,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     isStepUpRequired: () => false,
@@ -160,6 +161,8 @@ await bootstrapDom.teardownScopedDom();
 const {
   HrTeamManagerConsolePanel,
   applyOptimisticTeamConsoleDecision,
+  buildCoverageScrollMask,
+  computeCoverageScrollFade,
 } = await import('../src/components/hr/HrTeamManagerConsolePanel.tsx');
 const { HrSelfServiceHubPanel } = await import('../src/components/hr/HrSelfServiceHubPanel.tsx');
 const {
@@ -606,6 +609,7 @@ describe('HR Stage 30 S30-2 Flagship UX Craft (#9204)', () => {
 
   beforeEach(() => {
     setActiveLocale('vi');
+    testState.currentOrg = 'demo-org';
     testState.queryClient.clear();
     testState.toastSpy.mockReset();
     testState.readConsoleImpl = null;
@@ -763,6 +767,85 @@ describe('HR Stage 30 S30-2 Flagship UX Craft (#9204)', () => {
     );
   });
 
+  it('never writes stale org A rollback into org B cache if user switches orgs while mutation is pending', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    testState.currentOrg = 'org-a';
+    const orgAData = sampleConsoleData();
+    const orgBData = sampleConsoleData({
+      pendingQueue: [
+        {
+          ...makeQueue()[0]!,
+          id: CORR_CLEAN_ID,
+          employeeName: 'Nhân sự Org B',
+        },
+      ],
+    });
+    let readCalls = 0;
+    testState.readConsoleImpl = async () => {
+      readCalls += 1;
+      return testState.currentOrg === 'org-b' ? orgBData : orgAData;
+    };
+
+    let rejectOrgARequest!: (err: Error) => void;
+    testState.batchDecideImpl = async () =>
+      new Promise<HrApprovalsBatchDecideResult>((_resolve, reject) => {
+        rejectOrgARequest = reject;
+      });
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrTeamManagerConsolePanel key="org-a" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => container.querySelector(`[data-testid="hr-team-manager-console-row-${LEAVE_CLEAN_ID}"]`) !== null,
+      'org A console rendered',
+    );
+
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="hr-team-manager-console-approve-${LEAVE_CLEAN_ID}"]`)!);
+    });
+
+    // Simulate enterOrg('org-b'): clear shared cache, switch active org to org-b, & mount org-b panel.
+    const consoleKey = ['hr', 'team', 'managerConsole', 'read', {}];
+    testState.currentOrg = 'org-b';
+    testState.queryClient.clear();
+    testState.queryClient.setQueryData(consoleKey, orgBData);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrTeamManagerConsolePanel key="org-b" />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const readsBeforeError = readCalls;
+    testState.toastSpy.mockReset();
+
+    await act(async () => {
+      rejectOrgARequest(new Error('Org A request failed after switch'));
+    });
+
+    // Org B's cached console & rendered UI must NEVER be overwritten or invalidated by Org A's rollback.
+    expect(testState.queryClient.getQueryData<HrTeamManagerConsoleResult>(consoleKey)).toEqual(orgBData);
+    expect(container.textContent).toContain('Nhân sự Org B');
+    expect(container.textContent).not.toContain('Lê Văn An');
+    expect(testState.toastSpy).not.toHaveBeenCalled();
+    expect(readCalls).toBe(readsBeforeError);
+  });
+
   it('renders shape-matched loading skeletons (CLS=0) and isolates manager skeleton strictly to managers', () => {
     // 1. /hr/my profile pending -> shape-matched HrMyOverviewSkeleton
     const myPendingHtml = renderSsr(<HrSelfServicePage initialTab="overview" />, 'vi');
@@ -826,16 +909,29 @@ describe('HR Stage 30 S30-2 Flagship UX Craft (#9204)', () => {
     expect(payrollLoading).toContain('data-testid="hr-payroll-tab-contractors"');
   });
 
-  it('uses SegmentedControl readiness filter, scroll-fade-x coverage strip, unified variance table, active-gate ring, and arrival highlight cue', async () => {
+  it('uses SegmentedControl readiness filter, scroll-edge fade mask coverage strip, unified variance table, active-gate ring, and arrival highlight cue', async () => {
     const body = domHarness.installScopedDom();
     const consoleHtml = renderSsr(<HrTeamManagerConsolePanel dataOverride={sampleConsoleData()} />, 'vi');
     expect(consoleHtml).toContain('role="radiogroup"');
     expect(consoleHtml).toContain('role="radio"');
     expect(consoleHtml).toContain('data-testid="hr-team-manager-console-readiness-segmented"');
-    expect(consoleHtml).toContain('scroll-fade-x');
+    expect(consoleHtml).not.toContain('scroll-fade-x');
     expect(consoleHtml).toContain('snap-x snap-proximity');
+    expect(consoleHtml).toContain('scroll-px-4');
     expect(consoleHtml).toContain('snap-start');
     expect(consoleHtml).toContain('motion-safe:active:scale-[0.98]');
+    expect(
+      computeCoverageScrollFade({ scrollLeft: 0, scrollWidth: 600, clientWidth: 600 }),
+    ).toEqual({ start: false, end: false });
+    expect(
+      computeCoverageScrollFade({ scrollLeft: 0, scrollWidth: 1200, clientWidth: 600 }),
+    ).toEqual({ start: false, end: true });
+    expect(
+      computeCoverageScrollFade({ scrollLeft: 120, scrollWidth: 1200, clientWidth: 600 }),
+    ).toEqual({ start: true, end: true });
+    expect(
+      buildCoverageScrollMask({ start: true, end: true })?.maskImage,
+    ).toContain('var(--foreground)');
 
     // Unified variance table renders each row once on toggle (no duplicated desktop/mobile ul)
     const hubContainer = new FakeDomNode(1, 'div');
@@ -882,8 +978,13 @@ describe('HR Stage 30 S30-2 Flagship UX Craft (#9204)', () => {
       'vi',
     );
     expect(closeHtml).toContain('transition-[width] duration-300 ease-out');
-    expect(closeHtml).toContain('data-testid="hr-payroll-close-hub-step-gl_reconcile" data-active-gate="true"');
-    expect(closeHtml).toContain('ring-2 ring-primary/40');
+    const activeStepTag = closeHtml.match(
+      /<li\b[^>]*data-testid="hr-payroll-close-hub-step-gl_reconcile"[^>]*>/,
+    )?.[0];
+    expect(activeStepTag).toBeDefined();
+    expect(activeStepTag).toContain('data-active-gate="true"');
+    expect(activeStepTag).toContain('ring-2 ring-primary/40');
+    expect(closeHtml.match(/data-active-gate="true"/g)).toHaveLength(1);
 
     // Scroll arrival highlight applies finite 1200ms cue, preserves focus, & cleans up
     vi.useFakeTimers();

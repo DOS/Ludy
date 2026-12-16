@@ -883,7 +883,7 @@ export function HrPayrollCloseHubPanel({
 
           {/* Inline Zero-PII Ly Pre-Disbursement Auditor */}
           <section
-            className="min-w-0 space-y-3 border-t border-border pt-4 [content-visibility:auto] [contain-intrinsic-size:auto_220px]"
+            className="min-w-0 space-y-3 border-t border-border pt-4"
             aria-labelledby={`${uid}-ly-heading`}
             data-testid="hr-payroll-close-hub-ly"
           >

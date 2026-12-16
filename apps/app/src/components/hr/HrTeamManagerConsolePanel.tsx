@@ -4,7 +4,16 @@
 // filterable unified L1 queue with clean-group batch approve + single approve/reject,
 // OT cap watch >= 80%, and inline zero-PII metered Ly coverage advisor).
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { startTransition, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_TEAM_MANAGER_QUEUE_KINDS,
@@ -39,7 +48,7 @@ import {
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, LoadError, Notice } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
-import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
 import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 
@@ -229,6 +238,36 @@ export function applyOptimisticTeamConsoleDecision(
   };
 }
 
+export interface CoverageScrollFade {
+  start: boolean;
+  end: boolean;
+}
+
+export function computeCoverageScrollFade(metrics: {
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
+}): CoverageScrollFade {
+  const maxScroll = metrics.scrollWidth - metrics.clientWidth;
+  if (maxScroll <= 4) {
+    return { start: false, end: false };
+  }
+  return {
+    start: metrics.scrollLeft > 4,
+    end: metrics.scrollLeft < maxScroll - 4,
+  };
+}
+
+export function buildCoverageScrollMask(fade: CoverageScrollFade): CSSProperties | undefined {
+  if (!fade.start && !fade.end) return undefined;
+  const startStop = fade.start ? 'transparent 0, var(--foreground) 24px' : 'var(--foreground) 0';
+  const endStop = fade.end
+    ? 'var(--foreground) calc(100% - 24px), transparent 100%'
+    : 'var(--foreground) 100%';
+  const mask = `linear-gradient(to right, ${startStop}, ${endStop})`;
+  return { maskImage: mask, WebkitMaskImage: mask };
+}
+
 function HrTeamManagerConsoleSkeleton() {
   const tCommon = useTranslations('common');
   return (
@@ -306,6 +345,29 @@ export function HrTeamManagerConsolePanel({
   const scopeKeyRef = useRef(scopeKey);
   const scopeEpochRef = useRef(0);
   const adviseReqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const coverageStripRef = useRef<HTMLDivElement | null>(null);
+  const [coverageFade, setCoverageFade] = useState<CoverageScrollFade>({
+    start: false,
+    end: false,
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updateCoverageScrollFade = useCallback(() => {
+    const el = coverageStripRef.current;
+    if (!el) return;
+    const next = computeCoverageScrollFade(el);
+    setCoverageFade((cur) =>
+      cur.start === next.start && cur.end === next.end ? cur : next,
+    );
+  }, []);
+
   useEffect(() => {
     scopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
@@ -396,6 +458,7 @@ export function HrTeamManagerConsolePanel({
       }),
     onMutate: async (vars) => {
       const scopeEpoch = scopeEpochRef.current;
+      const startedOrg = getCurrentOrg();
       const wasCleanConfirmOpen = cleanConfirmOpen;
       const previousRejectingItemKey = rejectingItemKey;
       setCleanConfirmOpen(false);
@@ -406,12 +469,24 @@ export function HrTeamManagerConsolePanel({
           previousConsole: undefined as HrTeamManagerConsoleResult | undefined,
           targetQueryKey: null as typeof consoleQueryKey | null,
           scopeEpoch,
+          startedOrg,
           wasCleanConfirmOpen,
           previousRejectingItemKey,
         };
       }
 
       await queryClient.cancelQueries({ queryKey: orpc.hr.team.managerConsole.read.key() });
+      // Never write into shared query cache if an org switch cleared & moved tenants mid-flight.
+      if (getCurrentOrg() !== startedOrg) {
+        return {
+          previousConsole: undefined as HrTeamManagerConsoleResult | undefined,
+          targetQueryKey: null as typeof consoleQueryKey | null,
+          scopeEpoch,
+          startedOrg,
+          wasCleanConfirmOpen,
+          previousRejectingItemKey,
+        };
+      }
       const previousConsole =
         queryClient.getQueryData<HrTeamManagerConsoleResult>(consoleQueryKey);
       if (previousConsole) {
@@ -426,15 +501,23 @@ export function HrTeamManagerConsolePanel({
         previousConsole,
         targetQueryKey: consoleQueryKey,
         scopeEpoch,
+        startedOrg,
         wasCleanConfirmOpen,
         previousRejectingItemKey,
       };
     },
     onError: (err, _vars, context) => {
-      if (context?.previousConsole !== undefined && context.targetQueryKey) {
+      const sameOrg = !context || context.startedOrg === getCurrentOrg();
+      if (
+        mountedRef.current &&
+        context &&
+        context.startedOrg === getCurrentOrg() &&
+        context.previousConsole !== undefined &&
+        context.targetQueryKey
+      ) {
         queryClient.setQueryData(context.targetQueryKey, context.previousConsole);
       }
-      if (context && context.scopeEpoch === scopeEpochRef.current) {
+      if (sameOrg && context && context.scopeEpoch === scopeEpochRef.current) {
         if (context.wasCleanConfirmOpen) {
           setCleanConfirmOpen(true);
         }
@@ -442,9 +525,12 @@ export function HrTeamManagerConsolePanel({
           setRejectingItemKey(context.previousRejectingItemKey);
         }
       }
-      toast(t('batch.actionFailedToast', { message: errorMessage(err) }), 'error');
+      if (sameOrg) {
+        toast(t('batch.actionFailedToast', { message: errorMessage(err) }), 'error');
+      }
     },
     onSuccess: (res, vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (context && context.scopeEpoch === scopeEpochRef.current) {
         setCleanConfirmOpen(false);
         setBatchNote('');
@@ -456,7 +542,8 @@ export function HrTeamManagerConsolePanel({
       }
       toast(formatFeedbackMessage(vars.mode, res.processedCount), 'success');
     },
-    onSettled: async () => {
+    onSettled: async (_res, _err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       await invalidateRelatedQueries();
     },
   });
@@ -468,6 +555,7 @@ export function HrTeamManagerConsolePanel({
       lang: 'vi' | 'en';
       scopeKey: string;
       requestId: number;
+      orgSlug: string | null;
     }) =>
       client.hr.team.managerConsole.adviseCoverage({
         ...(vars.departmentId ? { departmentId: vars.departmentId } : {}),
@@ -476,7 +564,13 @@ export function HrTeamManagerConsolePanel({
         withAi: true,
       }),
     onSuccess: (res, vars) => {
-      if (vars.requestId !== adviseReqRef.current || vars.scopeKey !== scopeKeyRef.current) return;
+      if (
+        vars.orgSlug !== getCurrentOrg() ||
+        vars.requestId !== adviseReqRef.current ||
+        vars.scopeKey !== scopeKeyRef.current
+      ) {
+        return;
+      }
       setAdviseState({ scopeKey: vars.scopeKey, data: res });
     },
   });
@@ -516,6 +610,18 @@ export function HrTeamManagerConsolePanel({
     }
     return counts;
   }, [data?.pendingQueue]);
+
+  const coverageMaskStyle = useMemo(() => buildCoverageScrollMask(coverageFade), [coverageFade]);
+
+  useEffect(() => {
+    const el = coverageStripRef.current;
+    if (!el || !managesTeam) return;
+    updateCoverageScrollFade();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateCoverageScrollFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [data?.coverageStrip, managesTeam, updateCoverageScrollFade]);
 
   const mutationsDisabled = batchDecideMut.isPending || isSwitchingScope;
 
@@ -941,13 +1047,16 @@ export function HrTeamManagerConsolePanel({
           )}
         </div>
 
-        {/* Parent draws keyboard focus ring cleanly so scroll-fade-x CSS mask never clips focus edges */}
+        {/* Parent draws keyboard focus ring cleanly so horizontal scroll-edge mask never clips focus edges */}
         <div className="rounded-md has-[>[data-testid='hr-team-manager-console-coverage-strip']:focus-visible]:ring-2 has-[>[data-testid='hr-team-manager-console-coverage-strip']:focus-visible]:ring-ring">
           <div
+            ref={coverageStripRef}
             role="group"
             tabIndex={0}
             aria-label={t('coverage.regionAria')}
-            className="scroll-fade-x snap-x snap-proximity scroll-px-4 flex min-w-0 gap-2 overflow-x-auto rounded-sm pb-2 focus-visible:outline-none"
+            onScroll={updateCoverageScrollFade}
+            style={coverageMaskStyle}
+            className="snap-x snap-proximity scroll-px-4 flex min-w-0 gap-2 overflow-x-auto rounded-sm pb-2 focus-visible:outline-none"
             data-testid="hr-team-manager-console-coverage-strip"
           >
             {data.coverageStrip.map((day) => {
@@ -1453,7 +1562,7 @@ export function HrTeamManagerConsolePanel({
       {/* OT Cap Watch List (>= 80% Annual OT Cap) */}
       <section
         tabIndex={-1}
-        className="min-w-0 space-y-2.5 border-t border-border pt-4 outline-none [content-visibility:auto] [contain-intrinsic-size:auto_220px]"
+        className="min-w-0 space-y-2.5 border-t border-border pt-4 outline-none"
         aria-labelledby={`${uid}-ot-heading`}
         data-testid="hr-team-manager-console-ot-watch"
       >
@@ -1541,7 +1650,7 @@ export function HrTeamManagerConsolePanel({
 
       {/* Inline Zero-PII Ly Coverage Advisor */}
       <section
-        className="min-w-0 space-y-3 border-t border-border pt-4 [content-visibility:auto] [contain-intrinsic-size:auto_200px]"
+        className="min-w-0 space-y-3 border-t border-border pt-4"
         aria-labelledby={`${uid}-ly-heading`}
         data-testid="hr-team-manager-console-ly"
       >
@@ -1581,6 +1690,7 @@ export function HrTeamManagerConsolePanel({
                 lang,
                 scopeKey,
                 requestId,
+                orgSlug: getCurrentOrg(),
               });
             }}
             data-testid="hr-team-manager-console-ly-advise"
