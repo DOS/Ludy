@@ -242,7 +242,7 @@ export interface KernelAdapters {
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
   writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, and dynamic segment filters (Email plan E9, #546, #8770, #8944, #8946); null runs without AI drafting.
-  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>) | null;
+  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
@@ -404,6 +404,7 @@ export function moduleDefinitions(
     deploymentFrom: config.SMTP_FROM,
     complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
     brandName: config.BRAND_NAME,
+    defaultMonthlySendCap: config.EMAIL_DEFAULT_MONTHLY_SEND_CAP,
   });
   // The translation languages besides vi and en this deployment offers (#3186): none unless MEETINGS_TRANSLATION_LANGUAGES names them.
   setTranslationTargets(config.MEETINGS_TRANSLATION_LANGUAGES);

@@ -16,6 +16,7 @@ const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // The most messages read and the most earlier lines offered (packages/agent QUOTE_SUGGEST_MESSAGES_MAX and QUOTE_SUGGEST_EARLIER_MAX say the same).
 export const SUGGEST_MESSAGES_MAX = 8;
 export const SUGGEST_EARLIER_MAX = 30;
+export const SUGGEST_PRESETS_MAX = 30;
 
 export interface QuoteSuggestSource {
   dealTitle: string;
@@ -27,6 +28,7 @@ export interface QuoteSuggestSource {
   // The customer's newest inbound messages, oldest first; empty while the switch is off.
   messages: string[];
   earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  presets?: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
 }
 
 export const quoteSuggestSource = defineQuery({
@@ -63,6 +65,19 @@ export const quoteSuggestSource = defineQuery({
       ) h
       ORDER BY h.created_at DESC, h.description
       LIMIT ${SUGGEST_EARLIER_MAX}`.execute(ctx.trx);
+    const presetRows = await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+      SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+      FROM ludy_crm.quote_preset p
+      WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
+      ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
+      LIMIT ${SUGGEST_PRESETS_MAX}`.execute(ctx.trx);
+    const presets = presetRows.rows.map((r) => ({
+      name: r.name,
+      description: r.description,
+      unit: r.unit,
+      unitPrice: money(r.unit_price).toFixed(),
+      vatRate: r.vat_rate,
+    }));
     const amount = money(row.amount);
     return {
       dealTitle: row.title,
@@ -71,6 +86,7 @@ export const quoteSuggestSource = defineQuery({
       wordsAllowed,
       messages,
       earlier: earlier.rows.map((r) => ({ description: r.description, unit: r.unit, unitPrice: money(r.unit_price).toFixed(), vatRate: r.vat_rate })),
+      ...(presets.length > 0 ? { presets } : {}),
     };
   },
 });

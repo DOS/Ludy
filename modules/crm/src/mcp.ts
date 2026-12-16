@@ -50,7 +50,7 @@ const zCursor = z.strictObject({ createdAt: z.iso.datetime(), id: zId }).describ
 
 // The page key carries created_at to the microsecond (#5188): the JS Date in `createdAt` stops at the millisecond, and a `now()` timestamp has six digits, so a cursor cut to
 // milliseconds could skip or repeat a row that shares its millisecond. The cursor goes back to Postgres as text, never through a JS Date.
-function cursorAt(column: 'd.created_at' | 'q.created_at' | 'o.created_at') {
+function cursorAt(column: 'd.created_at' | 'q.created_at' | 'qp.created_at' | 'o.created_at') {
   return sql<string>`to_char(${sql.ref(column)} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('cursor_at');
 }
 
@@ -70,6 +70,12 @@ export const zMcpQuotesInput = z.strictObject({
   cursor: zCursor.optional(),
 });
 export const zMcpQuoteInput = z.strictObject({ quoteId: zId });
+export const zMcpQuotePresetsInput = z.strictObject({
+  includeArchived: z.boolean().optional().default(false).describe('Include archived presets as well as active ones (default false).'),
+  q: z.string().trim().max(100).optional().describe('Optional filter matching preset name or description.'),
+  limit: zLimit,
+  cursor: zCursor.optional(),
+});
 export const zMcpSalesOrdersInput = z.strictObject({
   dealId: zId.optional().describe('Only sales orders of this deal.'),
   partyId: zId.optional().describe('Only sales orders of this customer.'),
@@ -309,6 +315,60 @@ export const mcpQuote = defineQuery({
         vatAmount: l.vatAmount,
       })),
     };
+  },
+});
+
+// ---- quote presets ----
+export interface McpQuotePreset {
+  id: string;
+  name: string;
+  description: string;
+  unit: string | null;
+  unitPrice: string;
+  vatRate: string;
+  active: boolean;
+  tainted: true;
+}
+export interface McpQuotePresets {
+  presets: McpQuotePreset[];
+  next: { createdAt: string; id: string } | null;
+}
+
+export const mcpQuotePresets = defineQuery({
+  name: 'crm.mcp.quote_presets',
+  input: zMcpQuotePresetsInput,
+  access: ALL,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpQuotePresets> => {
+    requireMcpGrant(ctx);
+    const includeArchived = input.includeArchived ?? false;
+    const rawSearch = input.q?.trim() ?? '';
+    const pattern = rawSearch === '' ? null : `%${rawSearch.replace(/[\\%_]/g, '\\$&').toLowerCase()}%`;
+    let q = ctx.trx
+      .selectFrom('ludy_crm.quote_preset as qp')
+      .select(['qp.id', 'qp.name', 'qp.description', 'qp.unit', sql<string>`qp.unit_price::text`.as('unit_price'), 'qp.vat_rate', 'qp.active', cursorAt('qp.created_at')])
+      .where('qp.org_id', '=', ctx.orgId);
+    if (!includeArchived) q = q.where('qp.active', '=', true);
+    if (pattern !== null) {
+      q = q.where(sql<boolean>`(pg_catalog.lower(qp.name) LIKE ${pattern} ESCAPE '\\' OR pg_catalog.lower(qp.description) LIKE ${pattern} ESCAPE '\\')`);
+    }
+    if (input.cursor) {
+      q = q.where(sql<boolean>`(qp.created_at, qp.id) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`);
+    }
+    const rows = await q.orderBy('qp.created_at', 'desc').orderBy('qp.id', 'desc').limit(input.limit + 1).execute();
+    const page = rows.slice(0, input.limit);
+    const presets: McpQuotePreset[] = page.map((r) => ({
+      id: r.id,
+      name: plainLine(r.name, 120),
+      description: plainLine(r.description, TEXT_MAX),
+      unit: line(r.unit, 40),
+      unitPrice: money(r.unit_price).toFixed(),
+      vatRate: plainLine(r.vat_rate, 20),
+      active: r.active,
+      tainted: true,
+    }));
+    const last = page.at(-1);
+    return { presets, next: rows.length > input.limit && last ? { createdAt: last.cursor_at, id: last.id } : null };
   },
 });
 
@@ -811,4 +871,4 @@ export const mcpBookingSlots = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];

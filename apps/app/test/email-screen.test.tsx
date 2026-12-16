@@ -569,8 +569,11 @@ describe('Email E4 UI panels (#541)', () => {
         qcLabelEnabled: true,
         fourEyesEnabled: true,
         fourEyesAbove: 500,
+        clickTrackingEnabled: false,
+        openTrackingEnabled: true,
         warmupDailyCap: 200,
         maxDailyCap: 5000,
+        monthlySendCap: 2500,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -585,6 +588,8 @@ describe('Email E4 UI panels (#541)', () => {
         hardBounceRate: 0,
         sentToday: 0,
         effectiveDailyCap: 200,
+        sentThisMonth: 1200,
+        effectiveMonthlyCap: 2500,
         complaintsSupported: true,
       },
     });
@@ -593,11 +598,17 @@ describe('Email E4 UI panels (#541)', () => {
 
     const campaignVi = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
     expect(campaignVi).toContain('email-marketing-guard-card');
+    expect(campaignVi).toContain('email-monthly-quota-meter');
+    expect(campaignVi).toContain('Hạn mức gửi tháng này: 1200 / 2500');
+    expect(campaignVi).toContain('email-open-tracking-toggle');
+    expect(campaignVi).toContain('email-open-tracking-mpp-notice');
     expect(campaignVi).toContain('+ Tạo chiến dịch');
     expect(campaignVi).not.toContain('email-campaign-composer-sheet');
 
     const campaignEn = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
     expect(campaignEn).toContain('email-marketing-guard-card');
+    expect(campaignEn).toContain('Monthly sends used: 1200 / 2500');
+    expect(campaignEn).toContain('Apple MPP');
     expect(campaignEn).toContain('+ Create campaign');
     expect(campaignEn).not.toContain('email-campaign-composer-sheet');
   });
@@ -674,11 +685,76 @@ describe('Email E4 UI panels (#541)', () => {
     const viHtml = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
     expect(viHtml).toContain('email-campaign-card-ab-badge');
     expect(viHtml).toContain('email-campaign-card-ab-winner');
+    expect(viHtml).toContain('email-campaign-card-clone');
+    expect(viHtml).toContain('Nhân bản');
     expect(viHtml).toContain('Thắng: Bản B');
 
     const enHtml = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
     expect(enHtml).toContain('email-campaign-card-ab-badge');
+    expect(enHtml).toContain('email-campaign-card-clone');
+    expect(enHtml).toContain('Clone');
     expect(enHtml).toContain('Winner: Variant B');
+  });
+
+  it('renders monthly_cap pause reason badge on paused campaign cards in VI and EN (#9082)', () => {
+    client.current.setQueryData(['email', 'campaigns', {}], {
+      campaigns: [
+        {
+          id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          name: 'Chiến dịch chạm hạn mức tháng',
+          topicId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          topicName: 'Khuyến mãi',
+          audienceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          audienceName: 'Khách hàng SME',
+          locale: 'vi',
+          fromLocalPart: 'news',
+          replyTo: null,
+          subject: '[QC] Bản tin tháng 12',
+          preheader: '',
+          blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+          revision: 1,
+          contentHash: 'b'.repeat(64),
+          status: 'paused',
+          aiDrafted: false,
+          scheduledAt: '2026-12-14T08:00:00.000Z',
+          startedAt: '2026-12-14T08:00:00.000Z',
+          sentAt: null,
+          pausedAt: '2026-12-14T08:05:00.000Z',
+          pauseReason: 'monthly_cap',
+          cancelledAt: null,
+          totalRecipients: 500,
+          queuedCount: 100,
+          skippedCount: 0,
+          createdBy: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          createdAt: '2026-12-14T07:00:00.000Z',
+          updatedAt: '2026-12-14T08:05:00.000Z',
+          abEnabled: false,
+          abSubjectB: null,
+          abPreheaderB: null,
+          abSplitPercent: null,
+          abWaitHours: null,
+          abWinnerMetric: null,
+          abTestStartedAt: null,
+          abWinner: null,
+          abWinnerDecidedAt: null,
+          abWinnerReason: null,
+          utmEnabled: false,
+          utmSource: null,
+          utmMedium: null,
+          utmCampaign: null,
+          utmContent: null,
+          lintIssues: [],
+        },
+      ],
+    });
+
+    const viHtml = renderWithIntl('vi', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(viHtml).toContain('email-campaign-card-pause-reason');
+    expect(viHtml).toContain('Đạt hạn mức tháng');
+
+    const enHtml = renderWithIntl('en', <EmailCampaignsPanel topics={[]} role="owner" />);
+    expect(enHtml).toContain('email-campaign-card-pause-reason');
+    expect(enHtml).toContain('Monthly send cap reached');
   });
 
   it('validates ?tab= search params cleanly and defaults to campaigns (#8767)', () => {

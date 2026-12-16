@@ -57,6 +57,7 @@ export interface LudyCrmSchema {
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
+  'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
@@ -1267,6 +1268,22 @@ export interface CrmQuoteLinkTable {
   views: ColumnType<number, number | undefined, NotGranted>;
 }
 
+/** ludy_crm.quote_preset */
+export interface CrmQuotePresetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  description: string;
+  unit: string | null;
+  unit_price: string;
+  vat_rate: Generated<string>;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.quote_setting */
 export interface CrmQuoteSettingTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1560,6 +1577,7 @@ export interface EmailCampaignTable {
   utm_medium: string | null;
   utm_campaign: string | null;
   utm_content: string | null;
+  open_count: ColumnType<number, number | undefined, NotGranted>;
 }
 
 /** ludy_email.consent_event */
@@ -1596,6 +1614,8 @@ export interface EmailMarketingSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   click_tracking_enabled: Generated<boolean>;
+  open_tracking_enabled: Generated<boolean>;
+  monthly_send_cap: number | null;
 }
 
 /** ludy_email.sender_domain */

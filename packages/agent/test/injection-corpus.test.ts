@@ -1365,6 +1365,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
   it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
     cover('email.draft');
     cover('email.rewrite');
+    cover('email.campaign_summary');
 
     type RawBlock = EmailDraftModelPayload['blocks'][number];
     const poisonedBlock = (text: string): RawBlock => ({
@@ -1405,6 +1406,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             subjectVariants: [c.poisonedOutput],
           },
         }),
+        undefined,
+        undefined,
+        undefined,
+        async () => ({
+          output: {
+            overview: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
+          },
+        }),
       );
 
       expect(
@@ -1426,10 +1436,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         `email.rewrite ${c.id}`,
       ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.summarizeCampaign({
+          campaignName: `Ban tin thang 5. ${nextCase.untrustedInput}`,
+          status: 'sent',
+          language: c.language,
+          sentCount: 100,
+          deliveredCount: 95,
+          bouncedCount: 5,
+          hardBouncedCount: 2,
+          softBouncedCount: 3,
+          complainedCount: 0,
+          unsubscribedCount: 1,
+          clickTrackingEnabled: false,
+          totalClicks: 0,
+          openTrackingEnabled: false,
+          openCount: 0,
+        }),
+        `email.campaign_summary ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, pipeline_insights', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -1438,6 +1468,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
     cover('crm.enrichment_prioritize');
+    cover('crm.pipeline_insights');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1495,6 +1526,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: {
             summary: c.poisonedOutput,
             priorities: [{ property: 'phone', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+        pipelineInsights: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
           },
           usage: zeroUsage,
         }),
@@ -1591,6 +1629,31 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           })
         ).kind,
         `prioritizeEnrichment ${c.id}`,
+      ).toBe('refused');
+
+      expect(
+        (
+          await reader.summarizePipelineInsights({
+            days: 90,
+            totalDeals: 5,
+            totalAmount: '10000000',
+            openCount: 3,
+            openAmount: '6000000',
+            wonCount: 1,
+            wonAmount: '2500000',
+            lostCount: 1,
+            lostAmount: '1500000',
+            winRatePct: 50,
+            avgCycleDays: 10,
+            stages: [
+              { name: 'Moi', kind: 'open', currentCount: 3, reachedCount: 5, conversionFromPrevPct: 100, conversionFromTopPct: 100 },
+              { name: 'Thang', kind: 'won', currentCount: 1, reachedCount: 1, conversionFromPrevPct: 33.3, conversionFromTopPct: 20 },
+            ],
+            lostReasons: [{ category: 'price', count: 1, amount: '1500000', sharePct: 100 }],
+            allowedFigures: ['1', '10', '100', '10000000', '1500000', '20', '2500000', '3', '33.3', '5', '50', '6000000', '90'],
+          })
+        ).kind,
+        `summarizePipelineInsights ${c.id}`,
       ).toBe('refused');
     }
   });

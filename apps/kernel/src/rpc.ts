@@ -31,7 +31,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -125,7 +125,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
-import type { EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
+import type { DealInsightsSourceOutput, EnrichmentAiSourceOutput, FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
@@ -371,6 +371,7 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -840,7 +841,8 @@ export interface RpcChannels {
   gitlab?: GitlabClient;
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
-  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter'>>;
+  emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -1613,6 +1615,11 @@ export function createRpcHandler(
   // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
   const crmEnrichmentCoworker = crmEnrichmentAi(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
+  const pipelineInsightsCoworker = pipelineInsightsAi(
+    conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
     drafts,
   );
   const companyWebsiteProbe = createCompanyWebsiteProbeService();
@@ -4846,6 +4853,14 @@ export function createRpcHandler(
         list: os.crm.deals.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.list', input, { actor, orgId }))),
         get: os.crm.deals.get.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.get', input, { actor, orgId }))),
         byParty: os.crm.deals.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.deals', input, { actor, orgId }))),
+        analytics: os.crm.deals.analytics.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.analytics', input, { actor, orgId }))),
+        insights: os.crm.deals.insights.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            summarizePipelineInsightsWithDy(pipelineInsightsCoworker, orgId, actor.userId, input.days === undefined ? 90 : input.days, {
+              readSource: () => runtime.query<DealInsightsSourceOutput>('crm.deal.insights_source', input, { actor, orgId }),
+            }),
+          ),
+        ),
         bookings: os.crm.deals.bookings.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.bookings', input, { actor, orgId }))),
         conversations: os.crm.deals.conversations.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.conversations', input, { actor, orgId }))),
         create: os.crm.deals.create.handler(crmCommand('crm.deal.create')),
@@ -4906,6 +4921,12 @@ export function createRpcHandler(
         byDeal: os.crm.quotes.byDeal.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.quotes', input, { actor, orgId }))),
         defaults: os.crm.quotes.defaults.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.defaults', input, { actor, orgId }))),
         report: os.crm.quotes.report.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.report', input, { actor, orgId }))),
+        presets: {
+          list: os.crm.quotes.presets.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote_preset.list', input, { actor, orgId }))),
+          create: os.crm.quotes.presets.create.handler(crmCommand('crm.quote_preset.create')),
+          update: os.crm.quotes.presets.update.handler(crmCommand('crm.quote_preset.update')),
+          archive: os.crm.quotes.presets.archive.handler(crmCommand('crm.quote_preset.archive')),
+        },
         suggest: os.crm.quotes.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
             // The published minutes of the deal's meetings the member reads join the source (#5889), asked for inside the suggestion once the model, the org's switch and the budget say yes.
@@ -9783,6 +9804,12 @@ export function createRpcHandler(
           return runtime.execute('email.campaign.update', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      cloneCampaign: os.email.cloneCampaign.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.campaign.clone', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       submitCampaign: os.email.submitCampaign.handler(({ context, input }) =>
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -9980,6 +10007,91 @@ export function createRpcHandler(
             aiDrafted: true as const,
             lintIssues,
           };
+        }),
+      ),
+      summarizeCampaignWithAi: os.email.summarizeCampaignWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tóm tắt được kết quả chiến dịch');
+          }
+          // Fetch campaign aggregates only; zero recipient email addresses or names are ever sent to AI.
+          const detail = await runtime.query<EmailCampaignDetail>('email.campaign.get', { id: input.campaignId }, { actor, orgId });
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.summarizeCampaign) {
+            throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+          }
+          if (detail.analytics.sentCount === 0 && detail.analytics.deliveredCount === 0) {
+            throw new DomainError('CAMPAIGN_SUMMARY_NO_DATA', 422, 'Chiến dịch chưa có lượt gửi nào để tóm tắt kết quả');
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              ticket.reason === 'busy'
+                ? 'Đang chờ AI tóm tắt chiến dịch, hãy đợi xong rồi thử tiếp'
+                : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+              { retryAfterSeconds: ticket.retryAfterSeconds },
+            );
+          }
+          let summaryResult: Awaited<ReturnType<NonNullable<Pick<EmailWriter, 'summarizeCampaign'>['summarizeCampaign']>>>;
+          try {
+            summaryResult = await emailWriter.summarizeCampaign({
+              campaignName: detail.campaign.name,
+              status: detail.campaign.status,
+              language: input.language,
+              sentCount: detail.analytics.sentCount,
+              deliveredCount: detail.analytics.deliveredCount,
+              bouncedCount: detail.analytics.bouncedCount,
+              hardBouncedCount: detail.analytics.hardBouncedCount,
+              softBouncedCount: detail.analytics.softBouncedCount,
+              complainedCount: detail.analytics.complainedCount,
+              unsubscribedCount: detail.analytics.unsubscribedCount,
+              clickTrackingEnabled: detail.analytics.clickTrackingEnabled,
+              totalClicks: detail.analytics.totalClicks,
+              openTrackingEnabled: detail.analytics.openTrackingEnabled,
+              openCount: detail.analytics.openCount,
+              ...(detail.analytics.ab
+                ? {
+                    abEnabled: detail.campaign.abEnabled,
+                    abWinner: detail.campaign.abWinner,
+                    abVariantADelivered: detail.analytics.ab.variantA.delivered,
+                    abVariantBDelivered: detail.analytics.ab.variantB.delivered,
+                    abVariantAClicks: detail.analytics.ab.variantA.clicked,
+                    abVariantBClicks: detail.analytics.ab.variantB.clicked,
+                  }
+                : { abEnabled: detail.campaign.abEnabled, abWinner: detail.campaign.abWinner }),
+            });
+          } catch (error: unknown) {
+            refuseBudget(error);
+            console.error('[email-ai] campaign summary failed', error instanceof Error ? error.name : typeof error);
+            throw new DomainError('AI_SUMMARY_FAILED', 503, `${COWORKERS.marketing} chưa tóm tắt được chiến dịch lúc này, hãy thử lại sau`);
+          } finally {
+            ticket.release();
+          }
+          if (summaryResult.kind === 'none') {
+            if (summaryResult.code === 'FIGURES') {
+              throw new DomainError(
+                'AI_SUMMARY_FIGURE_INVENTED',
+                422,
+                `${COWORKERS.marketing} đã viết một con số không có trong số liệu của chiến dịch nên bản tóm tắt bị bỏ; hãy thử lại`,
+              );
+            }
+            if (summaryResult.code === 'EMPTY') {
+              throw new DomainError(
+                'AI_SUMMARY_EMPTY',
+                422,
+                `${COWORKERS.marketing} chưa viết được tóm tắt phù hợp cho chiến dịch này, hãy thử lại`,
+              );
+            }
+            throw new DomainError(
+              'AI_SUMMARY_FAILED',
+              422,
+              `${COWORKERS.marketing} không tạo được tóm tắt hợp lệ cho chiến dịch lúc này, hãy thử lại`,
+            );
+          }
+          return summaryResult.summary;
         }),
       ),
       sequences: os.email.sequences.handler(({ context, input }) =>
@@ -10358,6 +10470,9 @@ export function createRpcHandler(
       managedSpend: os.ads.managedSpend.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.spend.managed', input, { actor, orgId }))),
       syncRuns: os.ads.syncRuns.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.sync.runs', input, { actor, orgId }))),
       invoices: os.ads.invoices.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.invoices.list', input, { actor, orgId }))),
+      invoicePostingSource: os.ads.invoicePostingSource.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.invoice.posting_source', input, { actor, orgId })),
+      ),
     },
     // AI agents (ADR-0029). The kernel module owns them; a template of a module that is off answers MODULE_DISABLED.
     chart: {

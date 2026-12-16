@@ -386,6 +386,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    pipelineInsights: async () => ({
+      output: {
+        summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
+        takeaways: [
+          'Chuan hoa mau bao gia de rut ngan thoi gian phan hoi.',
+          'Theo sat cac co hoi o buoc Thuong luong truoc khi chot.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,
@@ -1221,6 +1231,18 @@ function createStubRuntime() {
             },
           ],
           subjectVariants: ['Banh mi cuoi tuan tu {{brand_name}}'],
+        },
+        usage: zeroUsage,
+      }),
+      undefined,
+      undefined,
+      undefined,
+      async () => ({
+        output: {
+          overview: 'Chiến dịch đã gửi 100 thư và giao thành công 95 thư tới hộp thư.',
+          takeaways: [
+            'Tỷ lệ trả lại ở mức 5% với 2 lỗi vĩnh viễn; nên lọc lại danh sách trước lần gửi tiếp theo.',
+          ],
         },
         usage: zeroUsage,
       }),

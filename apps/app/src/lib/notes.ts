@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The notes screens' small rules (issue #1671, #3559, plan docs/plan/notes.md §3.9 and §3.10, docs/plan/notes-v2.md V2-4).
 import {
+  NOTE_EMBED_MAX_IDS,
   NOTE_LIST_VIEWS,
   NOTE_MAX_DEPTH,
   NOTE_TAGS_MAX,
@@ -58,6 +59,66 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isNoteUuid(value: string): boolean {
   return ID.test(value);
+}
+
+export type NoteEmbedType = 'task' | 'project';
+
+export interface NoteEmbedToken {
+  embedType: NoteEmbedType;
+  id: string;
+}
+
+export function parseNoteEmbedToken(inner: string): NoteEmbedToken | null {
+  if (inner.startsWith('task:')) {
+    const id = inner.slice(5);
+    return ID.test(id) ? { embedType: 'task', id: id.toLowerCase() } : null;
+  }
+  if (inner.startsWith('project:')) {
+    const id = inner.slice(8);
+    return ID.test(id) ? { embedType: 'project', id: id.toLowerCase() } : null;
+  }
+  return null;
+}
+
+export function parseNoteEmbedLine(line: string): NoteEmbedToken | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{{') || !trimmed.endsWith('}}')) return null;
+  return parseNoteEmbedToken(trimmed.slice(2, -2));
+}
+
+/** Extracts deduplicated, bounded Task & Project embed UUIDs from standalone `{{task:...}}` / `{{project:...}}` lines outside code fences and backticks. */
+export function extractNoteEmbedIds(body: string): { taskIds: string[]; projectIds: string[] } {
+  if (!body.includes('{{')) return { taskIds: [], projectIds: [] };
+  const taskIds: string[] = [];
+  const projectIds: string[] = [];
+  const seenTasks = new Set<string>();
+  const seenProjects = new Set<string>();
+  const lines = body.replace(/\r\n?/g, '\n').split('\n');
+  let activeFence: { char: '`' | '~'; len: number } | null = null;
+
+  for (const line of lines) {
+    if (activeFence !== null) {
+      if (isClosingFenceLine(line, activeFence)) activeFence = null;
+      continue;
+    }
+    const opened = fenceMarkerOfLine(line);
+    if (opened !== null) {
+      activeFence = opened;
+      continue;
+    }
+    const embed = parseNoteEmbedLine(line);
+    if (embed === null) continue;
+    if (embed.embedType === 'task') {
+      if (!seenTasks.has(embed.id) && taskIds.length < NOTE_EMBED_MAX_IDS) {
+        seenTasks.add(embed.id);
+        taskIds.push(embed.id);
+      }
+    } else if (!seenProjects.has(embed.id) && projectIds.length < NOTE_EMBED_MAX_IDS) {
+      seenProjects.add(embed.id);
+      projectIds.push(embed.id);
+    }
+  }
+  return { taskIds, projectIds };
 }
 
 export function normalizeWikiTitle(value: string): string {
@@ -189,14 +250,44 @@ function stripWikiLinksLinear(line: string): string {
   return out;
 }
 
+function stripEmbedTokensLinear(line: string): string {
+  if (!line.includes('{{')) return line;
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (
+      line[i] === '{' &&
+      line[i + 1] === '{' &&
+      (line.startsWith('task:', i + 2) || line.startsWith('project:', i + 2))
+    ) {
+      const windowEnd = Math.min(line.length, i + 50);
+      const closeOffset = line.slice(i + 2, windowEnd).indexOf('}}');
+      if (closeOffset !== -1) {
+        const close = i + 2 + closeOffset;
+        if (parseNoteEmbedToken(line.slice(i + 2, close)) !== null) {
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+    out += line[i]!;
+    i++;
+  }
+  return out;
+}
+
 /** Turns a note line or selection into plain to-do title text, trimmed and clamped to TODO_TITLE_MAX. */
 export function cleanNoteLineText(raw: string): string {
   const lines = raw
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) =>
-      stripWikiLinksLinear(line.replace(BLOCK_PREFIX, ''))
-        .replace(INLINE_MARKDOWN, (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''))
+      stripEmbedTokensLinear(
+        stripWikiLinksLinear(line.replace(BLOCK_PREFIX, '')).replace(
+          INLINE_MARKDOWN,
+          (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''),
+        ),
+      )
         .replace(/\s+/g, ' ')
         .trim(),
     )
