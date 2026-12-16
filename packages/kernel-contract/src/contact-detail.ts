@@ -946,64 +946,109 @@ function digitCount(token: string): number {
 }
 // For each token, the digits of the run that starts at it: the tokens from there up to the first one with a letter in it (an empty token is skipped), counted up to PHONE_RUN_DIGITS_MIN (a number cut into groups by
 // spaces, slashes and brackets is one run). One backward pass, each token looked at once: linear however many tokens a removed token has after it (a removed token may have no letter either: "-@-.-").
-function digitRuns(tokens: readonly string[], cap = PHONE_RUN_DIGITS_MIN): number[] {
+function digitRuns(tokens: readonly string[]): number[] {
   const runs: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const token = tokens[i] as string;
     if (token === '') runs[i] = runs[i + 1] as number;
     else if (/\p{L}/u.test(token)) runs[i] = 0;
-    else runs[i] = Math.min(cap, digitCount(token) + (runs[i + 1] as number));
+    else runs[i] = Math.min(PHONE_RUN_DIGITS_MIN, digitCount(token) + (runs[i + 1] as number));
   }
   return runs;
 }
-// For each token, the digits of the run that ends at it and the index of the token the run starts at (-1 when there is none): one forward pass, linear, the mirror of `digitRuns`.
-function digitRunsBefore(tokens: readonly string[], cap = PHONE_RUN_DIGITS_MIN): { digits: number[]; start: number[] } {
-  const digits: number[] = [];
-  const start: number[] = [];
-  let carry = 0;
-  let from = -1;
-  tokens.forEach((token, i) => {
-    if (token !== '') {
-      if (/\p{L}/u.test(token)) {
-        carry = 0;
-        from = -1;
-      } else {
-        const own = digitCount(token);
-        if (carry === 0 && own > 0) from = i;
-        carry = Math.min(cap, carry + own);
-        if (carry === 0) from = -1;
-      }
-    }
-    digits.push(carry);
-    start.push(from);
-  });
-  return { digits, start };
-}
-// How the number next to a removed link is read, from the narrow reading of #9153 (kept as it was, a view of its own) to the wide one of #9156. A word may stand between a removed link and the number it announces
-// ("zalo.me em 912/345/678", "zalo.me: số 912/345/678"): up to `gapWords` of them, letters only, up to `gapLetters` long. Letters stuck to a number are read away in the judged text: in front of it ("x912/345/678", up to
-// `before` letters), and in the wide reading after it ("912/345/678x") and inside it ("912/345x678", "912abc345abc678"; up to three letters, a slash where they were between two digits: the phone runs do not strip it, so the
-// groups stay one number that is judged). Only a token with 7 or more digits of its own is read that way: codes such as "ab12cd34ef56" or "500k" next to a link are no phone number.
-interface Reading {
-  gapWord: RegExp;
-  gapWords: number;
-  // The digits a run needs for the sign to be put on it: 7 in the narrow reading (a landline or service number), 9 in the wide one (a mobile number without its 0), so the longer reach does not hold codes and amounts.
-  minDigits: number;
-  readGlued: (token: string) => string;
-}
-const GLUED_INSIDE = /(?<=\p{N})\p{L}{1,3}(?=\p{N})/gu;
-const GLUED_OUTSIDE = /^\p{L}{1,6}(?=\p{N})|(?<=\p{N})\p{L}{1,3}(?=[^\p{L}]|$)/gu;
-const READINGS: Record<'narrow' | 'wide', Reading> = {
-  narrow: { gapWord: /^[(["'\u201c]?\p{L}{1,6}[)\]"'\u201d:;,.]*$/u, gapWords: 2, minDigits: 7, readGlued: (token) => token.replace(/^\p{L}{1,3}(?=\p{N})/u, '') },
-  wide: { gapWord: /^[(["'\u201c]?\p{L}{1,12}[)\]"'\u201d:;,.]*$/u, gapWords: 4, minDigits: 9, readGlued: (token) => (digitCount(token) >= PHONE_RUN_DIGITS_MIN ? token.replace(GLUED_INSIDE, '/').replace(GLUED_OUTSIDE, '') : token.replace(/^\p{L}{1,3}(?=\p{N})/u, '')) },
-};
-// A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number.
-const CALENDAR_TOKEN = /^(?:\d{1,2}[/.-]\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)$/u;
+// A token that is a date or a time of day on its own ("18/12", "18/12/2026", "9:30", "09:30:00"): a run made only of them next to a link is a meeting reminder, no phone number. The day and the month, the hour and the minute
+// must be possible ones: "01-68" or "0/88" is a piece of a number.
+const CALENDAR_DAY_MONTH = /^(\d{1,2})[/.-](\d{1,2})$/u;
+const CALENDAR_TIME = /^(\d{1,2}):(\d{2})(?::\d{2})?(?:[.,]\d{1,3})?$/u;
 // Brackets in front of it and a comma, a colon, a full stop or a closing bracket behind it do not change what it is ("9:30,", "(18/12/2026").
 const CALENDAR_EDGES = /^[([{]+|[)\]},;:.]+$/gu;
 const isCalendarToken = (token: string): boolean => {
   const core = token.replace(CALENDAR_EDGES, '');
-  return CALENDAR_TOKEN.test(core) || isDateRun(core);
+  const dayMonth = CALENDAR_DAY_MONTH.exec(core);
+  if (dayMonth !== null) return Number(dayMonth[1]) >= 1 && Number(dayMonth[1]) <= 31 && Number(dayMonth[2]) >= 1 && Number(dayMonth[2]) <= 12;
+  const time = CALENDAR_TIME.exec(core);
+  if (time !== null) return Number(time[1]) <= 23 && Number(time[2]) <= 59;
+  return isDateRun(core);
 };
+// The window next to a removed link (#9162): the digits of the tokens around it are read as one sequence whatever letters and short words stand among them, so a number cannot be written past a per-token limit ("zalo.me a b c d e
+// 912/345/678", "zalo.me 912abcd345abcd678", "zalo.me 912x34 5x678"). TOKENS_IN_WINDOW tokens are read on each side of the link (it stops at the next removed token); a word of 4 letters or more ends a number that has begun;
+// a date, a time of day, an amount cut by thousands, an address of four numbers, a version or a figure with its unit does not begin or end a number.
+const TOKENS_IN_WINDOW = 10;
+// A number of 7 digits is no contact in the rule (`Tel: 123/4567` is not held), so the window starts at 8. There is no upper limit: digits put after a number do not make it something else.
+const WINDOW_DIGITS_MIN = 8;
+const AMOUNT_TOKEN = /^\d{1,3}(?:[.,]\d{3})+$/u;
+// A figure with its unit or an hour written in Vietnamese: "500k", "1.5tr", "14h30". No slash: a number cut by slashes is never read as an amount.
+const UNIT_TOKEN = /^\d+(?:[.,]\d+)*(?:k|tr|tỷ|ty|đ|d|m|kg|g|cm|mm|km|h\d{0,2}|%|₫)$/iu;
+const IP_TOKEN = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+const WORD_EDGES = /^[(["'\u201c]+|[)\]"'\u201d:;,.]+$/gu;
+type WindowKind = 'filler' | 'short' | 'long' | 'neutral' | 'date' | 'stripped' | 'digits';
+function windowKind(token: string): WindowKind {
+  if (token === '' || !/[\p{L}\p{N}]/u.test(token)) return 'filler';
+  const core = token.replace(WORD_EDGES, '');
+  if (!/[0-9\uff10-\uff19]/u.test(core)) return /^\p{L}{1,3}$/u.test(core) ? 'short' : 'long';
+  if (isCalendarToken(token)) return 'date';
+  if ((AMOUNT_TOKEN.test(core) && digitCount(core) <= 8) || IP_TOKEN.test(core) || UNIT_TOKEN.test(core) || /^v\d/iu.test(core)) return 'neutral';
+  // A token that the phone runs strip whole (a code such as "DH2026001245" or "ABC-2026-001245": its digits are in one run) leaves nothing to read.
+  if (digitCount(core) >= PHONE_RUN_DIGITS_MIN && !/[0-9\uff10-\uff19]/u.test(stripPhoneRuns(core))) return 'neutral';
+  return 'digits';
+}
+const DIGIT_GROUP = /[0-9\uff10-\uff19]+/gu;
+const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
+// The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
+// "9:30", "3/4") and stand among the tokens of digits are a group of the number: a number is not cut short by a group that happens to look like a date, an amount or a figure with a unit. At the ends they are left out.
+// A date with its year, an address or a version is never one, and a number that has no token of digits of its own is not read at all.
+function windowNumber(
+  tokens: readonly string[],
+  kinds: (WindowKind | undefined)[],
+  removed: readonly boolean[],
+  at: number,
+  step: 1 | -1,
+): { first: number; last: number; digits: number; groups: number; letters: boolean } | null {
+  const items: { index: number; kind: WindowKind; digits: number; groups: number }[] = [];
+  let ownTokens = 0;
+  let letters = false;
+  let read = 0;
+  let scanned = 0;
+  for (let i = at + step; i >= 0 && i < tokens.length && read < TOKENS_IN_WINDOW && scanned < 4 * TOKENS_IN_WINDOW; i += step) {
+    if (removed[i]) break;
+    const token = tokens[i] as string;
+    if (token === '') continue;
+    scanned += 1;
+    let kind = kinds[i];
+    if (kind === undefined) {
+      kind = windowKind(token);
+      kinds[i] = kind;
+    }
+    // A sign on its own ("/", "-", "|") stands between the groups of a number without being one of the tokens that are read.
+    if (kind !== 'filler') read += 1;
+    if (kind === 'long') {
+      if (ownTokens > 0) break;
+      items.length = 0;
+      continue;
+    }
+    if ((kind === 'neutral' || kind === 'date') && digitCount(token) > 4) continue;
+    if (kind !== 'digits' && kind !== 'neutral' && kind !== 'date') continue;
+    items.push({ index: i, kind, digits: digitCount(token), groups: (token.match(DIGIT_GROUP) ?? []).length });
+    if (kind === 'digits') {
+      ownTokens += 1;
+      if (/\p{L}/u.test(token)) letters = true;
+    }
+  }
+  if (ownTokens === 0) return null;
+  // At the ends of the number such a figure is what it looks like ("A1 L2026 12/12", "ab12cd34ef56 500k"); among the tokens of digits it is a group of the number.
+  while (items.length > 0 && (items[0] as { kind: WindowKind }).kind !== 'digits') items.shift();
+  while (items.length > 0 && (items[items.length - 1] as { kind: WindowKind }).kind !== 'digits') items.pop();
+  let digits = 0;
+  let groups = 0;
+  for (const item of items) {
+    digits += item.digits;
+    groups += item.groups;
+  }
+  const near = (items[0] as { index: number }).index;
+  const far = (items[items.length - 1] as { index: number }).index;
+  return step === 1 ? { first: near, last: far, digits, groups, letters } : { first: far, last: near, digits, groups, letters };
+}
+
 // The digits a run needs to be a phone number for the scrub: the same 7 as `stripPhoneRuns` (a number of 7 or 8 digits is a landline or a service number, a mobile number without its 0 has 9).
 const PHONE_RUN_DIGITS_MIN = 7;
 // The phone sign put where a removed token stood, in the text that is judged: `Tel:`, the strongest one of the rule (it holds a service number such as `Tel: 1800/1234` as well as a mobile).
@@ -1022,10 +1067,10 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // markRemoved: where a link, an address or a scheme word is taken out right in front of the digits of a phone number (a run of 7 or more, in one token or cut into groups), a phone sign (`Tel:`) stands in the text that is judged
   // (not in what is returned), so the number that the removed token announced is held and not returned ("https://zalo.me 912/345/678", "zalo.me 912 345/678", #9140): the groups of such a number are joined by a character the
   // phone runs do not strip.
-  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false, placed: 'narrow' | 'wide' | null = null): string => {
+  const strip = (clean: string, keepScheme = false, marks = true, markRemoved = false, placed = false): string => {
     const tokens = (marks ? clean.replace(MARK_IN_NUMBER, '') : clean).split(' ');
     const keptTokens: string[] = [];
-    if (placed === null) {
+    if (!placed) {
       // The strip as it was before this change (dev's own): the sign stands where the removed token stood, in front of a run that starts right behind it. It is kept as its own view, so nothing it judged is lost.
       const runs = markRemoved ? digitRuns(tokens) : [];
       tokens.forEach((token, at) => {
@@ -1035,58 +1080,59 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
       });
       return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
     }
-    // (#9140) The number may follow the removed token right away, after a short word or two, or with letters stuck to it, or stand in front of it ("912/345/678 zalo.me"): the judged text gets the phone sign where the number
-    // begins, and the letters stuck to any token of that run are read away. A run made only of dates and times of day is left alone where dev held nothing (a reminder "Họp 18/12/2026 9:30 zalo.me" is no phone number).
-    const reading = READINGS[placed];
-    const bare = tokens.map((token) => reading.readGlued(token));
-    const ahead = digitRuns(bare, reading.minDigits);
-    const behind = digitRunsBefore(bare, reading.minDigits);
-    // The first token at or after each index that has a letter in it (the end of the run that starts there), and the count of tokens with digits that are no date or time of day, up to each index.
-    const letterAt: number[] = Array.from({ length: tokens.length + 1 }, () => tokens.length);
-    for (let i = tokens.length - 1; i >= 0; i -= 1) letterAt[i] = /\p{L}/u.test(bare[i] as string) ? i : (letterAt[i + 1] as number);
-    const other: number[] = [0];
-    bare.forEach((token) => other.push((other[other.length - 1] as number) + (digitCount(token) > 0 && !isCalendarToken(token) ? 1 : 0)));
-    const calendarOnly = (from: number, to: number): boolean => (other[to + 1] as number) - (other[from] as number) === 0;
-    const signAt = new Set<number>();
-    const cutDiff: number[] = Array.from({ length: tokens.length + 1 }, () => 0);
-    const mark = (from: number, to: number): void => {
-      signAt.add(from);
-      cutDiff[from] = (cutDiff[from] as number) + 1;
-      cutDiff[to + 1] = (cutDiff[to + 1] as number) - 1;
-    };
-    const removed = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
-    // A token with no letter and no digit ("-", "|", "(") stands between a link and a short word without counting as one.
-    const isFiller = (token: string): boolean => token === '' || !/[\p{L}\p{N}]/u.test(token);
+    // (#9162) The window next to each removed link: its digits are read as one sequence whatever letters and short words stand among them, and the judged text gets the phone sign in front of that number.
+    const removedAt = tokens.map((token) => token !== '' && !(keepScheme && isBareScheme(token)) && isContactToken(token));
+    const kinds: (WindowKind | undefined)[] = Array.from({ length: tokens.length });
+    // Tokens made of digits and the signs of a phone number only, in a run of 7 digits or more ("1903 4567 8901"): the phone runs strip them whole, so they are no part of what the window reads.
+    for (let i = 0; i < tokens.length; ) {
+      let end = i;
+      let count = 0;
+      while (end < tokens.length && (tokens[end] === '' || PURE_PHONE_TOKEN.test(tokens[end] as string))) {
+        count += digitCount(tokens[end] as string);
+        end += 1;
+      }
+      if (end === i) i += 1;
+      else {
+        if (count >= PHONE_RUN_DIGITS_MIN) for (let k = i; k < end; k += 1) kinds[k] = 'stripped';
+        i = end;
+      }
+    }
+    const numbers: { first: number; last: number }[] = [];
     tokens.forEach((token, at) => {
-      if (!removed[at]) return;
-      let next = at + 1;
-      let gap = 0;
-      while (next < tokens.length && gap < reading.gapWords && !removed[next] && (isFiller(tokens[next] as string) || reading.gapWord.test(tokens[next] as string))) {
-        if (!isFiller(tokens[next] as string)) gap += 1;
-        next += 1;
-      }
-      if ((ahead[next] as number) >= reading.minDigits) {
-        const last = (letterAt[next] as number) - 1;
-        if (!calendarOnly(next, last)) mark(next, last);
-      }
-      let back = at - 1;
-      gap = 0;
-      while (back >= 0 && gap < reading.gapWords && !removed[back] && (isFiller(tokens[back] as string) || reading.gapWord.test(tokens[back] as string))) {
-        if (!isFiller(tokens[back] as string)) gap += 1;
-        back -= 1;
-      }
-      if (back >= 0 && (behind.digits[back] as number) >= reading.minDigits) {
-        const from = behind.start[back] as number;
-        if (!calendarOnly(from, back)) mark(from, back);
+      if (!removedAt[at]) return;
+      for (const step of [1, -1] as const) {
+        const found = windowNumber(tokens, kinds, removedAt, at, step);
+        // One group of digits is stripped by the phone runs on its own: only a number cut into groups needs the window.
+        // A number with letters among its digits needs 9, a mobile number without its 0: codes of two or three small figures next to a link are no phone number.
+        if (found === null || found.groups < 2 || found.digits < (found.letters ? WINDOW_DIGITS_MIN + 1 : WINDOW_DIGITS_MIN)) continue;
+        // Tokens of digits with only spaces and signs between them ("1903 4567 8901") are one run that the phone runs strip whole: nothing to read.
+        let plainRun = true;
+        for (let i = found.first; i <= found.last && plainRun; i += 1) plainRun = kinds[i] === 'digits' || kinds[i] === 'filler' || tokens[i] === '';
+        if (plainRun && !/[0-9\uff10-\uff19]/u.test(stripPhoneRuns(tokens.slice(found.first, found.last + 1).join(' ')))) continue;
+        numbers.push(found);
       }
     });
-    let cutting = 0;
+    const starts = new Map<number, number>();
+    let reach = -1;
+    for (const number of numbers.sort((a, b) => a.first - b.first)) {
+      if (number.first <= reach) continue;
+      starts.set(number.first, number.last);
+      reach = number.last;
+    }
+    let skipTo = -1;
     tokens.forEach((token, at) => {
-      cutting += cutDiff[at] as number;
-      if (token === '') return;
-      if (signAt.has(at)) keptTokens.push(REMOVED_TOKEN_MARK);
-      if (removed[at]) return;
-      keptTokens.push(cutting > 0 ? reading.readGlued(token) : token);
+      if (at <= skipTo || token === '' || removedAt[at]) return;
+      const last = starts.get(at);
+      if (last === undefined) {
+        keptTokens.push(token);
+        return;
+      }
+      // The digits of the tokens, whatever stood between them, in groups of three joined by slashes: the phone runs do not strip a slash, and the rule holds such a chain after a phone sign.
+      let digits = '';
+      for (let i = at; i <= last; i += 1) if (!removedAt[i]) digits += ((tokens[i] as string).match(DIGIT_GROUP) ?? []).join('');
+      // A bar after it keeps a figure that follows from joining the phone run that is stripped ("912/345/678 1.500.000").
+      keptTokens.push(REMOVED_TOKEN_MARK, (digits.match(/.{1,3}/gu) ?? []).join('/'), '|');
+      skipTo = last;
     });
     return stripPhoneRuns(keptTokens.join(' ')).replace(/\s+/g, ' ').trim();
   };
@@ -1114,7 +1160,7 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   for (const view of devViews) {
     const own = strip(view);
     if (own === '' || holds(own)) return '';
-    for (const variant of [strip(view, true), strip(view, false, true, true), strip(view, false, true, true, 'narrow'), strip(view, false, true, true, 'wide')]) if (variant !== own && holds(variant)) return '';
+    for (const variant of [strip(view, true), strip(view, false, true, true), strip(view, false, true, true, true)]) if (variant !== own && holds(variant)) return '';
   }
   // (#9117) The text stripped the way it was before the marks were taken off (a mark kept where it stands), as written and with the digits read as ASCII: a mark that made the old strip join a chain and fail closed is
   // not simply dropped now. Fails closed when either still holds. Without a mark in the text it is the same strip as below.
@@ -1132,10 +1178,8 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
   // (#9140) The text stripped with a phone word where a link, an address or a scheme word was taken out in front of a mobile-sized number: fails closed when that holds. It only adds holds.
   const withMark = strip(folded, false, true, true);
   if (withMark !== collapsed && holds(withMark)) return '';
-  // (#9140) And with the sign where the number begins when it stands in front of the removed token, or a short word or letters stand between them: a view of its own next to the one above, so it can only add holds.
-  for (const reading of ['narrow', 'wide'] as const) {
-    const withPlaced = strip(folded, false, true, true, reading);
-    if (withPlaced !== collapsed && withPlaced !== withMark && holds(withPlaced)) return '';
-  }
+  // (#9140, #9162) And with the digits next to a removed link read as one number, whatever stands among them: a view of its own next to the one above, so it can only add holds.
+  const withWindow = strip(folded, false, true, true, true);
+  if (withWindow !== collapsed && withWindow !== withMark && holds(withWindow)) return '';
   return [...collapsed].slice(0, maxCodePoints).join('').trim();
 }
