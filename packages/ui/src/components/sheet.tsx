@@ -25,7 +25,7 @@ function SheetOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
     <DialogPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-foreground/30 backdrop-blur-[2px] data-closed:pointer-events-none",
+        "fixed inset-0 isolate z-50 bg-foreground/30 data-closed:pointer-events-none",
         className
       )}
       {...props}

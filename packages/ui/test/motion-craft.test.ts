@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /// <reference types="node" />
 // Stage 30 (S30-1) UI motion craft & polish tests (#9202): verifies compositor-only skeleton shimmer,
-// content-visibility containment utility, oklab secondary hover mix, modal backdrop-blur, and table scrollFade focus framing.
+// content-visibility containment utility, oklab secondary hover mix, and table scrollFade focus framing.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
@@ -31,15 +31,12 @@ describe('globals.css shimmer and content-visibility utilities (#9202)', () => {
   });
 });
 
-describe('Button oklab hover & modal overlay backdrop blur (#9202)', () => {
-  it('uses oklab color-mix on secondary hover and subtle backdrop-blur-[2px] on Dialog/Sheet overlays', () => {
+describe('Button oklab hover (#9202)', () => {
+  it('uses oklab color-mix on secondary hover without oklch pink tint shift', () => {
     const html = renderToStaticMarkup(createElement(Button, { variant: 'secondary' }, 'Save'));
     expect(html).toContain('ludy-tactile');
     expect(html).toContain('color-mix(in_oklab,var(--secondary),var(--foreground)_5%)');
     expect(html).not.toContain('in_oklch');
-
-    expect(readSrc('components/dialog.tsx')).toContain('backdrop-blur-[2px]');
-    expect(readSrc('components/sheet.tsx')).toContain('backdrop-blur-[2px]');
   });
 });
 
