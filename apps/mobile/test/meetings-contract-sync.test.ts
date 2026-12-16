@@ -14,6 +14,7 @@ import {
   AGENDA_PREP_LINE_MAX,
   AGENDA_PREP_MAX_ITEMS,
   buildMinutesShareUrl,
+  buildSaveSummaryPayload,
   buildTranscriptSearchInput,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -24,6 +25,12 @@ import {
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
   OPEN_ACTIONS_OFFSET_MAX,
+  RESULT_DECISION_MAX,
+  RESULT_DECISIONS_MAX,
+  RESULT_SUMMARY_MAX,
+  SECTION_TEXT_MAX,
+  SECTIONS_MAX,
+  SUMMARY_TEMPLATE_SECTIONS,
 } from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
@@ -84,14 +91,22 @@ interface ContractExports {
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
   OPEN_ACTIONS_OFFSET_MAX: number;
+  RESULT_DECISION_MAX: number;
+  RESULT_DECISIONS_MAX: number;
+  RESULT_SUMMARY_MAX: number;
+  SECTION_TEXT_MAX: number;
+  SECTIONS_MAX: number;
+  SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
   zActionItemDismiss: ContractSchema;
   zAgendaPrep: ContractSchema;
+  zDraftReview: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zMeetingResultSave: ContractSchema;
   zMeetingSearchInput: ContractSchema;
   zMinutesLinkCreate: ContractSchema;
   zMinutesLinkCreated: ContractSchema;
@@ -100,6 +115,11 @@ interface ContractExports {
   zMinutesLinkSwitchGet: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
+  zResultPublish: ContractSchema;
+  zSummarized: ContractSchema;
+  zSummaryCopy: ContractSchema;
+  zSummaryRef: ContractSchema;
+  zSummaryStatus: ContractSchema;
 }
 
 interface RecorderExports {
@@ -361,6 +381,66 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect(buildMinutesShareUrl(SERVER, { path: createdSample.path, token: createdSample.token })).toBe(
       `${SERVER}${MINUTES_PAGE_PATH}#${token}`,
     );
+
+    expect(RESULT_SUMMARY_MAX).toBe(contract.RESULT_SUMMARY_MAX);
+    expect(RESULT_DECISION_MAX).toBe(contract.RESULT_DECISION_MAX);
+    expect(RESULT_DECISIONS_MAX).toBe(contract.RESULT_DECISIONS_MAX);
+    expect(SECTION_TEXT_MAX).toBe(contract.SECTION_TEXT_MAX);
+    expect(SECTIONS_MAX).toBe(contract.SECTIONS_MAX);
+    expect(SUMMARY_TEMPLATE_SECTIONS).toEqual(contract.SUMMARY_TEMPLATE_SECTIONS);
+
+    const generalSave = buildSaveSummaryPayload({
+      meetingId: MEETING_ID,
+      template: 'general',
+      summaryText: '  Tóm tắt ngắn gọn  ',
+      sectionValues: {},
+      decisions: ['  Chốt ngân sách  ', '   '],
+      basedOn: '2026-12-10T08:00:00.000Z',
+    });
+    expect(generalSave.ok).toBe(true);
+    if (generalSave.ok) {
+      expect(contract.zMeetingResultSave.safeParse(generalSave.payload).success).toBe(true);
+    }
+
+    const briefingSave = buildSaveSummaryPayload({
+      meetingId: MEETING_ID,
+      template: 'briefing',
+      summaryText: '',
+      sectionValues: { progress: 'Xong giai đoạn 1', issues: '' },
+      decisions: ['Duyệt kế hoạch tuần tới'],
+      basedOn: null,
+    });
+    expect(briefingSave.ok).toBe(true);
+    if (briefingSave.ok) {
+      expect(contract.zMeetingResultSave.safeParse(briefingSave.payload).success).toBe(true);
+    }
+
+    expect(contract.zSummaryRef.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zSummaryStatus.safeParse({
+        meetingId: MEETING_ID,
+        enabled: false,
+        reason: 'budget',
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zSummarized.safeParse({
+        meetingId: MEETING_ID,
+        runId: FILE_ID,
+        state: 'ready',
+        errorCode: null,
+      }).success,
+    ).toBe(true);
+    expect(contract.zSummaryCopy.safeParse({ meetingId: MEETING_ID, runId: FILE_ID }).success).toBe(true);
+    expect(
+      contract.zDraftReview.safeParse({
+        meetingId: MEETING_ID,
+        confirmed: true,
+        ids: [FILE_ID],
+        transcript: 'abc123',
+      }).success,
+    ).toBe(true);
+    expect(contract.zResultPublish.safeParse({ meetingId: MEETING_ID, confirmed: true }).success).toBe(true);
   });
 });
 
