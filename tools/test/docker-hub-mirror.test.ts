@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // CI pulls Docker Hub images through a mirror (#9467): anonymous Docker Hub pulls from shared runner addresses fail with 429.
-// Service containers and `docker run` name the mirror directly (a daemon restart would stop service containers), jobs that build
-// or start the compose stack point the daemon at the mirror before their first docker command, and BuildKit gets it too.
+// Service containers name the mirror directly (a daemon restart would stop them), the db job pulls MinIO from the mirror and
+// falls back to Docker Hub, jobs without services point the daemon at the mirror before their first docker command, and
+// BuildKit gets it too.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -50,7 +51,7 @@ describe('Docker Hub mirror in CI (#9467)', () => {
         .join('\n');
       const at = text.indexOf(MIRROR_STEP);
       expect(at, name).toBeGreaterThan(-1);
-      const firstDocker = text.search(/docker (build|run|compose)|\$COMPOSE|setup-buildx-action|stack:up/);
+      const firstDocker = text.search(/docker (build|run|compose)|\$COMPOSE|setup-buildx-action|stack:up|tools\/backup\/drill\.mjs/);
       expect(firstDocker, name).toBeGreaterThan(at);
     }
   });
