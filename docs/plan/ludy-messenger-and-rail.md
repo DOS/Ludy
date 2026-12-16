@@ -9,7 +9,7 @@
 ## 1. Goal, OPC/SME Fit, and Non-Goals
 
 ### 1.1 Product Goal
-To unify the fragmented Ludy experience into a cohesive, Lark-style daily workspace. We will replace the legacy top-left app switcher with a persistent vertical App Rail for 1-click switching, introduce Ludy Messenger for deep business integration, establish an Always-on Vy Workspace Channel, and package it all in a native-feeling Desktop Client (`apps/desktop`).
+To unify the fragmented Ludy experience into a cohesive, Lark-style daily workspace powered by an AI-Native core. We will replace the legacy top-left app switcher with a persistent vertical App Rail for 1-click switching, introduce Ludy Messenger for deep business integration, establish an Always-on Vy Workspace Channel, and package it all in a native-feeling Desktop Client (`apps/desktop`).
 
 ### 1.2 OPC/SME AI-First Scope Gate
 
@@ -22,6 +22,7 @@ To unify the fragmented Ludy experience into a cohesive, Lark-style daily worksp
 | **5. Proportionate security** | Tenancy, RLS, AGPL `docker compose up` | Native desktop client loads the Web SPA; realtime transport via SSE/WebSocket/Postgres LISTEN with strict `org_id` + RLS tenancy. |
 
 ### 1.3 Explicit Non-Goals
+- **No Bolted-on Assistant Anti-Pattern:** NEVER open Vy or the default workspace to an empty "How can I assist you today?" screen with generic hardcoded prompt chips. NEVER bolt on separate duplicated AI menus isolated from the real business apps.
 - **No Enterprise Bloat:** No complex matrix org permissions.
 - **No Voice/Video Rebuild:** V1 will not build custom voice/video calling; focus is asynchronous and text-based business messaging.
 - **No Iframes:** The desktop client loads the unified Web SPA directly.
@@ -32,7 +33,8 @@ To unify the fragmented Ludy experience into a cohesive, Lark-style daily worksp
 
 The legacy app switcher dropdown is replaced by a persistent vertical App Rail.
 
-- **Apps:** Messenger, Vy, Collaboration, Finance, CRM, Marketing, eSign, HRM, Analytics.
+- **AI-Native Core (Vy Proactive Stream):** Vy (Everything / Proactive Stream) is the #1 top entry in the App Rail, above or alongside Messenger, never a side toy. Opening it shows live chronological context briefs, anomalies, draft previews, live Ludy business records (vouchers, deals, eSign contracts), and inline interactive decision cards right inside the thread.
+- **Apps:** Vy, Messenger, Collaboration, Finance, CRM, Marketing, eSign, HRM, Analytics.
 - **Interactions:** 1-click switching between apps.
 - **Badging:** Unified unread and attention badges on the rail icons.
 - **Modes:** Supports compact and collapsed rail modes for focus.
@@ -40,22 +42,24 @@ The legacy app switcher dropdown is replaced by a persistent vertical App Rail.
 
 ---
 
-## 3. Always-on Vy Workspace Channel
+## 3. Always-on Vy Workspace & Unified Right-Hand Rail
 
 Following `DESIGN.md` Section 1.1, Vy is the ONLY user-facing conversational Q&A and task-dispatch interface.
-- **Placement:** Vy sits as a persistent channel right beneath Messenger, consolidating previously fragmented multi-bot lists.
-- **Features:** 
-  - Proactive coworker approval feed.
-  - Tasks rail ("Ready for review", "Suggested", "Scheduled").
-  - `@Vy` invocation inside team channels to bring Vy into human conversations.
+
+- **Unified Right-Hand "Tasks & Activity" Rail:** Merges tasks and activity streams.
+  - **Statuses & Filters:** "All", "Needs input" (red), "Ready for review" (green for autonomous drafts already prepared by Ly, Dy, Uy, Ky), "Suggested" (with 1-click "Start"), and "Tracking" (scheduled background watches).
+  - **Transparent Task Detail View:** Clicking any suggested/drafted task shows the exact Ludy source records read, a concrete step-by-step plan (1 -> 2 -> 3), and a single "Start Task" or "Approve" action with zero black-box magic.
+- **Persistent Background Watches / Space Threads:** Support org/app-scoped proactive watch streams with live unread/attention dots (e.g., cashflow/AR anomalies, expiring contracts, ad spend drift) that run continuously in the background and only raise "Needs input" or "Ready for review" when human judgment is genuinely needed.
 
 ---
 
 ## 4. Ludy Messenger Module (Deep Business Integration)
 
+Messenger is natively AI-woven, strictly following the Vy-only invariant.
+
 - **Structure:** Org-wide, department, and project channels, plus Direct Messages (DMs).
 - **Deep Linking:** Object-linked threads attach live Finance vouchers, CRM deals, eSign envelopes, and Tasks as interactive cards instead of static screenshots.
-- **Approvals:** 1-click approval cards embedded directly in chat, executing via `Runtime.execute()` to preserve the single write path.
+- **AI Integration:** Team channels, DMs, object-linked threads, 1-click approval cards, and `@Vy` share the exact same kernel records and "Tasks & Activity" rail. Zero screenshot copy-pasting, zero fragmented 5-bot lists. Vy remains the ONLY conversational and dispatch interface; operational coworkers (Ly, Dy, Uy, Ky) surface autonomous domain drafts and watches.
 - **Tenancy & Transport:** Strict `org_id` and RLS isolation. Realtime transport uses SSE/WebSocket over Postgres LISTEN or outbox pattern.
 - **Defaults:** 1-person orgs default to a streamlined view (Vy + feed).
 - **Mobile:** Mobile push notification plan via `apps/mobile`.
