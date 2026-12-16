@@ -65,7 +65,9 @@ function sameServer(a: string, b: string): boolean {
   const x = new URL(a);
   const y = new URL(b);
   const overrides = (u: URL): boolean => ['host', 'hostaddr', 'port', 'service'].some((k) => u.searchParams.has(k));
-  if (overrides(x) || overrides(y)) return false;
+  if (overrides(x) || overrides(y) || x.searchParams.has('options')) return false;
+  // The same login too: a fresh migration as another role would own what it builds, a clone owns what root built.
+  if (decodeURIComponent(x.username) !== decodeURIComponent(y.username)) return false;
   return x.hostname === y.hostname && (x.port || '5432') === (y.port || '5432');
 }
 
@@ -148,7 +150,10 @@ async function cloneBlocker(root: pg.ClientBase, adminUrl: string, target: strin
              AND t.daticurules IS NOT DISTINCT FROM s.daticurules) AS locale_match,
             t.datacl IS NOT NULL AS has_acl,
             (SELECT count(*)::int FROM pg_catalog.pg_stat_activity a WHERE a.datname = t.datname) AS sessions,
-            (SELECT count(*)::int FROM pg_catalog.pg_db_role_setting r WHERE r.setdatabase = t.oid) AS settings
+            (SELECT count(*)::int FROM pg_catalog.pg_db_role_setting r WHERE r.setdatabase IN (t.oid, s.oid))
+              + (SELECT count(*)::int FROM pg_catalog.pg_shdescription d WHERE d.objoid IN (t.oid, s.oid) AND d.classoid = 'pg_catalog.pg_database'::regclass)
+              + (SELECT count(*)::int FROM pg_catalog.pg_shseclabel l WHERE l.objoid IN (t.oid, s.oid) AND l.classoid = 'pg_catalog.pg_database'::regclass)
+              + (CASE WHEN t.datconnlimit <> s.datconnlimit THEN 1 ELSE 0 END) AS settings
        FROM pg_catalog.pg_database t, pg_catalog.pg_database s
       WHERE t.datname = $1 AND s.datname = $2`,
     [target, template],
@@ -158,7 +163,8 @@ async function cloneBlocker(root: pg.ClientBase, adminUrl: string, target: strin
   if (!row.owner_match) return 'owner differs from the template';
   if (!row.locale_match) return 'encoding or locale differs from the template';
   if (row.has_acl) return 'database has grants of its own';
-  if (row.settings > 0) return 'database has settings of its own';
+  // Database-level settings, comments and labels are not copied by CREATE DATABASE ... TEMPLATE, on either side.
+  if (row.settings > 0) return 'database or template has database-level settings, comments or labels';
   if (row.sessions > 0) return 'database has open sessions';
   const probe = new pg.Client({ connectionString: adminUrl, application_name: 'ludy-test-template-probe' });
   await probe.connect();
@@ -241,7 +247,12 @@ export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realM
     const root = new pg.Client({ connectionString: rootUrl, application_name: 'ludy-test-template-clone' });
     await root.connect();
     try {
-      const blocker = await cloneBlocker(root, options.adminUrl, target, template);
+      let blocker: string | null;
+      try {
+        blocker = await cloneBlocker(root, options.adminUrl, target, template);
+      } catch (error) {
+        blocker = `check failed (${(error as Error).message})`;
+      }
       if (blocker !== null) {
         log(`migrating ${target} for real: ${blocker}`);
         return await passThrough();

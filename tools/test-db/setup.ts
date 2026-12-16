@@ -17,6 +17,7 @@ vi.mock('../../packages/db/src/migrate.ts', async (importOriginal) => {
       template: template === '' ? undefined : template,
       rootUrl: process.env['LUDY_TEST_ADMIN_URL']?.trim() || undefined,
       contextTokenKey: process.env['LUDY_CONTEXT_TOKEN_KEY'],
+      log: (m) => console.info(`[db template] ${m}`),
       optedOut: () => migratesDirectly(expect.getState().testPath),
     }),
   };
