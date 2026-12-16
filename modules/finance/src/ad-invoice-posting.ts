@@ -3,6 +3,7 @@ import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest, type AdInvoicePostingSource } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { lastDayOf } from './marketplace-settlement-months.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
 
 export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
   const { adInvoiceId, rate } = req.adInvoicePosting;
@@ -29,11 +30,12 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
   // I need to look up the legal entity regime to determine default account.
+  const resolvedLeId = await resolveLegalEntity(ctx, source.legalEntityId);
   const regimeRow = await ctx.trx
     .selectFrom('ludy_finance.legal_entity_books')
     .select('regime')
     .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', source.legalEntityId)
+    .where('legal_entity_id', '=', resolvedLeId)
     .executeTakeFirst();
   const regime = regimeRow?.regime ?? 'TT133';
   
@@ -85,7 +87,7 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
 
   return {
     date: source.issueDate ?? lastDayOf(source.month),
-    legalEntityId: source.legalEntityId,
+    legalEntityId: resolvedLeId,
     description: `Posted Ad Invoice ${source.externalInvoiceId} (${source.month})`,
     lines,
 
