@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -31,7 +32,7 @@ import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, RowsSkeleton, TableSkeleton } from '../components/ui.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -75,11 +76,11 @@ function ContactConversations({ partyId }: { partyId: string }) {
     <div data-testid="contact-conversations" className="mt-3">
       <p className="mb-2 text-sm font-medium text-muted-foreground">{t('conversations.title')}</p>
       {conversations.isLoading ? (
-        <p className="text-sm text-subtle-foreground">{t('loading')}</p>
+        <RowsSkeleton rows={2} />
       ) : conversations.error ? (
         <LoadError error={conversations.error} refetch={conversations.refetch} isFetching={conversations.isFetching} />
       ) : (conversations.data?.length ?? 0) === 0 ? (
-        <p className="text-sm text-subtle-foreground">{t('conversations.empty')}</p>
+        <Empty compact title={t('conversations.empty')} />
       ) : (
         <ul className="space-y-1 text-sm">
           {conversations.data?.map((c) => (
@@ -111,11 +112,11 @@ function ContactTimeline({ partyId }: { partyId: string }) {
     <div data-testid="contact-timeline">
       <p className="mb-2 text-sm font-medium text-muted-foreground">{t('timeline')}</p>
       {timeline.isLoading ? (
-        <p className="text-sm text-subtle-foreground">{t('loading')}</p>
+        <RowsSkeleton rows={3} />
       ) : timeline.error ? (
         <LoadError error={timeline.error} refetch={timeline.refetch} isFetching={timeline.isFetching} />
       ) : (timeline.data?.items.length ?? 0) === 0 ? (
-        <p className="text-sm text-subtle-foreground">{t('timelineEmpty')}</p>
+        <Empty compact title={t('timelineEmpty')} />
       ) : (
         <ol className="space-y-1 text-sm">
           {timeline.data?.items.map((e) => (
@@ -169,7 +170,7 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
         </SheetHeader>
         <SheetBody className="space-y-4">
           <Tabs value={tab} onValueChange={(v) => setTab(v as 'overview' | 'deals' | 'notes')}>
-            <TabsList aria-label={t('sheet.tabsLabel')} className="w-full justify-start overflow-x-auto">
+            <TabsList aria-label={t('sheet.tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">
               <TabsTrigger value="overview" data-testid="contact-tab-overview">
                 {t('sheet.overview')}
               </TabsTrigger>
@@ -181,7 +182,7 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="overview" className="space-y-4 pt-3">
+            <TabsContent value="overview" keepMounted className="space-y-4 pt-3">
               {editing ? (
                 <EditParty party={contact} ns="contacts" kind={contact.kind} onDone={() => setEditing(false)} />
               ) : (
@@ -244,13 +245,13 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
               <ContactAttention partyId={contact.id} canEdit={canEdit} />
             </TabsContent>
 
-            <TabsContent value="deals" className="space-y-4 pt-3">
+            <TabsContent value="deals" keepMounted className="space-y-4 pt-3">
               <ContactDeals contact={contact} canEdit={canEdit} />
               <ContactConversations partyId={contact.id} />
               {meetingsInstalled() && <LinkedMeetings kind="party" targetId={contact.id} />}
             </TabsContent>
 
-            <TabsContent value="notes" className="space-y-4 pt-3">
+            <TabsContent value="notes" keepMounted className="space-y-4 pt-3">
               {notesInstalled() && <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: contact.id }} headingId={`notes-${contact.id}`} label={tn('panel.toggleOf', { name: contact.name })} />}
               <ContactTimeline partyId={contact.id} />
             </TabsContent>
@@ -309,6 +310,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [section, setSection] = useState<'list' | 'enrichment'>('list');
+  const [enrichmentMounted, setEnrichmentMounted] = useState(false);
   // Bumped when a KPI card sets the filter programmatically so ViewTabs drops any selected saved view (#3489).
   const [viewClear, setViewClear] = useState(0);
   const filters: FilterAst = contactFilterToAst(bar);
@@ -467,7 +469,14 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         }
       />
       {canEdit && <AddContactPanel kind={kind} open={adding} onOpenChange={setAdding} onSaved={saved} onOpenExisting={showContact} />}
-      <Tabs value={section} onValueChange={(v) => setSection(v as 'list' | 'enrichment')}>
+      <Tabs
+        value={section}
+        onValueChange={(v) => {
+          const next = v as 'list' | 'enrichment';
+          setSection(next);
+          if (next === 'enrichment') setEnrichmentMounted(true);
+        }}
+      >
         <TabsList aria-label={t('views.tabsLabel')} className="mb-3 w-fit">
           <TabsTrigger value="list" data-testid="contacts-view-list">
             {t('views.list')}
@@ -476,12 +485,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             {t('views.enrichment')}
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="enrichment">
-          {section === 'enrichment' && (
-            <CrmEnrichmentPanel canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+        <TabsContent value="enrichment" keepMounted>
+          {(enrichmentMounted || section === 'enrichment') && (
+            <CrmEnrichmentPanel key={`${slug}:${mode}`} canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
           )}
         </TabsContent>
-        <TabsContent value="list">
+        <TabsContent value="list" keepMounted>
       {kpi.total > 0 && (
         <StatStrip columns={4} className="mb-4" data-testid={mode === 'companies' ? 'companies-stat-strip' : 'contacts-stat-strip'}>
           <StatCard
@@ -566,9 +575,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
               aria-label={popoverFilterCount > 0 ? t('filters.buttonCount', { count: String(popoverFilterCount) }) : t('filters.button')}
               render={<Button type="button" variant="outline" size="sm" className={`shrink-0 ${PHONE_TARGET}`} />}
             >
-              <svg className="size-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
-              </svg>
+              <ProjectIcon name="filters" className="size-3.5 shrink-0" />
               {t('filters.button')}
               {popoverFilterCount > 0 && (
                 <Badge variant="secondary" className="ml-1 tabular-nums" data-testid="contact-filter-count">
@@ -684,7 +691,7 @@ export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 
   const f = useFormat();
   return (
     <TableRow
-      className="cursor-pointer"
+      className="cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_none_auto_48px] max-sm:[contain-intrinsic-size:auto_none_auto_160px] not-supports-[content-visibility:auto]:[contain:layout_style_paint]"
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('a,button,input,select,textarea')) return;
         onToggle();

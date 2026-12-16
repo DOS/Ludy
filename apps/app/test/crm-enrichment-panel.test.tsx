@@ -90,6 +90,7 @@ const testState = vi.hoisted(() => ({
   dyHint: null as CrmEnrichmentDyHintOutput | null,
   websiteProbe: null as CrmEnrichmentWebsiteProbeOutput | null,
   applyCalls: [] as Array<Record<string, unknown>>,
+  applyError: null as unknown,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -126,6 +127,7 @@ vi.mock('../src/lib/api.ts', async () => {
             if (route === 'crm.enrichment.websiteProbe') return testState.websiteProbe;
             if (route === 'crm.enrichment.apply') {
               if (input) testState.applyCalls.push(input);
+              if (testState.applyError) throw testState.applyError;
               return { appliedCount: 1, skippedCount: 0, updatedParties: [] };
             }
             return {};
@@ -285,6 +287,7 @@ describe('CrmEnrichmentPanel (#8943)', () => {
       probedAt: '2026-12-15T00:00:00.000Z',
     };
     testState.applyCalls = [];
+    testState.applyError = null;
     testState.queryClient.clear();
   });
 
@@ -376,6 +379,60 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     });
     await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-dy-card"]')), 'dy hint card');
     expect(rootNode.querySelector('[data-testid="enrichment-dy-card"]')?.textContent).toContain('AI đang tắt');
+    expect(rootNode.querySelector('[data-testid="coworker-attribution"]')).not.toBeNull();
+  });
+
+  it('uses NavIcon instead of bespoke SVGs, shows ProposalSurface with AI badge when Dy returns ok, and rolls back Shield address apply on error (#9225)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const panelSrc = readFileSync(new URL('../src/components/crm-enrichment-panel.tsx', import.meta.url), 'utf8');
+    expect(panelSrc).not.toContain('<svg');
+
+    const ssrHtml = renderSsr('vi');
+    expect(ssrHtml).toContain('lucide');
+
+    testState.dyHint = {
+      ai: 'ok',
+      summary: 'Ưu tiên bổ sung số điện thoại trước.',
+      priorities: [{ property: 'phone', reason: 'Còn thiếu ở 3 hồ sơ có cơ hội.' }],
+      tainted: true,
+    };
+
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <CrmEnrichmentPanel canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-ask-dy"]')), 'ready');
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-ask-dy"]') as FakeDomNode);
+    });
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="proposal-source-tag"]')), 'dy proposal rendered');
+    const dyCard = rootNode.querySelector('[data-testid="enrichment-dy-card"]');
+    expect(dyCard?.className).toContain('border-dashed');
+    expect(dyCard?.textContent).toContain('Ưu tiên bổ sung số điện thoại trước.');
+
+    // Failed applyAddress rolls back optimistic mstAddressDrift removal so retry remains available.
+    testState.applyError = new Error('temporary failure');
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="shield-apply-address"]')), 'shield apply present');
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="shield-apply-address"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.applyCalls.length === 1, 'apply attempted');
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-slot="alert"]')), 'error alert shown');
+    expect(rootNode.querySelector('[data-slot="alert"]')?.textContent).toContain('temporary failure');
+    expect(rootNode.querySelector('[data-testid="shield-apply-address"]')).not.toBeNull();
   });
 
   it('renders Data Hygiene & Risk Shield alerts cleanly with AI off and applies tax-registered address on user click (#9083)', async () => {

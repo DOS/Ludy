@@ -297,6 +297,70 @@ describe('ContactAttention card (#4993)', () => {
     expect(aiOffHtml).not.toContain('data-testid="attention-mark-seen"');
     expect(aiOffHtml).not.toContain('data-testid="followup-ask"');
   });
+
+  it('renders skeleton rows while loading, Empty component when empty, and dismissing fade per row (#9225)', () => {
+    const loadingHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ContactAttentionView
+          items={[]}
+          isLoading
+          error={null}
+          canEdit
+          aiEnabled={false}
+          slug="demo-org"
+          pendingKey={null}
+          markError={null}
+          onMarkSeen={() => undefined}
+        />,
+      ),
+    );
+    expect(loadingHtml).toContain('data-slot="skeleton"');
+
+    const emptyHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ContactAttentionView
+          items={[]}
+          isLoading={false}
+          error={null}
+          canEdit
+          aiEnabled={false}
+          slug="demo-org"
+          pendingKey={null}
+          markError={null}
+          onMarkSeen={() => undefined}
+        />,
+      ),
+    );
+    expect(emptyHtml).toContain('data-testid="contact-attention-empty"');
+    expect(emptyHtml).toContain('data-slot="empty"');
+
+    const pendingHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ContactAttentionView
+          items={sampleItems.slice(0, 2)}
+          isLoading={false}
+          error={null}
+          canEdit
+          aiEnabled={false}
+          slug="demo-org"
+          pendingKey={`quote_viewed:${QUOTE_ID}`}
+          markError={null}
+          onMarkSeen={() => undefined}
+        />,
+      ),
+    );
+    expect(pendingHtml).toContain('data-dismissing="true"');
+    expect(pendingHtml).toContain('opacity-40');
+    const items = pendingHtml.split('data-testid="contact-attention-item"').slice(1);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toContain('data-dismissing="true"');
+    expect(items[0]).toContain('data-loading=""');
+    expect(items[1]).not.toContain('data-dismissing="true"');
+    expect(items[1]).not.toContain('data-loading=""');
+  });
 });
 
 describe('marking an attention item seen (#5264)', () => {
