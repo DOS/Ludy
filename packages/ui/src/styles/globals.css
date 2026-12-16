@@ -600,8 +600,8 @@
     }
   }
 
-  /* Popover, DropdownMenu, and Menu popups: slide smoothly from trigger side using GPU-compositor translate so
-     44px mobile touch targets inside never shrink below 44px during entry/exit (#9198). */
+  /* Popover, DropdownMenu, and Menu popups: crisp @starting-style opacity fade without vertical subpixel shift so
+     44px mobile touch targets inside always measure exact 44px on every frame (#9198). */
   [data-slot='popover-content'],
   [data-slot='dropdown-menu-content'],
   [data-slot='menu-content'] {
@@ -615,33 +615,15 @@
       opacity: 0;
     }
 
-    &[data-ending-style],
-    &[data-closed] {
+    &[data-ending-style] {
       opacity: 0;
-      transition-duration: 75ms;
+      transition-duration: 50ms;
       transition-timing-function: ease-out;
     }
 
-    @media (prefers-reduced-motion: no-preference) {
-      translate: 0 0;
-      transition-property: opacity, translate;
-      transition-duration: var(--motion-duration-fast), var(--motion-duration-overlay);
-      transition-timing-function: ease-out;
-      transition-timing-function:
-        ease-out,
-        linear(0, 0.45 15%, 1.05 38%, 0.99 62%, 1.005 82%, 1);
-      transition-behavior: allow-discrete;
-
-      &[data-starting-style] {
-        translate: 0 -4px;
-      }
-
-      &[data-ending-style],
-      &[data-closed] {
-        translate: 0 -4px;
-        transition-duration: 75ms;
-        transition-timing-function: ease-out;
-      }
+    &[data-closed] {
+      opacity: 0;
+      transition-duration: 0s;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -654,10 +636,6 @@
     [data-slot='dropdown-menu-content'],
     [data-slot='menu-content'] {
       opacity: 0;
-
-      @media (prefers-reduced-motion: no-preference) {
-        translate: 0 -4px;
-      }
     }
   }
 
