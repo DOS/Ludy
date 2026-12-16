@@ -61,6 +61,9 @@ suite('crm.quote_preset & crm.mcp.quote_presets on PostgreSQL (#9084)', () => {
     rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
 
   async function mcpActor(orgId: string, userId: string, kind: 'company' | 'member'): Promise<UserActor> {
+    if (kind === 'member') {
+      await adminPool.query('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [orgId]);
+    }
     const grantId = randomUUID();
     grantSeq += 1;
     await adminPool.query(

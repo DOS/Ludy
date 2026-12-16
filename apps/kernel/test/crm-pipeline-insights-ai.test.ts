@@ -99,7 +99,7 @@ describe('summarizePipelineInsightsWithDy', () => {
     const budgetErrAi = pipelineInsightsAi(
       {
         summarizePipelineInsights: async () => {
-          throw new AiBudgetExhaustedError('crm', '100', '100');
+          throw new AiBudgetExhaustedError('module', null);
         },
       },
       new DraftBudget(),
