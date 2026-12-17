@@ -4,8 +4,13 @@
 import type { MessageKey } from '../../i18n.ts';
 import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
 import { isSafeLocalReceiptUri } from '../../platform/media.ts';
-import type { OrgRole } from '../conversations/model.ts';
-import { MEETING_TITLE_MAX, type MeetingVisibility } from './model.ts';
+import { isValidUuid, type OrgRole } from '../conversations/model.ts';
+import {
+  cleanMeetingTitleText,
+  MEETING_TITLE_MAX,
+  type MeetingVisibility,
+  type RecordMeetingPrefill,
+} from './model.ts';
 
 export { MEETING_TITLE_MAX };
 /** Matches NOTES_BODY_MAX and NOTES_APPEND_TEXT_MAX in packages/kernel-contract/src/meetings.ts. */
@@ -109,6 +114,59 @@ export function consentMethodAllowedForPolicy(policy: MeetingConsentPolicy, meth
 
 export function normalizeMeetingTitle(raw: string): string {
   return raw.replaceAll('\u0000', '').replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+export function normalizePrefillTitle(raw: string | null | undefined): string {
+  const cleaned = cleanMeetingTitleText(raw).replaceAll('\u0000', '');
+  if (cleaned.length <= MEETING_TITLE_MAX) return cleaned;
+  let end = MEETING_TITLE_MAX;
+  const code = cleaned.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return cleaned.slice(0, end).trim();
+}
+
+/**
+ * Resolves one-tap prefill `{ title, agendaId }` onto RecordMeetingScreen while guaranteeing
+ * that an active or busy recording session can never be overwritten or corrupted.
+ */
+export function resolveRecordPrefillDraft(input: {
+  hasActiveRecording: boolean;
+  isRecorderBusy: boolean;
+  currentTitle: string;
+  currentAgendaId: string | null;
+  prefill: RecordMeetingPrefill | null | undefined;
+}): {
+  applied: boolean;
+  title: string;
+  agendaId: string | null;
+} {
+  if (
+    input.hasActiveRecording ||
+    input.isRecorderBusy ||
+    !input.prefill ||
+    input.currentTitle.trim().length > 0 ||
+    input.currentAgendaId !== null
+  ) {
+    return {
+      applied: false,
+      title: input.currentTitle,
+      agendaId: input.currentAgendaId,
+    };
+  }
+  const title = normalizePrefillTitle(input.prefill.title);
+  const agendaId = isValidUuid(input.prefill.agendaId) ? input.prefill.agendaId.toLowerCase() : null;
+  if (title === '' && agendaId === null) {
+    return {
+      applied: false,
+      title: input.currentTitle,
+      agendaId: input.currentAgendaId,
+    };
+  }
+  return {
+    applied: true,
+    title,
+    agendaId,
+  };
 }
 
 export type ConsentGateErrorReason =
