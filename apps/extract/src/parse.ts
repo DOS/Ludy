@@ -3,7 +3,7 @@
 // leaves, so the worker never sees a shape it does not expect.
 import PostalMime from 'postal-mime';
 import type { Address } from 'postal-mime';
-import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError, PdfEmbedCmsInputError, PdfSealInputError, zExtractSuccess, type ExtractFailure, type ExtractKind, type ExtractResponse, type ExtractSuccess } from '@ludy/extract-contract';
+import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError, PdfEmbedCmsInputError, PdfSealInputError, PdfTransformInputError, zExtractSuccess, type ExtractFailure, type ExtractKind, type ExtractResponse, type ExtractSuccess } from '@ludy/extract-contract';
 import { embedPdfCms } from './cms.ts';
 import { DsnError, readDsn } from './dsn.ts';
 import { DocxError, readDocxText } from './docx-text.ts';
@@ -22,6 +22,7 @@ import { HrReceiptOcrError, readHrReceiptOcrDocument } from './receipt-ocr.ts';
 import { extractPageDeterministicTags, parseDeterministicTagToken } from './pdf-tags.ts';
 import { extractPdfPagesText } from './pdf-pages-text.ts';
 import { PptxError, readPptxPagesText } from './pptx-pages-text.ts';
+import { transformPdfPages } from './pdf-prep.ts';
 import { PdfSignError, inspectPdf, sealPdf } from './seal.ts';
 
 export { extractPageDeterministicTags, parseDeterministicTagToken };
@@ -213,6 +214,8 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
       return mergeDocxToPdf(bytes);
     case 'pdf_inspect':
       return inspectPdf(bytes);
+    case 'pdf_transform':
+      return transformPdfPages(bytes);
     case 'pdf_seal':
       return sealPdf(bytes);
     case 'pdf_embed_cms':
@@ -263,6 +266,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   docx_to_pdf: 'Không chuyển được tệp Word (.docx) sang PDF',
   docx_merge_to_pdf: 'Không trộn biến và chuyển tệp Word (.docx) sang PDF',
   pdf_inspect: 'Không kiểm tra được tệp PDF',
+  pdf_transform: 'Không chỉnh sửa được trang của tệp PDF',
   pdf_seal: 'Không đóng dấu được tệp PDF',
   pdf_embed_cms: 'Không nhúng được chữ ký số CMS vào tệp PDF',
   mime: 'Không đọc được thư điện tử',
@@ -298,6 +302,7 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof PptxError ||
       error instanceof PdfSignError ||
       error instanceof PdfSealInputError ||
+      error instanceof PdfTransformInputError ||
       error instanceof PdfEmbedCmsInputError ||
       error instanceof DocxMergeToPdfInputError ||
       error instanceof MarketplaceColumnsInputError ||

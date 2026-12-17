@@ -302,6 +302,12 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
+// Ludy Messenger Phase 2A (#9580, Refs #9274): backend module foundation; Web UI routes land in Phase 2B.
+const MESSENGER_SCREENS = {
+  routes: [],
+  nav: [],
+} as const satisfies ModuleScreens;
+
 export const MODULE_SCREENS = {
   kernel: KERNEL_SCREENS,
   finance: FINANCE_SCREENS,
@@ -315,4 +321,5 @@ export const MODULE_SCREENS = {
   projects: PROJECTS_SCREENS,
   sign: SIGN_SCREENS,
   analytics: ANALYTICS_SCREENS,
+  messenger: MESSENGER_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;

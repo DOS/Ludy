@@ -4928,6 +4928,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (sign && row.type === 'sign.envelope.inspect_queued') {
                 await enqueueSignInspect(boss, row.org_id, String(row.payload.envelopeId));
               }
+              if (sign && row.type === 'sign.envelope.prep_pages_queued') {
+                await deps.runtime.execute('sign.envelope.prep_pages', row.payload, {
+                  actor: { type: 'system', component: 'sign.worker' },
+                  orgId: row.org_id,
+                  idempotencyKey: `prep_pages:${row.event_id}`,
+                });
+              }
               if (sign && row.type === 'sign.envelope.document_inspect_queued') {
                 await enqueueSignDocumentInspect(
                   boss,
