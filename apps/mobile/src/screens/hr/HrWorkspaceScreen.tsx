@@ -46,6 +46,7 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
 } from './ops-pulse-model.ts';
+import { purgePayrollCloseQueries } from './payroll-close-model.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
 import { hrRecruitingScopeKey } from './recruiting-model.ts';
@@ -180,6 +181,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: ['hr', 'trips', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
     purgeSalaryAdvanceQueries(qc);
+    purgePayrollCloseQueries(qc);
     qc.removeQueries({ queryKey: ['hr', 'policies', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'assets', serverUrl, orgSlug] });
     purgePayslipQueries(qc);
@@ -617,6 +619,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
               label={t(tabItem.labelKey)}
               selected={subTab === tabItem.id}
               onPress={() => {
+                if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
+                  purgePayrollCloseQueries(qc);
+                }
                 if (tabItem.id !== 'people-docs') {
                   setPendingEmployeeId(null);
                 }
