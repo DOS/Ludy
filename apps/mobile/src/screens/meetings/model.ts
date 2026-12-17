@@ -4175,7 +4175,7 @@ export function extractNoteBookmarks(text: string): NoteBookmarkItem[] {
   return out;
 }
 
-/** Counts Unicode code points (matching `@ludy/kernel-contract` `zNotesSave` and DB `char_length`). */
+/** Counts Unicode code points (matching `packages/kernel-contract` `zNotesSave` and DB `char_length`). */
 export function countNoteCodePoints(text: string): number {
   return typeof text === 'string' ? Array.from(text).length : 0;
 }

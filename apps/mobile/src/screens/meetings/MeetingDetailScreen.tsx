@@ -1590,6 +1590,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleToggleTranscriptFilter(filter: LineFilter) {
+    segmentYMapRef.current = {};
+    pendingScrollSegmentIdRef.current = null;
     setContextJumpSegmentId(null);
     setExtraBefore(0);
     setExtraAfter(0);

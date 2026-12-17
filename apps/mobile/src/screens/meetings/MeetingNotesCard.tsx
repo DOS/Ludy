@@ -670,11 +670,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
           <ActivityIndicator accessibilityLabel={t('meetings.detail.notes.loading')} />
           <Body tone="muted">{t('meetings.detail.notes.loading')}</Body>
         </View>
-      ) : notesQuery.isError &&
-        !isReadOnly &&
-        notesErrorReason !== 'module-disabled' &&
-        notesErrorReason !== 'auth' &&
-        notesErrorReason !== 'not-found' ? (
+      ) : notesQuery.isError && !isReadOnly ? (
         <View style={{ gap: 8 }}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -698,12 +694,12 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
             multiline
             value={text}
             onChangeText={(next) => {
+              setDraft((prev) => editMeetingNotes(prev, next, loadedUpdatedAt));
               if (!withinNotesLimit(next)) {
                 setSaveFeedback({ tone: 'danger', text: t('meetings.detail.notes.error.tooLong') });
-                return;
+              } else if (saveFeedback) {
+                setSaveFeedback(null);
               }
-              setDraft((prev) => editMeetingNotes(prev, next, loadedUpdatedAt));
-              if (saveFeedback) setSaveFeedback(null);
             }}
             maxLength={NOTES_BODY_MAX * 2}
             editable={!isReadOnly && !anyBusy && !staleConflict && hasLiveDetail && !notesQuery.isError}
