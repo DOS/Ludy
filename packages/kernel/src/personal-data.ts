@@ -14,7 +14,6 @@
 //   change; it goes with the org (offboarding), and crypto-shredding (ADR-0017) is the later answer.
 // - hashed: a keyed hash, not the value; kept so a suppression still holds after the address itself is gone.
 // - not_personal: the name matches the pattern but the column holds no data about a person.
-import { createHash } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -25,9 +24,9 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  DY_BUNDLE_SENTINEL_ITEMS_JSON,
   dyBundlePartyEraseAdvisoryKey,
   isScrubbedDyBundleItems,
-  serializeMeetingMinutesVersionPayload,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -101,6 +100,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
+import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 import { mailAddressHash } from './mail.ts';
 import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
@@ -2999,9 +2999,6 @@ const dyBundleItemsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuild
       AND ${freeTextMatch(probe, sql`(${column} -> 'proposedTask' ->> 'description')`)})
   )`;
 
-const DY_BUNDLE_SENTINEL_ITEMS_JSON =
-  '{"dealNote":{"summary":"[đã xóa]","nextStep":null,"dueOn":null},"replyDraft":null,"proposedTask":null}';
-
 function buildDyBundleErasePredicate(
   probe: Probe,
   prepPartyIds: readonly string[],
@@ -3617,19 +3614,21 @@ async function findPersonalData(
       continue;
     }
     if (key === 'ludy_crm.dy_action_bundle.items') {
+      interface DyBundleSearchRow {
+        row: Record<string, unknown>;
+        cursor_at: string;
+        bundle_id: string;
+        source_kind: string;
+        source_id: string;
+        source_version: string | null;
+      }
       const pageSize = PERSONAL_DATA_ROW_LIMIT;
       const maxPages = 20;
       const accepted: Array<{ row: Record<string, unknown> }> = [];
       let cursor: { createdAt: string; id: string } | null = null;
       for (let page = 0; page < maxPages && accepted.length <= PERSONAL_DATA_ROW_LIMIT; page += 1) {
-        const { rows: bundlePage } = await sql<{
-          row: Record<string, unknown>;
-          cursor_at: string;
-          bundle_id: string;
-          source_kind: string;
-          source_id: string;
-          source_version: string | null;
-        }>`
+        const pageCursor: { createdAt: string; id: string } | null = cursor;
+        const bundlePageRes = await sql<DyBundleSearchRow>`
           SELECT ${rowExpr} AS row,
                  pg_catalog.to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
                  t.id AS bundle_id,
@@ -3653,12 +3652,13 @@ async function findPersonalData(
                )
              )
              ${
-               cursor
-                 ? sql`AND (t.created_at, t.id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+               pageCursor
+                 ? sql`AND (t.created_at, t.id) < (${pageCursor.createdAt}::timestamptz, ${pageCursor.id}::uuid)`
                  : sql``
              }
            ORDER BY t.created_at DESC, t.id DESC
            LIMIT ${pageSize}`.execute(trx);
+        const bundlePage: DyBundleSearchRow[] = bundlePageRes.rows;
         if (bundlePage.length === 0) break;
 
         const meetingIds = [
@@ -3705,25 +3705,16 @@ async function findPersonalData(
             meetingTextSkipped = true;
           } else {
             for (const mr of mRows) {
-              const pairs = Array.isArray(mr.action_items)
-                ? mr.action_items
-                    .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')
-                    .map(([id, title]) => ({ id, title }))
-                : [];
               liveVersions.set(
                 mr.meeting_id.toLowerCase(),
-                createHash('sha256')
-                  .update(
-                    serializeMeetingMinutesVersionPayload({
-                      meetingId: mr.meeting_id,
-                      meetingTitle: mr.meeting_title,
-                      meetingUpdatedAt: mr.meeting_updated_at,
-                      resultId: mr.result_id,
-                      resultUpdatedAt: mr.result_updated_at,
-                      publishedActionItems: pairs,
-                    }),
-                  )
-                  .digest('hex'),
+                computeMeetingMinutesVersion({
+                  meetingId: mr.meeting_id,
+                  meetingTitle: mr.meeting_title,
+                  meetingUpdatedAt: mr.meeting_updated_at,
+                  resultId: mr.result_id,
+                  resultUpdatedAt: mr.result_updated_at,
+                  publishedActionItems: parseMeetingActionPairs(mr.action_items),
+                }),
               );
             }
           }

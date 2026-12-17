@@ -4,8 +4,27 @@
 // verifies the exact snapshot a client read before generating bundle proposals.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
-import type { DyBundleSourceKind } from '@ludy/kernel-contract';
+import { serializeMeetingMinutesVersionPayload, type DyBundleSourceKind } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
+
+export function parseMeetingActionPairs(raw: unknown): Array<{ id: string; title: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
+    .map(([id, itemTitle]) => ({ id, title: itemTitle }));
+}
+
+/** Canonical digest of a meeting's header + published result + unflagged action item titles (invariant across action accept/dismiss). */
+export function computeMeetingMinutesVersion(params: {
+  meetingId: string;
+  meetingTitle: string;
+  meetingUpdatedAt: string;
+  resultId: string;
+  resultUpdatedAt: string;
+  publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
+}): string {
+  return createHash('sha256').update(serializeMeetingMinutesVersionPayload(params)).digest('hex');
+}
 
 const MCP_SNAPSHOT_TOKEN_PREFIX = 'dy_snap_v1:';
 export const DY_BUNDLE_MCP_CONTEXT_LIMIT = 20;

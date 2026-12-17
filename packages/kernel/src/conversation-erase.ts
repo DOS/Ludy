@@ -5,16 +5,10 @@
 // deletion callback, explicit channel erase) and `channels.ts` (automatic deletion on TikTok Shop
 // disconnect) without introducing circular imports.
 import { sql } from 'kysely';
-import { dyBundleConversationAdvisoryKey, dyBundlePartyEraseAdvisoryKey } from '@ludy/kernel-contract';
+import { DY_BUNDLE_SENTINEL_ITEMS_JSON, dyBundleConversationAdvisoryKey, dyBundlePartyEraseAdvisoryKey } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 
 export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
-
-const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
-  dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
-  replyDraft: null,
-  proposedTask: null,
-});
 
 /**
  * Acquires shared `crm.dy_bundle_party_erase` and locks any party rows referencing the given conversations
@@ -81,7 +75,7 @@ export async function scrubRemovedInboundBundles(
       )
       AND (
         status = 'pending'
-        OR (${!pendingOnly} AND items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb)
+        OR (${!pendingOnly} AND items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb)
       )
     ORDER BY id
     FOR UPDATE`.execute(ctx.trx);
@@ -89,7 +83,7 @@ export async function scrubRemovedInboundBundles(
   const targetIds = targetsRows.map((r) => r.id);
   await sql`
     UPDATE ludy_crm.dy_action_bundle
-    SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+    SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
         status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
         decided_at = CASE WHEN status = 'pending' THEN ${ctx.now} ELSE decided_at END,
         updated_at = ${ctx.now}
@@ -134,7 +128,7 @@ export async function scrubSupersededInboundBundles(
   const targetIds = targetRows.map((r) => r.id);
   await sql`
     UPDATE ludy_crm.dy_action_bundle
-    SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+    SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
         status = 'dismissed',
         decided_at = ${ctx.now},
         updated_at = ${ctx.now}

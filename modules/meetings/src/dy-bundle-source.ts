@@ -6,10 +6,10 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
+import { computeMeetingMinutesVersion, parseMeetingActionPairs } from '@ludy/kernel';
 import {
   holdsContactDetail,
   MINUTES_PUBLISHED_EVENT,
-  serializeMeetingMinutesVersionPayload,
   zDyBundleMeetingSourceInput,
   zDyBundleMeetingVisibleForUserInput,
   zMinutesPublishedEvent,
@@ -21,18 +21,6 @@ import { vnDay } from './retention.ts';
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const cut = (value: string, max: number): string => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
-
-/** Canonical digest of a meeting's header + published result + unflagged action item titles (invariant across action accept/dismiss). */
-export function computeMeetingMinutesVersion(params: {
-  meetingId: string;
-  meetingTitle: string;
-  meetingUpdatedAt: string;
-  resultId: string;
-  resultUpdatedAt: string;
-  publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
-}): string {
-  return createHash('sha256').update(serializeMeetingMinutesVersionPayload(params)).digest('hex');
-}
 
 export const dyBundleMeetingSourceQuery = defineQuery({
   name: 'meetings.dy_bundle.source',
@@ -156,13 +144,6 @@ export interface PublishedMeetingSnapshot {
   minutesVersion: string;
 }
 
-function parseActionPairs(raw: unknown): Array<{ id: string; title: string }> {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
-    .map(([id, itemTitle]) => ({ id, title: itemTitle }));
-}
-
 /** Reads atomic published minutes snapshots (title, publishedAt, minutesVersion) for visible meetings (#9313). */
 export async function readPublishedMeetingSnapshots(
   trx: QueryContext['trx'],
@@ -207,7 +188,7 @@ export async function readPublishedMeetingSnapshots(
       meetingUpdatedAt: r.meeting_updated_at,
       resultId: r.result_id,
       resultUpdatedAt: r.result_updated_at,
-      publishedActionItems: parseActionPairs(r.action_items),
+      publishedActionItems: parseMeetingActionPairs(r.action_items),
     });
     snapshots.set(r.meeting_id, {
       id: r.meeting_id,
@@ -302,7 +283,7 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
           meetingUpdatedAt: r.meeting_updated_at,
           resultId: r.result_id,
           resultUpdatedAt: r.result_updated_at,
-          publishedActionItems: parseActionPairs(r.action_items),
+          publishedActionItems: parseMeetingActionPairs(r.action_items),
         }),
       );
     }

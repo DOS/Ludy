@@ -61,7 +61,9 @@ export { zMcpConversationsInput, zMcpConversationInput, type McpConversationCont
 export {
   computeInboundSourceVersion,
   computeMcpSourceSnapshotToken,
+  computeMeetingMinutesVersion,
   loadMcpInboundSnapshot,
+  parseMeetingActionPairs,
   qualifyingInboundCustomerWhere,
   snapshotTokensEqual,
 } from './dy-bundle-snapshot.ts';

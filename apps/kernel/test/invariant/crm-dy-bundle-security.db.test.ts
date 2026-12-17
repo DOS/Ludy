@@ -1932,6 +1932,18 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: o.engageActor, orgId: o.orgId },
     );
     await o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: npPartial.id, applyItems: ['deal_note'] });
+    const npPending = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npSnapToken,
+        idempotencyKey: 'inv-repub-np-pending',
+        dealNote: { summary: 'V1_REMOVED_PENDING v1-repub-leak@khach.test mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
     const npExpired = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -1965,26 +1977,13 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepubNp, confirmed: true });
 
     // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V1 text across any status,
-    // including via kernel.personal_data.find (owner or admin), while live V2-versioned bundles stay searchable.
+    // including via kernel.personal_data.find (owner or admin) or offboarding kernel.org.export.snapshot even while
+    // the CRM app is turned off, while live V2-versioned bundles stay visible/exported.
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'dismissed' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'partially_applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'expired' })).bundles).toEqual([]);
-    for (const finderId of [o.owner, o.admin]) {
-      const staleFindV1 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
-        finderId,
-        'kernel.personal_data.find',
-        { value: 'v1-repub-leak@khach.test' },
-      );
-      expect(staleFindV1.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
-      const staleFindApplied = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
-        finderId,
-        'kernel.personal_data.find',
-        { value: 'v1-applied-leak@khach.test' },
-      );
-      expect(staleFindApplied.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
-    }
     const npV2SnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepubNp);
     const npCurrentV2 = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
@@ -1998,14 +1997,109 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
-    const liveFindV2 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
-      o.admin,
-      'kernel.personal_data.find',
-      { value: 'v2-valid-find@khach.test' },
+
+    const streamBundleExport = async () => {
+      const lines: string[] = [];
+      await worker.stream(
+        'kernel.org.export.snapshot',
+        { table: 'crm.dy_action_bundle' },
+        { actor: { type: 'system', component: 'export.repub.test' }, orgId: o.orgId },
+        async (batch) => {
+          const b = batch as { table: string; lines: string[] };
+          lines.push(...b.lines);
+        },
+      );
+      return lines;
+    };
+
+    const unpubMeetingId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp hủy công bố biên bản', 'vi', now() - interval '2 hours', now() - interval '1 hour', 900, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, unpubMeetingId, o.owner],
     );
-    expect(liveFindV2.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items').map((m) => m.rowId)).toEqual([
-      npCurrentV2.id,
-    ]);
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, unpubMeetingId, dealPubExtra.id, o.owner],
+    );
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: unpubMeetingId,
+      summary: 'Tóm tắt tạm trước khi rút lại.',
+      decisions: ['Quyết định rút lại'],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: unpubMeetingId, confirmed: true });
+    const unpubBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: unpubMeetingId,
+        sourceSnapshotToken: await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, unpubMeetingId),
+        idempotencyKey: 'inv-repub-unpub-draft',
+        dealNote: { summary: 'UNPUB_DRAFT_LEAK unpub-draft-leak@khach.test mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await withAdmin(async (admin) => {
+      await admin.query('BEGIN');
+      await admin.query("SET LOCAL session_replication_role = 'replica'");
+      await admin.query(
+        `UPDATE ludy_meetings.meeting_result SET stage = 'draft' WHERE org_id = $1 AND meeting_id = $2`,
+        [o.orgId, unpubMeetingId],
+      );
+      await admin.query('COMMIT');
+    });
+
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'crm', enabled: false });
+    try {
+      for (const finderId of [o.owner, o.admin]) {
+        const staleFindV1 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+          finderId,
+          'kernel.personal_data.find',
+          { value: 'v1-repub-leak@khach.test' },
+        );
+        expect(staleFindV1.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+        const staleFindApplied = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+          finderId,
+          'kernel.personal_data.find',
+          { value: 'v1-applied-leak@khach.test' },
+        );
+        expect(staleFindApplied.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+        const staleFindUnpub = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+          finderId,
+          'kernel.personal_data.find',
+          { value: 'unpub-draft-leak@khach.test' },
+        );
+        expect(staleFindUnpub.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+      }
+      const liveFindV2 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+        o.admin,
+        'kernel.personal_data.find',
+        { value: 'v2-valid-find@khach.test' },
+      );
+      expect(liveFindV2.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items').map((m) => m.rowId)).toEqual([
+        npCurrentV2.id,
+      ]);
+
+      const exportPreLines = await streamBundleExport();
+      const exportPreIds = exportPreLines.map((line) => (JSON.parse(line) as { id: string }).id);
+      for (const hiddenId of [npPending.id, npDismissed.id, npApplied.id, npPartial.id, npExpired.id, unpubBundle.id]) {
+        expect(exportPreIds).not.toContain(hiddenId);
+      }
+      expect(exportPreIds).toContain(npCurrentV2.id);
+      for (const line of exportPreLines) {
+        expect(line).not.toContain('V1_REMOVED_');
+        expect(line).not.toContain('v1-repub-leak@khach.test');
+        expect(line).not.toContain('v1-applied-leak@khach.test');
+        expect(line).not.toContain('unpub-draft-leak@khach.test');
+      }
+    } finally {
+      await o.exec(o.owner, 'kernel.org.set_app', { module: 'crm', enabled: true });
+    }
 
     const pubEventsNp = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event
@@ -2020,8 +2114,11 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
 
     const npRowsAfter = await rows<{ id: string; status: string; decided_at: Date | null; items: unknown }>(
       `SELECT id, status, decided_at, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-      [o.orgId, [npDismissed.id, npApplied.id, npPartial.id, npExpired.id]],
+      [o.orgId, [npPending.id, npDismissed.id, npApplied.id, npPartial.id, npExpired.id]],
     );
+    expect(npRowsAfter.find((r) => r.id === npPending.id)?.status).toBe('dismissed');
+    expect(npRowsAfter.find((r) => r.id === npPending.id)?.decided_at).not.toBeNull();
+    expect(npRowsAfter.find((r) => r.id === npPending.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.status).toBe('dismissed');
     expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.decided_at).not.toBeNull();
     expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
@@ -2034,6 +2131,23 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.status).toBe('expired');
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.decided_at).toBeNull();
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
+    // Once invalidate_republished has scrubbed V1 bundles to SENTINEL_ITEMS_OBJ, offboarding export includes the
+    // scrubbed zero-PII tombstones alongside npCurrentV2 while still excluding unpubBundle and leaking zero V1 text.
+    const exportPostLines = await streamBundleExport();
+    const exportPostRows = exportPostLines.map((line) => JSON.parse(line) as { id: string; status: string; items: unknown });
+    for (const tombstoneId of [npPending.id, npDismissed.id, npApplied.id, npPartial.id, npExpired.id]) {
+      const exportedRow = exportPostRows.find((r) => r.id === tombstoneId);
+      expect(exportedRow?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    }
+    expect(exportPostRows.some((r) => r.id === npCurrentV2.id)).toBe(true);
+    expect(exportPostRows.some((r) => r.id === unpubBundle.id)).toBe(false);
+    for (const line of exportPostLines) {
+      expect(line).not.toContain('V1_REMOVED_');
+      expect(line).not.toContain('v1-repub-leak@khach.test');
+      expect(line).not.toContain('v1-applied-leak@khach.test');
+      expect(line).not.toContain('unpub-draft-leak@khach.test');
+    }
 
     const npListAfter = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id });
     const npTombstones = npListAfter.bundles.filter(

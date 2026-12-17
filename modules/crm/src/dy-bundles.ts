@@ -22,6 +22,7 @@ import {
   DEAL_UPDATE_ACTIVITY_KIND,
   DY_BUNDLE_DEBOUNCE_MINUTES,
   DY_BUNDLE_ITEM_KINDS,
+  DY_BUNDLE_SENTINEL_ITEMS_JSON,
   DY_BUNDLE_SOURCE_KINDS,
   DY_BUNDLE_TTL_DAYS,
   dyBundleConversationAdvisoryKey,
@@ -1567,12 +1568,6 @@ export const dyBundleDismiss = defineCommand({
   },
 });
 
-const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
-  dealNote: { summary: '[đã xóa]', nextStep: null, dueOn: null },
-  replyDraft: null,
-  proposedTask: null,
-});
-
 export const dyBundleInvalidateRepublished = defineCommand({
   name: 'crm.dy_bundle.invalidate_republished',
   input: z.strictObject({
@@ -1593,14 +1588,14 @@ export const dyBundleInvalidateRepublished = defineCommand({
         AND source_kind = 'meeting_published'
         AND source_id = ${input.meetingId}::uuid
         AND source_version IS DISTINCT FROM ${input.currentVersion}
-        AND (status = 'pending' OR items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb)
+        AND (status = 'pending' OR items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb)
       ORDER BY id
       FOR UPDATE`.execute(ctx.trx);
     if (targetRows.length === 0) return { invalidated: 0 };
     const targetIds = targetRows.map((r) => r.id);
     await sql`
       UPDATE ludy_crm.dy_action_bundle
-         SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+         SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
              status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
              decided_at = CASE WHEN status = 'pending' AND decided_at IS NULL THEN ${ctx.now} ELSE decided_at END,
              updated_at = ${ctx.now}

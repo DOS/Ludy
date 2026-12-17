@@ -313,6 +313,10 @@ export function serializeMeetingMinutesVersionPayload(params: {
   });
 }
 
+/** Canonical zero-PII scrubbed jsonb sentinel payload for Dy Action Bundle tombstones (#9313). */
+export const DY_BUNDLE_SENTINEL_ITEMS_JSON =
+  '{"dealNote":{"summary":"[đã xóa]","nextStep":null,"dueOn":null},"replyDraft":null,"proposedTask":null}';
+
 /** True iff `raw` matches the scrubbed zero-PII `[đã xóa]` sentinel tombstone structure (#9313). */
 export function isScrubbedDyBundleItems(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
