@@ -677,41 +677,31 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
       expect(tableCard.compareDocumentPosition(panel) & FakeDomNode.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
 
-    // 3. Opening Detail from a panel below renders Detail above the directory, calls scrollIntoView, and focuses its heading.
-    const scrollCalls: Array<Record<string, unknown> | undefined> = [];
-    const protoWithScroll = FakeDomNode.prototype as unknown as {
-      scrollIntoView?: (opts?: Record<string, unknown>) => void;
-    };
-    const prevScrollIntoView = protoWithScroll.scrollIntoView;
-    protoWithScroll.scrollIntoView = function (this: FakeDomNode, opts?: Record<string, unknown>) {
-      if (this.getAttribute('data-testid') === 'hr-employee-detail-anchor') {
-        scrollCalls.push(opts);
-      }
-    };
-    try {
-      await act(async () => {
-        clickNode(container.querySelector('[data-testid="hr-probation-queue-review-btn"]')!);
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      });
+    // 3. Opening Detail from a panel below opens the right-side Peek Sheet with the Probation panel visible and closes cleanly on Escape.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="hr-probation-queue-review-btn"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]') !== null,
+      'right-side employee peek sheet open',
+    );
 
-      const detailAnchor = container.querySelector('[data-testid="hr-employee-detail-anchor"]')!;
-      const detailCard = container.querySelector('[data-testid="hr-employee-detail"]')!;
-      expect(detailAnchor).toBeTruthy();
-      expect(detailCard).toBeTruthy();
-      expect(detailAnchor.compareDocumentPosition(tableCard) & FakeDomNode.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(scrollCalls.length).toBeGreaterThan(0);
+    const detailSheet = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')!;
+    expect(detailSheet).toBeTruthy();
+    expect(detailSheet.getAttribute('data-side')).toBe('right');
+    expect(detailSheet.textContent).toContain(SAMPLE_DETAIL.displayName);
+    expect(detailSheet.querySelector('[data-testid="hr-probation-panel"]')).toBeTruthy();
+    expect(detailSheet.querySelector('[data-testid="hr-employee-job-title"]')).toBeTruthy();
+    expect(detailSheet.querySelector('[data-testid="hr-terms-row"]')).toBeTruthy();
 
-      const heading = detailCard.querySelector('h2');
-      expect(heading).toBeTruthy();
-      expect(activeEl()).toBe(heading);
-    } finally {
-      if (prevScrollIntoView === undefined) {
-        delete protoWithScroll.scrollIntoView;
-      } else {
-        protoWithScroll.scrollIntoView = prevScrollIntoView;
-      }
-    }
+    await act(async () => {
+      (globalThis.document as unknown as { body: FakeDomNode }).body.dispatchEvent({
+        type: 'keydown',
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')).toBeNull();
   });
 });
