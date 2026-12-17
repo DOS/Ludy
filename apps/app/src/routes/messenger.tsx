@@ -117,19 +117,25 @@ export function MessengerPage() {
     }
   }, [slug, search.channel, search.thread]);
 
-  // Keep channel/thread selection in sync when URL search params change via in-app navigation.
+  // Keep channel/thread selection in sync ONLY when the URL search params themselves change
+  // (never fighting local selection or stale/missing ?channel= UUIDs).
+  const prevSearchChannelRef = useRef(search.channel);
   useEffect(() => {
-    if (search.channel && search.channel !== selectedChannelId) {
+    if (search.channel === prevSearchChannelRef.current) return;
+    prevSearchChannelRef.current = search.channel;
+    if (search.channel && (channels.length === 0 || channels.some((c) => c.id === search.channel))) {
       setSelectedChannelId(search.channel);
       setMobilePane('chat');
     }
-  }, [search.channel, selectedChannelId]);
+  }, [search.channel, channels]);
 
+  const prevSearchThreadRef = useRef(search.thread);
   useEffect(() => {
-    if (search.thread !== undefined && search.thread !== activeThreadId) {
-      setActiveThreadId(search.thread);
-    }
-  }, [search.thread, activeThreadId]);
+    if (search.thread === prevSearchThreadRef.current) return;
+    prevSearchThreadRef.current = search.thread;
+    setActiveThreadId(search.thread ?? null);
+    if (search.thread) setMobilePane('thread');
+  }, [search.thread]);
 
   // Auto-select default #general (or first available) channel when none is chosen yet.
   useEffect(() => {
@@ -340,11 +346,28 @@ export function MessengerPage() {
     setActiveThreadId(message.id);
     setMobilePane('thread');
     setLiveAnnouncement(t('live.threadOpened'));
+    prevSearchThreadRef.current = message.id;
+    void navigate({
+      to: '/$slug/messenger',
+      params: { slug },
+      search: {
+        ...(activeChannel ? { channel: activeChannel.id } : {}),
+        thread: message.id,
+      },
+      replace: true,
+    });
   };
 
   const handleCloseThread = () => {
     setActiveThreadId(null);
     setMobilePane('chat');
+    prevSearchThreadRef.current = undefined;
+    void navigate({
+      to: '/$slug/messenger',
+      params: { slug },
+      search: activeChannel ? { channel: activeChannel.id } : {},
+      replace: true,
+    });
   };
 
   const canParticipate = permissionsLoaded && role !== 'viewer';
