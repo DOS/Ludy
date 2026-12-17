@@ -13666,6 +13666,33 @@ export const en = {
         none: 'No line looks like it.',
         showInContext: 'Show in the transcript',
       },
+      search: {
+        region: 'Search in transcript',
+        label: 'Search transcript keywords',
+        placeholder: 'Search words in transcript...',
+        matchCount: '{current} / {total}',
+        noMatches: 'No matches',
+        navGroup: 'Navigate search matches',
+        prev: 'Previous',
+        prevAria: 'Previous match',
+        next: 'Next',
+        nextAria: 'Next match',
+        clear: 'Clear',
+        clearAria: 'Clear transcript search',
+        emptyFiltered: 'No transcript lines match the current filter.',
+        resetFilters: 'Reset filters',
+      },
+      speakerFilters: {
+        label: 'Filter by speaker',
+        all: 'All ({count})',
+        showing: '{count, plural, one {Showing # line from {speaker}.} other {Showing # lines from {speaker}.}}',
+      },
+      copyQuote: 'Copy quote',
+      copiedQuote: 'Copied',
+      copyQuoteLine: 'Copy quote at {time}',
+      copiedQuoteLine: 'Copied quote at {time}',
+      quoteCopiedAt: 'Copied quote at {time}.',
+      quoteCopyFailed: 'Could not copy quote. You can select and copy the line directly.',
       // Download the transcript as a file (#4817).
       export: {
         label: 'Download the transcript',
@@ -15100,6 +15127,7 @@ export const en = {
       dismissed: 'Dismissed',
       flagContact: 'Has contact details',
       flagAskedAloud: 'Asked aloud',
+      jumpToTranscript: 'Jump to transcript at {time}',
       // Cues spoken to Vy in the meeting (#4807): found by code, no AI.
       voiceCues: {
         title: 'Cues spoken to Vy',
@@ -17538,6 +17566,22 @@ export const en = {
     notes: 'Notes',
     terms: 'Terms',
     bank: 'Payment',
+    paymentCollection: {
+      title: 'Online payment & VietQR',
+      pendingBadge: 'Awaiting payment',
+      paidBadge: 'Payment received',
+      paidOn: 'Received on {date}',
+      amountLabel: 'Amount due',
+      vaLabel: 'Virtual account',
+      bankCodeLabel: 'Bank',
+      payOnlineButton: 'Pay online',
+      copyVaButton: 'Copy account',
+      copyVaAria: 'Copy virtual account number',
+      copiedVaStatus: 'Copied virtual account number.',
+      copyFailedStatus: 'Could not copy virtual account number.',
+      qrAlt: 'VietQR payment code for quote {number}',
+      scanHint: 'Scan with your banking app or pay via the hosted checkout link.',
+    },
   },
   // Public read-only shared Note page (#8344, Wave 17A Slice 2): /-/note/:token, no account.
   publicNote: {
@@ -46001,6 +46045,7 @@ export const en = {
       accountNumberRequired: 'Account number must be 4 to 34 characters.',
       accountHolderRequired: 'Enter the account holder name.',
       invalidFinanceAccount: 'Accounting bank GL code must match subaccount format (e.g. 1121 or 1121.VCB).',
+      tingeeCollectionHint: 'When Tingee Collection is active in Finance, contracts show live Payment Links & VAs; otherwise this VietQR profile is used.',
     },
     installments: {
       title: 'Installment payment schedule',
@@ -46049,6 +46094,12 @@ export const en = {
       publicSubtitle: 'Read-only milestone schedule with transfer codes for each installment.',
       publicBankAccount: 'Receiving account: {bankName} - {accountNumber} ({accountHolder})',
       paymentCodeLabel: 'Transfer memo',
+      payOnlineButton: 'Pay online',
+      collectionVaLabel: 'Virtual account',
+      collectionPaidBadge: 'Payment received',
+      collectionPendingBadge: 'Payment link ready',
+      copyVaButton: 'Copy VA',
+      copiedVaToast: 'Copied virtual account number.',
       autoRemindToggleLabel: 'Auto-remind by email (3 days before due & when overdue)',
       autoRemindEnabledToast: 'Automated payment reminders enabled for this installment',
       autoRemindDisabledToast: 'Automated payment reminders disabled for this installment',
@@ -46376,6 +46427,10 @@ export const en = {
       copiedToast: 'Copied.',
       copiedFieldStatus: 'Copied {field}.',
       copyFailedToast: 'Could not copy.',
+      collectionPaidBadge: 'Payment received',
+      collectionPaidBanner: 'Payment was received and matched automatically. A receipt voucher proposal is queued for accounting review.',
+      payOnlineButton: 'Pay online',
+      virtualAccountLabel: 'Virtual account',
     },
     bulk: {
       pageTitle: 'Bulk send from one template',
@@ -48753,6 +48808,8 @@ export const en = {
     }
   },
   tingeeCollection: {
+    copy: 'Copy',
+    copied: 'Copied',
     settings: {
       title: 'Tingee Collection (Payment Link, VietQR & Virtual Accounts)',
       intro: 'Create Payment Links, dynamic VietQR, and Virtual Accounts (VA). Payments queue a receipt proposal for approval.',
@@ -48831,6 +48888,7 @@ export const en = {
       appendToReminder: 'Insert link/VA into reminder',
       appendedNotice: 'Payment link/VA details inserted into reminder closing.',
       emptyHint: 'No collection intent for this invoice yet. Choose a bank and create a Payment Link & QR or assign a VA.',
+      emptyReadOnlyHint: 'No collection intent for this invoice yet.',
     },
     partnerVa: {
       title: 'Dedicated Virtual Account (VA)',
@@ -48839,6 +48897,7 @@ export const en = {
       toggleAria: 'Open Virtual Account management for customer {name}',
       activeHeading: 'Active Virtual Account',
       noneHint: 'This customer does not have a dedicated Virtual Account yet. Assign a stable VA to reconcile repeat transfers automatically.',
+      noneReadOnlyHint: 'This customer does not have a dedicated Virtual Account yet.',
       bankLabel: 'Issuing bank',
       accountNameLabel: 'Display account name',
       assignButton: 'Assign Virtual Account',
