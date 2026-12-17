@@ -48,6 +48,7 @@ import { withSearch } from '../lib/search.ts';
 import { voucherAdvancePartyIds } from '../lib/staff-advances.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
+import { UnbookedAdInvoicesStrip } from '../components/unbooked-ad-invoices-strip.tsx';
 import {
   addExactAmounts,
   canEnterVoucher,
@@ -1069,6 +1070,11 @@ export function VouchersPage() {
           </div>
         }
       />
+      
+      <div className="mb-6 px-3 lg:px-6 xl:px-8">
+        <UnbookedAdInvoicesStrip slug={slug} />
+      </div>
+
       {exportMisa.error && (
         <div className="mb-4">
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>

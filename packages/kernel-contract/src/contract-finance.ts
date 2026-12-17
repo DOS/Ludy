@@ -42,7 +42,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth, zJournalVoucherRequest } from "./journal-voucher.ts";
+import { zMonth, zJournalVoucherRequest, zAdInvoicePostingRequest } from "./journal-voucher.ts";
 import { zBankMultiMatch, zBankMultiMatchInput } from "./bank-multi-match.ts";
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
@@ -602,6 +602,9 @@ import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 export const financeContractParts = {
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
+  },
+  journalVoucher: {
+    prepare: oc.input(zAdInvoicePostingRequest).output(zJournalVoucherRequest),
   },
   journal: {
     // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
