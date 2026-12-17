@@ -1901,7 +1901,7 @@ export type ZSignPublicDepositSummaryShape = {
     signerNoticeNote: string | null;
     signerProofFilename: string | null;
     signerProofSha256: string | null;
-    paymentCollection?: PublicPaymentCollectionView | null;
+    paymentCollection?: PublicPaymentCollectionView | null | undefined;
   };
 export const zSignPublicDepositSummary: z.ZodType<ZSignPublicDepositSummaryShape, ZSignPublicDepositSummaryShape> = z.strictObject({
   amount: z.string(),

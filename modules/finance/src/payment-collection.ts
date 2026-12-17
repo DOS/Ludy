@@ -5,7 +5,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
-  PAYMENT_COLLECTION_RECEIVED_EVENT,
   VOUCHER_COMMAND,
   zAssignVirtualAccountInput,
   zCancelPaymentCollectionIntentInput,
@@ -590,7 +589,7 @@ const recordWebhookPayment = defineCommand({
     const eventReferenceId =
       matchedRowReferenceId !== null && EVENT_CODE_RE.test(matchedRowReferenceId) ? matchedRowReferenceId : null;
 
-    await ctx.emit(PAYMENT_COLLECTION_RECEIVED_EVENT, {
+    await ctx.emit('finance.payment_collection.received', {
       eventId: inserted.id,
       provider: input.provider,
       intentId: matchedIntentId,
