@@ -45,6 +45,10 @@ function preferredFxControlPrefixes(fxCode: string): readonly string[] {
   return ['131', '331'];
 }
 
+function isCashOrBankAccount(code: string): boolean {
+  return code.startsWith('111') || code.startsWith('112');
+}
+
 function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: number, creditCount: number): string | null {
   if (!debit.memo) return credit.memo;
   if (!credit.memo) return debit.memo;
@@ -57,6 +61,10 @@ function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: numbe
   const creditIsFx = isFxDiffAccount(credit.accountCode);
   if (debitIsFx && !creditIsFx) return debit.memo;
   if (creditIsFx && !debitIsFx) return credit.memo;
+  const debitIsCash = isCashOrBankAccount(debit.accountCode);
+  const creditIsCash = isCashOrBankAccount(credit.accountCode);
+  if (debitIsCash && !creditIsCash) return credit.memo;
+  if (creditIsCash && !debitIsCash) return debit.memo;
   if (debitCount === 1 && creditCount > 1) return credit.memo;
   return debit.memo;
 }

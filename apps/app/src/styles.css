@@ -176,8 +176,8 @@ body,
   }
   .voucher-print-sheet {
     color-scheme: light;
-    background: #fff;
-    color: #000;
+    background: Canvas;
+    color: CanvasText;
   }
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
   body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],
