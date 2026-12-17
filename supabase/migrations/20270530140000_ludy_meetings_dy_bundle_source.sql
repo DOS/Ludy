@@ -77,7 +77,7 @@ BEGIN
       ) sub
     ), '[]'::jsonb),
     'publishedActionKeys', COALESCE((
-      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text)
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text COLLATE "C")
       FROM ludy_meetings.action_item a
       WHERE a.org_id = m.org_id
         AND a.meeting_id = m.id
@@ -317,7 +317,7 @@ BEGIN
       COALESCE((
         SELECT pg_catalog.string_agg(
           a.id::text || ':' || pg_catalog.encode(pg_catalog.convert_to(a.title, 'UTF8'), 'hex'),
-          ',' ORDER BY a.id::text
+          ',' ORDER BY a.id::text COLLATE "C"
         )
         FROM ludy_meetings.action_item a
         WHERE a.org_id = m.org_id
