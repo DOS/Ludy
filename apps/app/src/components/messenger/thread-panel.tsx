@@ -211,8 +211,8 @@ export function MessengerThreadPanel({
         disabled={!canSend}
         sending={sendReply.isPending}
         testIdPrefix="messenger-thread-composer"
-        onSend={(body) => {
-          sendReply.mutate({
+        onSend={(body) =>
+          sendReply.mutateAsync({
             channelId,
             parentMessageId: parentMessage.id,
             body,
@@ -220,8 +220,8 @@ export function MessengerThreadPanel({
               typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                 ? crypto.randomUUID()
                 : `reply-${Date.now()}`,
-          });
-        }}
+          })
+        }
       />
     </aside>
   );

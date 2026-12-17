@@ -24,7 +24,7 @@ export interface MessengerComposerProps {
   aiStatus: AiAvailabilityStatus;
   disabled?: boolean;
   sending?: boolean;
-  onSend: (body: string) => void;
+  onSend: (body: string) => void | Promise<unknown>;
   testIdPrefix?: string;
 }
 
@@ -59,7 +59,10 @@ export function MessengerComposer({
     const trimmed = draft.trim();
     if (!trimmed || disabled || sending) return;
     setDraft('');
-    onSend(trimmed);
+    Promise.resolve(onSend(trimmed)).catch(() => {
+      // Restore draft when optimistic send fails so the user does not lose typed text.
+      setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
+    });
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

@@ -554,16 +554,16 @@ export function MessengerPage() {
                 aiStatus={aiAvailability.status}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
-                onSend={(body) => {
-                  sendMessage.mutate({
+                onSend={(body) =>
+                  sendMessage.mutateAsync({
                     channelId: activeChannel.id,
                     body,
                     clientIdempotencyKey:
                       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()
                         : `msg-${Date.now()}`,
-                  });
-                }}
+                  })
+                }
               />
             </>
           ) : (
