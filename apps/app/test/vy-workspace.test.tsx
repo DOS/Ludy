@@ -9,7 +9,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 describe('VyWorkspacePage', () => {
   it('renders correctly', () => {
     const html = renderToString(
-      createElement(I18nProvider, { locale: 'vi', messages: viMessages, timeZone: 'Asia/Ho_Chi_Minh' }, 
+      createElement(I18nProvider as any, { locale: 'vi', messages: viMessages, timeZone: 'Asia/Ho_Chi_Minh' } as any, 
         createElement(VyWorkspacePage)
       )
     );
