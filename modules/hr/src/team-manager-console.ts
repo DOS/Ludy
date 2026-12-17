@@ -284,25 +284,43 @@ async function resolveManagerConsoleScope(
     if (visRows[0]?.visible !== true) {
       const delegationLeIds = [...new Set(activeDelegations.map((d) => d.legal_entity_id))];
       for (const leId of delegationLeIds) {
-        const matchingDel = activeDelegations.find((d) => d.legal_entity_id === leId);
-        if (!matchingDel) continue;
-        const delInfo = delegationByScope.get(
-          delegationScopeKey(matchingDel.delegator_user_id, leId),
-        );
-        if (!delInfo || delInfo.legalEntityId !== leId) continue;
         const { rows: visibleRows } = await sql<VisibleEmployeeRow>`
           SELECT id, legal_entity_id, department_id, display_name, status
             FROM ludy_hr.shift_visible_employees(${ctx.orgId}::uuid, ${leId}::uuid)
         `.execute(ctx.trx);
-        for (const emp of visibleRows) {
-          if (!emp.department_id || emp.legal_entity_id !== leId || seenDeptIds.has(emp.department_id)) {
+        const empDeptIds = [
+          ...new Set(
+            visibleRows
+              .filter(
+                (emp): emp is VisibleEmployeeRow & { department_id: string } =>
+                  emp.department_id !== null &&
+                  emp.legal_entity_id === leId &&
+                  !seenDeptIds.has(emp.department_id),
+              )
+              .map((emp) => emp.department_id),
+          ),
+        ];
+        if (empDeptIds.length === 0) continue;
+        const deptRows = await ctx.trx
+          .selectFrom('ludy_hr.department')
+          .select(['id', 'legal_entity_id', 'name', 'manager_user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', empDeptIds)
+          .where('archived_at', 'is', null)
+          .orderBy('name', 'asc')
+          .orderBy('id', 'asc')
+          .execute();
+        for (const dept of deptRows) {
+          if (dept.legal_entity_id !== leId || !dept.manager_user_id || seenDeptIds.has(dept.id)) {
             continue;
           }
-          seenDeptIds.add(emp.department_id);
+          const delInfo = delegationByScope.get(delegationScopeKey(dept.manager_user_id, leId));
+          if (!delInfo || delInfo.legalEntityId !== leId) continue;
+          seenDeptIds.add(dept.id);
           scopedDepartments.push({
-            id: emp.department_id,
-            legalEntityId: emp.legal_entity_id,
-            name: 'Phòng ban được ủy quyền',
+            id: dept.id,
+            legalEntityId: dept.legal_entity_id,
+            name: dept.name,
             viaDelegation: true,
             delegatorUserId: delInfo.delegatorUserId,
             delegatorName: delInfo.delegatorName,

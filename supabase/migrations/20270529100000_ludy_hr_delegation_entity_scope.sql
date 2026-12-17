@@ -136,3 +136,64 @@ END $$;
 
 REVOKE ALL ON FUNCTION ludy_hr.lock_active_department_l1_actor(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_hr.lock_active_department_l1_actor(uuid, uuid) TO ludy_tenant;
+
+DROP POLICY IF EXISTS approval_delegation_insert ON ludy_hr.approval_delegation;
+CREATE POLICY approval_delegation_insert ON ludy_hr.approval_delegation AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+    AND status = 'active'
+    AND revoked_by IS NULL
+    AND revoked_at IS NULL
+    AND (created_by IS NULL OR created_by = (SELECT ludy_kernel.ctx_user_id()))
+    AND (
+      EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member tm
+         WHERE tm.org_id = approval_delegation.org_id
+           AND tm.user_id = (SELECT ludy_kernel.ctx_user_id())
+           AND tm.role IN ('owner', 'admin')
+      )
+      OR (
+        EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member tm
+           WHERE tm.org_id = approval_delegation.org_id
+             AND tm.user_id = (SELECT ludy_kernel.ctx_user_id())
+             AND tm.role = 'member'
+        )
+        AND delegator_user_id = (SELECT ludy_kernel.ctx_user_id())
+        AND EXISTS (
+          SELECT 1 FROM ludy_hr.department d
+           WHERE d.org_id = approval_delegation.org_id
+             AND d.legal_entity_id = approval_delegation.legal_entity_id
+             AND d.manager_user_id = (SELECT ludy_kernel.ctx_user_id())
+             AND d.archived_at IS NULL
+        )
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS hr_department_select ON ludy_hr.department;
+CREATE POLICY hr_department_select ON ludy_hr.department AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+    AND (
+      EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+         WHERE m.org_id = department.org_id
+           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+           AND m.role IN ('owner', 'admin')
+      )
+      OR (
+        EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+           WHERE m.org_id = department.org_id
+             AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+             AND m.role = 'member'
+        )
+        AND (
+          department.manager_user_id = (SELECT ludy_kernel.ctx_user_id())
+          OR ludy_hr.is_self_department(department.org_id, department.id)
+          OR ludy_hr.is_active_operational_l1_delegate(department.org_id, department.id)
+        )
+      )
+    )
+  );

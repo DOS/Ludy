@@ -36,7 +36,7 @@ import {
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { memberLabel, resolveEntity, userOf } from './employees.ts';
+import { assertLegalEntityAllowed, memberLabel, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -1233,18 +1233,17 @@ export const approvalDelegationCreate = defineCommand({
       throw new DomainError('HR_APPROVAL_DELEGATION_SELF', 422, 'Không thể ủy quyền duyệt đơn cho chính mình');
     }
 
-    if (!isAdmin) {
-      const managed = await ctx.trx
-        .selectFrom('ludy_hr.department')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('manager_user_id', '=', callerUserId)
-        .where('archived_at', 'is', null)
-        .limit(1)
-        .executeTakeFirst();
-      if (!managed) {
-        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới tạo được ủy quyền duyệt đơn');
-      }
+    const managedDepts = await ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('manager_user_id', '=', delegatorUserId)
+      .where('archived_at', 'is', null)
+      .orderBy('id', 'asc')
+      .execute();
+
+    if (!isAdmin && managedDepts.length === 0) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới tạo được ủy quyền duyệt đơn');
     }
 
     const activeMembers = await ctx.trx
@@ -1265,10 +1264,37 @@ export const approvalDelegationCreate = defineCommand({
       );
     }
 
+    const managedEntityIds = [...new Set(managedDepts.map((d) => d.legal_entity_id))];
+    let legalEntityId: string;
+    if (parsed.legalEntityId !== undefined) {
+      legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+      if (!managedEntityIds.includes(legalEntityId)) {
+        throw new DomainError(
+          isAdmin ? 'HR_APPROVAL_DELEGATION_ENTITY_UNMANAGED' : 'FORBIDDEN',
+          isAdmin ? 422 : 403,
+          'Người ủy quyền không quản lý phòng ban nào thuộc pháp nhân này',
+        );
+      }
+    } else if (managedEntityIds.length === 1) {
+      legalEntityId = managedEntityIds[0]!;
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    } else if (managedEntityIds.length > 1) {
+      throw new DomainError(
+        'HR_LEGAL_ENTITY_REQUIRED',
+        422,
+        'Người quản lý phụ trách nhiều pháp nhân, vui lòng chọn pháp nhân cho ủy quyền này',
+      );
+    } else {
+      legalEntityId = await resolveEntity(ctx, undefined);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    }
+
     const overlapping = await ctx.trx
       .selectFrom('ludy_hr.approval_delegation')
       .select('id')
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
       .where('delegator_user_id', '=', delegatorUserId)
       .where('delegate_user_id', '=', parsed.delegateUserId)
       .where('status', '=', 'active')
@@ -1283,17 +1309,6 @@ export const approvalDelegationCreate = defineCommand({
         'Đã tồn tại ủy quyền đang hoạt động trùng khoảng thời gian này',
       );
     }
-
-    const managedDept = await ctx.trx
-      .selectFrom('ludy_hr.department')
-      .select('legal_entity_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('manager_user_id', '=', delegatorUserId)
-      .where('archived_at', 'is', null)
-      .orderBy('id', 'asc')
-      .limit(1)
-      .executeTakeFirst();
-    const legalEntityId = managedDept?.legal_entity_id ?? (await resolveEntity(ctx, undefined));
 
     const inserted = (await ctx.trx
       .insertInto('ludy_hr.approval_delegation')
@@ -1329,6 +1344,7 @@ export const approvalDelegationCreate = defineCommand({
 
     ctx.audit({
       delegationId: inserted.id,
+      legalEntityId,
       delegatorUserId,
       delegateUserId: parsed.delegateUserId,
       startsOn: parsed.startsOn,

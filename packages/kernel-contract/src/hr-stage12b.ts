@@ -179,6 +179,7 @@ export type HrApprovalDelegationListResult = z.infer<typeof zHrApprovalDelegatio
 
 export const zHrApprovalDelegationCreate = z
   .strictObject({
+    legalEntityId: zId.optional(),
     delegatorUserId: zId.optional(),
     delegateUserId: zId,
     startsOn: zLocalDate,

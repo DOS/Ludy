@@ -329,6 +329,7 @@ export function HrApprovalHubPanel({
   const createDelegationMut = useMutation({
     mutationFn: () =>
       client.hr.approvals.delegation.create({
+        ...(legalEntityId ? { legalEntityId } : {}),
         ...(canManage && delegatorUserId ? { delegatorUserId } : {}),
         delegateUserId,
         startsOn,
