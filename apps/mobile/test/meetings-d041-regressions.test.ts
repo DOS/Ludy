@@ -41,7 +41,7 @@ function makeTranscript(over: Partial<MeetingTranscript> = {}): MeetingTranscrip
         text: 'Số điện thoại liên hệ 0901234567.',
         stage: 'draft',
         corrected: false,
-        tainted: true,
+        source: 'ludy',
       },
       {
         id: SEG_2,
@@ -51,7 +51,7 @@ function makeTranscript(over: Partial<MeetingTranscript> = {}): MeetingTranscrip
         text: 'Chốt giá 15 triệu đồng.',
         stage: 'draft',
         corrected: false,
-        tainted: true,
+        source: 'ludy',
       },
     ],
     ...over,

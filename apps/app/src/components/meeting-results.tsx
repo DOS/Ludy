@@ -840,7 +840,9 @@ function Item({
       if (titleChanged) setTitle(item.title);
       if (dueChanged) setDue(item.whenDate ?? '');
       if (whoChanged) {
-        setVy(null);
+        if (idChanged || prev.who !== item.who || prev.whoUserId !== item.whoUserId || prev.suggestionKey !== nextSuggestionKey) {
+          setVy(null);
+        }
         const nextSuggested = item.whoUserId === null ? item.suggestion : null;
         const nextOffered = nextSuggested ? nextSuggested.positions : item.positions;
         setSeat(nextOffered.length === 1 ? (nextOffered[0] as { id: string }).id : '');
