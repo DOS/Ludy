@@ -880,6 +880,50 @@ export type PaymentReminderLogTable = Refine<
   },
   'legal_entity_id'
 >;
+
+export const PAYMENT_COLLECTION_PROVIDERS = ['tingee', 'sandbox'] as const;
+export type PaymentCollectionProviderDb = (typeof PAYMENT_COLLECTION_PROVIDERS)[number];
+export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit', 'manual'] as const;
+export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
+export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
+export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
+export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'paid', 'cancelled', 'expired'] as const;
+export type PaymentCollectionIntentStatus = (typeof PAYMENT_COLLECTION_INTENT_STATUSES)[number];
+export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
+export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
+export const VIRTUAL_ACCOUNT_STATUSES = ['active', 'closed'] as const;
+export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
+export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
+export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
+
+export type PaymentCollectionIntentTable = Refine<
+  G.FinancePaymentCollectionIntentTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    reference_kind: PaymentCollectionReferenceKind;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<PaymentCollectionIntentStatus>;
+  }
+>;
+
+export type VirtualAccountAssignmentTable = Refine<
+  G.FinanceVirtualAccountAssignmentTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    scope_kind: VirtualAccountScopeKindDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<VirtualAccountStatus>;
+  }
+>;
+
+export type PaymentCollectionWebhookEventTable = Refine<
+  G.FinancePaymentCollectionWebhookEventTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    processing_status: Generated<PaymentCollectionWebhookStatus>;
+  }
+>;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -3366,6 +3410,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 export const SIGN_ATTACHMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
@@ -4088,7 +4133,10 @@ type Refined = Tables<{
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
   'ludy_finance.collection_setting': CollectionSettingTable;
+  'ludy_finance.payment_collection_intent': PaymentCollectionIntentTable;
+  'ludy_finance.payment_collection_webhook_event': PaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
+  'ludy_finance.virtual_account_assignment': VirtualAccountAssignmentTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;

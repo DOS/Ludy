@@ -674,6 +674,9 @@ importers:
       '@ludy/mod-social':
         specifier: workspace:*
         version: link:../../modules/social
+      '@ludy/payment-collection':
+        specifier: workspace:*
+        version: link:../../packages/payment-collection
       '@ludy/sign':
         specifier: workspace:*
         version: link:../../packages/sign
@@ -1277,6 +1280,8 @@ importers:
   packages/meeting-recorder: {}
 
   packages/misa-amis: {}
+
+  packages/payment-collection: {}
 
   packages/sign: {}
 

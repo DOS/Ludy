@@ -12,6 +12,8 @@ const KERNEL_SCREENS = {
   routes: [
     // What waits for the user in this org today (#1249): the landing page of an org (#3225), first in the app switcher and an app of no one.
     { path: 'overview' },
+    // Vy Proactive Workspace (#9274)
+    { path: 'vy' },
     // The AI Inbox of proposals: the first tab ("Chờ duyệt") of Tài chính > Chứng từ (#3225), where finance runs.
     { path: 'inbox', app: 'finance', find: 'inbox' },
     { path: 'inbox/$id', app: 'finance' },
@@ -302,10 +304,10 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
-// Ludy Messenger Phase 2A (#9580, Refs #9274): backend module foundation; Web UI routes land in Phase 2B.
+// Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
-  routes: [],
-  nav: [],
+  routes: [{ path: 'messenger' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
 } as const satisfies ModuleScreens;
 
 export const MODULE_SCREENS = {

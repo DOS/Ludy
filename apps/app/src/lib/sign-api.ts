@@ -24,8 +24,10 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignFieldValidation,
   zSignPricingTableConfig,
   type contract,
+  type SignFieldValidation,
   type SignPricingTableConfig,
   type SignApiKeyRecord,
   type SignApiKeyScope,
@@ -511,6 +513,7 @@ export interface SignFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   valueText: string | null;
   valueChecked: boolean | null;
   attachmentFileId?: string | null | undefined;
@@ -689,6 +692,7 @@ export interface PublicSignField {
   options?: readonly string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
@@ -1411,6 +1415,7 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
       prefillValue?: string | null;
     }>,
   ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
@@ -1590,6 +1595,7 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
   addTemplateDocument: (input: {
@@ -2536,6 +2542,7 @@ export interface SignTemplateFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
 }
 
 export interface SignTemplateDocumentSummary {
@@ -2708,6 +2715,10 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
       raw.condition && typeof raw.condition === 'object' ? (raw.condition as SignFieldCondition) : null,
     formula:
       raw.formula && typeof raw.formula === 'object' ? (raw.formula as SignFieldFormula) : null,
+    validation:
+      raw.validation && typeof raw.validation === 'object'
+        ? (zSignFieldValidation.safeParse(raw.validation).data ?? null)
+        : null,
     attachment,
   };
 }
