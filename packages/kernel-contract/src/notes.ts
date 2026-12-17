@@ -778,6 +778,7 @@ export const zNoteVersion = z.object({
   id: z.string(),
   noteId: z.string(),
   authorUserId: z.string(),
+  authorName: z.string().nullable().optional(),
   revision: z.number().int(),
   title: z.string(),
   body: z.string(),
