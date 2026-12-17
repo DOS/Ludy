@@ -4924,6 +4924,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await deps.runtime.execute('sign.envelope.prep_pages', row.payload, {
                   actor: { type: 'system', component: 'sign.worker' },
                   orgId: row.org_id,
+                  idempotencyKey: `prep_pages:${row.id}`,
                 });
               }
               if (sign && row.type === 'sign.envelope.document_inspect_queued') {

@@ -1523,7 +1523,9 @@ export function SignEnvelopeDetailPage() {
       setPageNumber((prev) => Math.max(1, Math.min(prev, result.pageCount)));
       setDetectedPages(result.pageCount);
       setFieldsDirty(false);
+      setAiAnalysisOverride(null);
       void queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', id] });
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'ai', id] });
       toast(t('prepareStudio.pagePrep.appliedToast'));
     },
     onError: (err) => {

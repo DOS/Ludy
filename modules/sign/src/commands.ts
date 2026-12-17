@@ -3600,11 +3600,11 @@ const zEnvelopePrepPages = z
       .max(EXTRACT_LIMITS.maxPdfSignPages),
     pageCount: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
     pageDimensions: z.array(zPageDimension).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
-    detectedTags: zSignInspectDetectedTags,
+    detectedTags: zSignInspectDetectedTags.optional().default([]),
     pageTexts: z.array(zInspectPageText).min(1).max(EXTRACT_LIMITS.maxPdfSignPages).optional(),
     confirmDropAffectedFields: z.boolean().default(false),
     actedByUserId: zId,
-    actedByLabel: z.string().min(1).max(200),
+    actedByLabel: z.string().min(1).max(200).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.pageCount !== value.pages.length) {
@@ -3855,6 +3855,13 @@ const envelopePrepPages = defineCommand({
         pages: input.pageTexts,
         now: ctx.now,
       });
+    } else {
+      await ctx.trx
+        .deleteFrom('ludy_sign.envelope_page_text')
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('doc_index', '=', targetDoc?.doc_index ?? 1)
+        .execute();
     }
 
     const synced = await ctx.trx
@@ -3918,8 +3925,8 @@ const envelopePrepPages = defineCommand({
       eventType: 'envelope_updated',
       actorType: 'user',
       actorId: input.actedByUserId,
-      actorLabel: input.actedByLabel,
-      documentSha256: fileRow.sha256,
+      actorLabel: input.actedByLabel ?? `user:${input.actedByUserId}`,
+      documentSha256: newFileSha256,
       payloadJson: {
         action: 'prep_pages',
         documentId: targetDoc?.id ?? null,
@@ -4083,12 +4090,18 @@ const envelopePrepPagesRequest = defineCommand({
       );
     }
 
+    // Emit only reference IDs and numeric metadata (no free-form text with whitespace) so eventPayloadProblem() passes.
     await ctx.emit('sign.envelope.prep_pages_queued', {
-      ...input,
+      envelopeId: row.id,
       documentId: targetDoc?.id ?? null,
       expectedVersion: row.version,
+      newFileId: fileRow.id,
+      newSha256: fileRow.sha256,
+      pages: input.pages,
+      pageCount: input.pageCount,
+      pageDimensions: input.pageDimensions,
+      confirmDropAffectedFields: input.confirmDropAffectedFields,
       actedByUserId: userId,
-      actedByLabel: `user:${userId}`,
     });
 
     ctx.audit({
