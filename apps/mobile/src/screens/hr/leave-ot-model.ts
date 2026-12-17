@@ -132,8 +132,27 @@ export function classifyLeaveOtError(error: unknown): {
   }
 }
 
+export function hrRequestsScopeKey(
+  serverUrl: string,
+  orgSlug: string,
+): readonly ['hr', 'requests', string, string] {
+  return ['hr', 'requests', serverUrl, orgSlug] as const;
+}
+
+export function hrRequestsQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  subKey: 'leave-balance' | 'comp-off' | 'holidays' | 'leave-list' | 'ot-list' | 'ot-preview',
+  ...extra: readonly (string | number)[]
+): readonly (string | number)[] {
+  return ['hr', 'requests', serverUrl, orgSlug, userId ?? '', subKey, ...extra] as const;
+}
+
 export function leaveOtFailureMessageKey(reason: LeaveOtFailureReason): MessageKey {
   switch (reason) {
+    case 'employee-ended':
+      return 'hr.requests.employeeEnded';
     case 'invalid-start-date':
       return 'hr.requests.error.invalidStartDate';
     case 'invalid-end-date':

@@ -3,6 +3,7 @@
 // and @ludy/kernel-contract Zod sync tests for mobile HRM S33-2 (issue #9480).
 
 import type { LudyClient } from '@ludy/client';
+import { QueryClient } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,6 +45,8 @@ import {
   HR_OVERTIME_DAY_TYPES,
   HR_OVERTIME_MULTIPLIER_PERCENT,
   HR_OVERTIME_NOTE_MAX,
+  hrRequestsQueryKey,
+  hrRequestsScopeKey,
   isBhxhLeaveKind,
   isCancellableRequestStatus,
   isValidCalendarDate,
@@ -614,6 +617,7 @@ describe('Mobile HR Leave & OT decimal math, date/holiday helpers, and validatio
     expect(classifyLeaveOtError({ code: 'HR_OVERTIME_NOT_FOUND', status: 404 }).reason).toBe('not-found');
     expect(classifyLeaveOtError({ code: 'STEP_UP_REQUIRED', status: 403 }).reason).toBe('kernel-step-up');
 
+    expect(leaveOtFailureMessageKey('employee-ended')).toBe('hr.requests.employeeEnded');
     expect(leaveOtFailureMessageKey('multi-month')).toBe('hr.requests.error.multiMonth');
     expect(leaveOtFailureMessageKey('comp-off-insufficient')).toBe('hr.requests.error.compOffInsufficient');
     expect(leaveOtFailureMessageKey('comp-off-day-type')).toBe('hr.requests.error.compOffDayType');
@@ -826,6 +830,46 @@ describe('HR Leave & OT RPC actions and scope: mine enforcement', () => {
 });
 
 describe('Org-scope safety, UI wiring, i18n parity, and @ludy/kernel-contract sync', () => {
+  it('matches all hr.requests query keys with QueryClient prefix invalidation and org-scoped removal', async () => {
+    const qc = new QueryClient();
+    const server = 'https://ludy.example.com';
+    const orgA = 'acme-a';
+    const orgB = 'acme-b';
+    const uid = EMP_ID;
+    expect(hrRequestsScopeKey(server, orgA)).toEqual(['hr', 'requests', server, orgA]);
+
+    const orgAKeys = [
+      hrRequestsQueryKey(server, orgA, uid, 'leave-balance', '2026'),
+      hrRequestsQueryKey(server, orgA, uid, 'comp-off'),
+      hrRequestsQueryKey(server, orgA, uid, 'holidays', 2026),
+      hrRequestsQueryKey(server, orgA, uid, 'leave-list', '2026'),
+      hrRequestsQueryKey(server, orgA, uid, 'ot-list', '2026-12'),
+      hrRequestsQueryKey(server, orgA, uid, 'ot-preview', '2026-12-20', '2'),
+    ];
+    const orgBKey = hrRequestsQueryKey(server, orgB, uid, 'leave-balance', '2026');
+
+    for (const key of orgAKeys) {
+      qc.setQueryData(key, { ok: true });
+    }
+    qc.setQueryData(orgBKey, { ok: true });
+
+    await qc.invalidateQueries({ queryKey: hrRequestsScopeKey(server, orgA) });
+    for (const key of orgAKeys) {
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    expect(qc.getQueryState(orgBKey)?.isInvalidated).toBe(false);
+
+    qc.removeQueries({ queryKey: hrRequestsScopeKey(server, orgA) });
+    for (const key of orgAKeys) {
+      expect(qc.getQueryData(key)).toBeUndefined();
+    }
+    expect(qc.getQueryData(orgBKey)).toEqual({ ok: true });
+
+    qc.removeQueries({ queryKey: ['hr'] });
+    expect(qc.getQueryData(orgBKey)).toBeUndefined();
+    qc.clear();
+  });
+
   it('wires requests sub-tab, purges hr.requests queries on revocation, and obeys copy hygiene', () => {
     const workspaceSrc = readFileSync(
       join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrWorkspaceScreen.tsx'),
@@ -839,7 +883,8 @@ describe('Org-scope safety, UI wiring, i18n parity, and @ludy/kernel-contract sy
       join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrLeaveOtView.tsx'),
       'utf8',
     );
-    expect(viewSrc).toContain("['hr', 'requests'");
+    expect(viewSrc).toContain('hrRequestsQueryKey');
+    expect(viewSrc).toContain('hrRequestsScopeKey');
     expect(viewSrc).toContain('isTenantScopeCurrent');
     expect(viewSrc).toContain('isScopeActive');
     expect(viewSrc).not.toContain('teamPending');

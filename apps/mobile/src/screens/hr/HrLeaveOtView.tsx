@@ -55,6 +55,8 @@ import {
   HR_OVERTIME_DAY_TYPES,
   HR_OVERTIME_MULTIPLIER_PERCENT,
   HR_OVERTIME_NOTE_MAX,
+  hrRequestsQueryKey,
+  hrRequestsScopeKey,
   isBhxhLeaveKind,
   isCancellableRequestStatus,
   isValidCalendarDate,
@@ -248,7 +250,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrSelfLeaveBalanceResult,
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: ['hr', 'requests', 'leave-balance', serverUrl, orgSlug, userId ?? '', year] as const,
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'leave-balance', year),
     queryFn: ({ signal }) => runScopedQuery(signal, () => loadHrSelfLeaveBalance(actionDeps, { year })),
     enabled: queriesEnabled,
     retry: false,
@@ -259,7 +261,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrSelfCompOffBalanceResult,
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: ['hr', 'requests', 'comp-off', serverUrl, orgSlug, userId ?? ''] as const,
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'comp-off'),
     queryFn: ({ signal }) => runScopedQuery(signal, () => loadHrSelfCompOffBalance(actionDeps, { limit: 20 })),
     enabled: queriesEnabled,
     retry: false,
@@ -271,9 +273,29 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrSelfHolidayListResult,
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: ['hr', 'requests', 'holidays', serverUrl, orgSlug, userId ?? '', holidayYear] as const,
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'holidays', holidayYear),
     queryFn: ({ signal }) => runScopedQuery(signal, () => loadHrSelfHolidays(actionDeps, { year: holidayYear })),
     enabled: queriesEnabled && Number.isInteger(holidayYear),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const leaveHolidayYear = isValidCalendarDate(leaveStartOn)
+    ? Number(leaveStartOn.trim().slice(0, 4))
+    : holidayYear;
+  const needsSeparateLeaveYearHolidays =
+    Number.isInteger(leaveHolidayYear) &&
+    leaveHolidayYear >= 2020 &&
+    leaveHolidayYear <= 2100 &&
+    leaveHolidayYear !== holidayYear;
+  const leaveYearHolidaysQuery = useQuery<
+    HrSelfHolidayListResult,
+    Error & { reason?: LeaveOtFailureReason }
+  >({
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'holidays', leaveHolidayYear),
+    queryFn: ({ signal }) =>
+      runScopedQuery(signal, () => loadHrSelfHolidays(actionDeps, { year: leaveHolidayYear })),
+    enabled: queriesEnabled && section === 'leave' && needsSeparateLeaveYearHolidays,
     retry: false,
     staleTime: 60_000,
   });
@@ -282,7 +304,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrLeaveRequestView[],
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: ['hr', 'requests', 'leave-list', serverUrl, orgSlug, userId ?? '', year] as const,
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'leave-list', year),
     queryFn: ({ signal }) => runScopedQuery(signal, () => loadHrSelfLeaveRequests(actionDeps, { year })),
     enabled: queriesEnabled && section === 'leave',
     retry: false,
@@ -293,7 +315,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrSelfOvertimeListResult,
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: ['hr', 'requests', 'ot-list', serverUrl, orgSlug, userId ?? '', otMonth] as const,
+    queryKey: hrRequestsQueryKey(serverUrl, orgSlug, userId, 'ot-list', otMonth),
     queryFn: ({ signal }) => runScopedQuery(signal, () => loadHrSelfOvertimeList(actionDeps, { month: otMonth })),
     enabled: queriesEnabled && section === 'overtime',
     retry: false,
@@ -307,16 +329,14 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     HrSelfOvertimePreviewResult,
     Error & { reason?: LeaveOtFailureReason }
   >({
-    queryKey: [
-      'hr',
-      'requests',
-      'ot-preview',
+    queryKey: hrRequestsQueryKey(
       serverUrl,
       orgSlug,
-      userId ?? '',
+      userId,
+      'ot-preview',
       otWorkDate.trim(),
       parsedOtPreviewHours ?? '',
-    ] as const,
+    ),
     queryFn: ({ signal }) =>
       runScopedQuery(signal, () =>
         loadHrSelfOvertimePreview(actionDeps, {
@@ -342,9 +362,14 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     leaveBalanceQuery.isError ? leaveBalanceQuery.error : null,
     compOffQuery.isError ? compOffQuery.error : null,
     holidaysQuery.isError ? holidaysQuery.error : null,
-    leaveRequestsQuery.isError ? leaveRequestsQuery.error : null,
-    otListQuery.isError ? otListQuery.error : null,
-    otPreviewQuery.isError ? otPreviewQuery.error : null,
+    section === 'leave' && leaveRequestsQuery.isError ? leaveRequestsQuery.error : null,
+    section === 'leave' && needsSeparateLeaveYearHolidays && leaveYearHolidaysQuery.isError
+      ? leaveYearHolidaysQuery.error
+      : null,
+    section === 'overtime' && otListQuery.isError ? otListQuery.error : null,
+    section === 'overtime' && validOtWorkDate && otPreviewQuery.isError
+      ? otPreviewQuery.error
+      : null,
   ].filter((err): err is Error & { reason?: LeaveOtFailureReason } => err !== null && err.message !== 'stale-session');
 
   const queryMfaRequired = queryErrors.some((err) => err.reason === 'kernel-step-up');
@@ -382,14 +407,12 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     [otWorkDate, otHours, otDayType, otIsNight, otCreditToCompOff, otReason],
   );
 
+  const activeLeaveHolidays = needsSeparateLeaveYearHolidays
+    ? (leaveYearHolidaysQuery.data?.holidays ?? [])
+    : (holidaysQuery.data?.holidays ?? []);
   const leaveWorkdayMetrics = useMemo(
-    () =>
-      countEffectiveWorkdaysFromHolidays(
-        leaveStartOn,
-        leaveEndOn,
-        holidaysQuery.data?.holidays ?? [],
-      ),
-    [leaveStartOn, leaveEndOn, holidaysQuery.data?.holidays],
+    () => countEffectiveWorkdaysFromHolidays(leaveStartOn, leaveEndOn, activeLeaveHolidays),
+    [leaveStartOn, leaveEndOn, activeLeaveHolidays],
   );
 
   const insufficientCompOff =
@@ -426,7 +449,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     : null;
 
   async function invalidateRequestsQueries() {
-    await qc.invalidateQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
+    await qc.invalidateQueries({ queryKey: hrRequestsScopeKey(serverUrl, orgSlug) });
   }
 
   function handleMutationFailure(
@@ -495,6 +518,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
     void holidaysQuery.refetch();
     if (section === 'leave') {
       void leaveRequestsQuery.refetch();
+      if (needsSeparateLeaveYearHolidays) void leaveYearHolidaysQuery.refetch();
     } else {
       void otListQuery.refetch();
       if (validOtWorkDate) void otPreviewQuery.refetch();
