@@ -23,7 +23,10 @@ function parseStoredCollapsed(value: string | null): boolean {
   return value === '1' || value === 'true';
 }
 
+let snapshot: boolean | null = null;
+
 export function readAppRailCollapsed(): boolean {
+  if (snapshot !== null) return snapshot;
   if (storageWriteFailed) return memoryCollapsed;
   const store = localStorageOrNull();
   if (!store) return memoryCollapsed;
@@ -31,13 +34,16 @@ export function readAppRailCollapsed(): boolean {
     const raw = store.getItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
     const parsed = parseStoredCollapsed(raw);
     memoryCollapsed = parsed;
+    snapshot = parsed;
     return parsed;
   } catch {
+    snapshot = memoryCollapsed;
     return memoryCollapsed;
   }
 }
 
 function notify(): void {
+  snapshot = null;
   for (const listener of listeners) listener();
 }
 

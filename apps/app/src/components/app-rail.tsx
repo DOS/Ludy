@@ -45,7 +45,7 @@ export function AppRail({
     ) {
       e.preventDefault();
       document.startViewTransition(() => {
-        return navigate({ to: home, params: { slug } });
+        return navigate({ to: home, params: { slug } }).catch(() => {});
       });
     }
   };
@@ -55,7 +55,6 @@ export function AppRail({
   return (
     <nav 
       aria-label={t('appsLabel')}
-      tabIndex={0}
       className={cn(
         "flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-300 ease-out z-40 print:hidden motion-reduce:transition-none",
         "md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:shrink-0",
@@ -63,8 +62,31 @@ export function AppRail({
         // Mobile layout: bottom bar
         "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-start max-md:border-t max-md:border-r-0 max-md:z-50"
       )}
+      onKeyDown={(e) => {
+        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')) as HTMLElement[];
+        const index = items.indexOf(e.target as HTMLElement);
+        if (index === -1) return;
+        const isMobile = window.innerWidth < 768;
+        let nextIndex = index;
+        if (e.key === (isMobile ? 'ArrowRight' : 'ArrowDown')) {
+          e.preventDefault();
+          nextIndex = (index + 1) % items.length;
+        } else if (e.key === (isMobile ? 'ArrowLeft' : 'ArrowUp')) {
+          e.preventDefault();
+          nextIndex = (index - 1 + items.length) % items.length;
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          nextIndex = 0;
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          nextIndex = items.length - 1;
+        }
+        if (nextIndex !== index) {
+          items[nextIndex]?.focus();
+        }
+      }}
     >
-      <div className={cn("flex flex-1 flex-col gap-2 max-md:flex-row max-md:justify-around max-md:p-1 max-md:items-center", collapsed ? "p-2 md:px-[5px] md:items-center" : "p-2")}>
+      <div className={cn("flex flex-1 flex-col gap-2 max-md:flex-row max-md:justify-start max-md:p-1 max-md:items-center", collapsed ? "md:px-1 py-2 md:items-center" : "p-2")}>
         {canUseVy && (
           <Tooltip>
             <TooltipTrigger render={
@@ -91,7 +113,7 @@ export function AppRail({
         )}
 
         {TOP_ITEMS.map((item) => {
-          const isSelected = item.to === (`/$slug` as typeof item.to); // currentAppId is null on home
+          const isSelected = currentAppId === null && item.to === (`/$slug` as typeof item.to); // currentAppId is null on home
           return (
             <Tooltip key={item.to}>
               <TooltipTrigger render={
@@ -122,7 +144,8 @@ export function AppRail({
         {apps.map((a) => {
           const selected = a.id === currentAppId;
           const showDot = appDots?.[a.id] === true;
-          const badgeCount = a.groups.flatMap(g => g.items).map(item => badges[item.label as keyof typeof badges]).find(b => b !== undefined && b !== null) || null;
+          const badgeValues = a.groups.flatMap(g => g.items).map(item => badges[item.label as keyof typeof badges]).filter(b => b != null && b !== 0 && b !== '');
+          const badgeCount = badgeValues.length > 0 ? (badgeValues.every(b => typeof b === 'number') ? badgeValues.reduce((sum, b) => (sum as number) + (b as number), 0) : badgeValues[0]) : null;
           
           const fullAriaLabel = `${appSwitcherLabel(a.id)} ${badgeCount ? `(${badgeCount})` : showDot ? `(${t('unreadBadge')})` : ''}`.trim();
 
@@ -162,7 +185,7 @@ export function AppRail({
         })}
       </div>
 
-      <div className={cn("max-md:hidden", collapsed ? "p-2 md:px-[5px] md:flex md:justify-center" : "p-2")}>
+      <div className={cn("max-md:hidden", collapsed ? "md:px-1 py-2 md:flex md:justify-center" : "p-2")}>
         <Tooltip>
           <TooltipTrigger render={
             <button

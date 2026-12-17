@@ -1491,7 +1491,7 @@ export function ShellNav({
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
     // On a phone the whole column scrolls as one (#3588); on desktop the unified 240px column scrolls its middle section
     // while keeping the App Switcher pinned at top and Settings pinned at bottom-left (#7958, #7972).
-    <nav aria-label={t('menu')} tabIndex={0} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
+    <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 max-md:min-h-full md:py-3">
         {isDrawer && (
           <div className="flex items-center gap-1.5">

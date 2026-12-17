@@ -25,8 +25,9 @@ vi.mock('@ludy/ui/components/tooltip', () => ({
   TooltipContent: ({ children }: { children: ReactNode }) => <div data-testid="tooltip-content">{children}</div>,
 }));
 
+let mockCollapsed = false;
 vi.mock('../src/lib/app-rail-prefs.ts', () => ({
-  useAppRailCollapsed: () => [false, vi.fn()],
+  useAppRailCollapsed: () => [mockCollapsed, vi.fn()],
 }));
 
 const mockApps: InstalledApp[] = [
@@ -48,7 +49,7 @@ const mockApps: InstalledApp[] = [
 
 describe('AppRail', () => {
   it('renders Vy toggle and core apps correctly to static markup', () => {
-    const onOpenVy = vi.fn();
+    mockCollapsed = false;
     const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
@@ -57,7 +58,7 @@ describe('AppRail', () => {
         badges={{ tasks: 2 }}
         appDots={{ finance: true }}
         vyOpen={false}
-        onOpenVy={onOpenVy}
+        onOpenVy={vi.fn()}
         canUseVy={true}
         gmName="Vy"
       />
@@ -75,6 +76,71 @@ describe('AppRail', () => {
 
     // aria-label mapped correctly
     expect(html).toContain('aria-label="apps.teamwork (2)"');
-    expect(html).toContain('aria-current="page"');
+    
+    // Test active-state exclusivity (should only be one element with aria-current="page")
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(1);
+
+    // Test 44px mobile targets are rendered
+    expect(html).toContain('min-height:44px');
+    expect(html).toContain('min-width:44px');
+  });
+
+  it('does not render Vy when canUseVy is false', () => {
+    mockCollapsed = false;
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={false}
+        gmName="Vy"
+      />
+    );
+    expect(html).not.toContain('Vy');
+  });
+
+  it('renders collapsed state correctly', () => {
+    mockCollapsed = true;
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    expect(html).toContain('w-14');
+    expect(html).not.toContain('w-[240px]');
+  });
+  
+  it('Overview is exclusively active when currentAppId is null', () => {
+    mockCollapsed = false;
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(1);
+    expect(html).toContain('aria-current="page" aria-label="overview"');
   });
 });

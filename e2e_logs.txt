@@ -1,0 +1,967 @@
+Playwright shard 5 of 10	Playwright	﻿2026-12-17T17:04:26.9475875Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9476351Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9476783Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9477162Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9477526Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9514918Z shell: /usr/bin/bash -e {0}
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9515180Z env:
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9515371Z   SHARD: 5
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:26.9515557Z ##[endgroup]
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:27.0423666Z Running 29 spec files
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:33.3356979Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:33.3357895Z Running 38 tests using 1 worker
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:33.3358292Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:04:49.7483720Z   ✓   1 [chromium] › tests/ads-attribution-ai-off.spec.ts:46:1 › with the AI off the Campaigns screen names no coworker, keeps the suggested posts under a plain heading, and passes axe in both themes at 375px and desktop width (15.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:15.3639348Z   ✓   2 [chromium] › tests/ads-boost.spec.ts:33:1 › an owner boosts a published post: no action while running ads is off, then the panel, the draft with its largest amount, the request for approval and the state on the post (25.6s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:19.6975480Z   ✓   3 [chromium] › tests/approval-preset.spec.ts:9:1 › an owner switches the approval rule once a chief accountant is named (4.3s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:19.7836361Z  Container ludy-e2e-auth-1 Restarting 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:19.9495774Z  Container ludy-e2e-auth-1 Started 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:20.5328200Z   ✓   4 [chromium] › tests/auth-rate-limits.spec.ts:77:5 › Supabase Auth rate limits through /auth/v1 › password sign-in: 30 requests per client address, then 429 that spoofed headers do not lift (440ms)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:23.1041614Z   ✓   5 [chromium] › tests/auth-rate-limits.spec.ts:77:5 › Supabase Auth rate limits through /auth/v1 › sign-up: 30 requests per client address, then 429 that spoofed headers do not lift (2.6s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:23.6819486Z  Container ludy-e2e-auth-1 Restarting 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:23.8495573Z  Container ludy-e2e-auth-1 Started 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:23.9749705Z   ✓   6 [chromium] › tests/auth-rate-limits.spec.ts:77:5 › Supabase Auth rate limits through /auth/v1 › password recovery: 30 requests per client address, then 429 that spoofed headers do not lift (492ms)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:05:31.9099907Z   ✓   7 [chromium] › tests/bank-match-groups.spec.ts:25:1 › a clean bank match is asked for and approved in one action, then listed with its approver and reason (7.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:08:32.2447374Z   ✘   8 [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview (3.0m)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:08:32.2447949Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:08:32.2474398Z ##[error]  1) [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview 
+Playwright shard 5 of 10	Playwright	    Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:08:32.2488736Z ##[error]  1) [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview 
+Playwright shard 5 of 10	Playwright	    Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	    Call log:
+Playwright shard 5 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Liên hệ', exact: true })
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	       at ../lib/finance-nav.ts:50
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	      48 | export async function openMenu(page: Page, name: string): Promise<void> {
+Playwright shard 5 of 10	Playwright	      49 |   await ensureApp(page);
+Playwright shard 5 of 10	Playwright	    > 50 |   await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+Playwright shard 5 of 10	Playwright	         |                                                                                                       ^
+Playwright shard 5 of 10	Playwright	      51 | }
+Playwright shard 5 of 10	Playwright	      52 |
+Playwright shard 5 of 10	Playwright	      53 | // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
+Playwright shard 5 of 10	Playwright	        at openMenu (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:50:103)
+Playwright shard 5 of 10	Playwright	        at openContacts (/home/runner/work/Ludy/Ludy/e2e/lib/engage-nav.ts:9:3)
+Playwright shard 5 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/contact-import.spec.ts:32:3
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:33.0091433Z   ✘   9 [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked (3.0m)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:33.0092352Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:33.0103873Z ##[error]  2) [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked 
+Playwright shard 5 of 10	Playwright	    Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:33.0112336Z ##[error]  2) [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked 
+Playwright shard 5 of 10	Playwright	    Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	    Call log:
+Playwright shard 5 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Liên hệ', exact: true })
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	       at ../lib/finance-nav.ts:50
+Playwright shard 5 of 10	Playwright	
+Playwright shard 5 of 10	Playwright	      48 | export async function openMenu(page: Page, name: string): Promise<void> {
+Playwright shard 5 of 10	Playwright	      49 |   await ensureApp(page);
+Playwright shard 5 of 10	Playwright	    > 50 |   await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+Playwright shard 5 of 10	Playwright	         |                                                                                                       ^
+Playwright shard 5 of 10	Playwright	      51 | }
+Playwright shard 5 of 10	Playwright	      52 |
+Playwright shard 5 of 10	Playwright	      53 | // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
+Playwright shard 5 of 10	Playwright	        at openMenu (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:50:103)
+Playwright shard 5 of 10	Playwright	        at openContacts (/home/runner/work/Ludy/Ludy/e2e/lib/engage-nav.ts:9:3)
+Playwright shard 5 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/contact-import.spec.ts:103:3
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:44.5361761Z   ✓  10 [chromium] › tests/deals-board.spec.ts:35:1 › a member adds deals, moves them between stages and the board keeps its order after a reload (11.2s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:49.2115182Z   ✓  11 [chromium] › tests/einvoice-ai.spec.ts:9:1 › with AI off the coworker says so, fills nothing, and the draft form works as before (4.7s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:11:53.0171128Z   ✓  12 [chromium] › tests/external-org-sync.spec.ts:31:1 › self-host mode (EXTERNAL_ORG_SYNC_MODE=off) renders org switcher, Settings -> General, and / landing unchanged (3.8s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:12:01.8880487Z   ✓  13 [chromium] › tests/external-org-sync.spec.ts:57:1 › externally synced org shows badge, read-only slug lock, activeOrgId routing, and passes WCAG 2.2 AA on desktop and 360px mobile (8.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:12:19.7560840Z   ✓  14 [chromium] › tests/hr-stage19-timesheet-signoff.spec.ts:96:1 › Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve, Ly pre-freeze AI, lock & 375px WCAG 2.2 AA (17.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:12:35.9284657Z   ✓  15 [chromium] › tests/hr-stage24-gl-filing-pack.spec.ts:110:1 › Stage 24 GL Tie-Out, Inline Ly Explainer, 1-Click Filing Pack (.xlsx) + 375px WCAG 2.2 AA (16.1s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:12:46.7193913Z   ✓  16 [chromium] › tests/hr-stage27-offboarding-hub.spec.ts:150:1 › Stage 27 Offboarding Settlement Hub, Inline Ly Check, Atomic Settle & Close, 4-Sheet .xlsx & 375px WCAG 2.2 AA (10.8s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:12:59.0565101Z   ✓  17 [chromium] › tests/hr-stage28-contract-conversion.spec.ts:114:1 › Stage 28A Probation Extension & Contract Conversion Hub, Ly Art. 20/25 Audit, Reload Persistence & Desktop/375px WCAG 2.2 AA (12.3s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:13:24.7857580Z   ✓  18 [chromium] › tests/hr-stage30-ui-craft-motion.spec.ts:333:1 › Stage 30 UI craft & motion on /hr/my and /hr/payroll: optimistic L1 decisions with toast & reload persistence, motion primitives under normal and reduced motion, desktop/375px WCAG 2.2 AA (25.7s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:08.2043680Z   ✓  19 [chromium] › tests/hr-stage32-recruiting-compliance-craft.spec.ts:397:1 › Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates craft, optimistic rollback, DataTable ArrowRight scroll, AI-off & WCAG 2.2 AA (43.4s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:08.2980919Z   -  20 [chromium] › tests/invite-preclaim.spec.ts:14:1 › an invited address signs up only from its accept link, and the invitee joins with their own password
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:18.1656950Z   ✓  21 [chromium] › tests/meetings-chat-recap.spec.ts:42:1 › the chat recap is built in code from the published rows, leaves out phone numbers and drafts, shortens, copies, and shows the same to a reader (#8896) (9.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:37.4762932Z   ✓  22 [chromium] › tests/meetings-projects-automation.spec.ts:92:1 › a rule that starts from published minutes creates one task per meeting, and none for a member who cannot read it (19.3s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:47.0879159Z   ✓  23 [chromium] › tests/meetings-projects-automation.spec.ts:190:1 › a rule with an assignee who has a position makes a task assigned to that member (9.6s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:14:53.6364302Z   ✓  24 [chromium] › tests/meetings-upload-publish.spec.ts:39:1 › a file is uploaded, the summary is written, edited and shared twice, and the biên bản shows the last one (#3805) (6.5s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:15:02.7162761Z   ✓  25 [chromium] › tests/my-work-lists.spec.ts:12:1 › a member organizes personal to-do lists, sections, priorities and #tags privately (#3558) (9.1s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:15:10.0565608Z   ✓  26 [chromium] › tests/my-work.spec.ts:12:1 › a member adds, completes and reorders their own to-dos, which nobody else sees (7.3s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:15:16.4004967Z   ✓  27 [chromium] › tests/overview.spec.ts:11:1 › the overview counts what waits and opens the screen that clears it (6.3s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:15:39.2771310Z   ✓  28 [chromium] › tests/projects-wave19c-spreadsheet.spec.ts:83:1 › Wave 19C Slice 2: Project Spreadsheet (Table) view E2E + WCAG 2.2 AA (#8919) (22.9s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:16:14.6505545Z   ✓  29 [chromium] › tests/projects-wave24-s2-meta-fields.spec.ts:79:1 › Wave 24 Slice 2: Org Project Meta Fields, VN SME Pack, @Vy ProposalSurface, Portfolio Totals & CSV (#9477) (35.4s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:16:21.2731570Z   ✓  30 [chromium] › tests/quote-suggest-report.spec.ts:14:1 › the suggestion panel answers when no model is on, the editor still works, and the Báo giá report counts the draft (#2698, #2699) (6.6s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:53.9067304Z   ✓  31 [chromium] › tests/reduced-motion.spec.ts:93:1 › nothing on the sidebar screens slides, zooms, fades or pulses when the system asks for reduced motion (#1605) (1.5m)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:56.9563064Z settings tab org: 1038 px from title to last card, cards 414 + 310 + 190
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.0862887Z settings tab members: 817 px from title to last card, cards 182 + 535
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.2630542Z settings tab apps: 1165 px from title to last card, cards 581 + 154 + 218 + 64
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.3749664Z settings tab sales: 262 px from title to last card, cards 46 + 46 + 46
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.5623376Z settings tab accounting: 1017 px from title to last card, cards 46 + 46 + 158 + 252 + 158 + 91 + 46
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.7583014Z settings tab connections: 1102 px from title to last card, cards 742 + 158 + 78
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:57.9469472Z settings tab security: 1155 px from title to last card, cards 1009 + 46
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:58.1081448Z settings tab data: 400 px from title to last card, cards 126 + 174
+Playwright shard 5 of 10	Playwright	2026-12-17T17:17:58.4280542Z   ✓  32 [chromium] › tests/settings-tabs.spec.ts:11:1 › every sub-page of Settings sits in the left sidebar, has its own address, and stays under 1200 px at 1440 (4.5s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:18:02.5403084Z   ✓  33 [chromium] › tests/settings-tabs.spec.ts:53:1 › an old link to a card of the single Settings page lands on the sub-page that holds it, with its fragment (4.1s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:18:06.6071389Z   ✓  34 [chromium] › tests/settings-tabs.spec.ts:71:1 › the old addresses of the merged pages land on their card, with the section open and the search kept (4.1s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:18:09.3510965Z   ✓  35 [chromium] › tests/settings-tabs.spec.ts:93:1 › a section of a merged page opens and closes from the keyboard, and keeps the focus on its summary (2.7s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:18:13.3966320Z   ✓  36 [chromium] › tests/settings-tabs.spec.ts:113:3 › on a phone › tapping Cài đặt keeps the drawer open, lists 44px sub-page links, and tapping one closes the drawer (4.0s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:18:28.9324095Z   ✓  37 [chromium] › tests/sign-zalo-and-expiry.spec.ts:92:1 › eSign Slice 11B-b: org default expiry, Extend Deadline, Zalo OA remind+Vy & completed notice, mobile 44px (#6593) (15.5s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:06.7444593Z   ✓  38 [chromium] › tests/wave22-projects-motion.spec.ts:86:1 › Wave 22 Slice 3 E2E: View Transitions, 0ms optimistic edits + rollback, Popover pickers, drag-lift & WCAG 2.2 AA (#9216) (37.8s)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3661789Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3665305Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3673038Z   1) [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3673486Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3673620Z     Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3673796Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3673944Z     Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3674150Z     Call log:
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3674541Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Liên hệ', exact: true })
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3674920Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3674924Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3675005Z        at ../lib/finance-nav.ts:50
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3675111Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3675273Z       48 | export async function openMenu(page: Page, name: string): Promise<void> {
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3675835Z       49 |   await ensureApp(page);
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3676205Z     > 50 |   await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3676558Z          |                                                                                                       ^
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3676757Z       51 | }
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3676910Z       52 |
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3677336Z       53 | // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3677742Z         at openMenu (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:50:103)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3678049Z         at openContacts (/home/runner/work/Ludy/Ludy/e2e/lib/engage-nav.ts:9:3)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3678477Z         at /home/runner/work/Ludy/Ludy/e2e/tests/contact-import.spec.ts:32:3
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3678650Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3678894Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3679325Z     test-results/contact-import-a-member-im-4b15f-V-after-reading-the-preview-chromium/test-failed-1.png
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3679774Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3679923Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3680188Z     Error Context: test-results/contact-import-a-member-im-4b15f-V-after-reading-the-preview-chromium/error-context.md
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3680468Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3680687Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3681085Z     test-results/contact-import-a-member-im-4b15f-V-after-reading-the-preview-chromium/trace.zip
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3681406Z     Usage:
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3681471Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3681754Z         pnpm exec playwright show-trace test-results/contact-import-a-member-im-4b15f-V-after-reading-the-preview-chromium/trace.zip
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3682059Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3682257Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3682415Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3682761Z   2) [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683060Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683137Z     Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683242Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683350Z     Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683539Z     Call log:
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3683872Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Liên hệ', exact: true })
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684254Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684257Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684332Z        at ../lib/finance-nav.ts:50
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684533Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684686Z       48 | export async function openMenu(page: Page, name: string): Promise<void> {
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3684928Z       49 |   await ensureApp(page);
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3685320Z     > 50 |   await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3685856Z          |                                                                                                       ^
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3686058Z       51 | }
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3686173Z       52 |
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3686536Z       53 | // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3687043Z         at openMenu (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:50:103)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3687426Z         at openContacts (/home/runner/work/Ludy/Ludy/e2e/lib/engage-nav.ts:9:3)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3687729Z         at /home/runner/work/Ludy/Ludy/e2e/tests/contact-import.spec.ts:103:3
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3687903Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3688293Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3688740Z     test-results/contact-import-a-member-im-213ba-mes-is-made-only-when-asked-chromium/test-failed-1.png
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3689582Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3689845Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3690275Z     Error Context: test-results/contact-import-a-member-im-213ba-mes-is-made-only-when-asked-chromium/error-context.md
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3690717Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3691132Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3691781Z     test-results/contact-import-a-member-im-213ba-mes-is-made-only-when-asked-chromium/trace.zip
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3692260Z     Usage:
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3692370Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3692820Z         pnpm exec playwright show-trace test-results/contact-import-a-member-im-213ba-mes-is-made-only-when-asked-chromium/trace.zip
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3693328Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3693728Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3693986Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3694064Z   2 failed
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3694622Z     [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3695595Z     [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3696123Z   1 skipped
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3696339Z   35 passed (14.7m)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3703543Z ##[notice]  2 failed
+Playwright shard 5 of 10	Playwright	    [chromium] › tests/contact-import.spec.ts:23:1 › a member imports contacts from a CSV after reading the preview 
+Playwright shard 5 of 10	Playwright	    [chromium] › tests/contact-import.spec.ts:89:1 › a member imports people with their companies, and a company the file names is made only when asked 
+Playwright shard 5 of 10	Playwright	  1 skipped
+Playwright shard 5 of 10	Playwright	  35 passed (14.7m)
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3932304Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.3932524Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.4065800Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.4066013Z 
+Playwright shard 5 of 10	Playwright	2026-12-17T17:19:07.4069093Z ##[error]Process completed with exit code 1.
+Playwright shard 6 of 10	Playwright	﻿2026-12-17T17:05:38.5386982Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5387464Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5387903Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5388291Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5388658Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5432464Z shell: /usr/bin/bash -e {0}
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5432735Z env:
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5432925Z   SHARD: 6
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.5433123Z ##[endgroup]
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:38.6145775Z Running 29 spec files
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:44.8656281Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:44.8656931Z Running 38 tests using 1 worker
+Playwright shard 6 of 10	Playwright	2026-12-17T17:05:44.8657130Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:06:11.1603549Z   ✓   1 [chromium] › tests/conversations.spec.ts:35:1 › answers, hides, notes and resolves a comment on a published post, and the comment inbox lists it (#2303) (25.8s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:06:32.3506264Z   ✓   2 [chromium] › tests/conversations.spec.ts:175:1 › a saved reply with the contact-name placeholder shows the contact name in the reply box before Send, and Send refuses a body that still holds it (#3102) (21.2s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:06:36.1970884Z   ✓   3 [chromium] › tests/conversations.spec.ts:212:1 › an Inbox with no channel connected says so and offers to connect one, instead of "no new conversations" (#3638) (3.8s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:06:50.6484435Z   ✓   4 [chromium] › tests/hr-recruiting.spec.ts:65:1 › Stage 3b recruiting owner workflow, calendar interview, 1-click hire, Ly brief, and PDPL erasure complete with AI off (14.4s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:08.0333573Z   ✓   5 [chromium] › tests/hr-recruiting.spec.ts:327:1 › Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isolation holds across RPCs, UI, and global search (17.4s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:16.6613640Z   ✓   6 [chromium] › tests/legal-entity-switcher.spec.ts:14:1 › the finance screens follow the legal entity chosen in the sidebar (8.6s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:23.8270044Z   ✓   7 [chromium] › tests/meetings-open-actions.spec.ts:15:1 › the open actions tab counts the open items, finds one typed without marks, narrows to the unassigned and the overdue, and makes the task of a clean item in one click (#8773, #8805) (7.1s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:36.5920479Z   ✓   8 [chromium] › tests/meetings-project-link.spec.ts:17:1 › a meeting linked to a project shows on the project page for its readers only, and goes with the link (#5887) (12.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:51.8653672Z   ✘   9 [chromium] › tests/meetings-redaction.spec.ts:46:1 › recorder reviews PII candidates, confirms redaction without blocking publish, drops draft translations, and reader sees only marks (#4001) (14.3s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:51.8654284Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:51.8692550Z ##[error]  1) [chromium] › tests/meetings-redaction.spec.ts:46:1 › recorder reviews PII candidates, confirms redaction without blocking publish, drops draft translations, and reader sees only marks (#4001) › review dialog displays D1-D5 disclosures, marks, toggles, passes Axe (desktop & 360px light/dark), and Escape cancels safely 
+Playwright shard 6 of 10	Playwright	    Error: expect(received).toEqual(expected) // deep equality
+Playwright shard 6 of 10	Playwright	
+Playwright shard 6 of 10	Playwright	    - Expected  - 1
+Playwright shard 6 of 10	Playwright	    + Received  + 3
+Playwright shard 6 of 10	Playwright	
+Playwright shard 6 of 10	Playwright	    - Array []
+Playwright shard 6 of 10	Playwright	    + Array [
+Playwright shard 6 of 10	Playwright	    +   "dark 1280px dialog: scrolls sideways (1488px in 1280px)",
+Playwright shard 6 of 10	Playwright	    + ]
+Playwright shard 6 of 10	Playwright	
+Playwright shard 6 of 10	Playwright	      220 |       expect(await scanDialogA11y(page, 'dark 360px dialog')).toEqual([]);
+Playwright shard 6 of 10	Playwright	      221 |       await page.setViewportSize({ width: 1280, height: 800 });
+Playwright shard 6 of 10	Playwright	    > 222 |       expect(await scanDialogA11y(page, 'dark 1280px dialog')).toEqual([]);
+Playwright shard 6 of 10	Playwright	          |                                                                ^
+Playwright shard 6 of 10	Playwright	      223 |     });
+Playwright shard 6 of 10	Playwright	      224 |
+Playwright shard 6 of 10	Playwright	      225 |     await test.step('confirming redaction replaces PII with typed marks, keeps non-PII, drops recorder draft translation, and hides nudges', async () => {
+Playwright shard 6 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/meetings-redaction.spec.ts:222:64
+Playwright shard 6 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/meetings-redaction.spec.ts:161:5
+Playwright shard 6 of 10	Playwright	2026-12-17T17:07:56.8882390Z   ✓  10 [chromium] › tests/meetings-series-card.spec.ts:14:1 › the recorder puts a meeting in a series, sees the still-open items of the earlier meeting, carries one into their notes, and leaves the series (#3542) (4.6s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:08:00.5803172Z   ✓  11 [chromium] › tests/member-roles.spec.ts:8:1 › an owner gives the chief accountant role and takes it back (3.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:08:08.2577776Z   ✓  12 [chromium] › tests/notes-importers.spec.ts:11:1 › 1-step Evernote (.enex) and Todoist (.csv) importers with dry-run preview, persistence, and isolation (7.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:08:33.0762130Z   ✓  13 [chromium] › tests/notes-wave16a-editor-vy-comms.spec.ts:97:1 › Wave 16A full flow: slash commands, split preview, @Vy selection AI-off, .md export, print dialog, ADR-0037 Comms share & WCAG 2.2 AA (#7874) (24.8s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:08:51.0542825Z   ✓  14 [chromium] › tests/notes-wave19b-vy-wiki-audit.spec.ts:65:1 › Wave 19B Slice 5: @Vy Wiki/SOP Auditor, deterministic fallback, human-confirmed to-do, open link & 375px WCAG 2.2 AA (#8782) (18.0s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:09:15.0721560Z   ✓  15 [chromium] › tests/notes-wave20-ux-declutter.spec.ts:71:1 › Wave 20 Slice 3: /notes decluttered docs canvas, tabbed inspector, slim SOP strip, and WCAG audits (#9020) (24.0s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:09:32.3558460Z   ✓  16 [chromium] › tests/notes-wave26-sop-grounded-qa.spec.ts:64:1 › Wave 26 Slice 3: @Vy SOP-aware grounded Q&A, scope pills, inline [1] citations, save-as-note & WCAG 2.2 AA (#9589) (17.3s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:09:38.2022776Z   ✓  17 [chromium] › tests/opening-balance.spec.ts:15:1 › import opening balances from the Excel template (5.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:09:55.2877878Z   ✓  18 [chromium] › tests/payment-reminders.spec.ts:49:1 › lists an overdue customer, drafts the reminder, sends it on a click with the facts from the books, and asks before a repeat (17.1s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:10:37.5725203Z   ✓  19 [chromium] › tests/projects-delivery-pro-slice1.spec.ts:41:1 › saved views, multi-label filter, priority sort, and atomic bulk update on Board and List (#6486) (42.3s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:10:48.2317912Z   ✓  20 [chromium] › tests/projects-delivery-pro-slice2.spec.ts:41:1 › Delivery Analytics tab renders metrics, formula-safe CSV export, AI-off fallback, and passes 360px light/dark WCAG audit (#6487) (10.6s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:11:03.6698047Z   ✓  21 [chromium] › tests/projects-delivery-pro-slice3.spec.ts:44:1 › deeper GitHub sync controls: reopen toggle, branch copy, review/CI badges, and create issue confirmation (#6488) (15.4s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:11:20.4857959Z   ✓  22 [chromium] › tests/projects-wave17d-comms-v2.spec.ts:53:1 › Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, attachments, @Vy decision note & WCAG (#8340) (16.8s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:11:48.9487809Z   ✓  23 [chromium] › tests/projects-wave17f-portal-intake.spec.ts:50:1 › Wave 17F end-to-end: public intake form -> triage, curated deliverable download on Client Portal, and 360px WCAG audit (#8342) (28.4s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:00.3589746Z   ✓  24 [chromium] › tests/projects-wave19a-feedback-digest.spec.ts:45:1 › Wave 19A Slice 4 @Vy Client Feedback Digest, draft reply prefill, and human-confirmed revision task E2E (#8704) (11.4s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:08.0850599Z   ✓  25 [chromium] › tests/proposal-expiry.spec.ts:13:1 › set an expiry, find an expired proposal with its reason and ask for it again (7.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:16.0888888Z   ✓  26 [chromium] › tests/sign-slice21-pdf-form-direct.spec.ts:43:1 › Slice 21: 1-click PDF Form & Direct Link -> Step 1 form -> Step 2 pre-filled signature (8.0s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:26.6394701Z   ✓  27 [chromium] › tests/sign-slice23-attachment-checklist.spec.ts:91:1 › eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card & deterministic completeness check (#7785) (10.5s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:38.8835483Z   ✓  28 [chromium] › tests/sign-slice27-projects-kickoff.spec.ts:71:1 › Slice 27: sealed contract 1-click handoff creates Ludy Project and kickoff tasks (12.2s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:42.5683170Z   ✓  29 [chromium] › tests/sign-slice29-external-archive.spec.ts:38:1 › Slice 29: archive externally signed paper PDF into Contract Vault and open Vy obligation extract (3.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:12:58.2558661Z   ✓  30 [chromium] › tests/sign-slice7b2.spec.ts:134:1 › Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden required bypass, and mobile 44px ceremony (15.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:13:03.1753747Z   ✓  31 [chromium] › tests/social-flows-board.spec.ts:16:1 › turns an idea on the board into a draft, which moves it to Drafted (#701) (4.9s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:13:12.4802763Z   ✓  32 [chromium] › tests/social-flows-board.spec.ts:49:1 › moves a draft to review on the board and approves it with four-eyes; an illegal drop sends nothing (#1022) (9.3s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:13:18.3458094Z   ✓  33 [chromium] › tests/social-flows-board.spec.ts:137:1 › plans an undated draft by dropping it on a day, then moves its time from the chip menu (#1145) (5.9s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:13:25.0272407Z   ✓  34 [chromium] › tests/social-flows-board.spec.ts:182:1 › puts an approved post in an open queue slot by dropping it there, then moves it from the chip menu (#1158) (6.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:13:51.1040416Z   ✓  35 [chromium] › tests/social-flows-board.spec.ts:232:1 › corrects a published post on its channel: a blocked word is refused, the text changes and the timeline and versions show before and after, a member is refused (#1223) (26.1s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:05.8278454Z   ✓  36 [chromium] › tests/social-flows-board.spec.ts:314:1 › draws a post on six channels as one chip, and "+9" opens every post of the day, by keyboard too (#1220) (14.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:16.0548829Z   ✓  37 [chromium] › tests/social-flows-board.spec.ts:467:1 › makes a client report link without the best posts and the audience, which the server never sends (#1259) (10.2s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:26.7852465Z   ✓  38 [chromium] › tests/social-saved-views.spec.ts:20:1 › filters the drafts by a writer, keeps it in the link, and shares it as a saved view (#1300) (10.7s)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2266534Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2270069Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2280533Z   1) [chromium] › tests/meetings-redaction.spec.ts:46:1 › recorder reviews PII candidates, confirms redaction without blocking publish, drops draft translations, and reader sees only marks (#4001) › review dialog displays D1-D5 disclosures, marks, toggles, passes Axe (desktop & 360px light/dark), and Escape cancels safely 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2281511Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2281853Z     Error: expect(received).toEqual(expected) // deep equality
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2282096Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2286422Z     - Expected  - 1
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2290767Z     + Received  + 3
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2315216Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2315457Z     - Array []
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2315704Z     + Array [
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2316081Z     +   "dark 1280px dialog: scrolls sideways (1488px in 1280px)",
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2316419Z     + ]
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2316528Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2316794Z       220 |       expect(await scanDialogA11y(page, 'dark 360px dialog')).toEqual([]);
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2317333Z       221 |       await page.setViewportSize({ width: 1280, height: 800 });
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2317913Z     > 222 |       expect(await scanDialogA11y(page, 'dark 1280px dialog')).toEqual([]);
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2318376Z           |                                                                ^
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2318683Z       223 |     });
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2318907Z       224 |
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2319569Z       225 |     await test.step('confirming redaction replaces PII with typed marks, keeps non-PII, drops recorder draft translation, and hides nudges', async () => {
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2320385Z         at /home/runner/work/Ludy/Ludy/e2e/tests/meetings-redaction.spec.ts:222:64
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2320963Z         at /home/runner/work/Ludy/Ludy/e2e/tests/meetings-redaction.spec.ts:161:5
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2321388Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2322000Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2322774Z     test-results/meetings-redaction-recorde-fd374-eader-sees-only-marks-4001--chromium/test-failed-1.png
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2324030Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2324300Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2324682Z     attachment #2: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2325399Z     test-results/meetings-redaction-recorde-fd374-eader-sees-only-marks-4001--chromium/test-failed-2.png
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2325983Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2326152Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2326425Z     Error Context: test-results/meetings-redaction-recorde-fd374-eader-sees-only-marks-4001--chromium/error-context.md
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2326844Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2327145Z     attachment #4: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2327570Z     test-results/meetings-redaction-recorde-fd374-eader-sees-only-marks-4001--chromium/trace.zip
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2328078Z     Usage:
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2328151Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2328469Z         pnpm exec playwright show-trace test-results/meetings-redaction-recorde-fd374-eader-sees-only-marks-4001--chromium/trace.zip
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2328792Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2329002Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2329173Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2329226Z   1 failed
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2329806Z     [chromium] › tests/meetings-redaction.spec.ts:46:1 › recorder reviews PII candidates, confirms redaction without blocking publish, drops draft translations, and reader sees only marks (#4001) 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2330275Z   37 passed (8.8m)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2334308Z ##[notice]  1 failed
+Playwright shard 6 of 10	Playwright	    [chromium] › tests/meetings-redaction.spec.ts:46:1 › recorder reviews PII candidates, confirms redaction without blocking publish, drops draft translations, and reader sees only marks (#4001) 
+Playwright shard 6 of 10	Playwright	  37 passed (8.8m)
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2586404Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2586769Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2587343Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2587614Z 
+Playwright shard 6 of 10	Playwright	2026-12-17T17:14:27.2719188Z ##[error]Process completed with exit code 1.
+Playwright shard 7 of 10	Playwright	﻿2026-12-17T17:05:04.1164064Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1164550Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1164981Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1165373Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1165767Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1185857Z shell: /usr/bin/bash -e {0}
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1186138Z env:
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1186358Z   SHARD: 7
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.1186561Z ##[endgroup]
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:04.2200413Z Running 28 spec files
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:11.5067151Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:11.5067905Z Running 40 tests using 1 worker
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:11.5068324Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:05:27.0681062Z   ✓   1 [chromium] › tests/account-rules.spec.ts:35:1 › an approver teaches a line rule, Settings lists and removes rules, and the next invoice uses it (14.9s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:27.6089098Z   ✘   2 [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign (7.0m)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:27.6090187Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:27.6133211Z ##[error]  1) [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign › connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone) 
+Playwright shard 7 of 10	Playwright	    Test timeout of 420000ms exceeded.
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:27.6149381Z ##[error]  1) [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign › connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone) 
+Playwright shard 7 of 10	Playwright	    Error: locator.click: Test timeout of 420000ms exceeded.
+Playwright shard 7 of 10	Playwright	    Call log:
+Playwright shard 7 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Quảng cáo', exact: true })
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	       at ../lib/finance-nav.ts:63
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	      61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 7 of 10	Playwright	      62 |   }
+Playwright shard 7 of 10	Playwright	    > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 7 of 10	Playwright	         |                                                      ^
+Playwright shard 7 of 10	Playwright	      64 | }
+Playwright shard 7 of 10	Playwright	      65 |
+Playwright shard 7 of 10	Playwright	      66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 7 of 10	Playwright	        at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 7 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/ads-manage.spec.ts:31:5
+Playwright shard 7 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/ads-manage.spec.ts:29:3
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:39.2240848Z   ✓   3 [chromium] › tests/bulk-intake.spec.ts:12:1 › upload a ZIP of e-invoices with loose files and follow each file to its proposal (11.1s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:47.0433901Z   ✓   4 [chromium] › tests/conversations-email-images.spec.ts:49:1 › a customer’s emailed photo shows in the Hộp thư thread and a PDF shows by name only (#2758) (7.7s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:12:59.8920630Z   ✓   5 [chromium] › tests/hr-stage16-contractors.spec.ts:53:1 › Stage 16 contractors: directory, 08/CK-TNCN, payouts, VietQR, ledger posting, Ly check, 05-2/BK-QTT-TNCN & 375px a11y (12.8s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:13:18.2774041Z   ✓   6 [chromium] › tests/hr-stage25-pit-annual-pack.spec.ts:119:1 › Stage 25 Annual PIT Reconcile, Inline Ly Audit, 1-Click 05/QTT-TNCN Pack, Batch 03/TNCN & 375px WCAG 2.2 AA (18.2s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:13:26.8173466Z   ✓   7 [chromium] › tests/marketplace-orders.spec.ts:19:1 › an imported report waits for its shipped line to be assigned, then takes the stock out and lists the order (8.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:14:14.3933104Z   ✓   8 [chromium] › tests/meetings-a11y-new-screens.spec.ts:193:1 › the newest Meetings screens pass axe and fit the screen at desktop width, in light and dark (#4055) (47.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:14:59.6670955Z   ✓   9 [chromium] › tests/meetings-a11y-new-screens.spec.ts:198:1 › the newest Meetings screens pass axe and fit the screen at 360px, in light and dark (#4055) (45.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:07.7192733Z   ✓  10 [chromium] › tests/meetings-a11y-new-screens.spec.ts:203:1 › names, descriptions and announcements: the morning switch, the Today rows and the weekly card tell a screen reader what they do (#4055) (8.0s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:30.2244115Z   ✓  11 [chromium] › tests/meetings-minutes-link.spec.ts:53:1 › the owner turns sharing on, the recorder shares the minutes by a link, an outsider reads only the minutes, a revoke closes it and an admin can end a link too (#4822) (22.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:42.3974072Z   ✓  12 [chromium] › tests/meetings-notes-todo-handoff.spec.ts:32:1 › meeting publish handoff + 1-click personal todo save works on desktop and 360px mobile (#6750) (12.2s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:46.9858830Z   ✓  13 [chromium] › tests/meetings-transcript-file.spec.ts:27:1 › a transcript file is imported with the consent step and its lines are stored as the imported file, tainted (#6177) (4.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:52.8516885Z   ✓  14 [chromium] › tests/meetings-transcript-file.spec.ts:116:1 › imports .srt and .txt transcript files with estimated timestamps when none exist (#6177) (5.8s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:15:57.2790001Z   ✓  15 [chromium] › tests/meetings-transcript-file.spec.ts:172:1 › strict consent policy removes told_at_start and refuses oral consent on transcript file import (#6177) (4.4s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:16:02.7559468Z   ✓  16 [chromium] › tests/meetings-transcript-word-fix.spec.ts:19:1 › the recorder fixes a misheard word on the chosen draft lines only (#6190) (5.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:16:25.0584285Z   ✓  17 [chromium] › tests/notes-wave15h-calendar-meetings.spec.ts:45:1 › Wave 15H calendar sync bar, quick export, Notes Meetings Hub, and meeting-aware Vy follow-up (#7763) (22.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:16:59.4658069Z   ✓  18 [chromium] › tests/notes-wave19b-comments-read-receipts.spec.ts:63:1 › Wave 19B Slice 4: Document comments, @mentions, SOP read-receipts & governance columns (#8781) (34.4s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:17:29.0123093Z   ✓  19 [chromium] › tests/notes-wave23-slice3-transcript.spec.ts:70:1 › Wave 23 Slice 3: instant .vtt transcript drop into Notes, Project Notebook routing, and WCAG 2.2 AA (#9410) (29.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:17:36.6729076Z   ✓  20 [chromium] › tests/notes.spec.ts:9:1 › a member writes a note on the overview, pins it, and finds it on the notes screen (7.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:17:50.2999959Z   ✓  21 [chromium] › tests/period-lock.spec.ts:16:1 › lock a month, see a posting into it refused, then unlock it with a reason (13.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:18:34.9241065Z   ✓  22 [chromium] › tests/projects-git-providers-wave15i.spec.ts:229:1 › Wave 15I GitLab & Bitbucket parity: settings tabs, MR/PR badges, Vy AI-off summary, Automation Studio copy, and WCAG 2.2 AA (#7804) (44.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:18:52.4109848Z   ✓  23 [chromium] › tests/projects-wave13-slice3-automations.spec.ts:40:1 › automations rule builder, proposal/run tabs, task @Vy panel, and mobile WCAG 2.2 AA (#6621) (17.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:19:10.9604627Z   ✓  24 [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:52:1 › Wave 18D Slice 2 Comms 1-click message-to-task backlink & exact message deep-link E2E (#8656) (18.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:19:31.6125117Z   ✘  25 [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:170:1 › Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA (19.7s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:19:31.6126243Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:19:31.6139669Z ##[error]  2) [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:170:1 › Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA 
+Playwright shard 7 of 10	Playwright	    Error: WCAG/overflow issues:
+Playwright shard 7 of 10	Playwright	    light /comms-followup-co/projects/01a28503-e612-72ab-abdd-a2e111293824?view=comms&channelId=01a28503-ed03-788a-bf71-7fedd0c4c539&threadId=01a28503-ed07-7a2c-a014-c20001b35ba4&messageId=01a28503-ee71-74d9-bd03-2a2f9ed8f025: serious target-size on button[data-testid="comms-mobile-back"], #base-ui-_r_47_, #base-ui-_r_4c_
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	    expect(received).toEqual(expected) // deep equality
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	    - Expected  - 1
+Playwright shard 7 of 10	Playwright	    + Received  + 3
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	    - Array []
+Playwright shard 7 of 10	Playwright	    + Array [
+Playwright shard 7 of 10	Playwright	    +   "light /comms-followup-co/projects/01a28503-e612-72ab-abdd-a2e111293824?view=comms&channelId=01a28503-ed03-788a-bf71-7fedd0c4c539&threadId=01a28503-ed07-7a2c-a014-c20001b35ba4&messageId=01a28503-ee71-74d9-bd03-2a2f9ed8f025: serious target-size on button[data-testid=\"comms-mobile-back\"], #base-ui-_r_47_, #base-ui-_r_4c_",
+Playwright shard 7 of 10	Playwright	    + ]
+Playwright shard 7 of 10	Playwright	
+Playwright shard 7 of 10	Playwright	      281 |   await expect(page.getByTestId('comms-target-message-missing-banner')).toBeHidden();
+Playwright shard 7 of 10	Playwright	      282 |
+Playwright shard 7 of 10	Playwright	    > 283 |   expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	          |                                                                     ^
+Playwright shard 7 of 10	Playwright	      284 |   expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	      285 |   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	      286 | });
+Playwright shard 7 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/projects-wave18d-comms-backlink.spec.ts:283:69
+Playwright shard 7 of 10	Playwright	2026-12-17T17:20:11.0451721Z   ✓  26 [chromium] › tests/projects-wave19a-intake-portal-v2.spec.ts:51:1 › Wave 19A Slice 3: Intake Forms v2 custom builder/edit/triage + Portal milestone progress & verdict badges + WCAG 2.2 AA (#8703) (38.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:20:35.8546681Z   ✓  27 [chromium] › tests/projects-wave25-weekly-report.spec.ts:69:1 › Wave 25 Slice 3 E2E: executive & client-safe weekly report, redaction, Portal draft handoff, and 1440/375px WCAG audit (#9542) (24.8s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:20:47.1431584Z   ✓  28 [chromium] › tests/screen-titles.spec.ts:51:5 › screen titles, skip link and focus on navigation (#2115) › six screens of different apps have distinct titles in vi (11.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:20:58.6531210Z   ✓  29 [chromium] › tests/screen-titles.spec.ts:51:5 › screen titles, skip link and focus on navigation (#2115) › six screens of different apps have distinct titles in en (11.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:05.5820843Z   ✓  30 [chromium] › tests/screen-titles.spec.ts:73:3 › screen titles, skip link and focus on navigation (#2115) › the tab title follows a change of language (6.9s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:12.3522397Z   ✓  31 [chromium] › tests/screen-titles.spec.ts:84:3 › screen titles, skip link and focus on navigation (#2115) › Tab once reaches the skip link, which puts the focus in <main> (6.8s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:20.5897256Z   ✓  32 [chromium] › tests/screen-titles.spec.ts:97:3 › screen titles, skip link and focus on navigation (#2115) › a keyboard press on a sidebar link lands on the new screen and names it; ?search changes and back do not move focus (8.2s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:26.3999917Z   ✓  33 [chromium] › tests/screen-titles.spec.ts:132:5 › screen titles, skip link and focus on navigation (#2115) › at 360px › the skip link is the first stop and clear of the sticky header (5.8s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:44.7088938Z   ✓  34 [chromium] › tests/sign-slice16-guided-form-first.spec.ts:93:1 › eSign Slice 16: desktop guided signing bar & mobile 375px Direct Link 2-step Form-First flow (#7354) (18.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:21:50.2262179Z   ✓  35 [chromium] › tests/sign-slice31-installment-reminders.spec.ts:19:1 › eSign Slice 31: toggles installment auto-remind and records human-approved Zalo OA payment reminder (5.5s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:12.5928902Z   ✓  36 [chromium] › tests/sign-slice6.spec.ts:595:3 › eSign Slice 6a-6d E2E › Slice 6b + 6c: .docx upload to tagged A4 PDF, multi-document packet 1-2 PDFs & reorder, and unified SHA-256 sealing (22.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:33.2452528Z   ✓  37 [chromium] › tests/sign-slice6.spec.ts:844:3 › eSign Slice 6a-6d E2E › Slice 6a + 6d: QR scan-to-sign handoff, VietQR deposit profile + immutable envelope snapshot, and post-sign VietQR deposit card (20.6s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:36.4029274Z   ✓  38 [chromium] › tests/social-push.spec.ts:19:1 › the push option is hidden on a deployment without VAPID keys (3.1s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:42.6864491Z   ✓  39 [chromium] › tests/social-push.spec.ts:57:1 › a member turns push on for this device and off again; the worker registers through the ludy-sw policy (6.3s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:51.8631519Z   ✓  40 [chromium] › tests/tasks-panel.spec.ts:14:1 › create a task in the side panel, see the duplicate, edit it from its row, and finish it (9.2s)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0256259Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0264368Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0277255Z   1) [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign › connect a test ad account in dong and wait for its first read (the launch needs its currency and time zone) 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0279152Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0279443Z     Test timeout of 420000ms exceeded.
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0279796Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0280136Z     Error: locator.click: Test timeout of 420000ms exceeded.
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0280658Z     Call log:
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0281760Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Quảng cáo', exact: true })
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0282466Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0282479Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0282708Z        at ../lib/finance-nav.ts:63
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0283000Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0283412Z       61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0284037Z       62 |   }
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0284565Z     > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0285257Z          |                                                      ^
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0285744Z       64 | }
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0286059Z       65 |
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0286834Z       66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0287742Z         at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0288758Z         at /home/runner/work/Ludy/Ludy/e2e/tests/ads-manage.spec.ts:31:5
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0289577Z         at /home/runner/work/Ludy/Ludy/e2e/tests/ads-manage.spec.ts:29:3
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0290445Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0291202Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0292350Z     test-results/ads-manage-an-owner-sees-a-be5ff-rds-and-pauses-the-campaign-chromium/test-failed-1.png
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0293164Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0293438Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0293888Z     Error Context: test-results/ads-manage-an-owner-sees-a-be5ff-rds-and-pauses-the-campaign-chromium/error-context.md
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0294365Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0294736Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0295424Z     test-results/ads-manage-an-owner-sees-a-be5ff-rds-and-pauses-the-campaign-chromium/trace.zip
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0295918Z     Usage:
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0296134Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0296940Z         pnpm exec playwright show-trace test-results/ads-manage-an-owner-sees-a-be5ff-rds-and-pauses-the-campaign-chromium/trace.zip
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0297862Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0298621Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0299109Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0300547Z   2) [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:170:1 › Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0301613Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0301784Z     Error: WCAG/overflow issues:
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0303103Z     light /comms-followup-co/projects/01a28503-e612-72ab-abdd-a2e111293824?view=comms&channelId=01a28503-ed03-788a-bf71-7fedd0c4c539&threadId=01a28503-ed07-7a2c-a014-c20001b35ba4&messageId=01a28503-ee71-74d9-bd03-2a2f9ed8f025: serious target-size on button[data-testid="comms-mobile-back"], #base-ui-_r_47_, #base-ui-_r_4c_
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0304180Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0304377Z     expect(received).toEqual(expected) // deep equality
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0304614Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0304725Z     - Expected  - 1
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0304964Z     + Received  + 3
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0305113Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0305221Z     - Array []
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0305675Z     + Array [
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0307401Z     +   "light /comms-followup-co/projects/01a28503-e612-72ab-abdd-a2e111293824?view=comms&channelId=01a28503-ed03-788a-bf71-7fedd0c4c539&threadId=01a28503-ed07-7a2c-a014-c20001b35ba4&messageId=01a28503-ee71-74d9-bd03-2a2f9ed8f025: serious target-size on button[data-testid=\"comms-mobile-back\"], #base-ui-_r_47_, #base-ui-_r_4c_",
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0309423Z     + ]
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0309595Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0310140Z       281 |   await expect(page.getByTestId('comms-target-message-missing-banner')).toBeHidden();
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0310855Z       282 |
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0311482Z     > 283 |   expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0312498Z           |                                                                     ^
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0313234Z       284 |   expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0314023Z       285 |   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0314686Z       286 | });
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0315432Z         at /home/runner/work/Ludy/Ludy/e2e/tests/projects-wave18d-comms-backlink.spec.ts:283:69
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0316068Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0316795Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0318126Z     test-results/projects-wave18d-comms-bac-0dfaf-age-notice-with-WCAG-2-2-AA-chromium/test-failed-1.png
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0319514Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0319789Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0320236Z     Error Context: test-results/projects-wave18d-comms-bac-0dfaf-age-notice-with-WCAG-2-2-AA-chromium/error-context.md
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0320730Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0321111Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0321801Z     test-results/projects-wave18d-comms-bac-0dfaf-age-notice-with-WCAG-2-2-AA-chromium/trace.zip
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0322285Z     Usage:
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0322412Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0322882Z         pnpm exec playwright show-trace test-results/projects-wave18d-comms-bac-0dfaf-age-notice-with-WCAG-2-2-AA-chromium/trace.zip
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0323395Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0323712Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0323980Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0324266Z   Slow test file: [chromium] › tests/ads-manage.spec.ts (7.0m)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0324853Z   Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0325329Z   2 failed
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0325988Z     [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0327220Z     [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:170:1 › Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0328132Z   38 passed (17.8m)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0333774Z ##[warning]e2e/[chromium] › tests/ads-manage.spec.ts took 7.0m
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0339162Z ##[notice]  2 failed
+Playwright shard 7 of 10	Playwright	    [chromium] › tests/ads-manage.spec.ts:22:1 › an owner sees a live launch under Manage, reads its changes in words, and pauses the campaign 
+Playwright shard 7 of 10	Playwright	    [chromium] › tests/projects-wave18d-comms-backlink.spec.ts:170:1 › Comms backlink follow-ups (#8689): board-filter linked task fallback & missing target message notice with WCAG 2.2 AA 
+Playwright shard 7 of 10	Playwright	  38 passed (17.8m)
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0452846Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0453598Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0454280Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0454753Z 
+Playwright shard 7 of 10	Playwright	2026-12-17T17:22:52.0554492Z ##[error]Process completed with exit code 1.
+Playwright shard 3 of 10	Playwright	﻿2026-12-17T17:04:35.7060386Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7060984Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7061565Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7062072Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7062572Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7102497Z shell: /usr/bin/bash -e {0}
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7102805Z env:
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7103049Z   SHARD: 3
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.7103388Z ##[endgroup]
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:35.8046868Z Running 26 spec files
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:42.3017340Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:42.3017988Z Running 49 tests using 1 worker
+Playwright shard 3 of 10	Playwright	2026-12-17T17:04:42.3018281Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:07:43.2192975Z   ✘   1 [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again (3.0m)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:07:43.2193807Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:07:43.2225709Z ##[error]  1) [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again › the host sees the booking on the Bookings screen and cancels it 
+Playwright shard 3 of 10	Playwright	    Test timeout of 180000ms exceeded.
+Playwright shard 3 of 10	Playwright	2026-12-17T17:07:43.2239876Z ##[error]  1) [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again › the host sees the booking on the Bookings screen and cancels it 
+Playwright shard 3 of 10	Playwright	    Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 3 of 10	Playwright	    Call log:
+Playwright shard 3 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Lịch hẹn', exact: true })
+Playwright shard 3 of 10	Playwright	
+Playwright shard 3 of 10	Playwright	
+Playwright shard 3 of 10	Playwright	       at ../lib/finance-nav.ts:63
+Playwright shard 3 of 10	Playwright	
+Playwright shard 3 of 10	Playwright	      61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 3 of 10	Playwright	      62 |   }
+Playwright shard 3 of 10	Playwright	    > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 3 of 10	Playwright	         |                                                      ^
+Playwright shard 3 of 10	Playwright	      64 | }
+Playwright shard 3 of 10	Playwright	      65 |
+Playwright shard 3 of 10	Playwright	      66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 3 of 10	Playwright	        at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 3 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/bookings.spec.ts:80:5
+Playwright shard 3 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/bookings.spec.ts:78:3
+Playwright shard 3 of 10	Playwright	2026-12-17T17:07:56.7881588Z   ✓   2 [chromium] › tests/cash-vouchers.spec.ts:13:1 › enter a bank debit note, approve it and find it numbered in the books (13.0s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:08:04.0735721Z   ✓   3 [chromium] › tests/einvoice-connections.spec.ts:10:1 › connects the offline e-invoice provider from Settings, tests it, picks the default series and disconnects (7.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:08:09.7478527Z   ✓   4 [chromium] › tests/hr-payroll-coworker.spec.ts:8:1 › with AI off the pay run and the payslip are complete, and the coworker answers with a notice (5.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:08:16.9832197Z   ✓   5 [chromium] › tests/hr-stage13b-bhxh-c12.spec.ts:14:1 › owner reconciles BHXH C12 CSV and XLSX inside /hr/declarations with AI off (7.2s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:08:32.9733314Z   ✓   6 [chromium] › tests/hr-stage15-chat-notifications.spec.ts:106:1 › Stage 15 HR chat notifications & PDPL-safe link-only payslip publish (#7128) (15.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:08:47.2862572Z   ✓   7 [chromium] › tests/hr-stage18-smart-shifts.spec.ts:102:1 › Stage 18 Smart Shifts: template, copy-week draft, open-shift pickup, Ly schedule check, publish & 375px a11y (14.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:04.1892458Z   ✓   8 [chromium] › tests/hr-stage21-lifecycle-automation.spec.ts:118:1 › Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readiness & Settlement + 375px WCAG 2.2 AA (16.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:21.7893703Z   ✓   9 [chromium] › tests/hr-stage28b-self-service-hub.spec.ts:207:1 › Stage 28B Unified /hr/my Self-Service Hub, MoM Variance & Ly Explainer, 03/TNCN, Isolation & Desktop/375px WCAG 2.2 AA (17.6s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:28.3549989Z   ✓  10 [chromium] › tests/inbox-split.spec.ts:23:1 › on a wide screen the pending list stays beside the proposal, and approving opens the next one (6.5s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:35.2761142Z   ✓  11 [chromium] › tests/inbox-split.spec.ts:58:1 › at xl (1280px), the Inbox shows inline split preview, switches rows, approves in place, and collapses on mobile (6.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:42.1884121Z   ✓  12 [chromium] › tests/journal-voucher.spec.ts:11:1 › enter a general journal voucher, approve it and find it numbered in the journal (6.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:09:56.9984985Z   ✓  13 [chromium] › tests/meeting-results.spec.ts:9:1 › the recorder shares a summary and an action item, a reader makes a task from it, and the task links back (14.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:02.7020271Z   ✓  14 [chromium] › tests/meetings-step1-workflows.spec.ts:16:1 › MeetingPayPromise selects overdue customer, pauses collection reminders, and preserves custom termsDays in DB (#6098/#6275) (5.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:06.9021399Z   ✓  15 [chromium] › tests/meetings-step1-workflows.spec.ts:132:1 › MeetingFollowupReplies shows verified vs unverified replies and links to Social Inbox thread (#6102) (4.2s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:11.0490777Z   ✓  16 [chromium] › tests/meetings-step1-workflows.spec.ts:228:1 › MeetingBrief shows AI-off deterministic supplier payable totals, omittedCurrencyCount badge on 6+ currencies, and vendors link (#6298/#6320) (4.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:17.7929645Z   ✓  17 [chromium] › tests/notes-templates-versions.spec.ts:11:1 › a starter template, the version history with a one-click restore, and saving a note as a template (6.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:27.3730925Z   ✓  18 [chromium] › tests/notes-todo-timeblock-calendar.spec.ts:38:1 › to-do timeblocking, My Work Calendar Day/Week view, and mobile WCAG checks (#6751) (9.6s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:10:54.0054727Z   ✓  19 [chromium] › tests/notes-wave19b-multilevel-subpages.spec.ts:51:1 › Wave 19B Slice 1: multi-level nested sub-pages (L1->L4), breadcrumbs, collapse/expand, reparenting & WCAG 2.2 AA (#8776) (26.6s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:11:00.8211662Z   ✓  20 [chromium] › tests/personal-data-conversations.spec.ts:22:1 › finds customer conversations by phone and email on Settings > Dữ liệu cá nhân and erases them with step-up (#3669) (6.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:11:24.6073125Z   ✓  21 [chromium] › tests/projects-wave16b-board-ux.spec.ts:82:1 › Wave 16B full flow: toolbar, display grouping/swimlanes, inline metadata popovers, keyboard nav & 360px WCAG 2.2 AA (#7977) (23.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:11:46.8982118Z   ✓  22 [chromium] › tests/projects-wave20-ux.spec.ts:57:1 › Wave 20 Slice 2 E2E: 2-row Projects chrome, Slide-Over Inspector, clean cards/rows, onboarding & WCAG 2.2 AA (#9019) (22.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:12:22.5389131Z   ✓  23 [chromium] › tests/projects.spec.ts:41:1 › solo owner creates a project, adds 5 tasks, drags one to Done, works keyboard-only and 360px light/dark (#2591) (35.6s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:12:31.2714642Z   ✓  24 [chromium] › tests/receipt-capture.spec.ts:57:1 › photograph receipts on a phone: the camera opens, each photo is its own file, a large one is shrunk first (8.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:12:40.3847606Z   ✓  25 [chromium] › tests/scoped-invite.spec.ts:10:1 › an owner invites an outside accountant for one legal entity (9.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:12:52.4590315Z   ✓  26 [chromium] › tests/sign-slice19-pricing-table.spec.ts:77:1 › Slice 19: sender places pricing_table linked to dynamic VietQR deposit and signer completes ceremony (12.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:13:29.6053394Z   ✓  27 [chromium] › tests/sign.spec.ts:58:1 › eSign workflow: upload, manual field placement, mobile 375px sequential signing with Mailpit OTP, seal, verify SHA-256, and MODULE_OFF 404 (37.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:13:39.4721111Z   ✓  28 [chromium] › tests/social-flows.spec.ts:59:1 › a channel that needs two approvals waits for a second admin, then is approved (9.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:13:57.4316911Z   ✓  29 [chromium] › tests/social-flows.spec.ts:125:1 › retries a failed channel and settles the channels Ludy could not account for (18.0s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:14:13.1541755Z   ✓  30 [chromium] › tests/social-flows.spec.ts:187:1 › publishes many failed posts again at once from the attention list (#1456) (15.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:14:23.5034694Z   ✓  31 [chromium] › tests/social-flows.spec.ts:227:1 › asks in the app's dialog before cancelling many posts and before revoking the calendar address (#2117) (10.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:14:29.3232733Z   ✓  32 [chromium] › tests/social-flows.spec.ts:301:1 › keeps uploaded images in the library with the posts that use them (5.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:14:35.6540976Z   ✓  33 [chromium] › tests/social-flows.spec.ts:351:1 › imports a sheet with images, alt texts, labels and a first comment as drafts with their media (#1258) (6.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:14:43.1416017Z   ✓  34 [chromium] › tests/social-flows.spec.ts:408:1 › turns on evergreen reposting for a published post (7.5s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:02.5672195Z   ✓  35 [chromium] › tests/social-flows.spec.ts:435:1 › shows the latest metrics of a published channel on the post and in the report, and in a client report (19.4s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:06.7131855Z   ✓  36 [chromium] › tests/social-flows.spec.ts:525:1 › says AI drafting is off on a server without a model (4.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:11.8938088Z   ✓  37 [chromium] › tests/social-flows.spec.ts:545:1 › approves several posts at once from the review list (#635) (5.2s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:18.5780170Z   ✓  38 [chromium] › tests/social-flows.spec.ts:564:1 › keeps a post being written through a reload, and offers it back (#634) (6.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:23.6708562Z   ✓  39 [chromium] › tests/social-flows.spec.ts:586:1 › lets an owner approve and schedule their own post in one step (#638) (5.1s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:28.3070753Z   ✓  40 [chromium] › tests/social-flows.spec.ts:608:1 › a new owner posts from a fresh channel by choosing when, with no empty-queue error (#3653) (4.6s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:32.6175498Z   ✓  41 [chromium] › tests/social-flows.spec.ts:635:1 › a draft saved from the composer keeps no time the person did not choose (#3653) (4.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:36.4776342Z   ✓  42 [chromium] › tests/social-flows.spec.ts:646:1 › uses a clean 2-tab single-column layout on Channels with Connect Dialog and Tab 2 publishing settings (#3651, #6957) (3.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:42.2273528Z   ✓  43 [chromium] › tests/social-flows.spec.ts:676:1 › moves saved replies and auto-draft from Channels to the Inbox settings drawer (#3673) (5.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:49.1584849Z   ✓  44 [chromium] › tests/social-flows.spec.ts:765:1 › opens Posts on the post waiting for review, and the schedule tab shows an action when empty (#3654) (6.9s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:53.5914295Z   ✓  45 [chromium] › tests/social-flows.spec.ts:797:1 › posts a Story of one image, with no text, in a phone frame (#644) (4.4s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:15:58.4088200Z   ✓  46 [chromium] › tests/social-flows.spec.ts:821:1 › crops a post image to a frame, and the server reads the new size (#636) (4.8s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:02.9073574Z   ✓  47 [chromium] › tests/social-share.spec.ts:24:1 › a page shared to the installed app lands in a new draft, and the shared values leave the address (4.5s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:07.2308858Z   ✓  48 [chromium] › tests/social-share.spec.ts:63:1 › the bookmarklet from the Social settings opens a draft with the page link, title and selection (4.3s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:10.9501588Z   ✓  49 [chromium] › tests/social-share.spec.ts:94:3 › at phone width › the share card and a shared draft fit 360px with no horizontal scroll (3.7s)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8815246Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8819181Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8828458Z   1) [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again › the host sees the booking on the Bookings screen and cancels it 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8829588Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8829926Z     Test timeout of 180000ms exceeded.
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8830208Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8830533Z     Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8830869Z     Call log:
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8831465Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Lịch hẹn', exact: true })
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8831864Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8832027Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8832503Z        at ../lib/finance-nav.ts:63
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8832702Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8832925Z       61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8833441Z       62 |   }
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8833866Z     > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8834401Z          |                                                      ^
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8834768Z       64 | }
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8835013Z       65 |
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8835551Z       66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8836340Z         at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8837021Z         at /home/runner/work/Ludy/Ludy/e2e/tests/bookings.spec.ts:80:5
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8837626Z         at /home/runner/work/Ludy/Ludy/e2e/tests/bookings.spec.ts:78:3
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8838133Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8839040Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8839847Z     test-results/bookings-a-visitor-books-o-e8079--and-the-slot-is-free-again-chromium/test-failed-1.png
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8840852Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8841618Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8842102Z     attachment #2: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8842822Z     test-results/bookings-a-visitor-books-o-e8079--and-the-slot-is-free-again-chromium/test-failed-2.png
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8843928Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8844323Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8844954Z     Error Context: test-results/bookings-a-visitor-books-o-e8079--and-the-slot-is-free-again-chromium/error-context.md
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8845559Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8846143Z     attachment #4: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8846780Z     test-results/bookings-a-visitor-books-o-e8079--and-the-slot-is-free-again-chromium/trace.zip
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8847413Z     Usage:
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8847523Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8848172Z         pnpm exec playwright show-trace test-results/bookings-a-visitor-books-o-e8079--and-the-slot-is-free-again-chromium/trace.zip
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8848614Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8849199Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8849537Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8849645Z   1 failed
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8850474Z     [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8851014Z   48 passed (11.6m)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.8856687Z ##[notice]  1 failed
+Playwright shard 3 of 10	Playwright	    [chromium] › tests/bookings.spec.ts:13:1 › a visitor books on the public page, the host sees it in the app, cancels it, and the slot is free again 
+Playwright shard 3 of 10	Playwright	  48 passed (11.6m)
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.9039145Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.9039389Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.9039707Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.9039937Z 
+Playwright shard 3 of 10	Playwright	2026-12-17T17:16:11.9142621Z ##[error]Process completed with exit code 1.
+Playwright shard 9 of 10	Playwright	﻿2026-12-17T17:04:47.5098405Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5098857Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5099274Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5099641Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5099982Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5136386Z shell: /usr/bin/bash -e {0}
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5136645Z env:
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5136829Z   SHARD: 9
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.5137005Z ##[endgroup]
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:47.7004371Z Running 29 spec files
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:54.2216856Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:54.2217689Z Running 44 tests using 1 worker
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:54.2217911Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:57.4297426Z   ✓   1 [chromium] › tests/auth.spec.ts:28:1 › the confirmation link signs the new user in, and a used link shows why it failed (2.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:58.4846192Z   ✓   2 [chromium] › tests/auth.spec.ts:56:1 › the sign-up form states the password rule and can show the password (#3593) (1.0s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:04:59.5197935Z   ✓   3 [chromium] › tests/auth.spec.ts:71:1 › a server that cannot be reached shows the network message, not the browser text (#3593) (1.0s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:05:04.0275419Z   ✓   4 [chromium] › tests/auth.spec.ts:81:1 › password recovery sets a new password through the emailed link (4.5s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:00.8394532Z   ✓   5 [chromium] › tests/auth.spec.ts:114:1 › a user enrolls TOTP; sign-in and password recovery then ask for the code (aal2) (56.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:02.9509365Z   ✓   6 [chromium] › tests/auth.spec.ts:180:1 › an expired access token is refreshed, and sign-out revokes the refresh token (2.1s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:11.6080425Z   ✓   7 [chromium] › tests/auth.spec.ts:208:1 › managing members asks for two-factor first, then works once it is on (8.6s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:14.8031055Z   ✓   8 [chromium] › tests/auth.spec.ts:269:1 › rotating the inbound address asks for two-factor first (3.2s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:18.1707682Z   ✓   9 [chromium] › tests/auth.spec.ts:291:1 › closing the organization asks for two-factor first (3.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:06:20.5573646Z   ✓  10 [chromium] › tests/auth.spec.ts:310:1 › email change sends a Ludy-branded Vietnamese confirmation mail and updates the login email (#3577) (2.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:09:21.0009446Z   ✘  11 [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see (3.0m)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:09:21.0011627Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:09:21.0087090Z ##[error]  1) [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see › with no event type, Lịch hẹn says so and its action leads to Settings 
+Playwright shard 9 of 10	Playwright	    Test timeout of 180000ms exceeded.
+Playwright shard 9 of 10	Playwright	2026-12-17T17:09:21.0110585Z ##[error]  1) [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see › with no event type, Lịch hẹn says so and its action leads to Settings 
+Playwright shard 9 of 10	Playwright	    Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 9 of 10	Playwright	    Call log:
+Playwright shard 9 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Lịch hẹn', exact: true })
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	       at ../lib/finance-nav.ts:63
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	      61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 9 of 10	Playwright	      62 |   }
+Playwright shard 9 of 10	Playwright	    > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 9 of 10	Playwright	         |                                                      ^
+Playwright shard 9 of 10	Playwright	      64 | }
+Playwright shard 9 of 10	Playwright	      65 |
+Playwright shard 9 of 10	Playwright	      66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 9 of 10	Playwright	        at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 9 of 10	Playwright	        at openBookings (/home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:17:5)
+Playwright shard 9 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:22:5
+Playwright shard 9 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:21:3
+Playwright shard 9 of 10	Playwright	2026-12-17T17:09:29.4016672Z   ✓  12 [chromium] › tests/contact-add-panel.spec.ts:11:1 › add a person with a new company, see the duplicate email, add a company and the next person (7.9s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:08.3252066Z   ✘  13 [chromium] › tests/focus-obscured.spec.ts:68:1 › a focused control is never hidden behind a sticky bar, at 360px in light and dark (#1575) (36.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:08.3252691Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:08.3262258Z ##[error]  2) [chromium] › tests/focus-obscured.spec.ts:68:1 › a focused control is never hidden behind a sticky bar, at 360px in light and dark (#1575) 
+Playwright shard 9 of 10	Playwright	    Error: expect(received).toEqual(expected) // deep equality
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	    - Expected  -  1
+Playwright shard 9 of 10	Playwright	    + Received  + 10
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	    - Array []
+Playwright shard 9 of 10	Playwright	    + Array [
+Playwright shard 9 of 10	Playwright	    +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	    +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	    +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	    +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	    +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	    +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	    +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	    +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	    + ]
+Playwright shard 9 of 10	Playwright	
+Playwright shard 9 of 10	Playwright	      94 |     }
+Playwright shard 9 of 10	Playwright	      95 |   }
+Playwright shard 9 of 10	Playwright	    > 96 |   expect(problems).toEqual([]);
+Playwright shard 9 of 10	Playwright	         |                    ^
+Playwright shard 9 of 10	Playwright	      97 | });
+Playwright shard 9 of 10	Playwright	      98 |
+Playwright shard 9 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/focus-obscured.spec.ts:96:20
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:21.2443409Z   ✓  14 [chromium] › tests/hr-stage14-recruiting-payroll.spec.ts:92:1 › Stage 14 recruiting & payroll audit (S12-3, S14-2, S14-3, S11-5, RBAC 403, 375px mobile) runs with AI off (12.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:35.9125158Z   ✓  15 [chromium] › tests/hr-stage22-recruiting-automation.spec.ts:129:1 › Stage 22 Recruiting Automation: SME JD Templates, Follow-up Queue, Offer/Preboarding Handover & 375px WCAG 2.2 AA (14.6s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:54.2103686Z   ✓  16 [chromium] › tests/hr-stage28c-payroll-close-hub.spec.ts:236:1 › Stage 28C Unified /hr/payroll Monthly Payroll Close Hub, Ly Audit, RBAC Isolation & Desktop/375px WCAG 2.2 AA (18.3s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:10:59.8945908Z   ✓  17 [chromium] › tests/meeting-live-notes.spec.ts:10:1 › a meeting the recorder opted into shows the live pane to the recorder only, and says why it is empty when the server cannot transcribe (5.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:07.6740152Z   ✓  18 [chromium] › tests/meetings-esign-handoff.spec.ts:24:1 › the recorder sends the shared minutes to eSign, the envelope has the attendees as signers, it goes stale when the minutes change, and a reader cannot send (#3811, #4532) (7.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:15.3909350Z   ✓  19 [chromium] › tests/meetings-labels.spec.ts:19:1 › the recorder adds, refuses and removes labels, the list shows and filters by them, and a reader cannot change them (#4955, #4966) (7.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:21.1469406Z   ✓  20 [chromium] › tests/meetings-next.spec.ts:29:1 › a day the minutes give for a meeting becomes one block on the recorder's own calendar on their click (#6186) (5.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:25.1833872Z   ✓  21 [chromium] › tests/meetings-speaker-rename.spec.ts:17:1 › the recorder renames a draft speaker on all its lines at once, and merges two speakers only after confirming (#6565) (4.0s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:38.6981499Z   ✓  22 [chromium] › tests/my-work-wave18b-timebox.spec.ts:58:1 › Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict badges, keyboard schedule & WCAG 2.2 AA (#8566) (13.5s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:11:59.1124357Z   ✓  23 [chromium] › tests/notes-wave21a-project-kickoff.spec.ts:70:1 › Wave 21A Slice 4: 1-click project kickoff from notes (AI-off), ADR-0037 warning, live project embed, and WCAG 2.2 AA (#9091) (20.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:12:08.7505653Z   ✓  24 [chromium] › tests/notes-wave26-sop-pack.spec.ts:36:1 › Wave 26 Slice 1: 9 VN SME SOP Templates, Category Filters, Preview & 1-Click Starter SOP Hub (#9587) (9.6s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:12:21.6092000Z   ✓  25 [chromium] › tests/portal-list.spec.ts:85:1 › import the tax portal purchase list and see which invoices Ludy lacks (12.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:12:34.8743485Z   ✓  26 [chromium] › tests/project-task-modal-2col-ux.spec.ts:89:1 › project task modal renders 2-column layout, collapses empty sections behind +, saves edits, and passes WCAG 2.2 AA (#8820) (13.3s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:12:52.9402550Z   ✓  27 [chromium] › tests/projects-wave15g-comms.spec.ts:44:1 › async project comms end-to-end: channel, thread, reply, react, convert-to-task, inbox, and @Vy digest (#7719) (18.1s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:04.3820575Z   ✓  28 [chromium] › tests/proposal-entity.spec.ts:19:1 › an invoice uploaded in an entity stays there and posts in its books (11.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:21.0900045Z   ✓  29 [chromium] › tests/sign-branding.spec.ts:145:1 › eSign Slice 10b: custom branding settings, branded public ceremony/direct/hub, Vy invite composer, mobile 44px (#6411) (16.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:38.3881669Z   ✓  30 [chromium] › tests/sign-reminders.spec.ts:91:1 › eSign Slice 11b: org reminder settings, per-envelope cadence, Vy Smart Remind, timeline & mobile 44px (#6520) (17.3s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:45.2077986Z   ✓  31 [chromium] › tests/sign-slice15b-folders-and-stars.spec.ts:50:1 › eSign Slice 15b: Folders, Starred filter, 5-column Documents table, Move-to-Folder & 375px mobile (6.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:47.8407144Z   ✓  32 [chromium] › tests/sign-slice17-renewal-radar.spec.ts:20:3 › eSign Slice 17: Minimal Renewal, Obligation & VietQR Deposit Radar (#7489) › renders calm 3-line brief strip, AI-off Vy button, filter pills, and unmounted empty radar list on desktop and mobile (2.6s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:13:56.5183551Z   ✓  33 [chromium] › tests/sign-slice18-viewed-duplicate.spec.ts:49:1 › eSign Slice 18: 1-click duplicate, saved signer directory pick, and standalone Zalo reminder copy (8.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:14:00.9747478Z   ✓  34 [chromium] › tests/sign-slice38-starters-playbook.spec.ts:24:1 › eSign Slice 38: 9 SME starter templates 1-tap goods_purchase install & 7 default playbook rules (#7883) (4.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:14:21.0716443Z   ✓  35 [chromium] › tests/sign-slice7c.spec.ts:339:3 › eSign Slice 7c E2E › Slice 7c-1: formula-bound VietQR deposit, sealing, PostSealBridgeCard, and Finance draft invoice (20.1s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:14:38.0950088Z   ✓  36 [chromium] › tests/sign-slice7c.spec.ts:512:3 › eSign Slice 7c E2E › Slice 7c-4 & 7c-5: Contract Vault portfolio rollup + page-2 search, and per-envelope + quarterly Audit Dossier ZIP (17.0s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:14:55.7993560Z   ✓  37 [chromium] › tests/sign-slice7c.spec.ts:662:3 › eSign Slice 7c E2E › Slice 7c-2: OTP-gated 360px ceremony Clause Q&A drawer, internal reply & resolve, and tracked revision envelope (17.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:15:23.1892420Z   ✓  38 [chromium] › tests/sign-slice7c3.spec.ts:301:3 › eSign Slice 7c-3 E2E (#6092) › Scenario 1: 2-way .docx direct link with Mailpit OTP, merge vars, preparing handshake, Hôm nay countersign, and sealed PDF (27.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:15:42.2063594Z   ✓  39 [chromium] › tests/sign-slice7c3.spec.ts:410:3 › eSign Slice 7c-3 E2E (#6092) › Scenario 2: Public Hub 2-way .docx intake without OTP, 2-way badge, and internal countersign sealing (19.0s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:15:53.5807561Z   ✓  40 [chromium] › tests/sign-slices2-5.spec.ts:80:3 › eSign Slices 2-5 E2E › Slice 2 & 4: template with stamp/dropdown/text fields, public hub & direct link ceremony, and sealing (11.4s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:06.3984994Z   ✓  41 [chromium] › tests/sign-slices2-5.spec.ts:258:3 › eSign Slices 2-5 E2E › Slice 5: Playbook rules & check, API keys & webhook SSRF safety, KYC upload & check, and /api/v1/sign/* (12.8s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:22.7593731Z   ✓  42 [chromium] › tests/social.spec.ts:14:1 › composes, reviews and schedules a post on the sandbox channel (16.3s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:27.3087855Z   ✓  43 [chromium] › tests/social.spec.ts:67:1 › attaches images to a post, shows them in the preview and keeps them out of the Inbox (4.5s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:32.9752873Z   ✓  44 [chromium] › tests/social.spec.ts:95:1 › keeps unsaved edits when another tab approves the post (5.7s)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5424850Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5430426Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5436300Z   1) [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see › with no event type, Lịch hẹn says so and its action leads to Settings 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5436972Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5437111Z     Test timeout of 180000ms exceeded.
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5437272Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5437434Z     Error: locator.click: Test timeout of 180000ms exceeded.
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5437729Z     Call log:
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5438289Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Lịch hẹn', exact: true })
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5438615Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5438620Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5438728Z        at ../lib/finance-nav.ts:63
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5438883Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5439085Z       61 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5439357Z       62 |   }
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5439546Z     > 63 |   await nav.getByRole('link', { name, exact: true }).click();
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5440057Z          |                                                      ^
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5440219Z       64 | }
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5440326Z       65 |
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5440553Z       66 | // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5441034Z         at openMoreItem (/home/runner/work/Ludy/Ludy/e2e/lib/finance-nav.ts:63:54)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5441553Z         at openBookings (/home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:17:5)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5442040Z         at /home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:22:5
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5442492Z         at /home/runner/work/Ludy/Ludy/e2e/tests/booking-link.spec.ts:21:3
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5442743Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5443132Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5443823Z     test-results/booking-link-a-new-owner-r-a75a5--opens-the-page-clients-see-chromium/test-failed-1.png
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5444556Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5444809Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5445229Z     Error Context: test-results/booking-link-a-new-owner-r-a75a5--opens-the-page-clients-see-chromium/error-context.md
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5445666Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5446008Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5446652Z     test-results/booking-link-a-new-owner-r-a75a5--opens-the-page-clients-see-chromium/trace.zip
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5447108Z     Usage:
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5447217Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5447661Z         pnpm exec playwright show-trace test-results/booking-link-a-new-owner-r-a75a5--opens-the-page-clients-see-chromium/trace.zip
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5448138Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5448444Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5448701Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5449236Z   2) [chromium] › tests/focus-obscured.spec.ts:68:1 › a focused control is never hidden behind a sticky bar, at 360px in light and dark (#1575) 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5449686Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5449856Z     Error: expect(received).toEqual(expected) // deep equality
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450082Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450175Z     - Expected  -  1
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450377Z     + Received  + 10
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450499Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450570Z     - Array []
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5450760Z     + Array [
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5461058Z     +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5461956Z     +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5462765Z     +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5463752Z     +   "light /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5464621Z     +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5465458Z     +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: down: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5465948Z     +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Từ chối\" is under path \"\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5466440Z     +   "dark /cong-ty-tieu-diem/inbox/01a284fb-0314-7667-b896-0aba89017906: up: button \"Đọc lại\" is under a \"Tài chính (1)\"",
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5466725Z     + ]
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5466790Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5466838Z       94 |     }
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5466962Z       95 |   }
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467104Z     > 96 |   expect(problems).toEqual([]);
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467278Z          |                    ^
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467415Z       97 | });
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467525Z       98 |
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467719Z         at /home/runner/work/Ludy/Ludy/e2e/tests/focus-obscured.spec.ts:96:20
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5467874Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5468088Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5468480Z     test-results/focus-obscured-a-focused-c-b4486-0px-in-light-and-dark-1575--chromium/test-failed-1.png
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5468907Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5469060Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5469301Z     Error Context: test-results/focus-obscured-a-focused-c-b4486-0px-in-light-and-dark-1575--chromium/error-context.md
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5469561Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5469766Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5470148Z     test-results/focus-obscured-a-focused-c-b4486-0px-in-light-and-dark-1575--chromium/trace.zip
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5470416Z     Usage:
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5470477Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5470735Z         pnpm exec playwright show-trace test-results/focus-obscured-a-focused-c-b4486-0px-in-light-and-dark-1575--chromium/trace.zip
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5471150Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5471335Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5471477Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5471528Z   2 failed
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5472035Z     [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5472595Z     [chromium] › tests/focus-obscured.spec.ts:68:1 › a focused control is never hidden behind a sticky bar, at 360px in light and dark (#1575) 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5472901Z   42 passed (11.8m)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5478336Z ##[notice]  2 failed
+Playwright shard 9 of 10	Playwright	    [chromium] › tests/booking-link.spec.ts:10:1 › a new owner reaches a copyable booking link from Lịch hẹn, and "Mở thử" opens the page clients see 
+Playwright shard 9 of 10	Playwright	    [chromium] › tests/focus-obscured.spec.ts:68:1 › a focused control is never hidden behind a sticky bar, at 360px in light and dark (#1575) 
+Playwright shard 9 of 10	Playwright	  42 passed (11.8m)
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5639567Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5639770Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5640053Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5640210Z 
+Playwright shard 9 of 10	Playwright	2026-12-17T17:16:33.5745070Z ##[error]Process completed with exit code 1.
+Playwright shard 1 of 10	Playwright	﻿2026-12-17T17:04:48.7055344Z ##[group]Run echo "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7055746Z ^[[36;1mecho "E2E_SHARD_STARTED=$(date +%s)" >> "$GITHUB_ENV"^[[0m
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7056094Z ^[[36;1mmapfile -t files < <(node tools/ci/e2e-shards.mjs "$SHARD" 10)^[[0m
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7056410Z ^[[36;1mecho "Running ${#files[@]} spec files"^[[0m
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7056725Z ^[[36;1mpnpm --filter @ludy/e2e exec playwright test "${files[@]}"^[[0m
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7086058Z shell: /usr/bin/bash -e {0}
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7086281Z env:
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7086455Z   SHARD: 1
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.7086625Z ##[endgroup]
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:48.9034878Z Running 25 spec files
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:55.2682764Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:55.2683350Z Running 32 tests using 1 worker
+Playwright shard 1 of 10	Playwright	2026-12-17T17:04:55.2683926Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:05:12.3988781Z   ✓   1 [chromium] › tests/crm-quotes-slice.spec.ts:16:1 › a deal becomes a quote, is sent by link, opens on the public page, is accepted into an order, and the report counts it (#2699) (16.5s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:05:36.9888262Z   ✓   2 [chromium] › tests/email-campaigns.spec.ts:52:1 › an owner composes, approves, sends a marketing campaign to Mailpit, and the recipient unsubscribes (24.6s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:05:47.8589412Z   ✓   3 [chromium] › tests/hr-departments.spec.ts:71:1 › Stage 3a departments owner workflow, zero-setup default, and PDPL erasure complete with AI off (10.8s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:06:04.8134954Z   ✓   4 [chromium] › tests/hr-departments.spec.ts:314:1 › Phase 7 non-admin (member + Kế toán trưởng) department and wage-rollup isolation holds across RPCs, UI, and global search (16.9s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:06:25.4103504Z   ✓   5 [chromium] › tests/hr-stage23-contract-esign.spec.ts:117:1 › Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Sync + 375px WCAG 2.2 AA (20.6s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:06:35.3088473Z   ✓   6 [chromium] › tests/late-invoice.spec.ts:37:1 › post an invoice of a locked month in the first open month, keeping its invoice date (9.9s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:36.7020248Z   ✘   7 [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) (6.0m)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:36.7021112Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:36.7054489Z ##[error]  1) [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) 
+Playwright shard 1 of 10	Playwright	    Test timeout of 360000ms exceeded.
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:36.7070188Z ##[error]  1) [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) 
+Playwright shard 1 of 10	Playwright	    Error: locator.getAttribute: Test timeout of 360000ms exceeded.
+Playwright shard 1 of 10	Playwright	    Call log:
+Playwright shard 1 of 10	Playwright	      - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('button', { name: 'Thêm', exact: true })
+Playwright shard 1 of 10	Playwright	
+Playwright shard 1 of 10	Playwright	
+Playwright shard 1 of 10	Playwright	       at ../lib/layout-helpers.ts:7
+Playwright shard 1 of 10	Playwright	
+Playwright shard 1 of 10	Playwright	       5 | export async function unfoldMore(sidebar: Locator): Promise<void> {
+Playwright shard 1 of 10	Playwright	       6 |   const toggle = sidebar.getByRole('button', { name: 'Thêm', exact: true });
+Playwright shard 1 of 10	Playwright	    >  7 |   if ((await toggle.count()) > 0 && (await toggle.getAttribute('aria-expanded')) === 'false') {
+Playwright shard 1 of 10	Playwright	         |                                                   ^
+Playwright shard 1 of 10	Playwright	       8 |     await toggle.click();
+Playwright shard 1 of 10	Playwright	       9 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 1 of 10	Playwright	      10 |   }
+Playwright shard 1 of 10	Playwright	        at unfoldMore (/home/runner/work/Ludy/Ludy/e2e/lib/layout-helpers.ts:7:51)
+Playwright shard 1 of 10	Playwright	        at appScreens (/home/runner/work/Ludy/Ludy/e2e/lib/layout-helpers.ts:28:5)
+Playwright shard 1 of 10	Playwright	        at /home/runner/work/Ludy/Ludy/e2e/tests/layout-a11y-data.spec.ts:94:57
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:45.6320211Z   ✓   8 [chromium] › tests/layout-a11y-data.spec.ts:101:1 › the agents screen with its legal-entity pickers passes the 360px and axe walk (#1763) (8.3s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:48.8557628Z   ✓   9 [chromium] › tests/marketplace-push-hook.spec.ts:17:1 › the push address card stays hidden when the deployment lacks a push-capable adapter and https PUBLIC_URL (3.2s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:12:54.8389983Z   ✓  10 [chromium] › tests/marketplace-push-hook.spec.ts:30:1 › creating a push address moves focus to the read-only field, Close returns focus, and leaving persists no address (6.0s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:13:04.4870663Z   ✓  11 [chromium] › tests/meetings-hr-attach.spec.ts:11:1 › the recorder sees the HR attach panel locked until the legal sign-off, with no button, and a reader sees no panel (#5914) (9.6s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:13:12.7689890Z   ✓  12 [chromium] › tests/meetings-minutes-republish.spec.ts:23:1 › the recorder shares new minutes over the old ones, and the reader reads the new text only, with one set of shared minutes stored (#8908) (8.3s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:13:20.4584146Z   ✓  13 [chromium] › tests/meetings-portal-update.spec.ts:34:1 › a meeting linked to a project with a portal link prefills a draft from the published minutes, in code, and saves it as a draft only (#6674) (7.7s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:13:29.7391902Z   ✓  14 [chromium] › tests/meetings-trackers.spec.ts:34:1 › tracked words are counted by the marks typed, refused twice, listed for the week and the meeting, limited to what a colleague reads, and removed (#4818) (9.3s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:13:44.6961870Z   ✓  15 [chromium] › tests/notes-notebooks.spec.ts:17:1 › notebooks and 2-level stacks, interactive preview checkboxes, and RLS-safe [[Note]] backlinks (14.9s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:03.5699649Z   ✓  16 [chromium] › tests/notes-wave19b-governance-table.spec.ts:65:1 › Wave 19B Slice 3: Wiki & SOP Governance Table View, inline Verify, CSV export & WCAG 2.2 AA (#8780) (18.8s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:07.3906196Z   ✓  17 [chromium] › tests/onboarding.spec.ts:7:1 › creating an organization asks only for name and kind, then opens overview and lets the user add another (3.8s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:11.3766685Z   ✓  18 [chromium] › tests/onboarding.spec.ts:56:1 › a new org picks its type: solo by default, or with staff (4.0s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:27.5057616Z   ✓  19 [chromium] › tests/projects-wave18c-automations.spec.ts:64:1 › Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview & 375px WCAG 2.2 AA (#8595) (16.1s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:37.3204425Z   ✓  20 [chromium] › tests/projects-wave25-s2-budget-alerts.spec.ts:32:1 › Wave 25 Slice 2 E2E: budget.threshold_crossed automation template & @Vy Budget/Margin Risk Brief (#9541) (9.8s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:43.1011273Z   ✓  21 [chromium] › tests/root-org-url.spec.ts:10:3 › root org URLs and legacy /o/ redirects (#8760) › loads /<slug>/overview, redirects legacy /o/<slug>/* preserving query and hash, and keeps static routes unshadowed (5.8s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:14:58.0723439Z   ✓  22 [chromium] › tests/sign-slice34-mobile-zalo-receipt.spec.ts:69:1 › eSign Slice 34: 375px PIN & key-terms mobile sheet + post-seal Verification QR receipt via Zalo OA (#7855) (15.0s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:14.2733982Z   ✓  23 [chromium] › tests/sign-slice35-counter-qr-receipt.spec.ts:67:1 › eSign Slice 35: auto-rotating 5-min Counter QR & inline Post-Seal Verification QR Zalo receipt (#7880) (16.2s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:20.4075946Z   ✓  24 [chromium] › tests/sign-slice36-receivables.spec.ts:19:1 › eSign Slice 36: opens Receivables tab, filters installments, sends batch Zalo OA reminder, and exports accountant CSV (6.1s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:28.5783770Z   ✓  25 [chromium] › tests/social-review-keys.spec.ts:36:1 › approves three posts with a checklist in a row from the keyboard and lands on none left (#1221) (8.2s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:33.5757910Z   ✓  26 [chromium] › tests/social-review-keys.spec.ts:137:1 › places a comment pin from the keyboard and moves it with the arrow keys before saving it (#1186) (5.0s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:38.7309358Z   ✓  27 [chromium] › tests/social-tiktok-creator.spec.ts:22:1 › the TikTok block lists only the account's options and fits 360px (5.1s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:47.2010155Z   ✓  28 [chromium] › tests/stock-coworker.spec.ts:18:1 › with AI off the coworker says so, the line is assigned by hand, and nothing shows as running low (8.5s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:15:53.3987470Z   ✓  29 [chromium] › tests/stock-coworker.spec.ts:87:1 › an item that sells faster than it lasts shows as running low, with the supplier, and its reorder message is a template to edit when AI is off (6.2s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:10.9744850Z   ✓  30 [chromium] › tests/task-detail-2col-ux.spec.ts:51:1 › TaskDetailPage 2-column Linear/Plane layout, inline editing, smart + strip & WCAG 2.2 AA (#8819) (17.6s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:12.3673220Z   ✓  31 [chromium] › tests/trusted-types.spec.ts:8:1 › the login page renders under Trusted Types with no CSP violation, and a raw HTML sink is refused (1.4s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:13.7139994Z   ✓  32 [chromium] › tests/trusted-types.spec.ts:31:1 › the CSP lets the page create the ludy-sw policy once and no other policy (1.3s)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2188132Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2190905Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2198581Z   1) [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2199698Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2199893Z     Test timeout of 360000ms exceeded.
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2200136Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2200424Z     Error: locator.getAttribute: Test timeout of 360000ms exceeded.
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2200897Z     Call log:
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2203286Z       - waiting for getByRole('navigation', { name: 'Menu chính' }).getByRole('button', { name: 'Thêm', exact: true })
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2203818Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2203826Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2204006Z        at ../lib/layout-helpers.ts:7
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2204245Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2204553Z        5 | export async function unfoldMore(sidebar: Locator): Promise<void> {
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2205364Z        6 |   const toggle = sidebar.getByRole('button', { name: 'Thêm', exact: true });
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2206159Z     >  7 |   if ((await toggle.count()) > 0 && (await toggle.getAttribute('aria-expanded')) === 'false') {
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2206790Z          |                                                   ^
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2207207Z        8 |     await toggle.click();
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2207600Z        9 |     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2207905Z       10 |   }
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2208234Z         at unfoldMore (/home/runner/work/Ludy/Ludy/e2e/lib/layout-helpers.ts:7:51)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2208679Z         at appScreens (/home/runner/work/Ludy/Ludy/e2e/lib/layout-helpers.ts:28:5)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2209124Z         at /home/runner/work/Ludy/Ludy/e2e/tests/layout-a11y-data.spec.ts:94:57
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2209356Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2209692Z     attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2210279Z     test-results/layout-a11y-data-every-sid-ae078-k-on-an-org-with-data-1572--chromium/test-failed-1.png
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2210891Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2211119Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2211483Z     Error Context: test-results/layout-a11y-data-every-sid-ae078-k-on-an-org-with-data-1572--chromium/error-context.md
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2212259Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2212699Z     attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2213497Z     test-results/layout-a11y-data-every-sid-ae078-k-on-an-org-with-data-1572--chromium/trace.zip
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2214072Z     Usage:
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2214205Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2214834Z         pnpm exec playwright show-trace test-results/layout-a11y-data-every-sid-ae078-k-on-an-org-with-data-1572--chromium/trace.zip
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2215492Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2215946Z     ────────────────────────────────────────────────────────────────────────────────────────────────
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2216309Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2216427Z   1 failed
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2217375Z     [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2218446Z   31 passed (11.4m)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2222838Z ##[notice]  1 failed
+Playwright shard 1 of 10	Playwright	    [chromium] › tests/layout-a11y-data.spec.ts:29:1 › every sidebar screen and the detail pages pass the 360px and axe walk on an org with data (#1572) 
+Playwright shard 1 of 10	Playwright	  31 passed (11.4m)
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2378493Z Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2378748Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2379062Z   × "pnpm recursive exec" failed in /home/runner/work/Ludy/Ludy/e2e
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2491905Z 
+Playwright shard 1 of 10	Playwright	2026-12-17T17:16:14.2494011Z ##[error]Process completed with exit code 1.
+Playwright on docker compose	Every shard and the AI stack passed	﻿2026-12-17T17:27:26.7990675Z ##[group]Run echo "Playwright shards: $SHARDS, AI stack: $AI"
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.7991655Z ^[[36;1mecho "Playwright shards: $SHARDS, AI stack: $AI"^[[0m
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.7992442Z ^[[36;1mtest "$SHARDS" = success && test "$AI" = success^[[0m
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8262338Z shell: /usr/bin/bash -e {0}
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8263362Z env:
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8263845Z   SHARDS: failure
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8264340Z   AI: success
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8264809Z ##[endgroup]
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8476936Z Playwright shards: failure, AI stack: success
+Playwright on docker compose	Every shard and the AI stack passed	2026-12-17T17:27:26.8506734Z ##[error]Process completed with exit code 1.
