@@ -42,6 +42,7 @@ describe('desktop security boundaries invariants', () => {
 
   it('locks BrowserWindow webPreferences, navigation, window-open, CSP, and preload surface in main.ts and preload.cjs', () => {
     const mainSrc = readDesktopFile('src/main.ts');
+    const workspaceSrc = readDesktopFile('src/workspace-window.ts');
     const preloadSrc = readDesktopFile('src/capture/preload.cjs');
     const uiBundleSrc = readDesktopFile('src/capture/ui-bundle.ts');
 
@@ -69,6 +70,15 @@ describe('desktop security boundaries invariants', () => {
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
     }
     expect(mainSrc).toContain("contents.setWindowOpenHandler(() => ({ action: 'deny' }));");
+
+    expect(workspaceSrc).toContain("webPreferences: {\n        nodeIntegration: false,\n        contextIsolation: true,\n        sandbox: true,\n        webviewTag: false,\n        preload: preloadPath,\n      }");
+    expect(workspaceSrc).toContain("win.webContents.on('will-redirect'");
+    expect(workspaceSrc).toContain("isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin)");
+    expect(workspaceSrc).toContain("if (target.protocol === 'https:')");
+    expect(workspaceSrc).not.toContain("target.protocol === 'mailto:'");
+    expect(workspaceSrc).not.toContain("target.protocol === 'tel:'");
+    expect(workspaceSrc).toContain("return { action: 'deny' };");
+    expect(workspaceSrc).toContain("void win.loadURL(url)");
 
     expect(uiBundleSrc).toContain("default-src 'self'");
     expect(uiBundleSrc).toContain("script-src 'self'");

@@ -446,6 +446,37 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The account number a bank feed mapping was made with, copied from the provider's listing (digits, or empty when none was reported); an unmap removes the mapping and with it the number",
   },
+  // Tingee payment collection and Virtual Accounts (VA) foundation (#9532).
+  'ludy_finance.payment_collection_intent.virtual_account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: 'Virtual account number assigned to a payment collection intent; removed on org purge',
+  },
+  'ludy_finance.payment_collection_intent.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Free-text payment description on a collection intent; removed on org purge',
+  },
+  'ludy_finance.payment_collection_webhook_event.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: 'Destination virtual account number reported in an inbound payment webhook; removed on org purge',
+  },
+  'ludy_finance.payment_collection_webhook_event.raw_payload': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Inbound payment webhook payload retained for deduplication and reconciliation; removed on org purge',
+  },
+  'ludy_finance.virtual_account_assignment.account_number': {
+    kind: 'account_number',
+    handling: 'erase',
+    reason: 'Virtual account number assigned to a partner or invoice; removed on org purge',
+  },
+  'ludy_finance.virtual_account_assignment.account_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Account holder display name for a virtual account assignment; removed on org purge',
+  },
   // Finance records.
   'ludy_finance.cash_voucher.person_name': {
     kind: 'name',

@@ -29,7 +29,7 @@ export const STUDIO_PALETTE_GROUPS: readonly StudioPaletteGroup[] = [
   { id: 'signature', fieldTypes: ['signature', 'initials', 'date'] },
   { id: 'details', fieldTypes: ['text', 'number'] },
   { id: 'inputs', fieldTypes: ['checkbox', 'dropdown', 'radio'] },
-  { id: 'actions', fieldTypes: ['stamp', 'attachment', 'formula', 'pricing_table'] },
+  { id: 'actions', fieldTypes: ['stamp', 'image', 'attachment', 'formula', 'pricing_table'] },
 ] as const;
 
 export type StudioContactPresetId = 'full_name' | 'email' | 'company' | 'title' | 'phone';
@@ -289,6 +289,7 @@ export function cloneFieldPlacement(field: DraftFieldPlacement): DraftFieldPlace
     options: clonedOptions,
     condition: field.condition ? { ...field.condition } : field.condition ?? null,
     formula: field.formula ? { ...field.formula } : field.formula ?? null,
+    validation: field.validation ? { ...field.validation } : field.validation ?? null,
   };
 }
 
@@ -327,6 +328,7 @@ export function areFieldSnapshotsEqual(
     if (JSON.stringify(left.options ?? null) !== JSON.stringify(right.options ?? null)) return false;
     if (JSON.stringify(left.condition ?? null) !== JSON.stringify(right.condition ?? null)) return false;
     if (JSON.stringify(left.formula ?? null) !== JSON.stringify(right.formula ?? null)) return false;
+    if (JSON.stringify(left.validation ?? null) !== JSON.stringify(right.validation ?? null)) return false;
   }
   return true;
 }

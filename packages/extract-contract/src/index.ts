@@ -104,6 +104,7 @@ export const EXTRACT_LIMITS = {
   maxPdfSealFields: 500,
   maxPdfSealSigners: 50,
   maxSignatureImageBytes: 256 * 1024,
+  maxInlineImageBytes: 512 * 1024,
   // Base64-encoded 25 MiB PDF plus signature fields and certificate fits within 40 MiB.
   maxPdfSealRequestBytes: 40 * MiB,
   // Base64-encoded 25 MiB PDF plus page transform ops (Slice 97, #9615) fits within 40 MiB.
@@ -583,6 +584,7 @@ export type ExtractedMarketplaceIncome = z.infer<typeof zExtractedMarketplaceInc
 
 const MAX_PDF_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxFileBytes / 3) * 4;
 const MAX_SIGNATURE_PNG_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxSignatureImageBytes / 3) * 4;
+const MAX_INLINE_IMAGE_PNG_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxInlineImageBytes / 3) * 4;
 const MAX_CMS_DER_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsDerBytes / 3) * 4;
 const MAX_TIMESTAMP_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsTimestampBytes / 3) * 4;
 const MAX_OCSP_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsOcspBytes / 3) * 4;
@@ -714,7 +716,7 @@ export const zPdfInspectResult = z
   });
 export type PdfInspectResult = z.infer<typeof zPdfInspectResult>;
 
-export const PDF_SEAL_FIELD_TYPES = ['signature', 'initial', 'stamp', 'date', 'text', 'checkbox', 'dropdown', 'radio'] as const;
+export const PDF_SEAL_FIELD_TYPES = ['signature', 'initial', 'stamp', 'image', 'date', 'text', 'checkbox', 'dropdown', 'radio'] as const;
 export type PdfSealFieldType = (typeof PDF_SEAL_FIELD_TYPES)[number];
 
 const zNormalizedBox = {
@@ -735,6 +737,11 @@ const zPdfSealFieldVariant = z.discriminatedUnion('type', [
     type: z.literal('stamp'),
     ...zNormalizedBox,
     imagePngBase64: z.base64().min(1).max(MAX_SIGNATURE_PNG_BASE64_CHARS),
+  }),
+  z.strictObject({
+    type: z.literal('image'),
+    ...zNormalizedBox,
+    imagePngBase64: z.base64().min(1).max(MAX_INLINE_IMAGE_PNG_BASE64_CHARS),
   }),
   z.strictObject({
     type: z.literal('initial'),

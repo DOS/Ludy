@@ -7,6 +7,7 @@ import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
 import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
+import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -1229,6 +1230,7 @@ const vi = {
   ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_SHIFTS_MESSAGES.vi,
   ...HR_TEAM_MESSAGES.vi,
+  ...HR_TRIPS_ADVANCE_MESSAGES.vi,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -2450,6 +2452,7 @@ const en: Record<MessageKey, string> = {
   ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_SHIFTS_MESSAGES.en,
   ...HR_TEAM_MESSAGES.en,
+  ...HR_TRIPS_ADVANCE_MESSAGES.en,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };

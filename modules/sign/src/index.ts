@@ -55,8 +55,10 @@ export {
   crc32 as pngCrc32,
   expectedPngIdatByteLength,
   validPngColorAndDepth,
+  validatePngBase64,
   validatePngScanlines,
   validateSignaturePngBase64,
+  type PngValidationOptions,
   type ValidatedSignaturePng,
 } from './png.ts';
 export { signDirectPublicCommands } from './direct-public.ts';

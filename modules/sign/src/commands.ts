@@ -17,6 +17,7 @@ import {
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
+  SIGN_MAX_IMAGE_FIELDS,
   SIGN_MAX_PAGES,
   SIGN_PAGE_PATH,
   SIGN_REMIND_MESSAGE_MAX,
@@ -33,6 +34,7 @@ import {
   zSignFieldFormula,
   zSignFieldKey,
   zSignFieldOptionsValue,
+  zSignFieldValidation,
   zSignPricingTableConfig,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
@@ -99,6 +101,7 @@ import { ENVELOPE_VERSION_WRITE,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
+  parseFieldValidation,
   ERASED_MINUTES_TITLE,
   requireSignSourceFile,
   resolvePrimaryEnvelopeDocMeta,
@@ -108,6 +111,7 @@ import { ENVELOPE_VERSION_WRITE,
   serializeFieldCondition,
   serializeFieldFormula,
   serializeFieldOptionsForType,
+  serializeFieldValidation,
   zSignInspectDetectedTags,
   type IssuedSigningLink, type SignCommandList } from './shared.ts';
 import { signDepositCommands } from './deposit.ts';
@@ -1600,6 +1604,7 @@ const zFieldItem = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    validation: zSignFieldValidation.nullable().optional(),
     prefillValue: z.string().trim().max(500).nullable().optional(),
   })
   .superRefine((item, issueCtx) => {
@@ -1637,6 +1642,9 @@ const zFieldItem = z
     } else if (item.formula !== undefined && item.formula !== null) {
       issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Only formula fields may define a formula' });
     }
+    if (item.validation !== undefined && item.validation !== null && item.fieldType !== 'text') {
+      issueCtx.addIssue({ code: 'custom', path: ['validation'], message: 'Text validation is only allowed on text fields' });
+    }
     if (item.fieldType !== 'text' && item.prefillValue !== undefined && item.prefillValue !== null) {
       issueCtx.addIssue({
         code: 'custom',
@@ -1668,10 +1676,21 @@ const zFieldItem = z
     }
   });
 
-const zFieldSet = z.strictObject({
-  envelopeId: zId,
-  fields: z.array(zFieldItem).max(EXTRACT_LIMITS.maxPdfSealFields),
-});
+const zFieldSet = z
+  .strictObject({
+    envelopeId: zId,
+    fields: z.array(zFieldItem).max(EXTRACT_LIMITS.maxPdfSealFields),
+  })
+  .superRefine((input, issueCtx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per envelope`,
+      });
+    }
+  });
 
 export const fieldSet = defineCommand({
   name: 'sign.field.set',
@@ -1700,6 +1719,7 @@ export const fieldSet = defineCommand({
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -1829,6 +1849,7 @@ export const fieldSet = defineCommand({
             field_key: f.fieldKey ?? null,
             condition_json: serializeFieldCondition(f.fieldType, f.condition),
             formula_json: serializeFieldFormula(f.fieldType, f.formula),
+            validation_json: serializeFieldValidation(f.fieldType, f.validation),
             created_at: ctx.now,
             updated_at: ctx.now,
           })),
@@ -3286,6 +3307,7 @@ const envelopeDuplicate = defineCommand({
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -3541,6 +3563,7 @@ const envelopeDuplicate = defineCommand({
         'field_key',
         'condition_json',
         'formula_json',
+        'validation_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', source.id)
@@ -3574,6 +3597,7 @@ const envelopeDuplicate = defineCommand({
           field_key: f.field_key,
           condition_json: serializeFieldCondition(f.field_type, parseFieldCondition(f.condition_json)),
           formula_json: serializeFieldFormula(f.field_type, parseFieldFormula(f.formula_json)),
+          validation_json: serializeFieldValidation(f.field_type, parseFieldValidation(f.validation_json)),
           created_at: ctx.now,
           updated_at: ctx.now,
         },

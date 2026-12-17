@@ -8228,6 +8228,26 @@ export function createRpcHandler(
       confirmAccount: os.supplierPayment.confirmAccount.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.confirm_account', input, { actor, orgId }))),
       cancel: os.supplierPayment.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.cancel', input, { actor, orgId }))),
     },
+    paymentCollection: {
+      createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.create_intent', input, { actor, orgId })),
+      ),
+      cancelIntent: os.paymentCollection.cancelIntent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.cancel_intent', input, { actor, orgId })),
+      ),
+      listIntents: os.paymentCollection.listIntents.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_intents', input ?? {}, { actor, orgId })),
+      ),
+      assignVa: os.paymentCollection.assignVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.assign_va', input, { actor, orgId })),
+      ),
+      closeVa: os.paymentCollection.closeVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.close_va', input, { actor, orgId })),
+      ),
+      listVas: os.paymentCollection.listVas.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_vas', input ?? {}, { actor, orgId })),
+      ),
+    },
     paymentReminders: {
       list: os.paymentReminders.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.payment_reminders.list', input ?? {}, { actor, orgId })),

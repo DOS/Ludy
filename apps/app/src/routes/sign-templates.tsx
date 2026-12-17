@@ -39,6 +39,7 @@ import {
   type DocxConversionStatus,
 } from '../components/sign/docx-conversion-notice.tsx';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldValidationEditor } from '../components/sign/field-validation-editor.tsx';
 import { FieldLogicEditor } from '../components/sign/field-logic-editor.tsx';
 import { FieldOverlayLayer, PricingTableConfigEditor } from '../components/sign/field-placer.tsx';
 import { SignTemplateStudioAdapter } from '../components/sign/sign-template-studio-adapter.tsx';
@@ -211,6 +212,7 @@ function toDraftFields(fields: readonly SignTemplateFieldRecord[]): DraftFieldPl
     fieldKey: f.fieldKey ?? null,
     condition: f.condition ?? null,
     formula: f.formula ?? null,
+    validation: f.validation ?? null,
   }));
 }
 
@@ -237,6 +239,7 @@ function toTemplateFieldsSetPayload(fields: readonly DraftFieldPlacement[]) {
     fieldKey: f.fieldKey?.trim() ? f.fieldKey.trim() : null,
     condition: f.condition ?? null,
     formula: f.fieldType === 'formula' ? (f.formula ?? { expression: '0', decimals: 0, currency: 'VND' }) : null,
+    validation: f.fieldType === 'text' ? (f.validation ?? null) : null,
   }));
 }
 
@@ -4331,6 +4334,18 @@ export function SignTemplatesPage() {
                             }
                           />
                         ) : null}
+                        <FieldValidationEditor
+                          fieldType={selectedField.fieldType}
+                          validation={selectedField.validation}
+                          disabled={!fieldsEditable}
+                          onChangeValidation={(nextValidation) =>
+                            updateFieldsDraft((prev) =>
+                              prev.map((f) =>
+                                f.localId === selectedField.localId ? { ...f, validation: nextValidation } : f,
+                              ),
+                            )
+                          }
+                        />
                         {fieldsEditable ? (
                           <FieldLogicEditor
                             field={{
