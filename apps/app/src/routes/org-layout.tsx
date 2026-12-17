@@ -37,7 +37,7 @@ import {
   buildEmployeePaletteEntries,
   buildQuickActionEntries,
   buildRecentPaletteEntries,
-  formatEmployeeDirectoryDetail,
+  formatEmployeeRecentDetail,
   type HrQuickActionRole,
 } from '../lib/palette-entries.ts';
 import {
@@ -598,8 +598,8 @@ export function OrgLayout() {
           onBankTemplates: () => void navigate({ to: '/$slug/hr/bank-templates', params: { slug } }),
           onRecruiting: () => void navigate({ to: '/$slug/hr/recruiting', params: { slug } }),
           onMyHr: () => void navigate({ to: '/$slug/hr/my', params: { slug } }),
-          onMyAttendance: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'attendance' } as never }),
-          onMyPay: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'pay' } as never }),
+          onMyAttendance: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'attendance' } }),
+          onMyPay: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'pay' } }),
         },
         onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/overview', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
@@ -672,11 +672,10 @@ export function OrgLayout() {
     const employeeEntries =
       settled && hrEmployeeSearchOn && employeesFound.data
         ? buildEmployeePaletteEntries(employeesFound.data.items, (emp) => {
-            const detail = formatEmployeeDirectoryDetail(emp);
             rememberSearchRecord(
               `/hr/employees?employeeId=${encodeURIComponent(emp.id)}`,
               emp.displayName,
-              detail,
+              formatEmployeeRecentDetail(emp),
             );
             void navigate({
               to: '/$slug/hr/employees',

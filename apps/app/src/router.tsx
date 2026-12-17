@@ -1021,8 +1021,42 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
+type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin';
+
+interface HrMySearch {
+  tab?: HrMyTabParam;
+  runId?: string;
+  timesheetPeriodId?: string;
+  qr?: string;
+}
+
+const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin']);
+
+export function parseHrMySearch(search: Record<string, unknown>): HrMySearch {
+  const out: HrMySearch = {};
+  if (typeof search.tab === 'string' && HR_MY_TABS.has(search.tab)) {
+    out.tab = search.tab as HrMyTabParam;
+  }
+  if (typeof search.runId === 'string' && HR_UUID_RE.test(search.runId)) {
+    out.runId = search.runId.toLowerCase();
+  }
+  if (typeof search.timesheetPeriodId === 'string' && HR_UUID_RE.test(search.timesheetPeriodId)) {
+    out.timesheetPeriodId = search.timesheetPeriodId.toLowerCase();
+  }
+  if (typeof search.qr === 'string' && search.qr.trim() !== '') {
+    out.qr = search.qr.trim().slice(0, 256);
+  }
+  return out;
+}
+
 // Sensitive HR self-service profile reads log access in Runtime.query(), so intentionally not prefetched on hover (#7905).
-const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });
+const hrMyRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/my',
+  validateSearch: parseHrMySearch,
+  remountDeps: ({ params }) => params,
+  component: HrSelfServicePage,
+});
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });

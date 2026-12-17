@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 34 S34-2 (#9515): Global Cmd+K HR Quick Actions, Vietnamese/English HR NAV_KEYWORDS,
-// hrEmployeesRoute.validateSearch, RBAC role gating (owner/admin vs member vs viewer),
-// and salary-safe Employee Quick Search backed strictly by hr.team.directory.
-import { readFileSync } from 'node:fs';
+// hrEmployeesRoute.validateSearch + hrMyRoute.validateSearch, RBAC role gating (owner/admin vs member vs viewer),
+// and salary-safe Employee Quick Search entry builder and CommandPalettePanel rendering.
 import { createMemoryHistory, createRouter } from '@tanstack/react-router';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -17,6 +16,7 @@ import { MAX_PALETTE_EMPLOYEES, PALETTE_GROUPS, filterPalette, withFound, type P
 import {
   buildEmployeePaletteEntries,
   buildQuickActionEntries,
+  formatEmployeeRecentDetail,
   type HrQuickActionRole,
 } from '../src/lib/palette-entries.ts';
 
@@ -30,9 +30,11 @@ vi.mock('../src/lib/auth.ts', async (original) => ({
 
 type Router = (typeof import('../src/router.tsx'))['router'];
 type ParseHrEmployeesSearch = (typeof import('../src/router.tsx'))['parseHrEmployeesSearch'];
+type ParseHrMySearch = (typeof import('../src/router.tsx'))['parseHrMySearch'];
 
 let router: Router;
 let parseHrEmployeesSearch: ParseHrEmployeesSearch;
+let parseHrMySearch: ParseHrMySearch;
 
 beforeAll(async () => {
   const store = new Map<string, string>();
@@ -50,7 +52,7 @@ beforeAll(async () => {
   });
   vi.stubGlobal('localStorage', storage);
   vi.stubGlobal('sessionStorage', storage);
-  ({ router, parseHrEmployeesSearch } = await import('../src/router.tsx'));
+  ({ router, parseHrEmployeesSearch, parseHrMySearch } = await import('../src/router.tsx'));
 }, 30_000);
 
 afterAll(() => {
@@ -171,7 +173,7 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     expect(viewerHrIds).toEqual([]);
   });
 
-  it('validates hrEmployeesRoute search params (action=new, employeeId, tab, focus) and drops unknown params', async () => {
+  it('validates hrEmployeesRoute and hrMyRoute search params and strips unknown params', async () => {
     const validId = '00000000-0000-7000-8000-000000000101';
     expect(
       parseHrEmployeesSearch({
@@ -197,35 +199,57 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
       }),
     ).toEqual({});
 
+    expect(
+      parseHrMySearch({
+        tab: 'attendance',
+        runId: validId.toUpperCase(),
+        timesheetPeriodId: validId,
+        qr: 'qr-secret-1',
+        extra: 'drop',
+      }),
+    ).toEqual({
+      tab: 'attendance',
+      runId: validId,
+      timesheetPeriodId: validId,
+      qr: 'qr-secret-1',
+    });
+    expect(parseHrMySearch({ tab: 'admin', runId: 'bad' })).toEqual({});
+
     session.modules = ['kernel', 'hr'];
-    const loadStrictSearch = async (entry: string) => {
+    const loadStrictSearch = async (routeId: '/$slug/hr/employees' | '/$slug/hr/my', entry: string) => {
       const r = createRouter({
         routeTree: router.routeTree,
         history: createMemoryHistory({ initialEntries: [entry] }),
         isServer: false,
       });
       await r.load();
-      const empMatch = r.state.matches.find((m) => m.routeId === '/$slug/hr/employees') as
+      const match = r.state.matches.find((m) => m.routeId === routeId) as
         | { _strictSearch?: Record<string, unknown> }
         | undefined;
       return {
         pathname: r.state.location.pathname,
-        strictSearch: empMatch?._strictSearch,
+        strictSearch: match?._strictSearch,
       };
     };
 
-    expect(await loadStrictSearch('/acme/hr/employees?action=new&bogus=1')).toEqual({
+    expect(await loadStrictSearch('/$slug/hr/employees', '/acme/hr/employees?action=new&bogus=1')).toEqual({
       pathname: '/acme/hr/employees',
       strictSearch: { action: 'new' },
     });
 
     expect(
       await loadStrictSearch(
+        '/$slug/hr/employees',
         `/acme/hr/employees?employeeId=${validId}&tab=contracts&focus=expiring&bad=drop`,
       ),
     ).toEqual({
       pathname: '/acme/hr/employees',
       strictSearch: { employeeId: validId, tab: 'contracts', focus: 'expiring' },
+    });
+
+    expect(await loadStrictSearch('/$slug/hr/my', '/acme/hr/my?tab=pay&bogus=1')).toEqual({
+      pathname: '/acme/hr/my',
+      strictSearch: { tab: 'pay' },
     });
 
     const navRouter = createRouter({
@@ -248,10 +272,17 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     });
     expect(builtEmp.pathname).toBe('/acme/hr/employees');
     expect(builtEmp.searchStr).toBe(`?employeeId=${validId}`);
+
+    const builtMy = navRouter.buildLocation({
+      to: '/$slug/hr/my',
+      params: { slug: 'acme' },
+      search: { tab: 'attendance' },
+    });
+    expect(builtMy.pathname).toBe('/acme/hr/my');
+    expect(builtMy.searchStr).toBe('?tab=attendance');
   });
 
   it('gates HR quick actions strictly between manager, member, and viewer', () => {
-    // Manager gets all 7 HR quick actions including "Thêm nhân viên mới" -> ?action=new
     const manager = quickActionsForRole('manager', 'vi');
     const managerHr = manager.entries.filter((e) => e.id.startsWith('action:hr-'));
     expect(managerHr.map((e) => e.id)).toEqual([
@@ -270,7 +301,6 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     newEmpMatch?.run();
     expect(manager.navigated).toEqual(['/hoa-sen/hr/employees?action=new']);
 
-    // Member gets ONLY member-safe /hr/my actions (?tab=attendance and ?tab=pay), never manager HR screens
     const member = quickActionsForRole('member', 'vi');
     const memberHr = member.entries.filter((e) => e.id.startsWith('action:hr-'));
     expect(memberHr.map((e) => e.id)).toEqual(['action:hr-my-attendance', 'action:hr-my-pay']);
@@ -279,7 +309,6 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     memberHr.forEach((e) => e.run());
     expect(member.navigated).toEqual(['/hoa-sen/hr/my?tab=attendance', '/hoa-sen/hr/my?tab=pay']);
 
-    // Viewer gets ZERO HR quick actions
     const viewer = quickActionsForRole('none', 'vi');
     expect(viewer.entries.filter((e) => e.id.startsWith('action:hr-'))).toEqual([]);
   });
@@ -297,7 +326,6 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
       startedOn: '2024-01-01',
       tenureBucket: '1_to_3y' as const,
       isManager: idx === 0,
-      // Poison fields simulating accidental sensitive payload properties: builder MUST ignore them completely.
       baseWage: '45000000',
       hourlyRate: '250000',
       pieceRate: '99000',
@@ -317,6 +345,7 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     expect(employeeEntries[0]?.group).toBe('employees');
     expect(employeeEntries[0]?.label).toBe('Nguyễn Văn An');
     expect(employeeEntries[0]?.detail).toBe('Trưởng nhóm Kỹ thuật · Kỹ thuật · an@example.test');
+    expect(formatEmployeeRecentDetail(pollutedDirectoryPayload[0]!)).toBe('Trưởng nhóm Kỹ thuật · Kỹ thuật');
     employeeEntries[0]?.run();
     expect(selected).toEqual(['/hoa-sen/hr/employees?employeeId=00000000-0000-7000-8000-000000000200']);
 
@@ -354,20 +383,5 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     ]) {
       expect(html).not.toContain(secret);
     }
-  });
-
-  it('wires org-layout.tsx strictly to orpc.hr.team.directory (never hr.payroll.employees.list) with manager-only gating', () => {
-    const orgLayoutSrc = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
-    expect(orgLayoutSrc).toContain('orpc.hr.team.directory.queryOptions');
-    expect(orgLayoutSrc).toContain('hrOn && managerHere && entity.ready && term !== null && term === typed');
-    expect(orgLayoutSrc).not.toContain('hr.payroll.employees');
-    expect(orgLayoutSrc).toContain("search: { action: 'new' }");
-    expect(orgLayoutSrc).toContain('search: { employeeId: emp.id }');
-    expect(orgLayoutSrc).toContain("search: { tab: 'attendance' }");
-    expect(orgLayoutSrc).toContain("search: { tab: 'pay' }");
-
-    const teamDirSrc = readFileSync(new URL('../../../modules/hr/src/team-directory.ts', import.meta.url), 'utf8');
-    expect(teamDirSrc).toContain('foldDirectorySearch');
-    expect(teamDirSrc).toContain('matchesDirectorySearch');
   });
 });

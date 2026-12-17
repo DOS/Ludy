@@ -197,11 +197,21 @@ function mapHrQuickActions(
   });
 }
 
-/** Formats non-sensitive HR directory metadata for palette rows and recent records (never salary or sealed PII). */
+/** Formats non-sensitive HR directory metadata for palette rows (never salary or sealed PII). */
 export function formatEmployeeDirectoryDetail(
   member: Pick<HrTeamDirectoryMember, 'jobTitle' | 'departmentName' | 'workEmail'>,
 ): string | undefined {
   const parts = [member.jobTitle, member.departmentName, member.workEmail]
+    .map((v) => v?.trim() ?? '')
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+/** Formats non-email HR metadata persisted to localStorage recent records (avoids storing workEmail). */
+export function formatEmployeeRecentDetail(
+  member: Pick<HrTeamDirectoryMember, 'jobTitle' | 'departmentName'>,
+): string | undefined {
+  const parts = [member.jobTitle, member.departmentName]
     .map((v) => v?.trim() ?? '')
     .filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : undefined;
