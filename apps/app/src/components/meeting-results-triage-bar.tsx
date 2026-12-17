@@ -148,8 +148,6 @@ export interface MeetingResultsTriageBarProps {
   onSelectBucket: (bucket: ActionItemTriageBucket) => void;
   checklistPlainText: string;
   checklistItemCount: number;
-  minutesPlainText?: string | undefined;
-  showMinutesCopy?: boolean | undefined;
 }
 
 /**
@@ -163,18 +161,16 @@ export function MeetingResultsTriageBar({
   onSelectBucket,
   checklistPlainText,
   checklistItemCount,
-  minutesPlainText = '',
-  showMinutesCopy = false,
 }: MeetingResultsTriageBarProps) {
   const t = useTranslations('meetings.results.triage');
   const progressText =
     counts.active > 0
       ? t('progressLabel', { assigned: String(counts.assigned), total: String(counts.active) })
-      : t('progressAllDismissed', { total: String(counts.all) });
+      : t('progressAllDismissed', { total: counts.all });
   const progressAria =
     counts.active > 0
       ? t('progressAria', { assigned: String(counts.assigned), total: String(counts.active) })
-      : t('progressAllDismissed', { total: String(counts.all) });
+      : t('progressAllDismissed', { total: counts.all });
 
   return (
     <div
@@ -208,15 +204,12 @@ export function MeetingResultsTriageBar({
             data-testid="action-items-progress-bar"
           >
             <div
-              className="h-full rounded-full bg-primary transition-[width]"
+              className="h-full rounded-full bg-primary motion-safe:transition-[width]"
               style={{ width: `${counts.assignedPercent}%` }}
             />
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {showMinutesCopy && minutesPlainText !== '' && (
-            <MeetingResultsCopyMinutesButton meetingId={meetingId} minutesPlainText={minutesPlainText} />
-          )}
           <ResultsCopyButton
             text={checklistPlainText}
             label={t('copyChecklist')}

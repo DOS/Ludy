@@ -48,6 +48,7 @@ import {
   buildResultsMinutesPlainText,
   filterActionItems,
   formatActionChecklistPlainText,
+  selectCopyableChecklistItems,
   summarizeActionItems,
   type ActionItemTriageBucket,
 } from '../lib/meeting-results-workbench.ts';
@@ -1883,19 +1884,21 @@ export function MeetingResults({
       }),
     [loadedItems, actionFilter, currentUserId, editingItemIds, today],
   );
+  const copyableChecklistItems = useMemo(
+    () => selectCopyableChecklistItems(visibleItems, { isRecorder: loadedIsRecorder }),
+    [visibleItems, loadedIsRecorder],
+  );
   const checklistPlainText = useMemo(
     () =>
-      formatActionChecklistPlainText(visibleItems, {
+      formatActionChecklistPlainText(copyableChecklistItems, {
         language: copyLanguage,
+        isRecorder: loadedIsRecorder,
         members: orgMembers,
         resolveMemberLabel: resolveMember,
       }),
-    [visibleItems, copyLanguage, orgMembers, resolveMember],
+    [copyableChecklistItems, copyLanguage, loadedIsRecorder, orgMembers, resolveMember],
   );
-  const checklistItemCount = useMemo(
-    () => visibleItems.filter((item) => item.status !== 'dismissed' && item.title.trim() !== '').length,
-    [visibleItems],
-  );
+  const checklistItemCount = copyableChecklistItems.length;
   const minutesPlainText = useMemo(
     () =>
       buildResultsMinutesPlainText({

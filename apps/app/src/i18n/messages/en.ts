@@ -15390,7 +15390,7 @@ export const en = {
         overdue: 'Overdue ({count})',
         assigned: 'Assigned ({count})',
         progressLabel: 'Assignment progress: {assigned}/{total} assigned',
-        progressAllDismissed: 'All {total} items dismissed',
+        progressAllDismissed: '{total, plural, one {The 1 item was dismissed} other {All # items dismissed}}',
         progressPendingNote: '{count} waiting',
         progressOverdueNote: '{count} overdue',
         progressAria: '{assigned} of {total} action items assigned',

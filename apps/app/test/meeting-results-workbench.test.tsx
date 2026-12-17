@@ -20,6 +20,7 @@ import {
   isActionItemPending,
   matchesActionItemBucket,
   resolveActionItemAssignee,
+  selectCopyableChecklistItems,
   summarizeActionItems,
 } from '../src/lib/meeting-results-workbench.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -341,6 +342,20 @@ describe('meeting-results-workbench pure helpers (#9707)', () => {
         ORG_MEMBERS,
       ),
     ).toBe('');
+
+    // Unreviewed AI-tainted draft items and non-recorder draft items are excluded from checklist copy.
+    const taintedDraft = makeItem('t1', { stage: 'draft', tainted: true, title: 'Vy đề xuất chưa duyệt' });
+    const reviewedDraft = makeItem('r1', { stage: 'draft', tainted: false, title: 'Việc nháp đã duyệt' });
+    expect(selectCopyableChecklistItems([taintedDraft, reviewedDraft], { isRecorder: true }).map((i) => i.id)).toEqual([
+      'r1',
+    ]);
+    expect(selectCopyableChecklistItems([taintedDraft, reviewedDraft], { isRecorder: false })).toEqual([]);
+    expect(
+      formatActionChecklistPlainText([taintedDraft, reviewedDraft], { language: 'vi', isRecorder: true, members: ORG_MEMBERS }),
+    ).toBe('- [ ] Việc nháp đã duyệt (Chị Lan · Hạn 20/12/2099)');
+    expect(
+      formatActionChecklistPlainText([taintedDraft], { language: 'vi', isRecorder: true, members: ORG_MEMBERS }),
+    ).toBe('');
   });
 
   it('builds minutes plain text for both published readers and recorders while gating unreviewed AI drafts', () => {
@@ -401,7 +416,7 @@ describe('meeting-results-workbench pure helpers (#9707)', () => {
       }),
     ).toBe('');
 
-    // Empty draft with only title returns empty string.
+    // Empty draft with only title or blank-title items returns empty string.
     expect(
       buildResultsMinutesPlainText({
         title: 'Họp trống',
@@ -409,7 +424,7 @@ describe('meeting-results-workbench pure helpers (#9707)', () => {
         isRecorder: true,
         published: null,
         draft: null,
-        items: [],
+        items: [makeItem('blank', { stage: 'draft', title: '   ' })],
         members: ORG_MEMBERS,
       }),
     ).toBe('');
@@ -693,14 +708,14 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     });
     expect(written[0]).toContain('Chỉ có tóm tắt chung, chưa có đầu việc.');
 
-    // Unreviewed AI draft for recorder hides Copy minutes until reviewed.
+    // Unreviewed AI draft for recorder hides Copy minutes and disables Copy checklist until reviewed.
     seedMeetingResults({
       meetingId: MEETING_ID_2,
       viewerUserId: RECORDER_ID,
       isRecorder: true,
       published: null,
       draft: makeResultView('draft', 'Vy tóm tắt chưa duyệt', [], true),
-      items: [],
+      items: [makeItem('vy-item-1', { stage: 'draft', tainted: true, title: 'Việc Vy đề xuất' })],
     });
     await render(
       <MeetingResults
@@ -711,6 +726,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
       />,
     );
     expect(container.querySelector('[data-testid="results-copy-minutes"]')).toBeNull();
+    expect(container.querySelector('[data-testid="results-copy-checklist"]')?.hasAttribute('disabled')).toBe(true);
   });
 
   it('resets active triage filter and copy feedback when meetingId changes', async () => {

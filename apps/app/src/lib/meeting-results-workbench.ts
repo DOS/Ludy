@@ -168,29 +168,55 @@ function formatDueText(
 
 export interface FormatActionChecklistOptions {
   language?: MeetingLanguage | undefined;
+  isRecorder?: boolean | undefined;
   members?: readonly ActionItemMemberLike[] | undefined;
   resolveMemberLabel?: ((userId: string, fallback: string) => string) | undefined;
 }
 
 /**
- * Formats currently visible non-dismissed action items as plain-text bullets suitable for
+ * Returns only items eligible for 1-click checklist copy: non-dismissed, non-empty title,
+ * published-only for non-recorders, and never unreviewed AI-tainted draft items.
+ */
+export function selectCopyableChecklistItems<
+  T extends Pick<ActionItemView, 'title'> & {
+    status?: ActionItemView['status'] | undefined;
+    stage?: ActionItemView['stage'] | undefined;
+    tainted?: boolean | undefined;
+  },
+>(items: readonly T[], options: { isRecorder?: boolean | undefined } = {}): T[] {
+  return items.filter((item) => {
+    if (item.status === 'dismissed') return false;
+    if (cleanInline(item.title) === '') return false;
+    if (options.isRecorder === false && item.stage !== undefined && item.stage !== 'published') {
+      return false;
+    }
+    if (item.stage === 'draft' && item.tainted === true) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Formats currently visible copyable action items as plain-text bullets suitable for
  * instant paste into Zalo, chat, or email: `- [ ] <title> (<assignee> · Hạn <dd/MM/yyyy>)`.
  */
 export function formatActionChecklistPlainText(
   items: readonly (Pick<ActionItemView, 'title' | 'who' | 'whoUserId' | 'when' | 'whenDate'> & {
     status?: ActionItemView['status'] | undefined;
+    stage?: ActionItemView['stage'] | undefined;
+    tainted?: boolean | undefined;
   })[],
   options: FormatActionChecklistOptions = {},
 ): string {
   const lang: MeetingLanguage = options.language === 'en' ? 'en' : 'vi';
   const duePrefix = lang === 'en' ? 'Due' : 'Hạn';
   const members = options.members ?? [];
+  const copyable = selectCopyableChecklistItems(items, { isRecorder: options.isRecorder });
   const lines: string[] = [];
 
-  for (const item of items) {
-    if (item.status === 'dismissed') continue;
+  for (const item of copyable) {
     const title = cleanInline(item.title);
-    if (title === '') continue;
     const meta: string[] = [];
     const assignee = resolveActionItemAssignee(item, members, options.resolveMemberLabel);
     if (assignee !== '') meta.push(assignee);
@@ -237,7 +263,9 @@ export interface BuildResultsMinutesPlainTextInput {
  */
 export function buildResultsMinutesPlainText(input: BuildResultsMinutesPlainTextInput): string {
   const members = input.members ?? [];
-  const publishedItems = input.items.filter((item) => item.stage === 'published' && item.status !== 'dismissed');
+  const publishedItems = input.items.filter(
+    (item) => item.stage === 'published' && item.status !== 'dismissed' && cleanInline(item.title) !== '',
+  );
   const hasPublished = hasSummaryContent(input.published) || publishedItems.length > 0;
 
   if (hasPublished) {
@@ -253,12 +281,14 @@ export function buildResultsMinutesPlainText(input: BuildResultsMinutesPlainText
 
   if (!input.isRecorder) return '';
 
-  const draftItems = input.items.filter((item) => item.stage === 'draft' && item.status !== 'dismissed');
+  const draftItems = input.items.filter(
+    (item) => item.stage === 'draft' && item.status !== 'dismissed' && cleanInline(item.title) !== '',
+  );
   const hasDraft = hasSummaryContent(input.draft) || draftItems.length > 0;
   if (!hasDraft) return '';
 
   // Match MeetingQuickShare / SaveSummaryAsNote AI-taint gate: unreviewed Vy drafts must be reviewed first.
-  if (input.draft?.tainted || draftItems.some((item) => item.tainted)) {
+  if (input.draft?.tainted || input.items.some((item) => item.stage === 'draft' && item.tainted)) {
     return '';
   }
 
