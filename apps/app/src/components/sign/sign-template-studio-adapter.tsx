@@ -5,6 +5,7 @@ import { useTranslations } from 'use-intl';
 import type {
   SignFieldCondition,
   SignFieldFormula,
+  SignFieldValidation,
   SignPricingTableConfig,
   SignTemplateSuggestedField,
 } from '@ludy/kernel-contract';
@@ -106,6 +107,7 @@ export interface SignTemplateStudioAdapterProps {
       fieldKey: string | null;
       condition: SignFieldCondition | null;
       formula: SignFieldFormula | null;
+      validation: SignFieldValidation | null;
     }>,
   ) => void;
   readonly onAddAttachmentPack: (packKey: SignAttachmentChecklistPackKey) => void;

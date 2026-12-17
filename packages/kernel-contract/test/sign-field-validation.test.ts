@@ -14,6 +14,16 @@ import {
 
 const UUID_A = '01950000-0000-7000-8000-000000000001';
 
+function makeSyntheticMst(nineDigits: string): string {
+  const weights = [31, 29, 23, 19, 17, 13, 7, 5, 3];
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) {
+    sum += (nineDigits.charCodeAt(i) - 48) * weights[i]!;
+  }
+  const check = 10 - (sum % 11);
+  return `${nineDigits}${check}`;
+}
+
 describe('sign-field-validation (#9616)', () => {
   it('validates schema bounds and rejects unknown keys (zero arbitrary regex)', () => {
     expect(
@@ -49,17 +59,21 @@ describe('sign-field-validation (#9616)', () => {
   });
 
   it('validates Vietnam MST (10 and 10-3 digits with official weighted check digit)', () => {
-    expect(isValidVnMst('0100109106')).toBe(true);
-    expect(isValidVnMst('0300588569')).toBe(true);
-    expect(isValidVnMst('0100109106-001')).toBe(true);
-    // Wrong check digit (last digit changed from 6 to 7)
-    expect(isValidVnMst('0100109107')).toBe(false);
-    expect(isValidVnMst('0100109107-001')).toBe(false);
-    expect(isValidVnMst('010010910')).toBe(false);
-    expect(isValidVnMst('0100109106-01')).toBe(false);
+    const validMstA = makeSyntheticMst('990000001');
+    const validMstB = makeSyntheticMst('990000002');
+    const badCheckDigit = (Number(validMstA[9]) + 1) % 10;
+    const invalidMst = `${validMstA.slice(0, 9)}${badCheckDigit}`;
 
-    expect(validateSignTextFieldValue('0100109106', { preset: 'vn_mst' })).toEqual({ ok: true });
-    expect(validateSignTextFieldValue('0100109107', { preset: 'vn_mst' }).ok).toBe(false);
+    expect(isValidVnMst(validMstA)).toBe(true);
+    expect(isValidVnMst(validMstB)).toBe(true);
+    expect(isValidVnMst(`${validMstA}-001`)).toBe(true);
+    expect(isValidVnMst(invalidMst)).toBe(false);
+    expect(isValidVnMst(`${invalidMst}-001`)).toBe(false);
+    expect(isValidVnMst('990000001')).toBe(false);
+    expect(isValidVnMst(`${validMstA}-01`)).toBe(false);
+
+    expect(validateSignTextFieldValue(validMstA, { preset: 'vn_mst' })).toEqual({ ok: true });
+    expect(validateSignTextFieldValue(invalidMst, { preset: 'vn_mst' }).ok).toBe(false);
   });
 
   it('validates vn_cccd, vn_phone, email, digits_only, alphanumeric_code, and length bounds', () => {
@@ -72,8 +86,8 @@ describe('sign-field-validation (#9616)', () => {
     expect(validateSignTextFieldValue('0112345678', { preset: 'vn_phone' }).ok).toBe(false);
     expect(validateSignTextFieldValue('091234567', { preset: 'vn_phone' }).ok).toBe(false);
 
-    expect(isValidLinearEmail('ketoan@ludy.vn')).toBe(true);
-    expect(isValidLinearEmail('bad..dot@ludy.vn')).toBe(false);
+    expect(isValidLinearEmail('ketoan@example.com')).toBe(true);
+    expect(isValidLinearEmail('bad..dot@example.com')).toBe(false);
     expect(isValidLinearEmail('missing-tld@localhost')).toBe(false);
     expect(isValidLinearEmail(`${'a'.repeat(250)}@b.co`)).toBe(false);
 

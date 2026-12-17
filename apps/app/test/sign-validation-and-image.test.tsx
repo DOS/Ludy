@@ -52,6 +52,18 @@ const SAMPLE_IMAGE_FIELD: PublicSignField = {
   required: true,
 };
 
+function makeSyntheticMst(nineDigits: string): string {
+  const weights = [31, 29, 23, 19, 17, 13, 7, 5, 3];
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) {
+    sum += (nineDigits.charCodeAt(i) - 48) * weights[i]!;
+  }
+  return `${nineDigits}${10 - (sum % 11)}`;
+}
+
+const VALID_SYNTHETIC_MST = makeSyntheticMst('990000001');
+const INVALID_SYNTHETIC_MST = `${VALID_SYNTHETIC_MST.slice(0, 9)}${(Number(VALID_SYNTHETIC_MST[9]) + 1) % 10}`;
+
 describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
   it('registers image field in SIGN_FIELD_TYPES, DEFAULT_FIELD_SIZE, and STUDIO_PALETTE_GROUPS', () => {
     expect(SIGN_FIELD_TYPES).toContain('image');
@@ -78,21 +90,21 @@ describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
   });
 
   it('blocks invalid text masks (required & optional non-empty) and requires image PNG when required', () => {
-    expect(isFieldFilled(SAMPLE_TEXT_FIELD, { valueText: '0100109107' })).toBe(false);
-    expect(isFieldComplete(SAMPLE_TEXT_FIELD, { valueText: '0100109107' })).toBe(false);
-    expect(isFieldFilled(SAMPLE_TEXT_FIELD, { valueText: '0100109106' })).toBe(true);
-    expect(isFieldComplete(SAMPLE_TEXT_FIELD, { valueText: '0100109106' })).toBe(true);
+    expect(isFieldFilled(SAMPLE_TEXT_FIELD, { valueText: INVALID_SYNTHETIC_MST })).toBe(false);
+    expect(isFieldComplete(SAMPLE_TEXT_FIELD, { valueText: INVALID_SYNTHETIC_MST })).toBe(false);
+    expect(isFieldFilled(SAMPLE_TEXT_FIELD, { valueText: VALID_SYNTHETIC_MST })).toBe(true);
+    expect(isFieldComplete(SAMPLE_TEXT_FIELD, { valueText: VALID_SYNTHETIC_MST })).toBe(true);
 
     const optionalText: PublicSignField = { ...SAMPLE_TEXT_FIELD, required: false };
     expect(isFieldComplete(optionalText, { valueText: '' })).toBe(true);
-    expect(isFieldComplete(optionalText, { valueText: '0100109107' })).toBe(false);
+    expect(isFieldComplete(optionalText, { valueText: INVALID_SYNTHETIC_MST })).toBe(false);
 
     expect(isFieldFilled(SAMPLE_IMAGE_FIELD, {})).toBe(false);
     expect(isFieldFilled(SAMPLE_IMAGE_FIELD, { signaturePngDataUrl: 'data:image/png;base64,AAAA' })).toBe(true);
 
     const summary = buildMissingFieldsSummary({
       visibleFields: [SAMPLE_TEXT_FIELD, SAMPLE_IMAGE_FIELD],
-      answers: { [SAMPLE_TEXT_FIELD.id]: { valueText: '0100109107' } },
+      answers: { [SAMPLE_TEXT_FIELD.id]: { valueText: INVALID_SYNTHETIC_MST } },
     });
     expect(summary.totalMissing).toBe(2);
     expect(summary.items.map((item) => item.reasonCode)).toEqual(['invalid_text', 'missing_image']);
@@ -129,7 +141,7 @@ describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
         activePage={1}
         onPageChange={vi.fn()}
         answers={{
-          [SAMPLE_TEXT_FIELD.id]: { valueText: '0100109107' },
+          [SAMPLE_TEXT_FIELD.id]: { valueText: INVALID_SYNTHETIC_MST },
           [SAMPLE_IMAGE_FIELD.id]: { signaturePngDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
         }}
         onUpdateAnswer={vi.fn()}
