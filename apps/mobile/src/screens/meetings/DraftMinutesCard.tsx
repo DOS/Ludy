@@ -21,11 +21,13 @@ import {
   areMeetingTemplatesEqual,
   buildSaveSummaryPayload,
   buildSectionDraftValues,
+  builtInSummaryTemplateLabelKey,
   canEditMeetingDraft,
   canPublishMeetingDraft,
   collectUnreadDraftReviewTargets,
   mapVySummaryErrorCode,
   mapVySummaryStatusReasonKey,
+  resolveActiveMeetingTemplateLabel,
   resolveMeetingTemplateSections,
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
@@ -268,6 +270,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   });
 
   const templateDefs = resolveMeetingTemplateSections(summaryTemplate, minutesTemplate);
+  const activeTemplateInfo = resolveActiveMeetingTemplateLabel({
+    summaryTemplate,
+    minutesTemplate,
+    translateBuiltIn: (code) => t(builtInSummaryTemplateLabelKey(code)),
+  });
   const draft = results.draft;
   const draftSummary = draft?.summary.trim() ?? '';
   const draftDecisionsList = (draft?.decisions ?? []).map((d) => d.trim()).filter(Boolean);
@@ -829,6 +836,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       <View style={styles.row}>
         <SectionHeading>{t('meetings.detail.draft.heading')}</SectionHeading>
         <View style={styles.actionsRow}>
+          <Badge label={activeTemplateInfo.label} tone="info" />
           {hasDraft ? <Badge label={t('meetings.detail.draftBadge')} tone="warn" /> : null}
           {draft?.tainted ? <Badge label={t('meetings.detail.taintedBadge')} tone="warn" /> : null}
         </View>

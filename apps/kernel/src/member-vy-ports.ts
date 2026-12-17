@@ -5009,9 +5009,17 @@ export async function runNotesKnowledgeQa(
     throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
   }
 
+  const searchInput = {
+    question: input.question,
+    limit,
+    ...(input.scope !== undefined ? { scope: input.scope } : {}),
+    ...(input.notebookId !== undefined ? { notebookId: input.notebookId } : {}),
+    ...(input.includeArchived !== undefined ? { includeArchived: input.includeArchived } : {}),
+  };
+
   const sources = await deps.runtime.query<NoteKnowledgeCitation[]>(
     'notes.vy.knowledge_search',
-    { question: input.question, limit },
+    searchInput,
     as,
   );
 
@@ -5025,12 +5033,12 @@ export async function runNotesKnowledgeQa(
       answer: det.answer,
       citations: det.citations,
       matchedCount: currentSources.length,
-      tainted: false,
+      tainted: det.citations.some((c) => c.tainted === true),
     };
   };
 
   // Re-run caller-scoped knowledge_search before emitting deterministic excerpts after any async work
-  // (model call, run.start, or result.store) so a note unshared or trashed mid-flight never leaks (#8459).
+  // (model call, run.start, or result.store) so a note unshared, archived, or trashed mid-flight never leaks (#8459, #9589).
   const recheckedFallback = async (
     ai: 'off' | 'budget' | 'unavailable',
   ): Promise<NoteKnowledgeQaResult> => {
@@ -5038,7 +5046,7 @@ export async function runNotesKnowledgeQa(
     try {
       freshSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
         'notes.vy.knowledge_search',
-        { question: input.question, limit },
+        searchInput,
         as,
       );
     } catch (recheckError: unknown) {
@@ -5117,12 +5125,13 @@ export async function runNotesKnowledgeQa(
       return await recheckedFallback('unavailable');
     }
 
-    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash/edit changes mid-run).
+    // Re-verify caller readability and SOP governance state under RLS after model generation
+    // (guards TOCTOU privacy/trash/archive/SOP-status/edit changes mid-run; #8459, #8538, #9589).
     let latestSources: NoteKnowledgeCitation[];
     try {
       latestSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
         'notes.vy.knowledge_search',
-        { question: input.question, limit },
+        searchInput,
         as,
       );
     } catch (error: unknown) {
@@ -5135,14 +5144,23 @@ export async function runNotesKnowledgeQa(
       throw error;
     }
 
-    // Fail closed if any source fed to the model was revoked, unshared, trashed, or modified in place
-    // (including PDPL redaction) mid-run: never return model text synthesized from stale or revoked content (#8459).
+    // Fail closed if any source fed to the model was revoked, unshared, trashed, archived,
+    // had its SOP governance state changed, or was modified in place (including PDPL redaction) mid-run (#8459, #9589).
     const latestById = new Map(latestSources.map((s) => [s.noteId, s]));
     const sourceChanged = (prev: NoteKnowledgeCitation, next: NoteKnowledgeCitation | undefined): boolean =>
       !next ||
       next.revision !== prev.revision ||
       next.title !== prev.title ||
-      next.excerpt !== prev.excerpt;
+      next.excerpt !== prev.excerpt ||
+      next.visibility !== prev.visibility ||
+      (next.notebookName ?? null) !== (prev.notebookName ?? null) ||
+      Boolean(next.tainted) !== Boolean(prev.tainted) ||
+      (next.docKind ?? 'note') !== (prev.docKind ?? 'note') ||
+      (next.sopStatus ?? null) !== (prev.sopStatus ?? null) ||
+      (next.verifiedAt ?? null) !== (prev.verifiedAt ?? null) ||
+      (next.archivedAt ?? null) !== (prev.archivedAt ?? null) ||
+      (next.reviewDueOn ?? null) !== (prev.reviewDueOn ?? null) ||
+      Boolean(next.reviewOverdue) !== Boolean(prev.reviewOverdue);
     const anySourceInvalidated = sources.some((s) => sourceChanged(s, latestById.get(s.noteId)));
 
     // Strict deterministic allowlist: map cited noteIds ONLY against unchanged caller-retrieved notes still readable now.

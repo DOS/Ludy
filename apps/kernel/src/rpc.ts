@@ -4247,6 +4247,7 @@ export function createRpcHandler(
       ),
       acceptSummary: os.notes.acceptSummary.handler(notesCommand('notes.note.accept_summary')),
       starterTemplates: os.notes.starterTemplates.handler(notesQuery('notes.template.starters')),
+      installSopPack: os.notes.installSopPack.handler(notesCommand('notes.note.install_sop_pack')),
       templates: {
         list: os.notes.templates.list.handler(notesQuery('notes.template.list')),
         create: os.notes.templates.create.handler(notesCommand('notes.template.create')),
