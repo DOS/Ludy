@@ -48434,6 +48434,32 @@ export const en = {
       pending_proposals: "Prioritize reviewing pending proposals.",
     }
   },
+  vyWorkspace: {
+    title: '{name} Workspace',
+    activeStatus: '{name} (AI-Native Workspace) is active.',
+    today: 'Today',
+    tasksRail: {
+      title: 'Tasks & Activity',
+      filters: {
+        all: 'All',
+        needsInput: 'Needs input',
+        inProgress: 'In progress',
+        readyForReview: 'Ready for review',
+        suggested: 'Suggested',
+        tracking: 'Tracking',
+      },
+      empty: 'No activity found.',
+    },
+    taskDetail: {
+      title: 'Task Details',
+      sourceRecords: 'Source Records',
+      plan: 'Execution Plan',
+      startTask: 'Start Task',
+      approve: 'Approve',
+      emptySource: 'No source records attached',
+      emptyPlan: 'No specific execution steps',
+    },
+  },
 } as const satisfies CatalogShape<Messages>;
 
 // Names every English message whose arguments differ from the Vietnamese one. The check runs over the sections of the catalog in five groups, by the first letter of the section's name, because one assertion over the whole
