@@ -268,6 +268,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
     seedTranscript('m2', m2Transcript);
 
     const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -399,6 +400,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
     });
 
     const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -480,6 +482,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
     });
 
     const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -605,6 +608,7 @@ describe('MeetingResults clickable action-item timestamps (#9662)', () => {
 
     const jumped: number[] = [];
     const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);

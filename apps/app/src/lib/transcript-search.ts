@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client-side Vietnamese diacritic-insensitive transcript search, speaker aggregation, combined filtering, and quote formatting (#9662).
 // Operates strictly over already-loaded RLS-authorized transcript rows; zero extra RPCs and zero raw HTML.
-import { foldWord, markMatches, type MarkedPart } from './search-fold.ts';
+import { foldWord, markMatches } from './search-fold.ts';
 import { lineMatches, type LineFilter } from './transcript-filters.ts';
 
 const WORD = /[\p{L}\p{N}]+/gu;
-export const TRANSCRIPT_SEARCH_MAX_TERMS = 8;
+const TRANSCRIPT_SEARCH_MAX_TERMS = 8;
 
-export interface SpeakerCount {
+interface SpeakerCount {
   label: string;
   count: number;
 }
 
-export interface TranscriptFilterCriteria {
+interface TranscriptFilterCriteria {
   lineFilter: LineFilter | null;
   speaker: string | null;
   query: string;
@@ -36,7 +36,7 @@ export function foldSegmentWords(text: string): string[] {
 }
 
 /** True when every search term matches as a prefix of at least one folded word in the line (matching markMatches). */
-export function wordsMatchTerms(foldedWords: readonly string[], terms: readonly string[]): boolean {
+function wordsMatchTerms(foldedWords: readonly string[], terms: readonly string[]): boolean {
   if (terms.length === 0) return true;
   if (foldedWords.length === 0) return false;
   for (const term of terms) {
@@ -132,4 +132,4 @@ export async function copyTranscriptQuote(
   }
 }
 
-export { foldWord, markMatches, type MarkedPart };
+export { markMatches };

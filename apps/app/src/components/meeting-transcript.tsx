@@ -1269,6 +1269,7 @@ export function MeetingTranscript({
         copyTimerRef.current = setTimeout(() => {
           if (copyRequestSeqRef.current !== seq) return;
           setCopiedSegmentId((curr) => (curr === segment.id ? null : curr));
+          setCopyStatusText(null);
           copyTimerRef.current = null;
         }, 2000);
       } else {
