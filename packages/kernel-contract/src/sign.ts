@@ -25,6 +25,10 @@ import {
   type SignFieldFormula,
   type SignPricingTableConfig,
 } from './sign-field-logic.ts';
+import {
+  zSignFieldValidation,
+  type SignFieldValidation,
+} from './sign-field-validation.ts';
 
 export const SIGN_PAGE_PATH = '/-/sign';
 export const SIGN_DIRECT_PAGE_PATH = '/-/sign/d';
@@ -42,6 +46,11 @@ export const SIGN_SIGNATURE_PNG_MAX_BYTES = 256 * 1024;
 export const SIGN_SIGNATURE_PNG_MAX_WIDTH = 2000;
 export const SIGN_SIGNATURE_PNG_MAX_HEIGHT = 1000;
 export const SIGN_SIGNATURE_PNG_BASE64_MAX = 360_000;
+export const SIGN_IMAGE_PNG_MAX_BYTES = 512 * 1024;
+export const SIGN_IMAGE_PNG_MAX_WIDTH = 2000;
+export const SIGN_IMAGE_PNG_MAX_HEIGHT = 2000;
+export const SIGN_IMAGE_PNG_BASE64_MAX = 700_000;
+export const SIGN_MAX_IMAGE_FIELDS = 5;
 export const SIGN_FIELD_TEXT_MAX = 2000;
 export const SIGN_FIELD_PREFILL_MAX = 500;
 export const SIGN_FIELD_OPTIONS_MAX = 50;
@@ -203,7 +212,7 @@ export const zSignFieldSubmission: z.ZodType<ZSignFieldSubmissionShape, ZSignFie
   fieldId: zId,
   valueText: z.string().max(SIGN_FIELD_TEXT_MAX).optional(),
   valueChecked: z.boolean().optional(),
-  signaturePngBase64: z.string().min(1).max(SIGN_SIGNATURE_PNG_BASE64_MAX).optional(),
+  signaturePngBase64: z.string().min(1).max(SIGN_IMAGE_PNG_BASE64_MAX).optional(),
 });
 
 export type ZSignPublicSubmitInputShape = {
@@ -284,6 +293,7 @@ export interface SignPublicField {
   options?: string[] | SignPricingTableConfig | null;
   condition?: SignFieldCondition | null;
   formula?: SignFieldFormula | null;
+  validation?: SignFieldValidation | null;
   attachment?: SignPublicFieldAttachment | null;
 }
 
@@ -976,6 +986,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export const SIGN_MEMBER_SIGNATURE_KINDS = ['signature', 'initials'] as const;
 export const SIGN_ORG_STAMP_KINDS = ['company', 'title', 'custom'] as const;
@@ -1105,6 +1116,7 @@ function validateSignFieldLogicProps(
     fieldType: (typeof SIGN_FIELD_TYPES)[number];
     condition?: SignFieldCondition | null | undefined;
     formula?: SignFieldFormula | null | undefined;
+    validation?: SignFieldValidation | null | undefined;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -1128,6 +1140,13 @@ function validateSignFieldLogicProps(
       code: 'custom',
       path: ['formula'],
       message: 'Only formula fields may define a formula',
+    });
+  }
+  if (item.validation !== undefined && item.validation !== null && item.fieldType !== 'text') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['validation'],
+      message: 'Text validation is only allowed on text fields',
     });
   }
 }
@@ -2070,6 +2089,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
       condition: zSignFieldCondition.nullable().optional(),
       formula: zSignFieldFormula.nullable().optional(),
+      validation: zSignFieldValidation.nullable().optional(),
       valueText: z.string().nullable(),
       valueChecked: z.boolean().nullable(),
       attachmentFileId: zId.nullable().optional(),
@@ -2647,6 +2667,7 @@ export const zSignFieldItemInput = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    validation: zSignFieldValidation.nullable().optional(),
     prefillValue: z.string().trim().max(SIGN_FIELD_PREFILL_MAX).nullable().optional(),
   })
   .superRefine((item, ctx) => {
@@ -2662,11 +2683,22 @@ export const zSignFieldItemInput = z
     }
   });
 
-export const zSignFieldSetInput = z.strictObject({
-  envelopeId: zId,
-  fields: z.array(zSignFieldItemInput).max(SIGN_MAX_FIELDS),
-  idempotencyKey: zId.optional(),
-});
+export const zSignFieldSetInput = z
+  .strictObject({
+    envelopeId: zId,
+    fields: z.array(zSignFieldItemInput).max(SIGN_MAX_FIELDS),
+    idempotencyKey: zId.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per envelope`,
+      });
+    }
+  });
 export type ZSignFieldSetResultShape = {
     envelopeId: string;
     fieldIds: string[];
@@ -2956,6 +2988,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
   condition: zSignFieldCondition.nullable().optional(),
   formula: zSignFieldFormula.nullable().optional(),
+  validation: zSignFieldValidation.nullable().optional(),
 });
 
 export const zSignTemplateDocumentSummary = z.strictObject({
@@ -3232,6 +3265,7 @@ export const zSignTemplateFieldItemInput = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    validation: zSignFieldValidation.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     if (!item.templateRoleId && !item.roleKey) {
@@ -3242,11 +3276,22 @@ export const zSignTemplateFieldItemInput = z
     validateSignNormBounds(item, ctx);
   });
 
-export const zSignTemplateFieldsSetInput = z.strictObject({
-  templateId: zId,
-  fields: z.array(zSignTemplateFieldItemInput).max(SIGN_MAX_FIELDS),
-  idempotencyKey: zId.optional(),
-});
+export const zSignTemplateFieldsSetInput = z
+  .strictObject({
+    templateId: zId,
+    fields: z.array(zSignTemplateFieldItemInput).max(SIGN_MAX_FIELDS),
+    idempotencyKey: zId.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per template`,
+      });
+    }
+  });
 
 export type ZSignTemplateFieldsSetResultShape = {
     templateId: string;

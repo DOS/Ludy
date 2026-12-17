@@ -130,7 +130,7 @@ export function sanitizeAnswersForDraft(
     if (!fieldId || !answer) continue;
     if (fieldById) {
       const field = fieldById.get(fieldId);
-      if (!field || field.fieldType === 'attachment' || field.fieldType === 'formula') {
+      if (!field || field.fieldType === 'attachment' || field.fieldType === 'formula' || field.fieldType === 'image') {
         continue;
       }
     }

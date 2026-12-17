@@ -38,7 +38,9 @@ import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
 import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
+import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import { purgePayslipQueries } from './payslip-gate.ts';
+import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
   hrFailureMessageKey,
@@ -68,12 +70,13 @@ interface HrWorkspaceScreenProps {
   onInitialHrRouteConsumed?: () => void;
 }
 
-type HrSubTab = 'attendance' | 'shifts' | 'requests' | 'payslips' | 'team';
+type HrSubTab = 'attendance' | 'shifts' | 'requests' | 'trips-advance' | 'payslips' | 'team';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
   { id: 'shifts', labelKey: 'hr.tabs.shifts' },
   { id: 'requests', labelKey: 'hr.tabs.requests' },
+  { id: 'trips-advance', labelKey: 'hr.tabs.tripsAdvance' },
   { id: 'payslips', labelKey: 'hr.tabs.payslips' },
   { id: 'team', labelKey: 'hr.tabs.team' },
 ];
@@ -149,6 +152,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'shift-open-slots', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'trips', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
+    purgeSalaryAdvanceQueries(qc);
     purgePayslipQueries(qc);
     if (includeTeam) {
       qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
@@ -552,6 +558,22 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'requests'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'trips-advance' && canOpenAttendance) {
+      return (
+        <HrTripsAdvanceView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          employeeStatus={profile.status}
+          isActiveTab={isActiveTab && subTab === 'trips-advance'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
           onScopeRevoked={handleChildScopeRevoked}

@@ -61,11 +61,12 @@ import {
   parsePricingTableConfigOption,
   type SignSignerRole,
 } from '../lib/sign-fields.ts';
-import { prepareSignCaptureFile } from '../lib/sign-image-capture.ts';
+import { prepareSignCaptureFile, prepareSignInlineImagePngDataUrl } from '../lib/sign-image-capture.ts';
 import {
   SIGN_DECLINE_REASON_MAX,
   evaluateSignFieldLogic,
   formatSignNumericValue,
+  validateSignTextFieldValue,
   type EvaluateSignFieldLogicResult,
   type SignDependencyFieldValue,
   type SignFieldAnswerInput,
@@ -309,7 +310,9 @@ const MISSING_REASON_I18N_KEY = {
   missing_signature: 'missingReasonSignature',
   missing_initials: 'missingReasonInitials',
   missing_stamp: 'missingReasonStamp',
+  missing_image: 'missingReasonImage',
   missing_text: 'missingReasonText',
+  invalid_text: 'missingReasonTextInvalid',
   invalid_number: 'missingReasonNumber',
   missing_checkbox: 'missingReasonCheckbox',
   missing_choice: 'missingReasonChoice',
@@ -2445,6 +2448,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
   const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
+  const [imageErrors, setImageErrors] = useState<Record<string, string | null>>({});
+  const [imageProcessingId, setImageProcessingId] = useState<string | null>(null);
+
+  const handleInlineImagePick = async (fieldId: string, rawFile: File | null) => {
+    if (!rawFile) return;
+    setImageErrors((prev) => ({ ...prev, [fieldId]: null }));
+    setImageProcessingId(fieldId);
+    try {
+      const prepared = await prepareSignInlineImagePngDataUrl(rawFile);
+      if (!prepared) {
+        setImageErrors((prev) => ({ ...prev, [fieldId]: t('imageInvalidOrTooLarge') }));
+        return;
+      }
+      props.onUpdateAnswer(fieldId, (prev) => ({
+        ...prev,
+        signaturePngDataUrl: prepared.dataUrl,
+      }));
+    } finally {
+      setImageProcessingId((cur) => (cur === fieldId ? null : cur));
+    }
+  };
 
   const packetDocuments = useMemo(
     () =>
@@ -3906,32 +3930,154 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         }}
                       />
                     </div>
-                  ) : (
-                    <div className="w-full sm:max-w-xs">
-                      <Label htmlFor={`ceremony-field-input-${field.id}`} className="sr-only">
-                        {fieldLabel}
-                      </Label>
-                      <Input
-                        id={`ceremony-field-input-${field.id}`}
-                        className="min-h-11"
-                        aria-invalid={isMissingHighlighted ? true : undefined}
-                        aria-describedby={isMissingHighlighted ? `ceremony-field-error-${field.id}` : undefined}
-                        placeholder={t('textPlaceholder')}
-                        value={answer?.valueText ?? ''}
-                        onFocus={() => setResolvedActiveFieldId(field.id)}
-                        onChange={(e) =>
-                          props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
-                            if (isImeComposing(e)) return;
-                            e.preventDefault();
-                            advanceActiveFieldAfter([field.id]);
-                          }
+                  ) : field.fieldType === 'image' ? (
+                    <div className="w-full space-y-2 sm:max-w-sm" data-testid={`ceremony-image-field-${field.id}`}>
+                      <input
+                        id={`ceremony-image-camera-${field.id}`}
+                        type="file"
+                        accept="image/jpeg,image/png"
+                        capture="environment"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="sr-only"
+                        data-testid={`ceremony-image-camera-input-${field.id}`}
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0] ?? null;
+                          e.currentTarget.value = '';
+                          void handleInlineImagePick(field.id, picked);
                         }}
                       />
+                      <input
+                        id={`ceremony-image-file-${field.id}`}
+                        type="file"
+                        accept="image/jpeg,image/png"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        className="sr-only"
+                        data-testid={`ceremony-image-file-input-${field.id}`}
+                        onChange={(e) => {
+                          const picked = e.currentTarget.files?.[0] ?? null;
+                          e.currentTarget.value = '';
+                          void handleInlineImagePick(field.id, picked);
+                        }}
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant={answer?.signaturePngDataUrl ? 'outline' : 'default'}
+                          className="min-h-11"
+                          disabled={imageProcessingId === field.id}
+                          onClick={() => {
+                            const inputEl = document.getElementById(
+                              `ceremony-image-camera-${field.id}`,
+                            ) as HTMLInputElement | null;
+                            inputEl?.click();
+                          }}
+                          data-testid={`ceremony-image-camera-btn-${field.id}`}
+                        >
+                          {answer?.signaturePngDataUrl ? t('imageRetakeCamera') : t('imageCaptureCamera')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11"
+                          disabled={imageProcessingId === field.id}
+                          onClick={() => {
+                            const inputEl = document.getElementById(
+                              `ceremony-image-file-${field.id}`,
+                            ) as HTMLInputElement | null;
+                            inputEl?.click();
+                          }}
+                          data-testid={`ceremony-image-file-btn-${field.id}`}
+                        >
+                          {answer?.signaturePngDataUrl ? t('imageReplaceFile') : t('imagePickFile')}
+                        </Button>
+                        {answer?.signaturePngDataUrl ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="min-h-11 text-destructive"
+                            onClick={() => {
+                              setImageErrors((prev) => ({ ...prev, [field.id]: null }));
+                              props.onUpdateAnswer(field.id, (prev) => {
+                                const next = { ...prev };
+                                delete next.signaturePngDataUrl;
+                                return next;
+                              });
+                            }}
+                            data-testid={`ceremony-image-remove-btn-${field.id}`}
+                          >
+                            {t('imageRemove')}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {answer?.signaturePngDataUrl ? (
+                        <img
+                          src={answer.signaturePngDataUrl}
+                          alt={fieldLabel}
+                          className="max-h-24 max-w-full rounded border border-border bg-background object-contain p-1"
+                          data-testid={`ceremony-image-preview-${field.id}`}
+                        />
+                      ) : null}
+                      {imageErrors[field.id] ? (
+                        <ErrorText id={`ceremony-image-error-${field.id}`}>
+                          {imageErrors[field.id]}
+                        </ErrorText>
+                      ) : null}
                     </div>
-                  )}
+                  ) : (() => {
+                    const textValResult =
+                      field.fieldType === 'text' && field.validation
+                        ? validateSignTextFieldValue(answer?.valueText ?? '', field.validation)
+                        : null;
+                    const hasTextValidationError = textValResult !== null && !textValResult.ok;
+                    const textErrorId = `ceremony-text-validation-error-${field.id}`;
+                    const describedBy = [
+                      isMissingHighlighted ? `ceremony-field-error-${field.id}` : null,
+                      hasTextValidationError ? textErrorId : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined;
+                    return (
+                      <div className="w-full space-y-1 sm:max-w-xs">
+                        <Label htmlFor={`ceremony-field-input-${field.id}`} className="sr-only">
+                          {fieldLabel}
+                        </Label>
+                        <Input
+                          id={`ceremony-field-input-${field.id}`}
+                          className="min-h-11"
+                          maxLength={field.validation?.maxLength ?? undefined}
+                          aria-invalid={isMissingHighlighted || hasTextValidationError ? true : undefined}
+                          aria-describedby={describedBy}
+                          placeholder={field.validation?.hint || t('textPlaceholder')}
+                          value={answer?.valueText ?? ''}
+                          onFocus={() => setResolvedActiveFieldId(field.id)}
+                          onChange={(e) =>
+                            props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                              if (isImeComposing(e)) return;
+                              e.preventDefault();
+                              advanceActiveFieldAfter([field.id]);
+                            }
+                          }}
+                        />
+                        {field.validation?.hint && !hasTextValidationError ? (
+                          <p className="text-xs text-muted-foreground">{field.validation.hint}</p>
+                        ) : null}
+                        {hasTextValidationError ? (
+                          <ErrorText id={textErrorId} data-testid={`ceremony-text-validation-error-${field.id}`}>
+                            {textValResult.code === 'min_length'
+                              ? tField('validation.errors.min_length', { min: String(textValResult.minLength ?? 0) })
+                              : textValResult.code === 'max_length'
+                                ? tField('validation.errors.max_length', { max: String(textValResult.maxLength ?? 0) })
+                                : tField(`validation.errors.${textValResult.code}`)}
+                          </ErrorText>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

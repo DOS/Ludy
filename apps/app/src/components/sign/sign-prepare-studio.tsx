@@ -127,6 +127,14 @@ function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; cla
           <path d="M3 10h18M9 4v16" />
         </svg>
       );
+    case 'image':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <circle cx="9" cy="10" r="1.5" />
+          <path d="m21 15-5-5-6 6-2-2-5 5" />
+        </svg>
+      );
   }
 }
 
