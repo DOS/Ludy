@@ -47835,7 +47835,7 @@ export const en = {
     }
   },
   vyWorkspace: {
-    title: 'Vy Workspace',
+    title: '{gm} Workspace',
     tasksRail: {
       title: 'Tasks & Activity',
       filters: {

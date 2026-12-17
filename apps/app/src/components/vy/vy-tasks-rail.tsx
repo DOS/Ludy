@@ -1,7 +1,7 @@
 import { flushSync } from 'react-dom';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
-import { Button } from '@ludy/ui/components/button';
+
 import { ScrollArea } from '@ludy/ui/components/scroll-area';
 import { Badge } from '@ludy/ui/components/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ludy/ui/components/select';
@@ -17,7 +17,7 @@ export interface TaskItem {
   planSteps: string[];
 }
 
-export interface VyTasksRailProps {
+interface VyTasksRailProps {
   filter: TaskStatus;
   onFilterChange: (status: TaskStatus) => void;
   tasks: TaskItem[];
@@ -79,7 +79,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
                 <div className="flex items-center justify-between w-full">
                   <span className="text-xs text-muted-foreground">{task.timestamp}</span>
                   {task.status === 'needsInput' && <Badge variant="destructive">{t('filters.needsInput')}</Badge>}
-                  {task.status === 'readyForReview' && <Badge variant="success" className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">{t('filters.readyForReview')}</Badge>}
+                  {task.status === 'readyForReview' && <Badge variant="success">{t('filters.readyForReview')}</Badge>}
                   {task.status === 'suggested' && <Badge variant="secondary">{t('filters.suggested')}</Badge>}
                   {task.status === 'tracking' && <Badge variant="outline">{t('filters.tracking')}</Badge>}
                 </div>

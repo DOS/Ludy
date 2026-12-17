@@ -1,3 +1,4 @@
+import { VyWorkspacePage } from './routes/vy-workspace.tsx';
 import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).

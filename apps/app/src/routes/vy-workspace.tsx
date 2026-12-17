@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
+import { useCoworkerIdentity } from '../lib/coworker-identity.ts';
 import { useState, useRef, KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { PageHeader } from '../components/ui.tsx';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { Button } from '@ludy/ui/components/button';
-import { Send, Loader2 } from 'lucide-react';
+
 import { cn } from '@ludy/ui/lib/utils';
 import { PHONE_TARGET } from '@ludy/ui/lib/interaction';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
@@ -71,6 +72,7 @@ const MOCK_TASKS: TaskItem[] = [
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
+  const gmName = useCoworkerIdentity('gm');
   const [filter, setFilter] = useState<TaskStatus>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
   
@@ -115,10 +117,6 @@ export function VyWorkspacePage() {
     }
   };
 
-    console.log('Approved task', id);
-    setSelectedTask(null);
-  };
-
   const handleStart = (id: string) => {
     if (typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       (document as any).startViewTransition(() => {
@@ -133,15 +131,11 @@ export function VyWorkspacePage() {
     }
   };
 
-    console.log('Started task', id);
-    setSelectedTask(null);
-  };
-
   return (
     <div className="flex h-full overflow-hidden bg-background">
       {/* Main chat / stream area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <PageHeader title={t('title')} />
+        <PageHeader title={t('title', { gm: gmName })} />
         
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="text-center text-sm text-muted-foreground mt-10">
@@ -167,12 +161,12 @@ export function VyWorkspacePage() {
             />
             <Button
               type="button"
-              size="icon"
               disabled={isSending || !draftText.trim()}
               onClick={handleSend}
+              loading={isSending}
               className={cn(PHONE_TARGET, "mb-1")}
             >
-              {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              Gửi
             </Button>
           </div>
         </div>

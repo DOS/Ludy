@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@ludy/ui/components/button';
 import { ScrollArea } from '@ludy/ui/components/scroll-area';
 
-export interface VyTaskDetailDialogProps {
+interface VyTaskDetailDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   task: {

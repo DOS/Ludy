@@ -47839,7 +47839,7 @@ export const vi = {
     }
   },
   vyWorkspace: {
-    title: 'Không gian làm việc Vy',
+    title: 'Không gian làm việc {gm}',
     tasksRail: {
       title: 'Công việc & Hoạt động',
       filters: {
