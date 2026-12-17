@@ -444,9 +444,9 @@ SUITE('crm.enrichment signature & document extractor over HTTP API on PostgreSQL
     }
 
     // 11. preview(includeAiSignature: true, limit: 1) refines ONLY the selected batch party (open deal priority) without appending outside parties,
-    // and redacts suppressed emails (including HTML quote-attributed fragments) BEFORE sending the prompt to the LLM provider.
+    // and redacts suppressed emails (including HTML quote-attributed fragments and uppercase &#X40 hex refs) BEFORE sending the prompt to the LLM provider.
     await rows(
-      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('suppressed-in-sig@uu-tien.test'), 'all', 'hard_bounce'), ($1, ludy_kernel.mail_address_hash('attr-suppressed@uu-tien.test'), 'all', 'hard_bounce')",
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('suppressed-in-sig@uu-tien.test'), 'all', 'hard_bounce'), ($1, ludy_kernel.mail_address_hash('attr-suppressed@uu-tien.test'), 'all', 'hard_bounce'), ($1, ludy_kernel.mail_address_hash('hex-suppressed@privacy.test'), 'all', 'hard_bounce')",
       [org.orgId],
     );
     const dealPartyId = (
@@ -471,7 +471,7 @@ SUITE('crm.enrichment signature & document extractor over HTTP API on PostgreSQL
             messageId: `<${randomUUID()}@uu-tien.test>`,
             direction: 'in',
             contact: { id: 'priority@uu-tien.test', name: 'Khach Uu Tien Deal' },
-            text: '<p>Tran trong,<br>Phu trach Chuyen doi So<br>Email: suppressed-in-sig@uu-tien.test<br>Attr: attr-suppressed<span title=">">@</span><b data-q=\'>\'>uu-tien</b>.test<br>Hotline: 0900000006</p>',
+            text: '<p>Tran trong,<br>Phu trach Chuyen doi So<br>Email: suppressed-in-sig@uu-tien.test<br>Attr: attr-suppressed<span title=">">@</span><b data-q=\'>\'>uu-tien</b>.test<br>Hex: hex-suppressed&#X40privacy.test<br>Hotline: 0900000006</p>',
             at: new Date(Date.now() - 120_000).toISOString(),
             verified: true,
           },
@@ -540,6 +540,9 @@ SUITE('crm.enrichment signature & document extractor over HTTP API on PostgreSQL
     expect(aiPrompts.at(-1)).not.toContain('suppressed-in-sig@uu-tien.test');
     expect(aiPrompts.at(-1)).not.toContain('attr-suppressed@uu-tien.test');
     expect(aiPrompts.at(-1)).not.toContain('attr-suppressed');
+    expect(aiPrompts.at(-1)).not.toContain('hex-suppressed@privacy.test');
+    expect(aiPrompts.at(-1)).not.toContain('hex-suppressed');
+    expect(aiPrompts.at(-1)).not.toContain('privacy.test');
     expect(aiPrompts.at(-1)).not.toContain('title=');
     expect(aiPrompts.at(-1)).toContain('[redacted-email]');
   });

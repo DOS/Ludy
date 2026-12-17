@@ -333,7 +333,7 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
                 id: 'm-redact',
                 sourceKind: 'email_signature',
                 label: 'Sig',
-                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Inline: <span>inline</span><span>@</span><b>hoamai</b><!-- s -->.test | Attr: attr<span title=">">@</span><b data-a=\'>\'>hoamai</b>.test | AttrComment: <span title="<!--" data-b="</head>">attr2</span><a href="https://hoamai.test/c?x=1>2" title=">">@</a>hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | UpperHex: hex&#X40privacy.test | Padded: pad&#00000064;hoamai&#X000002E;test | Inline: <span>inline</span><span>@</span><b>hoamai</b><!-- s -->.test | Attr: attr<span title=">">@</span><b data-a=\'>\'>hoamai</b>.test | AttrComment: <span title="<!--" data-b="</head>">attr2</span><a href="https://hoamai.test/c?x=1>2" title=">">@</a>hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
               },
               {
                 id: 'q-boundary',
@@ -348,6 +348,8 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
           'suppressed@hoamai.test',
           'erased@hoamai.test',
           'nosemi@hoamai.test',
+          'hex@privacy.test',
+          'pad@hoamai.test',
           'inline@hoamai.test',
           'attr@hoamai.test',
           'attr2@hoamai.test',
@@ -362,6 +364,9 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     expect(wire).not.toContain('suppressed@hoamai.test');
     expect(wire).not.toContain('erased@hoamai.test');
     expect(wire).not.toContain('nosemi@hoamai.test');
+    expect(wire).not.toContain('hex@privacy.test');
+    expect(wire).not.toContain('privacy.test');
+    expect(wire).not.toContain('pad@hoamai.test');
     expect(wire).not.toContain('inline@hoamai.test');
     expect(wire).not.toContain('attr@hoamai.test');
     expect(wire).not.toContain('attr@');

@@ -390,7 +390,7 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
 
     // Quote-attributed & HTML entity-encoded suppressed emails in email signature must still be caught and never suggested.
     await adminPool.query(
-      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('attrblocked@cluster.test'), 'all', 'hard_bounce')",
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('attrblocked@cluster.test'), 'all', 'hard_bounce'), ($1, ludy_kernel.mail_address_hash('hexblocked@privacy.test'), 'all', 'hard_bounce')",
       [o.orgId],
     );
     const htmlEntityPerson = await execute<{ partyId: string }>(o, 'kernel.party.create', {
@@ -404,13 +404,14 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       externalUserId: 'entity@cluster.test',
       messages: [
         {
-          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Named: blocked&commat;cluster&period;test<br>Inline: blocked<span>@</span><b>cluster</b><!-- s -->.test<br>Attr: attrblocked<span title=">">@</span><b data-q=\'>\'>cluster</b>.test<br>Hotline: 0900000007</p>',
+          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Named: blocked&commat;cluster&period;test<br>Inline: blocked<span>@</span><b>cluster</b><!-- s -->.test<br>Attr: attrblocked<span title=">">@</span><b data-q=\'>\'>cluster</b>.test<br>UpperHex: hexblocked&#X40privacy.test<br>Hotline: 0900000007</p>',
         },
       ],
     });
     const htmlEntityPrev = await preview(o, { partyId: htmlEntityPerson.partyId }, o.owner);
     expect(htmlEntityPrev.items.some((i) => i.field === 'email' && i.proposedValue === 'blocked@cluster.test')).toBe(false);
     expect(htmlEntityPrev.items.some((i) => i.field === 'email' && i.proposedValue === 'attrblocked@cluster.test')).toBe(false);
+    expect(htmlEntityPrev.items.some((i) => i.field === 'email' && i.proposedValue === 'hexblocked@privacy.test')).toBe(false);
     expect(htmlEntityPrev.items.some((i) => i.field === 'phone' && i.proposedValue === '0900000007')).toBe(true);
 
     // Long inbound email (> 6,000 chars) whose reply separator sits past char 6,000 must still strip quoted history cleanly.

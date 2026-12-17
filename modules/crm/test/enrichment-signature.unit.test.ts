@@ -285,10 +285,10 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
   it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named, semicolonless, and quote-attributed HTML', () => {
     expect(
       stripSignatureHtml(
-        '<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test | Inline: <span>erased</span><span>@</span><b>cluster</b>.test | Comment: erased<!-- s -->@cluster.test | ShortComment: erased<!-->@cluster.test | DblAttr: erased<span title=">">@</span>cluster.test | SglAttr: erased<b data-q=\'>\'>@</b>cluster.test | CommentAttr: erased<span title="<!--" data-end="</blockquote>">@</span>cluster.test</p><blockquote data-x=">"><p>Quoted secret: skip@bad.test</p></blockquote><script>var q="</notscript><div title=\'>\'>";</script>',
+        '<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test | UpperHex: erased&#X40privacy.test | Padded: erased&#00000064;cluster&#X000002E;test | Zwj: erased&zwj;@cluster.test | Inline: <span>erased</span><span>@</span><b>cluster</b>.test | Comment: erased<!-- s -->@cluster.test | ShortComment: erased<!-->@cluster.test | DblAttr: erased<span title=">">@</span>cluster.test | SglAttr: erased<b data-q=\'>\'>@</b>cluster.test | CommentAttr: erased<span title="<!--" data-end="</blockquote>">@</span>cluster.test</p><blockquote data-x=">"><p>Quoted secret: skip@bad.test</p></blockquote><script>var q="</notscript><div title=\'>\'>";</script>',
       ),
     ).toBe(
-      'Email: erased@cluster.test | Bare: erased@cluster.test | Inline: erased@cluster.test | Comment: erased@cluster.test | ShortComment: erased@cluster.test | DblAttr: erased@cluster.test | SglAttr: erased@cluster.test | CommentAttr: erased@cluster.test',
+      'Email: erased@cluster.test | Bare: erased@cluster.test | UpperHex: erased@privacy.test | Padded: erased@cluster.test | Zwj: erased@cluster.test | Inline: erased@cluster.test | Comment: erased@cluster.test | ShortComment: erased@cluster.test | DblAttr: erased@cluster.test | SglAttr: erased@cluster.test | CommentAttr: erased@cluster.test',
     );
 
     const attrSuppressedDrafts = extractDeterministicSignatureCandidates({

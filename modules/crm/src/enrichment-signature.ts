@@ -278,19 +278,28 @@ const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
   ldquo: '"',
   rdquo: '"',
   hellip: '...',
+  shy: '',
+  zwj: '',
+  zwnj: '',
+  lrm: '',
+  rlm: '',
 };
 
 function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(?:(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7});?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
+  return text.replace(/&(?:(#[xX][0-9a-fA-F]+|#[0-9]+);?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
     const body = numBody ?? namedBody;
     if (!body) return whole;
     if (body.startsWith('#x') || body.startsWith('#X')) {
       const code = Number.parseInt(body.slice(2), 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : whole;
     }
     if (body.startsWith('#')) {
       const code = Number.parseInt(body.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : whole;
     }
     return NAMED_HTML_ENTITIES[body.toLowerCase()] ?? whole;
   });
@@ -335,7 +344,7 @@ const INLINE_HTML_TAGS = new Set([
   'wbr',
 ]);
 
-type ParsedHtmlTagToken = {
+type HtmlTagBoundary = {
   end: number;
   isClosing: boolean;
   isDecl: boolean;
@@ -343,7 +352,7 @@ type ParsedHtmlTagToken = {
   selfClosing: boolean;
 };
 
-type HtmlTagParseState =
+type TagBoundaryState =
   | 'beforeAttrName'
   | 'attrName'
   | 'afterAttrName'
@@ -374,7 +383,7 @@ function advancePastHtmlComment(input: string, lt: number): number {
 }
 
 // WHATWG HTML5 quote-aware tag boundary & attribute scanner.
-function parseHtmlTagToken(input: string, lt: number): ParsedHtmlTagToken | 'not-a-tag' | null {
+function findHtmlTagBoundary(input: string, lt: number): HtmlTagBoundary | 'not-a-tag' | null {
   const next = input[lt + 1] ?? '';
   if (next === '!' || next === '?') {
     const gt = input.indexOf('>', lt + 2);
@@ -399,7 +408,7 @@ function parseHtmlTagToken(input: string, lt: number): ParsedHtmlTagToken | 'not
 
   const nameStart = i;
   let tagName = '';
-  let state: HtmlTagParseState = 'beforeAttrName';
+  let state: TagBoundaryState = 'beforeAttrName';
   while (i < input.length) {
     const ch = input[i]!;
     if (ch === '>') {
@@ -534,7 +543,7 @@ function advancePastRawTextEndTag(input: string, fromPos: number, tagName: strin
     const candidate = input.slice(closeIdx + 2, closeIdx + 2 + tagName.length).toLowerCase();
     const after = input[closeIdx + 2 + tagName.length] ?? '';
     if (candidate === tagName && (after === '>' || after === '/' || isHtmlSpace(after))) {
-      const token = parseHtmlTagToken(input, closeIdx);
+      const token = findHtmlTagBoundary(input, closeIdx);
       if (token && token !== 'not-a-tag') return token.end + 1;
       return input.length;
     }
@@ -563,7 +572,7 @@ function stripHtmlTagsLinear(input: string): string {
       continue;
     }
 
-    const token = parseHtmlTagToken(input, lt);
+    const token = findHtmlTagBoundary(input, lt);
     if (token === 'not-a-tag') {
       if (skipStack.length === 0) out += '<';
       pos = lt + 1;

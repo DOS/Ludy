@@ -347,6 +347,11 @@ const SAFE_NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
   ldquo: '"',
   rdquo: '"',
   hellip: '...',
+  shy: '',
+  zwj: '',
+  zwnj: '',
+  lrm: '',
+  rlm: '',
 };
 
 const SIGNATURE_RAW_HIDDEN_TAGS = new Set(['script', 'style', 'noscript', 'iframe', 'object', 'title']);
@@ -387,7 +392,7 @@ const SIGNATURE_INLINE_TAGS = new Set([
   'wbr',
 ]);
 
-type SignatureHtmlTagToken = {
+type SignatureTagBoundary = {
   end: number;
   isClosing: boolean;
   isDecl: boolean;
@@ -395,7 +400,7 @@ type SignatureHtmlTagToken = {
   selfClosing: boolean;
 };
 
-type SignatureHtmlTagState =
+type SignatureTagState =
   | 'beforeAttrName'
   | 'attrName'
   | 'afterAttrName'
@@ -425,7 +430,7 @@ function advancePastSignatureHtmlComment(input: string, lt: number): number {
 }
 
 // WHATWG HTML5 quote-aware tag boundary & attribute scanner.
-function parseSignatureHtmlTagToken(input: string, lt: number): SignatureHtmlTagToken | 'not-a-tag' | null {
+function findSignatureTagBoundary(input: string, lt: number): SignatureTagBoundary | 'not-a-tag' | null {
   const next = input[lt + 1] ?? '';
   if (next === '!' || next === '?') {
     const gt = input.indexOf('>', lt + 2);
@@ -450,7 +455,7 @@ function parseSignatureHtmlTagToken(input: string, lt: number): SignatureHtmlTag
 
   const nameStart = i;
   let tagName = '';
-  let state: SignatureHtmlTagState = 'beforeAttrName';
+  let state: SignatureTagState = 'beforeAttrName';
   while (i < input.length) {
     const ch = input[i]!;
     if (ch === '>') {
@@ -585,7 +590,7 @@ function advancePastSignatureRawEndTag(input: string, fromPos: number, tagName: 
     const candidate = input.slice(closeIdx + 2, closeIdx + 2 + tagName.length).toLowerCase();
     const after = input[closeIdx + 2 + tagName.length] ?? '';
     if (candidate === tagName && (after === '>' || after === '/' || isHtmlSpaceChar(after))) {
-      const token = parseSignatureHtmlTagToken(input, closeIdx);
+      const token = findSignatureTagBoundary(input, closeIdx);
       if (token && token !== 'not-a-tag') return token.end + 1;
       return input.length;
     }
@@ -614,7 +619,7 @@ function stripSignatureHtmlTagsInlineSafe(input: string): string {
       continue;
     }
 
-    const token = parseSignatureHtmlTagToken(input, lt);
+    const token = findSignatureTagBoundary(input, lt);
     if (token === 'not-a-tag') {
       if (skipStack.length === 0) out += '<';
       pos = lt + 1;
@@ -683,18 +688,22 @@ function stripSignatureHtmlTagsInlineSafe(input: string): string {
 }
 
 function decodeSignatureEntities(text: string): string {
-  return text.replace(/&(?:(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7});?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
+  return text.replace(/&(?:(#[xX][0-9a-fA-F]+|#[0-9]+);?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
     const body = numBody ?? namedBody;
     if (!body) return whole;
     if (body.startsWith('#x') || body.startsWith('#X')) {
       const code = Number.parseInt(body.slice(2), 16);
       if (code === 0x3c || code === 0x3e) return whole;
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : whole;
     }
     if (body.startsWith('#')) {
       const code = Number.parseInt(body.slice(1), 10);
       if (code === 0x3c || code === 0x3e) return whole;
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : whole;
     }
     const namedLower = body.toLowerCase();
     if (namedLower === 'lt' || namedLower === 'gt') return whole;
