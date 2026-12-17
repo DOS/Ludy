@@ -46,6 +46,11 @@ function isExpectedHrUnavailableError(error: unknown): boolean {
   );
 }
 
+interface HrOkrAlignmentOptionsState {
+  available: boolean;
+  objectives: HrOkrAlignmentObjective[];
+}
+
 export function useHrOkrAlignmentOptions({
   enabled = true,
   orgSlug,
@@ -72,13 +77,13 @@ export function useHrOkrAlignmentOptions({
     input: { includeArchived: false },
   });
 
-  const query = useQuery<HrOkrAlignmentOptionsResult>({
+  const query = useQuery<HrOkrAlignmentOptionsState>({
     queryKey: baseOptions.queryKey,
     enabled: enabled && sameOrgActive,
     retry: false,
     staleTime: 60_000,
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
-    queryFn: async () => {
+    queryFn: async (): Promise<HrOkrAlignmentOptionsState> => {
       const originOrg = resolvedSlug;
       const originLiveOrg = captureCurrentOrg();
       const originEpoch = getCacheEpoch(queryClient);
@@ -92,7 +97,7 @@ export function useHrOkrAlignmentOptions({
         }
       };
 
-      let raw: HrOkrAlignmentOptionsResult | undefined;
+      let raw: HrOkrAlignmentOptionsResult | HrOkrAlignmentOptionsState | undefined;
       try {
         // Partial vi.mock namespace proxies throw when reading omitted optional exports (#9331).
         let clientForOrgFn: ((s: string) => typeof apiModule.client) | undefined;
