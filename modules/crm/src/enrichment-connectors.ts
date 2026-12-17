@@ -385,13 +385,17 @@ export async function normalizeExternalProposalValue(
 async function assertActivePartyForProposal(
   ctx: CommandContext | QueryContext,
   partyId: string,
+  options?: { lock?: boolean },
 ): Promise<{ id: string; kind: 'person' | 'organization'; duplicate_of: string | null; erased_at: Date | null; name: string }> {
-  const party = await ctx.trx
+  let query = ctx.trx
     .selectFrom('ludy_kernel.party')
     .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', partyId)
-    .executeTakeFirst();
+    .where('id', '=', partyId);
+  if (options?.lock) {
+    query = query.forUpdate();
+  }
+  const party = await query.executeTakeFirst();
   if (!party) {
     throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác này');
   }
@@ -941,7 +945,8 @@ export const enrichmentExternalProposalStage = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới lưu được đề xuất từ trình kết nối');
     }
     const partyId = input.partyId.toLowerCase();
-    const party = await assertActivePartyForProposal(ctx, partyId);
+    // Lock party first so proposal staging serializes behind/ahead of personalDataErase in consistent order (party -> proposal).
+    const party = await assertActivePartyForProposal(ctx, partyId, { lock: true });
 
     const connectorId = input.connectorId ? input.connectorId.toLowerCase() : null;
     if (connectorId) {
@@ -1212,7 +1217,8 @@ export const mcpEnrichmentProposeExternal = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ ứng dụng AI kết nối qua MCP mới gọi được lệnh đề xuất từ nguồn ngoài');
     }
     const partyId = input.partyId.toLowerCase();
-    const party = await assertActivePartyForProposal(ctx, partyId);
+    // Lock party first so proposal staging serializes behind/ahead of personalDataErase in consistent order (party -> proposal).
+    const party = await assertActivePartyForProposal(ctx, partyId, { lock: true });
     const normalizedValue = await normalizeExternalProposalValue(ctx, party.kind, input.field, input.proposedValue);
     const sourceLabel = cleanSourceLabel(input.sourceLabel, MCP_SOURCE_LABEL_DEFAULT);
 

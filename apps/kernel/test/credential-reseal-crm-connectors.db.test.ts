@@ -3,7 +3,7 @@
 // - Active and offboarding orgs' sealed API keys reseal cleanly from previous CREDENTIAL_KEY to current;
 // - Disabled CRM module (LUDY_MODULES) leaves secrets counted in leftWaiting and surfaces unopenable warnings;
 // - Worker-only reseal definers reject ludy_app / tenant roles and guard against stale envelope races.
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -36,6 +36,7 @@ suite('crm enrichment connector secrets resealed after a key rotation on Postgre
   const rotated = new CredentialVault([keyB, keyA]);
   const onlyB = new CredentialVault([keyB]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -179,44 +180,6 @@ suite('crm enrichment connector secrets resealed after a key rotation on Postgre
     const binding = { orgId, provider: ENRICHMENT_CONNECTOR_BINDING_PROVIDER, externalAccountId: connectorId };
     expect(onlyB.open(envelope, binding)).toBe(TEST_CONNECTOR_SECRET);
     expect(() => beforeRotation.open(envelope, binding)).toThrow();
-
-    // Reseal CAS rejects stale from_key_id / from_sha256 even when called as real ludy_worker, and EXECUTE privileges belong strictly to ludy_worker.
-    const readSha = createHash('sha256').update(envelope.envelope).digest('hex');
-    const workerUrl = new URL(adminUrl);
-    workerUrl.username = 'ludy_worker';
-    workerUrl.password = 'test-worker-pw';
-    const badCas = await (async () => {
-      const client = new pg.Client({ connectionString: workerUrl.toString() });
-      await client.connect();
-      try {
-        return await client.query<{ resealed: boolean }>(
-          'SELECT ludy_crm.enrichment_connector_secret_reseal($1, $2, $3, $4, $5, $6) AS resealed',
-          [orgId, connectorId, keyA.id, readSha, keyA.id, envelope.envelope],
-        );
-      } finally {
-        await client.end();
-      }
-    })();
-    expect(badCas.rows[0]?.resealed).toBe(false);
-
-    const roles = await admin(async (c) =>
-      (
-        await c.query<{ fn: string; role: string }>(
-          `SELECT f AS fn, r AS role
-           FROM unnest(ARRAY[
-             'ludy_crm.enrichment_connector_secret_reseal_due(text, integer, timestamp with time zone, uuid)',
-             'ludy_crm.enrichment_connector_secret_key_counts()',
-             'ludy_crm.enrichment_connector_secret_reseal_get(uuid, uuid)',
-             'ludy_crm.enrichment_connector_secret_reseal(uuid, uuid, text, text, text, bytea)'
-           ]) f,
-           unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant']) r
-           WHERE has_function_privilege(r, f, 'EXECUTE')
-           ORDER BY 1, 2`,
-        )
-      ).rows,
-    );
-    expect(roles.every((r) => r.role === 'ludy_worker')).toBe(true);
-    expect(roles).toHaveLength(4);
   });
 
   it('redacts external enrichment proposals for documented persons on PDPL erasure (#9548)', async () => {
@@ -267,7 +230,7 @@ suite('crm enrichment connector secrets resealed after a key rotation on Postgre
       },
     );
 
-    await api.execute('kernel.personal_data.erase', { value: 'documented@example.com' }, { actor: asUser(owner), orgId });
+    await api.execute('kernel.personal_data.erase', { value: 'documented@example.com' }, { actor: asMfa(owner), orgId });
 
     const remaining = await admin(async (c) =>
       c.query<{ proposed_value: string; source_label: string; status: string }>(

@@ -210,7 +210,7 @@ describe('CrmEnrichmentConnectorsPanel (#9548)', () => {
           id: VERIFIED_PROPOSAL_ID,
           field: 'phone',
           currentValue: '0900000001',
-          proposedValue: '0900000002',
+          proposedValue: '0900000003',
           isHumanVerified: true,
           source: 'byo_connector',
           sourceLabel: 'Hunter Production',
@@ -255,18 +255,18 @@ describe('CrmEnrichmentConnectorsPanel (#9548)', () => {
 
   it('renders BYO connectors with masked keys only and staged MCP/BYO proposals in Vietnamese & English', () => {
     const htmlVi = renderSsr('vi', true, true);
-    expect(htmlVi).toContain('Kết nối làm giàu dữ liệu ngoài &amp; hàng đợi duyệt');
+    expect(htmlVi).toContain('Kết nối nguồn làm giàu dữ liệu &amp; gợi ý chờ duyệt');
     expect(htmlVi).toContain('Khóa ••••9xyz');
     expect(htmlVi).toContain('enrichment-connector-add');
-    expect(htmlVi).toContain('Hàng đợi duyệt dữ liệu từ nguồn ngoài');
+    expect(htmlVi).toContain('Gợi ý dữ liệu từ nguồn ngoài');
     expect(htmlVi).toContain('an.nguyen@example.com');
 
     // Non-admin member cannot see admin config buttons, still sees lookup & proposal review queue.
     const htmlMember = renderSsr('en', true, false);
-    expect(htmlMember).toContain('BYO enrichment connectors &amp; external review queue');
+    expect(htmlMember).toContain('External enrichment connectors &amp; pending suggestions');
     expect(htmlMember).not.toContain('enrichment-connector-add');
     expect(htmlMember).toContain('enrichment-connector-lookup-');
-    expect(htmlMember).toContain('External enrichment review queue');
+    expect(htmlMember).toContain('External enrichment suggestions');
 
     // Viewer sees nothing.
     expect(renderSsr('vi', false, false)).toBe('');

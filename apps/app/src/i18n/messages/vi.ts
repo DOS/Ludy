@@ -15868,12 +15868,12 @@ export const vi = {
         mstQuoteNotice: 'Kiểm tra lại thông tin xuất hóa đơn trước khi gửi hoặc chốt báo giá cho doanh nghiệp này.',
       },
       connectors: {
-        title: 'Kết nối làm giàu dữ liệu ngoài & hàng đợi duyệt',
+        title: 'Kết nối nguồn làm giàu dữ liệu & gợi ý chờ duyệt',
         subtitle: 'Kết nối nguồn HTTPS riêng của bạn với khóa mã hóa. Kết quả ngoài luôn chờ người duyệt.',
         infoLabel: 'Bảo mật kết nối nguồn ngoài',
         infoTitle: 'Cách bảo vệ dữ liệu kết nối ngoài',
         infoHelp: 'Tổ chức tự nhập địa chỉ nguồn và khóa truy cập riêng. Khóa được mã hóa phong bì an toàn và không hiển thị lại. Mọi kết quả ngoài hay đề xuất từ AI đều chờ thành viên duyệt trước khi cập nhật.',
-        sealingUnavailable: 'Máy chủ chưa bật khóa mã hóa kết nối. Liên hệ người quản trị hệ thống. Các nguồn công khai không cần khóa vẫn dùng được.',
+        sealingUnavailable: 'Hệ thống chưa bật khóa mã hóa kết nối. Liên hệ người quản trị. Các nguồn công khai không cần khóa vẫn dùng được.',
         addConnector: 'Thêm trình kết nối',
         editConnector: 'Sửa trình kết nối',
         testConnector: 'Kiểm tra',
@@ -15936,7 +15936,7 @@ export const vi = {
         },
         lookup: {
           title: 'Tra cứu bằng {name}',
-          subtitle: 'Chọn người liên hệ hoặc công ty để lấy gợi ý. Kết quả sẽ vào hàng đợi duyệt.',
+          subtitle: 'Chọn người liên hệ hoặc công ty để lấy gợi ý. Kết quả sẽ đưa vào mục chờ duyệt.',
           searchLabel: 'Tìm liên hệ hoặc công ty',
           searchPlaceholder: 'Nhập tên, email hoặc mã số thuế…',
           noParties: 'Không tìm thấy liên hệ hoặc công ty phù hợp.',
@@ -15944,7 +15944,7 @@ export const vi = {
           running: 'Đang tra cứu…',
         },
         proposals: {
-          title: 'Hàng đợi duyệt dữ liệu từ nguồn ngoài',
+          title: 'Gợi ý dữ liệu từ nguồn ngoài',
           subtitle: 'Xem lại gợi ý từ nguồn ngoài hoặc AI trước khi lưu vào hồ sơ khách hàng.',
           filterLabel: 'Lọc trạng thái đề xuất',
           filters: {

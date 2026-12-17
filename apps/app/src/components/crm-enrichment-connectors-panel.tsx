@@ -465,7 +465,6 @@ export function CrmEnrichmentConnectorsPanel({
     ...orpc.crm.enrichment.connectors.list.queryOptions({ input: {} }),
     enabled: canEdit,
     retry: false,
-    refetchOnWindowFocus: false,
   });
 
   const proposalsQuery = useQuery({
@@ -474,7 +473,7 @@ export function CrmEnrichmentConnectorsPanel({
     }),
     enabled: canEdit,
     retry: false,
-    refetchOnWindowFocus: false,
+    refetchInterval: canEdit && proposalStatus === 'pending' ? 15_000 : false,
   });
 
   const testMutation = useMutation({

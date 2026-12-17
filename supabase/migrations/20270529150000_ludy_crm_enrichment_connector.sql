@@ -85,10 +85,12 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF ludy_kernel.ctx_org_id() IS NOT NULL AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
-    RETURN NEW;
-  END IF;
-  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+  -- Defer cross-org org_id moves to RLS WITH CHECK (rls-matrix.db.test.ts asserts RLS_DENIED),
+  -- while unconditionally enforcing id, created_at, and created_by immutability.
+  IF (
+       NOT (ludy_kernel.ctx_org_id() IS NOT NULL AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id())
+       AND NEW.org_id IS DISTINCT FROM OLD.org_id
+     )
      OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
      OR (NEW.created_by IS DISTINCT FROM OLD.created_by AND NEW.created_by IS NOT NULL) THEN
@@ -1247,6 +1249,11 @@ BEGIN
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);
+  -- ludy_kernel.tax_profile_purge_gate() (BEFORE DELETE trigger a_tax_profile_purge_gate) checks the exact
+  -- PG_CONTEXT caller frame for the statement below: keep `DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;`
+  -- verbatim inside the ludy.org_purge window (covered by books-regime-write-path.db.test.ts).
+  -- Pin lc_messages to 'C' when running as superuser so non-English server locales do not translate PG_CONTEXT
+  -- frames (#6293), then restore the prior lc_messages value immediately after.
   v_prev_lc_messages := pg_catalog.current_setting('lc_messages', true);
   v_pin_lc_messages := coalesce(v_prev_lc_messages, '') NOT IN ('C', 'POSIX')
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER AND r.rolsuper);
@@ -1379,6 +1386,8 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM ludy_kernel.file k WHERE k.org_id = v_org AND k.id = ANY (v_keep_file) AND k.storage_key = c.cv_storage_key)
     ORDER BY 1);
 
+  -- The org's `gm` row is about to go with the other kernel rows: when it holds a gateway agent id, that id moves to the hand-off queue first, so the worker can still end the agent
+  -- (#7291). The purge never calls the gateway and never waits for it; the queue entry outlives the purge with the org's kept tenant row.
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, external_agent_id)
   SELECT e.org_id, e.external_agent_id
   FROM ludy_kernel.org_coworker_entitlement e

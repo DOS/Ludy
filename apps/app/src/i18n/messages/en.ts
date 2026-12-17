@@ -15847,12 +15847,12 @@ export const en = {
         mstQuoteNotice: 'Verify invoice tax details before sending or finalizing quotes for this company.',
       },
       connectors: {
-        title: 'BYO enrichment connectors & external review queue',
+        title: 'External enrichment connectors & pending suggestions',
         subtitle: 'Connect your own public HTTPS enrichment endpoints with encrypted keys. External results always wait for human review.',
         infoLabel: 'BYO enrichment security',
         infoTitle: 'How BYO enrichment stays safe',
         infoHelp: 'Your organization supplies its own endpoint and API key. Keys are sealed with envelope encryption and never shown again. Every external lookup or AI proposal stays in review until a member approves it.',
-        sealingUnavailable: 'Credential encryption is not turned on for this server. Ask your system administrator. Public keyless OpenAPI connectors still work.',
+        sealingUnavailable: 'Credential encryption is not turned on for this workspace. Ask your system administrator. Public keyless OpenAPI connectors still work.',
         addConnector: 'Add connector',
         editConnector: 'Edit connector',
         testConnector: 'Test',
@@ -15923,7 +15923,7 @@ export const en = {
           running: 'Fetching…',
         },
         proposals: {
-          title: 'External enrichment review queue',
+          title: 'External enrichment suggestions',
           subtitle: 'Review external BYO and AI-staged field suggestions before saving them to CRM records.',
           filterLabel: 'Filter proposal status',
           filters: {

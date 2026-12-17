@@ -376,6 +376,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_meta_fields.sql',
       // #9415 (Wave 4B Step 1 document requests): org_purge restates the full table list adding ludy_finance.document_request_item and ludy_finance.document_request.
       'ludy_finance_document_request.sql',
+      // #9548 (BYO external enrichment connectors & proposals): org_purge restates the full table list adding ludy_crm.enrichment_external_proposal, enrichment_connector_secret, and enrichment_connector.
+      'ludy_crm_enrichment_connector.sql',
     ]);
   });
 });
