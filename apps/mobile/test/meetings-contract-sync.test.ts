@@ -27,12 +27,21 @@ import {
   buildActionItemEditPayload,
   buildMinutesShareUrl,
   buildRecordPrefillFromAgendaEvent,
+  buildOpenActionsInput,
+  buildOpenFocusAskInput,
   buildRedactionPayload,
   buildSaveSummaryPayload,
   buildTranscriptCorrectPayload,
   buildTranscriptSearchInput,
   cleanMeetingTitleText,
   cleanSpeakerDisplayName,
+  DIGEST_DAYS,
+  DIGEST_DECISIONS_MAX,
+  DIGEST_ITEMS_MAX,
+  DIGEST_LINES_MAX,
+  DIGEST_MEETINGS_MAX,
+  digestFactsKeyOf,
+  digestPageFactsKey,
   foldSpeakerName,
   ITEMS_PER_MEETING_MAX,
   MEETING_SEARCH_HITS_MAX,
@@ -44,7 +53,13 @@ import {
   MINUTES_LINKS_MAX,
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
+  OPEN_ACTION_OWNER_SCOPES,
   OPEN_ACTIONS_OFFSET_MAX,
+  OPEN_ACTIONS_SEARCH_MAX,
+  OPEN_ACTIONS_WORDS_MAX,
+  OPEN_FOCUS_PICKS_MAX,
+  OPEN_FOCUS_ROWS_MAX,
+  OPEN_FOCUS_WHY,
   REDACTION_CANDIDATES_MAX,
   REDACTION_KINDS,
   REDACTION_MARK_BY_KIND,
@@ -63,6 +78,7 @@ import {
   validateMeetingAskQuestion,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
+  vnDateOfInstant,
 } from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
@@ -108,7 +124,14 @@ interface ContractExports {
   cleanSpeakerName: (raw: string | null | undefined) => string;
   cleanTemplateText: (raw: string) => string;
   CONSENT_NOTICE_VERSION: string;
+  DIGEST_DAYS: readonly number[];
+  DIGEST_DECISIONS_MAX: number;
+  DIGEST_ITEMS_MAX: number;
+  DIGEST_LINES_MAX: number;
+  DIGEST_MEETINGS_MAX: number;
+  digestLines: (facts: unknown) => Array<{ date: string; meeting: string; text: string }>;
   DIRECT_UPLOAD_MAX_BYTES: number;
+  factsKeyOf: (texts: readonly string[]) => string;
   HIGHLIGHT_SECOND_MAX: number;
   HIGHLIGHTS_PER_MEMBER_MAX: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
@@ -131,7 +154,12 @@ interface ContractExports {
   MINUTES_TOKEN_PATTERN: RegExp;
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
+  OPEN_ACTION_OWNER_SCOPES: readonly string[];
   OPEN_ACTIONS_OFFSET_MAX: number;
+  OPEN_ACTIONS_WORDS_MAX: number;
+  OPEN_FOCUS_PICKS_MAX: number;
+  OPEN_FOCUS_ROWS_MAX: number;
+  OPEN_FOCUS_WHY: readonly string[];
   plainSpeakerName: (text: string) => string;
   REDACTION_CANDIDATES_MAX: number;
   REDACTION_KINDS: readonly string[];
@@ -147,6 +175,7 @@ interface ContractExports {
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
   TRANSCRIPT_SPEAKER_MAX: number;
   TRANSCRIPT_TEXT_MAX: number;
+  vnDateOf: (iso: string) => string;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
@@ -160,6 +189,10 @@ interface ContractExports {
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
+  zDigestAnswer: ContractSchema;
+  zDigestAsk: ContractSchema;
+  zDigestFacts: ContractSchema;
+  zDigestStatus: ContractSchema;
   zDraftReview: ContractSchema;
   zHighlightAdd: ContractSchema;
   zHighlightRemove: ContractSchema;
@@ -177,6 +210,8 @@ interface ContractExports {
   zMinutesLinkSwitchGet: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
+  zOpenFocusAnswer: ContractSchema;
+  zOpenFocusAsk: ContractSchema;
   zResultPublish: ContractSchema;
   zSpeakerName: ContractSchema;
   zSpeakerSuggestionsInput: ContractSchema;
@@ -1135,6 +1170,147 @@ describe('mobile meetings.create request body matches contract schema', () => {
         tasksKeepTitle: 0,
         taskIds: [],
         tasksOpenable: 0,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps Open Actions filters, What to Do First, and Weekly Digest constants, payloads, and factsKey synced with @ludy/kernel-contract (Slice 3q)', async () => {
+    const contract = await loadContract();
+
+    expect([...OPEN_ACTION_OWNER_SCOPES]).toEqual([...contract.OPEN_ACTION_OWNER_SCOPES]);
+    expect(OPEN_ACTIONS_WORDS_MAX).toBe(contract.OPEN_ACTIONS_WORDS_MAX);
+    expect(OPEN_FOCUS_ROWS_MAX).toBe(contract.OPEN_FOCUS_ROWS_MAX);
+    expect(OPEN_FOCUS_PICKS_MAX).toBe(contract.OPEN_FOCUS_PICKS_MAX);
+    expect([...OPEN_FOCUS_WHY]).toEqual([...contract.OPEN_FOCUS_WHY]);
+    expect([...DIGEST_DAYS]).toEqual([...contract.DIGEST_DAYS]);
+    expect(DIGEST_MEETINGS_MAX).toBe(contract.DIGEST_MEETINGS_MAX);
+    expect(DIGEST_DECISIONS_MAX).toBe(contract.DIGEST_DECISIONS_MAX);
+    expect(DIGEST_ITEMS_MAX).toBe(contract.DIGEST_ITEMS_MAX);
+    expect(DIGEST_LINES_MAX).toBe(contract.DIGEST_LINES_MAX);
+
+    const openInput = buildOpenActionsInput({
+      ownerScope: 'unassigned',
+      overdueOnly: true,
+      partyId: FILE_ID,
+      dealId: POSITION_ID,
+      projectId: MEETING_ID,
+      q: '  báo giá  ',
+      limit: 30,
+      offset: 0,
+    });
+    expect(contract.zOpenActionItemsInput.safeParse(openInput).success).toBe(true);
+    expect(
+      contract.zOpenActionItemsInput.safeParse({
+        q: 'x'.repeat(OPEN_ACTIONS_SEARCH_MAX),
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zOpenActionItemsInput.safeParse({
+        q: 'x'.repeat(OPEN_ACTIONS_SEARCH_MAX + 1),
+      }).success,
+    ).toBe(false);
+
+    const focusInput = buildOpenFocusAskInput({
+      ownerScope: 'mine',
+      overdueOnly: true,
+      partyId: FILE_ID,
+      q: 'hợp đồng',
+    });
+    expect(contract.zOpenFocusAsk.safeParse(focusInput).success).toBe(true);
+
+    expect(
+      contract.zOpenFocusAnswer.safeParse({
+        by: 'rules',
+        why: 'off',
+        picks: [
+          {
+            id: FILE_ID,
+            meetingId: MEETING_ID,
+            meetingTitle: 'Họp giao ban',
+            heldAt: '2026-12-17T08:00:00.000Z',
+            title: 'Gửi báo giá khách hàng',
+            whenDate: '2026-12-15',
+            overdue: true,
+            assigned: false,
+            reason: null,
+          },
+        ],
+        rows: 1,
+        offered: 1,
+        more: false,
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+
+    for (const days of DIGEST_DAYS) {
+      expect(contract.zDigestAsk.safeParse({ days }).success).toBe(true);
+    }
+    expect(contract.zDigestAsk.safeParse({ days: 21 }).success).toBe(false);
+
+    expect(
+      contract.zDigestStatus.safeParse({
+        enabled: true,
+        reason: null,
+        estimate: { inputTokens: 3500, outputTokens: 300, cost: '120.5' },
+      }).success,
+    ).toBe(true);
+
+    const sampleFacts = {
+      days: 7 as const,
+      meetings: [
+        {
+          meetingId: MEETING_ID,
+          title: 'Họp chốt kế hoạch quý 1',
+          startedAt: '2026-12-17T18:30:00.000Z',
+          decisions: ['Chốt giá gói SME 499.000 đ/tháng'],
+          items: [
+            {
+              id: FILE_ID,
+              title: 'Gửi đề xuất đối tác',
+              who: 'Minh',
+              whoUserId: POSITION_ID,
+              assigneeSeat: 'Trưởng nhóm kinh doanh',
+              when: 'Thứ 6',
+              whenDate: '2026-12-19',
+              due: '2026-12-18T17:00:00.000Z',
+              assigned: true,
+              taskStatus: 'in_progress' as const,
+            },
+          ],
+        },
+      ],
+      cut: false,
+      empty: false,
+    };
+    expect(contract.zDigestFacts.safeParse(sampleFacts).success).toBe(true);
+
+    expect(vnDateOfInstant('2026-12-17T18:30:00.000Z')).toBe(
+      contract.vnDateOf('2026-12-17T18:30:00.000Z'),
+    );
+    expect(vnDateOfInstant('2026-12-18T17:00:00.000Z')).toBe(
+      contract.vnDateOf('2026-12-18T17:00:00.000Z'),
+    );
+
+    const contractLines = contract.digestLines(sampleFacts);
+    const expectedKey = contract.factsKeyOf(
+      contractLines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`),
+    );
+    expect(digestFactsKeyOf(['a', 'b'])).toBe(contract.factsKeyOf(['a', 'b']));
+    expect(digestPageFactsKey(sampleFacts)).toBe(expectedKey);
+
+    expect(
+      contract.zDigestAnswer.safeParse({
+        state: 'written',
+        errorCode: null,
+        sentences: [
+          {
+            text: 'Đã chốt giá gói SME và đang gửi đề xuất đối tác.',
+            facts: [1, 2],
+          },
+        ],
+        dropped: 0,
+        lines: contractLines.length,
+        factsKey: expectedKey,
       }).success,
     ).toBe(true);
   });
