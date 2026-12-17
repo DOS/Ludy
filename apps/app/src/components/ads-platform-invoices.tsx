@@ -103,26 +103,28 @@ export function AdsPlatformInvoices({
                       summary={t('platformInvoices.summary', { count: items.length })}
                     >
                       <ul className="space-y-1 border-l pl-4">
-                        {items.map((inv) => (
-                          <li key={inv.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                            <span className="font-mono text-xs text-foreground">{inv.externalInvoiceId}</span>
-                            {inv.invoiceType === 'credit_memo' && (
-                              <span className="text-xs font-medium text-muted-foreground">{t('platformInvoices.creditMemo')}</span>
-                            )}
-                            {inv.issueDate && (
-                              <span className="tabular-nums text-muted-foreground">{t('platformInvoices.issued', { date: f.date(inv.issueDate) })}</span>
-                            )}
-                            <AdInvoicePostingBadge 
-                              state={statuses[inv.id]?.status ?? 'none'} 
-                              {...(statuses[inv.id]?.voucherCode !== undefined ? { voucherCode: statuses[inv.id]?.voucherCode! } : {})}
-                            />
-                            {inv.fileId ? (
-                              <a
-                                href={`/api/files/${inv.fileId}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex max-md:min-h-11 items-center text-link underline"
-                              >
+                        {items.map((inv) => {
+                          const voucherCode = statuses[inv.id]?.voucherCode;
+                          return (
+                            <li key={inv.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                              <span className="font-mono text-xs text-foreground">{inv.externalInvoiceId}</span>
+                              {inv.invoiceType === 'credit_memo' && (
+                                <span className="text-xs font-medium text-muted-foreground">{t('platformInvoices.creditMemo')}</span>
+                              )}
+                              {inv.issueDate && (
+                                <span className="tabular-nums text-muted-foreground">{t('platformInvoices.issued', { date: f.date(inv.issueDate) })}</span>
+                              )}
+                              <AdInvoicePostingBadge 
+                                state={statuses[inv.id]?.status ?? 'none'} 
+                                {...(voucherCode !== undefined ? { voucherCode } : {})}
+                              />
+                              {inv.fileId ? (
+                                <a
+                                  href={`/api/files/${inv.fileId}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex max-md:min-h-11 items-center text-link underline"
+                                >
                                 {t('platformInvoices.openFile')}
                               </a>
                             ) : inv.pdfUrl ? (
@@ -137,7 +139,8 @@ export function AdsPlatformInvoices({
                             ) : null}
                             <span className="ml-auto tabular-nums">{f.money(inv.amount, inv.currency)}</span>
                           </li>
-                        ))}
+                        );
+                        })}
                       </ul>
                     </DisclosureCard>
                   )}
