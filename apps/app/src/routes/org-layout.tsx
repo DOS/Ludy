@@ -62,6 +62,7 @@ import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
+import { totalMessengerUnread } from '../lib/messenger.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission } from '../lib/vy.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
@@ -191,6 +192,14 @@ export function OrgLayout() {
   const financeOn = NAV.some((n) => n.module === 'finance');
   const notesOn = installedModules().includes('notes');
   const projectsOn = installedModules().includes('projects');
+  const messengerOn = installedModules().includes('messenger');
+  const messengerChannelsQuery = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }),
+    enabled: messengerOn && Boolean(org),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const messengerUnread = unreadLabel(totalMessengerUnread(messengerChannelsQuery.data ?? []));
   const hrOn = installedModules().includes('hr');
   const hrEmployeeSearchOn = hrOn && managerHere;
   const hrQuickActionRole: HrQuickActionRole = !hrOn
@@ -773,7 +782,7 @@ export function OrgLayout() {
       // The unread post updates are the badge of Bài đăng's notification submenu item: Marketing's switcher still shows the dot.
       appDots={{ marketing: unread !== null }}
       // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread, messenger: messengerUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}

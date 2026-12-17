@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
+import type { MessengerMessageListResult, MessengerMessageView } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { ErrorText, RowsSkeleton } from '../ui.tsx';
+import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
+import { buildOptimisticMessage, objectRecordPath } from '../../lib/messenger.ts';
+import { SAFETY_POLL_MS, pollEvery } from '../../lib/stream-hook.ts';
+import { toast } from '../../lib/toast.ts';
+import { MessengerComposer } from './message-composer.tsx';
+import { MessengerMessageItem } from './message-item.tsx';
+
+export interface MessengerThreadPanelProps {
+  slug: string;
+  channelId: string;
+  channelName: string;
+  parentMessage: MessengerMessageView;
+  gmName: string;
+  currentUserId: string | undefined;
+  memberNames: ReadonlyMap<string, string>;
+  canApprove: boolean;
+  canUseVy: boolean;
+  permissionsLoaded: boolean;
+  aiStatus: AiAvailabilityStatus;
+  live: boolean;
+  onClose: () => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+  onEditMessage: (messageId: string, body: string) => void;
+  onDeleteMessage: (messageId: string) => void;
+  onApprovalDecided: (outcome: 'approved' | 'rejected', title: string) => void;
+  onReplySent: () => void;
+}
+
+export function MessengerThreadPanel({
+  slug,
+  channelId,
+  channelName,
+  parentMessage,
+  gmName,
+  currentUserId,
+  memberNames,
+  canApprove,
+  canUseVy,
+  permissionsLoaded,
+  aiStatus,
+  live,
+  onClose,
+  onToggleReaction,
+  onEditMessage,
+  onDeleteMessage,
+  onApprovalDecided,
+  onReplySent,
+}: MessengerThreadPanelProps) {
+  const t = useTranslations('messenger.thread');
+  const tMsg = useTranslations('messenger.message');
+  const tObj = useTranslations('messenger.objectTypes');
+  const tCh = useTranslations('messenger.channel');
+
+  const threadQueryOptions = orpc.messenger.messageList.queryOptions({
+    input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
+  });
+
+  const repliesQuery = useQuery({
+    ...threadQueryOptions,
+    refetchInterval: pollEvery(live, 15_000, SAFETY_POLL_MS),
+  });
+
+  const sendReply = useMutation(
+    orpc.messenger.messageSend.mutationOptions({
+      onMutate: async (variables) => {
+        await queryClient.cancelQueries({ queryKey: threadQueryOptions.queryKey });
+        const previous = queryClient.getQueryData<MessengerMessageListResult>(
+          threadQueryOptions.queryKey,
+        );
+        const optimistic = buildOptimisticMessage({
+          tempId: `optimistic-${Date.now()}`,
+          channelId: variables.channelId,
+          parentMessageId: variables.parentMessageId,
+          body: variables.body,
+          authorUserId: currentUserId ?? null,
+        });
+        queryClient.setQueryData<MessengerMessageListResult>(threadQueryOptions.queryKey, (old) => ({
+          items: [...(old?.items ?? []), optimistic],
+          nextCursor: old?.nextCursor ?? null,
+          hasMore: old?.hasMore ?? false,
+        }));
+        return { previous };
+      },
+      onError: (_err, _vars, ctx) => {
+        if (ctx?.previous !== undefined) {
+          queryClient.setQueryData(threadQueryOptions.queryKey, ctx.previous);
+        }
+        toast.error(tMsg('sendFailed'));
+      },
+      onSuccess: () => {
+        onReplySent();
+      },
+      onSettled: async () => {
+        await queryClient.invalidateQueries({ queryKey: threadQueryOptions.queryKey });
+        await queryClient.invalidateQueries({
+          queryKey: orpc.messenger.messageList.queryOptions({ input: { channelId, limit: 50 } })
+            .queryKey,
+        });
+      },
+    }),
+  );
+
+  const replies = [...(repliesQuery.data?.items ?? [])].sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt),
+  );
+
+  return (
+    <aside
+      aria-label={t('title')}
+      className="flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30"
+      data-testid="messenger-thread-panel"
+    >
+      <header className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2.5">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-semibold text-foreground">{t('title')}</h2>
+          {parentMessage.objectType && parentMessage.objectId ? (
+            <div className="mt-0.5 flex items-center gap-1.5">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                {t('objectBanner', { type: tObj(parentMessage.objectType) })}
+              </Badge>
+              <a
+                href={objectRecordPath(slug, parentMessage.objectType, parentMessage.objectId)}
+                className="text-xs text-link hover:underline"
+              >
+                {tCh('objectLinkLabel')}
+              </a>
+            </div>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onClose}
+          aria-label={t('close')}
+          className="min-h-11 min-w-11 px-2.5 text-xs motion-reduce:transition-none md:min-h-8 md:min-w-8"
+          data-testid="messenger-thread-close"
+        >
+          ✕
+        </Button>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className="border-b border-border/60 pb-3">
+          <MessengerMessageItem
+            slug={slug}
+            message={parentMessage}
+            gmName={gmName}
+            currentUserId={currentUserId}
+            memberNames={memberNames}
+            canApprove={canApprove}
+            hideThreadButton
+            onToggleReaction={onToggleReaction}
+            onEditMessage={onEditMessage}
+            onDeleteMessage={onDeleteMessage}
+            onApprovalDecided={onApprovalDecided}
+          />
+        </div>
+
+        <div className="mt-3 space-y-1">
+          {repliesQuery.isPending ? (
+            <RowsSkeleton />
+          ) : repliesQuery.error ? (
+            <ErrorText>{errorMessage(repliesQuery.error)}</ErrorText>
+          ) : replies.length === 0 ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">{t('empty')}</p>
+          ) : (
+            replies.map((reply) => (
+              <MessengerMessageItem
+                key={reply.id}
+                slug={slug}
+                message={reply}
+                gmName={gmName}
+                currentUserId={currentUserId}
+                memberNames={memberNames}
+                canApprove={canApprove}
+                hideThreadButton
+                onToggleReaction={onToggleReaction}
+                onEditMessage={onEditMessage}
+                onDeleteMessage={onDeleteMessage}
+                onApprovalDecided={onApprovalDecided}
+              />
+            ))
+          )}
+        </div>
+      </div>
+
+      <MessengerComposer
+        channelName={channelName}
+        placeholderOverride={t('placeholder')}
+        gmName={gmName}
+        canUseVy={canUseVy}
+        permissionsLoaded={permissionsLoaded}
+        aiStatus={aiStatus}
+        sending={sendReply.isPending}
+        testIdPrefix="messenger-thread-composer"
+        onSend={(body) => {
+          sendReply.mutate({
+            channelId,
+            parentMessageId: parentMessage.id,
+            body,
+            clientIdempotencyKey:
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `reply-${Date.now()}`,
+          });
+        }}
+      />
+    </aside>
+  );
+}

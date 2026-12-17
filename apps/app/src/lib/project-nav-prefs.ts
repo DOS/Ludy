@@ -161,7 +161,8 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/projects\/[^/]+$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean)
   );
 }
 

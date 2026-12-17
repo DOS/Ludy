@@ -302,10 +302,10 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
-// Ludy Messenger Phase 2A (#9580, Refs #9274): backend module foundation; Web UI routes land in Phase 2B.
+// Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
-  routes: [],
-  nav: [],
+  routes: [{ path: 'messenger' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
 } as const satisfies ModuleScreens;
 
 export const MODULE_SCREENS = {
