@@ -172,8 +172,12 @@ interface CallerApprovalScope {
   soleOwner: boolean;
   callerEmployeeId: string | null;
   managedDeptIds: Set<string>;
-  delegatedDeptMap: Map<string, { delegatorUserId: string; delegatorName: string }>;
+  delegatedDeptMap: Map<string, { delegatorUserId: string; delegatorName: string; legalEntityId: string }>;
   activeDelegationsAsDelegate: HrApprovalDelegationView[];
+}
+
+function approvalDelegationScopeKey(delegatorUserId: string, legalEntityId: string): string {
+  return `${delegatorUserId}:${legalEntityId}`;
 }
 
 async function resolveCallerApprovalScope(
@@ -194,30 +198,34 @@ async function resolveCallerApprovalScope(
     loadActiveDelegationsForDelegate(trx, orgId, callerUserId, todayVn),
     trx
       .selectFrom('ludy_hr.department')
-      .select(['id', 'manager_user_id', 'archived_at'])
+      .select(['id', 'legal_entity_id', 'manager_user_id', 'archived_at'])
       .where('org_id', '=', orgId)
       .where('archived_at', 'is', null)
       .execute(),
   ]);
 
   const managedDeptIds = new Set<string>();
-  const delegationByDelegator = new Map<string, HrApprovalDelegationView>();
+  const delegationByScope = new Map<string, HrApprovalDelegationView>();
   for (const d of activeDelegationsAsDelegate) {
-    if (!delegationByDelegator.has(d.delegatorUserId)) {
-      delegationByDelegator.set(d.delegatorUserId, d);
+    const scopeKey = approvalDelegationScopeKey(d.delegatorUserId, d.legalEntityId);
+    if (!delegationByScope.has(scopeKey)) {
+      delegationByScope.set(scopeKey, d);
     }
   }
 
-  const delegatedDeptMap = new Map<string, { delegatorUserId: string; delegatorName: string }>();
+  const delegatedDeptMap = new Map<string, { delegatorUserId: string; delegatorName: string; legalEntityId: string }>();
   for (const dept of orgDepts) {
     if (dept.manager_user_id === callerUserId) {
       managedDeptIds.add(dept.id);
-    } else if (dept.manager_user_id && delegationByDelegator.has(dept.manager_user_id)) {
-      const del = delegationByDelegator.get(dept.manager_user_id)!;
-      delegatedDeptMap.set(dept.id, {
-        delegatorUserId: del.delegatorUserId,
-        delegatorName: del.delegatorName,
-      });
+    } else if (dept.manager_user_id) {
+      const del = delegationByScope.get(approvalDelegationScopeKey(dept.manager_user_id, dept.legal_entity_id));
+      if (del && del.legalEntityId === dept.legal_entity_id) {
+        delegatedDeptMap.set(dept.id, {
+          delegatorUserId: del.delegatorUserId,
+          delegatorName: del.delegatorName,
+          legalEntityId: dept.legal_entity_id,
+        });
+      }
     }
   }
 
@@ -236,13 +244,14 @@ async function resolveCallerApprovalScope(
 function l1DeptMeta(
   scope: CallerApprovalScope,
   departmentId: string | null,
+  legalEntityId?: string,
 ): { authorizedL1: boolean; viaDelegation: boolean; delegatorUserId: string | null; delegatorName: string | null } {
   if (departmentId !== null) {
     if (scope.managedDeptIds.has(departmentId)) {
       return { authorizedL1: true, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     }
     const del = scope.delegatedDeptMap.get(departmentId);
-    if (del) {
+    if (del && (legalEntityId === undefined || del.legalEntityId === legalEntityId)) {
       return {
         authorizedL1: true,
         viaDelegation: true,
@@ -662,7 +671,7 @@ async function computeInboxPayload(
   for (const r of leaveRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -695,7 +704,7 @@ async function computeInboxPayload(
   for (const r of otRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags = [...(otEvalMap.get(r.id) ?? [])];
@@ -726,7 +735,7 @@ async function computeInboxPayload(
   for (const r of correctionRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending' || r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -759,7 +768,7 @@ async function computeInboxPayload(
     const reqName = swapEmpNameMap.get(r.requester_employee_id);
     const tgtName = swapEmpNameMap.get(r.target_employee_id);
     if (!reqName || !tgtName) continue;
-    const meta = l1DeptMeta(scope, r.department_id);
+    const meta = l1DeptMeta(scope, r.department_id, r.legal_entity_id);
     const selfSwap =
       (scope.callerEmployeeId === r.requester_employee_id || scope.callerEmployeeId === r.target_employee_id) &&
       !scope.soleOwner;
@@ -792,7 +801,7 @@ async function computeInboxPayload(
   for (const r of tripRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -978,15 +987,15 @@ export const approvalsBatchDecide = defineCommand({
       if (item.kind === 'leave_request') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.leave_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_LEAVE_REQUEST_NOT_FOUND', 404, 'Không tìm thấy đơn xin nghỉ phép này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
-        const viaDelegation = parsed.decision === 'approve' ? row.status === 'pending_l1' && meta.viaDelegation : row.status === 'pending_l1' && meta.viaDelegation;
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
+        const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {
             const res = await ctx.run<{ status: string }>('hr.leave_request.approve_l1', { requestId: row.id, ...noteArg });
@@ -1003,14 +1012,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'overtime_request') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.overtime_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_OVERTIME_NOT_FOUND', 404, 'Không tìm thấy đơn xin làm thêm giờ này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {
@@ -1028,7 +1037,7 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'attendance_correction') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.attendance_correction_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
@@ -1036,7 +1045,7 @@ export const approvalsBatchDecide = defineCommand({
           throw new DomainError('HR_ATTENDANCE_CORRECTION_NOT_FOUND', 404, 'Không tìm thấy đơn giải trình công này');
         }
         const isL1 = row.status === 'pending' || row.status === 'pending_l1';
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = isL1 && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (isL1) {
@@ -1054,14 +1063,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'shift_swap') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.shift_swap_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy yêu cầu đổi ca');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = meta.viaDelegation;
         const cmd = parsed.decision === 'approve' ? 'hr.shift_swap.approve' : 'hr.shift_swap.reject';
         const res = await ctx.run<{ status: string }>(cmd, { swapId: row.id, ...decisionNoteArg });
@@ -1070,14 +1079,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'business_trip') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.business_trip_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_BUSINESS_TRIP_NOT_FOUND', 404, 'Không tìm thấy đơn công tác này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {

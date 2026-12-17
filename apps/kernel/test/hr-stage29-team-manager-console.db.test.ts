@@ -23,6 +23,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   vietnamToday,
   type HrApprovalsBatchDecideResult,
+  type HrApprovalsInboxResult,
   type HrApprovalDelegationView,
   type HrAttendanceCorrectionActionResult,
   type HrDepartmentWritten,
@@ -1322,6 +1323,65 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delUnlinkedA.id });
 
+    // 2b. Two-delegation unlinked case: unlinked member holds (mgrA, leA) and (owner, leB),
+    // while mgrA also manages deptEntityB in leB. SQL is_active_operational_l1_delegate must
+    // reject deptEntityB in leB so shift_visible_employees(leB) exposes ONLY deptOtherB.
+    const deptOtherB = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: leB,
+      name: 'Phong Khac Entity B',
+      code: 'OTH_B',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptOtherB.departmentId,
+      managerUserId: o.owner,
+    });
+    await addEntityEmp('Chu Doanh Nghiep Entity B', o.owner, deptOtherB.departmentId, leB);
+    const delUnlinkedReA = await o.exec<HrApprovalDelegationView>(
+      o.mgrA,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.unlinkedDelegate,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen unlinked Entity A',
+      },
+    );
+    expect(delUnlinkedReA.legalEntityId).toBe(leA);
+    const delOwnerB = await o.exec<HrApprovalDelegationView>(
+      o.owner,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.unlinkedDelegate,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen unlinked Entity B cho owner',
+      },
+    );
+    expect(delOwnerB.legalEntityId).toBe(leB);
+
+    const unlinkedTwoDelConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.unlinkedDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(unlinkedTwoDelConsole.departments.map((d) => d.id)).toEqual(
+      expect.arrayContaining([deptEntityA.departmentId, deptOtherB.departmentId]),
+    );
+    expect(unlinkedTwoDelConsole.departments).toHaveLength(2);
+    expect(unlinkedTwoDelConsole.departments.some((d) => d.id === deptEntityB.departmentId)).toBe(
+      false,
+    );
+    expect(unlinkedTwoDelConsole.pendingQueue.map((i) => i.id)).toEqual([leaveA.requestId]);
+    await expect(
+      o.query(o.unlinkedDelegate, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delUnlinkedReA.id });
+    await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delOwnerB.id });
+
     // Ended employee (directDepts returns deptOtherA via is_self_department while has_team_visibility
     // is false) still accesses delegated deptEntityA via fallback and stays blocked from deptEntityB.
     const endedConsole = await o.query<HrTeamManagerConsoleResult>(
@@ -1345,7 +1405,44 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delEndedA.id });
 
-    // Same-dept Entity A delegate sees ONLY deptEntityA and acts on leaveA via batch_decide.
+    // Direct SQL guard verification (ludy_tenant) for is_active_operational_l1_delegate and lock_active_department_l1_actor.
+    const sqlClient = await adminPool.connect();
+    try {
+      await sqlClient.query('BEGIN');
+      await sqlClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid,
+          'role', 'member', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.crossDelegate],
+      );
+      await sqlClient.query('SET LOCAL ROLE ludy_tenant');
+      const sqlDelCheck = await sqlClient.query<{
+        allow_a: boolean;
+        allow_b: boolean;
+        lock_a: boolean;
+        lock_b: boolean;
+      }>(
+        `SELECT
+           ludy_hr.is_active_operational_l1_delegate($1::uuid, $2::uuid) AS allow_a,
+           ludy_hr.is_active_operational_l1_delegate($1::uuid, $3::uuid) AS allow_b,
+           ludy_hr.lock_active_department_l1_actor($1::uuid, $2::uuid) AS lock_a,
+           ludy_hr.lock_active_department_l1_actor($1::uuid, $3::uuid) AS lock_b`,
+        [o.orgId, deptEntityA.departmentId, deptEntityB.departmentId],
+      );
+      expect(sqlDelCheck.rows[0]).toEqual({
+        allow_a: true,
+        allow_b: false,
+        lock_a: true,
+        lock_b: false,
+      });
+      await sqlClient.query('ROLLBACK');
+    } finally {
+      sqlClient.release();
+    }
+
+    // Same-dept Entity A delegate sees ONLY deptEntityA (console + approvals inbox), is rejected
+    // (403) when approving Entity B's leaveB via approve_l1 or batch_decide, and approves leaveA.
     const sameDeptConsole = await o.query<HrTeamManagerConsoleResult>(
       o.staffA2,
       'hr.team.manager_console.read',
@@ -1360,6 +1457,34 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
         departmentId: deptEntityB.departmentId,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const inboxA = await o.query<HrApprovalsInboxResult>(o.staffA2, 'hr.approvals.inbox', {});
+    expect(inboxA.items.map((i) => i.id)).toEqual([leaveA.requestId]);
+    expect(inboxA.items[0]).toMatchObject({
+      legalEntityId: leA,
+      viaDelegation: true,
+      delegatorUserId: o.mgrA,
+      canCallerApprove: true,
+    });
+    await expect(
+      o.exec(o.staffA2, 'hr.leave_request.approve_l1', { requestId: leaveB.requestId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.exec(o.staffA2, 'hr.approvals.batch_decide', {
+        items: [{ kind: 'leave_request', id: leaveB.requestId }],
+        decision: 'approve',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.exec(o.crossDelegate, 'hr.leave_request.approve_l1', { requestId: leaveB.requestId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.exec(o.crossDelegate, 'hr.approvals.batch_decide', {
+        items: [{ kind: 'leave_request', id: leaveB.requestId }],
+        decision: 'approve',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
     const batchA = await o.exec<HrApprovalsBatchDecideResult>(
       o.staffA2,
       'hr.approvals.batch_decide',
