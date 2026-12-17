@@ -7213,7 +7213,7 @@ export function createRpcHandler(
     },
     journalVoucher: {
       prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query('finance.journal_voucher.prepare', input, { actor, orgId })),
+        inFinance(context, (orgId, actor) => runtime.execute('finance.journal_voucher.prepare', input, { actor, orgId })),
       ),
     },
     journal: {

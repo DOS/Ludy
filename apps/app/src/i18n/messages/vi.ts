@@ -35015,6 +35015,7 @@ export const vi = {
       DEPRECIATION_STALE: 'Sổ tài sản đã thay đổi từ khi lập đề xuất khấu hao; hãy từ chối đề xuất này và lập lại',
       REPLACEMENT_BEFORE_ORIGINAL: 'Hóa đơn thay thế ghi sổ trước ngày ghi sổ của hóa đơn gốc; hãy chọn ngày ghi sổ từ ngày của hóa đơn gốc trở đi',
       PARTY_NOT_FOUND: 'Không tìm thấy đối tượng (khách hàng hoặc nhà cung cấp)',
+      PARTY_REQUIRED: 'Chưa tìm thấy nhà cung cấp tương ứng với nền tảng quảng cáo này. Vui lòng tạo đối tác trước khi hạch toán.',
       EINVOICE_DISABLED: 'Nhà cung cấp hóa đơn điện tử thử nghiệm chưa được bật.',
       EINVOICE_DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp hóa đơn này.',
       EINVOICE_NOT_DRAFT: 'Hóa đơn này đã được gửi đi, không sửa hoặc xóa được nữa.',

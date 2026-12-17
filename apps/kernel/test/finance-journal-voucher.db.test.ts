@@ -221,13 +221,19 @@ suite('general journal vouchers (#888)', () => {
       }),
     ).rejects.toThrow(/must be posted as a journal entry dated 2026-10-31/);
   });
-  it('posts ad invoice and refuses duplicate (Refs #9174)', async () => {
+  it('posts ad invoice looking up supplier by provider and refuses duplicate (Refs #9174, #9521)', async () => {
+    // Create a Meta party for provider 'meta_ads'
+    const metaPartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Meta Platforms')`, [o.orgId, metaPartyId]);
+    });
+
     const adInvoiceId = randomUUID();
     adInvoiceSourceMock = {
       currency: 'VND',
       amount: '500000',
       legalEntityId: null,
-      supplierPartyId: vendor,
+      provider: 'meta_ads',
       expenseAccountCode: '6421',
       externalInvoiceId: 'INV-9174',
       month: '2026-10',
@@ -240,6 +246,13 @@ suite('general journal vouchers (#888)', () => {
 
     const linkRows = await admin(async (c) => (await c.query('SELECT journal_voucher_id FROM ludy_finance.ad_invoice_posting WHERE org_id = $1 AND ad_invoice_id = $2', [o.orgId, adInvoiceId])).rows);
     expect(linkRows[0]?.journal_voucher_id).toBe(approved.voucherId);
+
+    // Verify it mapped the party correctly
+    const lines = await admin(async (c) => (await c.query('SELECT account_code, party_id FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [approved.journalEntryId])).rows);
+    expect(lines).toEqual([
+      { account_code: '6421', party_id: null },
+      { account_code: '331', party_id: metaPartyId },
+    ]);
 
     await expect(request({ adInvoicePosting: { adInvoiceId } } as any)).rejects.toMatchObject({ code: 'AD_INVOICE_ALREADY_POSTED' });
   });

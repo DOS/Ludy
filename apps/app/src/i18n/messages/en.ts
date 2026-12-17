@@ -34991,6 +34991,7 @@ export const en = {
       DEPRECIATION_STALE: 'The register changed after the depreciation was proposed; reject this proposal and propose it again.',
       REPLACEMENT_BEFORE_ORIGINAL: "The replacement invoice would post before its original's posting date; choose a posting date on or after the original's.",
       PARTY_NOT_FOUND: 'Party (customer or vendor) not found.',
+      PARTY_REQUIRED: 'No matching vendor party found for this ad platform. Create or select a vendor party first.',
       EINVOICE_DISABLED: 'The offline e-invoice provider is not switched on.',
       EINVOICE_DRAFT_NOT_FOUND: 'This invoice draft was not found.',
       EINVOICE_NOT_DRAFT: 'This invoice has already been sent and can no longer be edited or deleted.',
