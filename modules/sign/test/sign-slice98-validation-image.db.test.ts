@@ -250,7 +250,7 @@ suite('eSign Slice 98 validation_json & inline image field (#9616)', () => {
 
     const detail = await runtime.query<{
       fields: Array<{ id: string; fieldType: string; validation?: { preset: string } | null }>;
-    }>('sign.envelope.detail', { envelopeId: created.envelopeId }, { actor: asOwner(), orgId });
+    }>('sign.envelope.get', { envelopeId: created.envelopeId }, { actor: asOwner(), orgId });
     const textField = detail.fields.find((f) => f.id === textFieldId);
     expect(textField?.validation?.preset).toBe('vn_mst');
     expect(detail.fields.find((f) => f.id === imgFieldId)?.fieldType).toBe('image');

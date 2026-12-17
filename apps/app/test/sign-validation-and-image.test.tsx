@@ -21,7 +21,7 @@ import type { PublicSignField, PublicSignViewState } from '../src/lib/sign-api.t
 
 function renderVi(node: React.ReactElement): string {
   return renderToStaticMarkup(
-    <IntlProvider locale="vi" messages={catalog.vi}>
+    <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
       {node}
     </IntlProvider>,
   );
@@ -133,30 +133,37 @@ describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
 
     const html = renderVi(
       <SignCeremonyReadyView
-        token={'a'.repeat(43)}
         viewState={viewState}
-        pdfBytes={null}
-        loadingPdf={false}
-        pdfError={null}
-        activePage={1}
-        onPageChange={vi.fn()}
         answers={{
           [SAMPLE_TEXT_FIELD.id]: { valueText: INVALID_SYNTHETIC_MST },
           [SAMPLE_IMAGE_FIELD.id]: { signaturePngDataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
         }}
-        onUpdateAnswer={vi.fn()}
-        onOpenPad={vi.fn()}
-        onUploadAttachment={vi.fn()}
-        attachmentUploadingId={null}
-        attachmentErrors={{}}
-        attachmentPreviews={{}}
+        pdfBytes={null}
+        loadingPdf={false}
+        pdfError={null}
+        viewerRenderError={null}
+        pageNumber={1}
+        scale={1}
         consentChecked={false}
-        onConsentChange={vi.fn()}
+        canSubmit={false}
         submitting={false}
         submitError={null}
+        declineOpen={false}
+        declineReason=""
+        declining={false}
+        declineError={null}
+        padFieldId={null}
+        onPageChange={vi.fn()}
+        onScaleChange={vi.fn()}
+        onRenderStatusChange={vi.fn()}
+        onJumpToNext={vi.fn()}
+        onOpenPad={vi.fn()}
+        onUpdateAnswer={vi.fn()}
+        onConsentChange={vi.fn()}
         onSubmit={vi.fn()}
-        onOpenDecline={vi.fn()}
-        onOpenDelegate={vi.fn()}
+        onDeclineOpenChange={vi.fn()}
+        onDeclineReasonChange={vi.fn()}
+        onDeclineSubmit={vi.fn()}
         savedSignatures={[]}
       />,
     );
