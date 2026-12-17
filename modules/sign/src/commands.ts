@@ -3691,6 +3691,9 @@ const envelopePrepPages = defineCommand({
       .executeTakeFirst();
     if (
       !fileRow ||
+      !fileRow.storage_key ||
+      !fileRow.generation ||
+      !fileRow.sha256 ||
       fileRow.source !== 'sign_document' ||
       fileRow.content_type !== 'application/pdf' ||
       fileRow.sha256 !== input.newSha256
@@ -3701,6 +3704,9 @@ const envelopePrepPages = defineCommand({
         'Transformed PDF file must be an ingested application/pdf with source sign_document',
       );
     }
+    const newStorageKey = fileRow.storage_key;
+    const newGeneration = fileRow.generation;
+    const newFileSha256 = fileRow.sha256;
 
     let targetDoc: {
       id: string;
@@ -3824,9 +3830,9 @@ const envelopePrepPages = defineCommand({
         .updateTable('ludy_sign.envelope_document')
         .set({
           file_id: fileRow.id,
-          storage_key: fileRow.storage_key,
-          generation: fileRow.generation,
-          source_sha256: fileRow.sha256,
+          storage_key: newStorageKey,
+          generation: newGeneration,
+          source_sha256: newFileSha256,
           inspect_status: 'passed',
           inspect_error: null,
           page_count: input.pageCount,
@@ -3845,7 +3851,7 @@ const envelopePrepPages = defineCommand({
         envelopeId: row.id,
         documentId: targetDoc?.id ?? null,
         docIndex: targetDoc?.doc_index ?? 1,
-        sourceSha256: fileRow.sha256,
+        sourceSha256: newFileSha256,
         pages: input.pageTexts,
         now: ctx.now,
       });
@@ -3864,9 +3870,9 @@ const envelopePrepPages = defineCommand({
         .updateTable('ludy_sign.envelope')
         .set({
           source_file_id: fileRow.id,
-          source_storage_key: fileRow.storage_key,
-          source_generation: fileRow.generation,
-          source_sha256: fileRow.sha256,
+          source_storage_key: newStorageKey,
+          source_generation: newGeneration,
+          source_sha256: newFileSha256,
           inspect_status: 'passed',
           inspect_error: null,
           page_count: input.pageCount,
@@ -3885,9 +3891,9 @@ const envelopePrepPages = defineCommand({
         .updateTable('ludy_sign.envelope')
         .set({
           source_file_id: fileRow.id,
-          source_storage_key: fileRow.storage_key,
-          source_generation: fileRow.generation,
-          source_sha256: fileRow.sha256,
+          source_storage_key: newStorageKey,
+          source_generation: newGeneration,
+          source_sha256: newFileSha256,
           version: nextVersion,
           updated_at: ctx.now,
         })

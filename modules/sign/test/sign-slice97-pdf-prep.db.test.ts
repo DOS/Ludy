@@ -202,30 +202,27 @@ suite('eSign Slice 97 draft PDF page prep on PostgreSQL 17 (#9615)', () => {
       .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
       .register({ commands: signCommands, queries: signQueries });
 
-    const idOwnerA = await upsertIdentity(appDb, {
-      provider: 'password',
+    ownerA = await upsertIdentity(appDb, {
+      issuer: 'sign-pdf-prep',
       subject: 'prep-owner-a',
       email: 'prep-owner-a@example.com',
       name: 'Owner A',
     });
-    const idViewerA = await upsertIdentity(appDb, {
-      provider: 'password',
+    viewerA = await upsertIdentity(appDb, {
+      issuer: 'sign-pdf-prep',
       subject: 'prep-viewer-a',
       email: 'prep-viewer-a@example.com',
       name: 'Viewer A',
     });
-    const idOwnerB = await upsertIdentity(appDb, {
-      provider: 'password',
+    ownerB = await upsertIdentity(appDb, {
+      issuer: 'sign-pdf-prep',
       subject: 'prep-owner-b',
       email: 'prep-owner-b@example.com',
       name: 'Owner B',
     });
-    ownerA = idOwnerA.id;
-    viewerA = idViewerA.id;
-    ownerB = idOwnerB.id;
 
-    orgA = (await createOrg(appDb, { name: 'Prep Org A', slug: 'prep-org-a', ownerUserId: ownerA })).id;
-    orgB = (await createOrg(appDb, { name: 'Prep Org B', slug: 'prep-org-b', ownerUserId: ownerB })).id;
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Prep Org A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Prep Org B')).orgId;
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`,
