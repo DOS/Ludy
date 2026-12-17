@@ -78,6 +78,23 @@ export type MeetingTemplateSetDone = Awaited<ReturnType<LudyClient['meetings']['
 export type MeetingReaderResult = Awaited<ReturnType<LudyClient['meetings']['readers']['add']>>;
 export type MeetingDeleted = Awaited<ReturnType<LudyClient['meetings']['delete']>>;
 export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
+export type MeetingLinkKind = MeetingLink['kind'];
+export type MeetingAddableLinkKind = 'party' | 'deal' | 'project';
+export type MeetingLinkAddInput = Parameters<LudyClient['meetings']['links']['add']>[0];
+export type MeetingLinkRemoveInput = Parameters<LudyClient['meetings']['links']['remove']>[0];
+export type MeetingLinkRemoved = Awaited<ReturnType<LudyClient['meetings']['links']['remove']>>;
+export type MeetingLinkSuggested = Awaited<ReturnType<LudyClient['meetings']['links']['suggest']>>;
+export type MeetingSuggestedParty = MeetingLinkSuggested['parties'][number];
+export type MeetingSuggestedDeal = MeetingLinkSuggested['deals'][number];
+export type MeetingPartyChoice = Awaited<ReturnType<LudyClient['crm']['parties']['search']>>[number];
+export type MeetingDealOption = Awaited<ReturnType<LudyClient['crm']['deals']['byParty']>>[number];
+export type MeetingProjectOption = Awaited<ReturnType<LudyClient['projects']['list']>>['projects'][number];
+export type MeetingLabelsResult = Awaited<ReturnType<LudyClient['meetings']['label']['list']>>;
+export type MeetingLabelItem = MeetingLabelsResult['labels'][number];
+export type MeetingLabelAddInput = Parameters<LudyClient['meetings']['label']['add']>[0];
+export type MeetingLabelAdded = Awaited<ReturnType<LudyClient['meetings']['label']['add']>>;
+export type MeetingLabelRemoveInput = Parameters<LudyClient['meetings']['label']['remove']>[0];
+export type MeetingLabelRemoved = Awaited<ReturnType<LudyClient['meetings']['label']['remove']>>;
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
 export type OrgMemberSummary = OrgSummary['members'][number];
 export type MeetingSummaryTemplate = MeetingDetail['summaryTemplate'];
@@ -113,6 +130,18 @@ export const UPCOMING_AGENDA_PREVIEW_LIMIT = 3;
 export const AGENDA_PREP_DECISIONS_MAX = 3;
 export const AGENDA_PREP_ACTIONS_MAX = 3;
 export const AGENDA_PREP_LINE_MAX = 140;
+export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event', 'project'] as const;
+export const MEETING_ADDABLE_LINK_KINDS = ['party', 'deal', 'project'] as const;
+export const MEETING_LINK_SUGGEST_MAX = 5;
+export const MEETING_LINK_TARGETS_MAX = 20;
+export const PARTY_SEARCH_LIMIT = 20;
+export const PARTY_SEARCH_QUERY_MAX = 100;
+export const PARTY_SEARCH_MIN_CHARS = 2;
+export const MAX_DEAL_LOOKUP_PARTIES = 5;
+export const MAX_LINKABLE_PROJECTS = 50;
+export const MEETING_LABELS_MAX = 5;
+export const MEETING_LABEL_LENGTH_MAX = 40;
+export const MAX_ORG_LABEL_SUGGESTIONS = 12;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
 export const RESULT_SUMMARY_MAX = 8000;
@@ -1353,6 +1382,17 @@ export type MeetingFailureReasonKey =
   | 'not-attendees-visibility'
   | 'meeting-title-empty'
   | 'meeting-title-too-long'
+  | 'link-target-not-found'
+  | 'link-not-found'
+  | 'meeting-has-deal'
+  | 'meeting-has-project'
+  | 'deal-link-unavailable'
+  | 'project-link-unavailable'
+  | 'crm-module-disabled'
+  | 'projects-module-disabled'
+  | 'label-invalid'
+  | 'label-limit'
+  | 'label-not-found'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1414,6 +1454,17 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.settings.readers.error.notAttendeesVisibility'
   | 'meetings.detail.rename.validation.empty'
   | 'meetings.detail.rename.error.tooLong'
+  | 'meetings.detail.links.error.targetNotFound'
+  | 'meetings.detail.links.error.linkNotFound'
+  | 'meetings.detail.links.error.meetingHasDeal'
+  | 'meetings.detail.links.error.meetingHasProject'
+  | 'meetings.detail.links.error.dealUnavailable'
+  | 'meetings.detail.links.error.projectUnavailable'
+  | 'meetings.detail.links.error.crmDisabled'
+  | 'meetings.detail.links.error.projectsDisabled'
+  | 'meetings.detail.labels.error.invalid'
+  | 'meetings.detail.labels.error.limit'
+  | 'meetings.detail.labels.error.notFound'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1516,6 +1567,28 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.rename.validation.empty';
     case 'meeting-title-too-long':
       return 'meetings.detail.rename.error.tooLong';
+    case 'link-target-not-found':
+      return 'meetings.detail.links.error.targetNotFound';
+    case 'link-not-found':
+      return 'meetings.detail.links.error.linkNotFound';
+    case 'meeting-has-deal':
+      return 'meetings.detail.links.error.meetingHasDeal';
+    case 'meeting-has-project':
+      return 'meetings.detail.links.error.meetingHasProject';
+    case 'deal-link-unavailable':
+      return 'meetings.detail.links.error.dealUnavailable';
+    case 'project-link-unavailable':
+      return 'meetings.detail.links.error.projectUnavailable';
+    case 'crm-module-disabled':
+      return 'meetings.detail.links.error.crmDisabled';
+    case 'projects-module-disabled':
+      return 'meetings.detail.links.error.projectsDisabled';
+    case 'label-invalid':
+      return 'meetings.detail.labels.error.invalid';
+    case 'label-limit':
+      return 'meetings.detail.labels.error.limit';
+    case 'label-not-found':
+      return 'meetings.detail.labels.error.notFound';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1620,6 +1693,9 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'summary-status',
   'speaker-suggestions',
   'speaker-links',
+  'links',
+  'link-suggestions',
+  'labels',
 ]);
 
 /**
@@ -3462,6 +3538,531 @@ export function canDeleteMeeting(options: {
       options.role !== 'viewer' &&
       !options.isReadOnly &&
       !options.accessRevoked,
+  );
+}
+
+// --- Slice 3l: Post-meeting entity linking, Vy link suggestions, and meeting labels (#9610) ---
+
+export interface ResolvedMeetingLink {
+  id: string;
+  meetingId: string;
+  kind: MeetingLinkKind;
+  targetId: string;
+  displayName: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface MeetingLinksSnapshot {
+  links: ResolvedMeetingLink[];
+  crmUnavailable: boolean;
+  projectsUnavailable: boolean;
+}
+
+export interface MeetingProjectPickerItem {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface MeetingDealPickerItem {
+  id: string;
+  title: string;
+  partyId: string;
+  partyName: string;
+  stageKind: string;
+}
+
+const ADDABLE_LINK_KIND_SET: ReadonlySet<string> = new Set(MEETING_ADDABLE_LINK_KINDS);
+
+export function isAddableMeetingLinkKind(value: unknown): value is MeetingAddableLinkKind {
+  return typeof value === 'string' && ADDABLE_LINK_KIND_SET.has(value);
+}
+
+export function canViewMeetingLinks(options: { role: OrgRole }): boolean {
+  return options.role !== 'viewer';
+}
+
+export function canManageMeetingLinks(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export type VyLinkSuggestionsAvailability =
+  | 'available'
+  | 'ai-off'
+  | 'no-transcript'
+  | 'offline'
+  | 'hidden';
+
+export function resolveVyLinkSuggestionsAvailability(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasTranscript: boolean;
+  aiEnabled: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): VyLinkSuggestionsAvailability {
+  if (!options.isRecorder || options.role === 'viewer' || options.accessRevoked) {
+    return 'hidden';
+  }
+  if (options.isReadOnly) {
+    return 'offline';
+  }
+  if (!options.aiEnabled) {
+    return 'ai-off';
+  }
+  if (!options.hasTranscript) {
+    return 'no-transcript';
+  }
+  return 'available';
+}
+
+export function canRequestVyLinkSuggestions(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasTranscript: boolean;
+  aiEnabled: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return resolveVyLinkSuggestionsAvailability(options) === 'available';
+}
+
+export function canViewMeetingLabels(options: { role: OrgRole }): boolean {
+  return options.role !== 'viewer';
+}
+
+export function canManageMeetingLabels(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export function isOptionalModuleUnavailableError(
+  error: unknown,
+  entityNotFoundCodes: readonly string[] = [],
+): boolean {
+  if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+    return false;
+  }
+  const { code, status, message } = readErrorCodeAndStatus(error);
+  if (code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || code === 'APP_DISABLED') {
+    return true;
+  }
+  if (code && entityNotFoundCodes.includes(code)) {
+    return false;
+  }
+  if (status === 404 && (code === 'NOT_FOUND' || /mô-đun|module|chưa được bật|chưa bật|disabled/i.test(message))) {
+    return true;
+  }
+  return false;
+}
+
+export function isOptionalModuleForbiddenError(error: unknown): boolean {
+  if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+    return false;
+  }
+  const { code, status } = readErrorCodeAndStatus(error);
+  return code === 'FORBIDDEN' || status === 403;
+}
+
+export function meetingLinkKindLabelKey(
+  kind: MeetingLinkKind,
+):
+  | 'meetings.detail.links.kind.party'
+  | 'meetings.detail.links.kind.deal'
+  | 'meetings.detail.links.kind.project'
+  | 'meetings.detail.links.kind.calendarEvent' {
+  switch (kind) {
+    case 'party':
+      return 'meetings.detail.links.kind.party';
+    case 'deal':
+      return 'meetings.detail.links.kind.deal';
+    case 'project':
+      return 'meetings.detail.links.kind.project';
+    case 'calendar_event':
+      return 'meetings.detail.links.kind.calendarEvent';
+  }
+}
+
+export type MeetingLinkAddPayloadResult =
+  | { ok: true; payload: MeetingLinkAddInput }
+  | { ok: false; reason: 'invalid-input' };
+
+export function buildMeetingLinkAddPayload(input: {
+  meetingId: string;
+  kind: unknown;
+  targetId: string;
+}): MeetingLinkAddPayloadResult {
+  if (
+    !isValidUuid(input.meetingId) ||
+    !isValidUuid(input.targetId) ||
+    !isAddableMeetingLinkKind(input.kind)
+  ) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      kind: input.kind,
+      targetId: input.targetId,
+    },
+  };
+}
+
+export type MeetingLinkRemovePayloadResult =
+  | { ok: true; payload: MeetingLinkRemoveInput }
+  | { ok: false; reason: 'invalid-input' };
+
+export function buildMeetingLinkRemovePayload(input: {
+  meetingId: string;
+  linkId: string;
+}): MeetingLinkRemovePayloadResult {
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.linkId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      linkId: input.linkId,
+    },
+  };
+}
+
+const LINK_KIND_SORT_ORDER: Record<MeetingLinkKind, number> = {
+  party: 0,
+  deal: 1,
+  project: 2,
+  calendar_event: 3,
+};
+
+export function normalizeResolvedMeetingLinks(
+  links: readonly ResolvedMeetingLink[] | null | undefined,
+): ResolvedMeetingLink[] {
+  if (!Array.isArray(links) || links.length === 0) return [];
+  const seen = new Set<string>();
+  const out: ResolvedMeetingLink[] = [];
+  for (const link of links) {
+    if (!link || !isValidUuid(link.id) || !isValidUuid(link.targetId)) continue;
+    const key = link.id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanedName = typeof link.displayName === 'string' ? link.displayName.trim() : '';
+    out.push({
+      ...link,
+      displayName: cleanedName.length > 0 ? cleanedName : null,
+    });
+  }
+  return out.sort((a, b) => {
+    const kindDiff = LINK_KIND_SORT_ORDER[a.kind] - LINK_KIND_SORT_ORDER[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    const createdDiff = a.createdAt.localeCompare(b.createdAt);
+    return createdDiff !== 0 ? createdDiff : a.id.localeCompare(b.id);
+  });
+}
+
+export function suggestionDismissKey(kind: 'party' | 'deal', targetId: string): string {
+  return `${kind}:${targetId.trim().toLowerCase()}`;
+}
+
+export interface VisibleLinkSuggestions {
+  tainted: true;
+  ai: MeetingLinkSuggested['ai'];
+  parties: MeetingSuggestedParty[];
+  deals: MeetingSuggestedDeal[];
+}
+
+/**
+ * Filters Vy's tainted contact and deal link proposals against existing links and locally dismissed entries.
+ * Never mutates state or auto-links; every remaining item still requires explicit human confirmation.
+ */
+export function filterVisibleLinkSuggestions(input: {
+  suggested: MeetingLinkSuggested | null | undefined;
+  existingLinks: readonly Pick<ResolvedMeetingLink, 'kind' | 'targetId'>[];
+  dismissedKeys?: ReadonlySet<string>;
+}): VisibleLinkSuggestions | null {
+  if (!input.suggested) return null;
+  const linkedPartyIds = new Set<string>();
+  let hasDeal = false;
+  for (const link of input.existingLinks) {
+    if (link.kind === 'party') {
+      linkedPartyIds.add(link.targetId.toLowerCase());
+    } else if (link.kind === 'deal') {
+      hasDeal = true;
+    }
+  }
+  const dismissed = input.dismissedKeys ?? new Set<string>();
+
+  const seenParties = new Set<string>();
+  const parties: MeetingSuggestedParty[] = [];
+  for (const party of input.suggested.parties) {
+    if (!party || !isValidUuid(party.partyId)) continue;
+    const id = party.partyId.toLowerCase();
+    const name = party.name.trim();
+    if (name.length === 0 || linkedPartyIds.has(id) || seenParties.has(id)) continue;
+    if (dismissed.has(suggestionDismissKey('party', id))) continue;
+    seenParties.add(id);
+    parties.push({
+      partyId: party.partyId,
+      name,
+      mentions: Math.max(0, Math.trunc(party.mentions)),
+      invited: Boolean(party.invited),
+    });
+    if (parties.length >= MEETING_LINK_SUGGEST_MAX) break;
+  }
+
+  const seenDeals = new Set<string>();
+  const deals: MeetingSuggestedDeal[] = [];
+  if (!hasDeal) {
+    for (const deal of input.suggested.deals) {
+      if (!deal || !isValidUuid(deal.dealId) || !isValidUuid(deal.partyId)) continue;
+      const id = deal.dealId.toLowerCase();
+      const title = deal.title.trim();
+      const partyName = deal.partyName.trim();
+      if (title.length === 0 || seenDeals.has(id)) continue;
+      if (dismissed.has(suggestionDismissKey('deal', id))) continue;
+      seenDeals.add(id);
+      deals.push({
+        dealId: deal.dealId,
+        title,
+        partyId: deal.partyId,
+        partyName,
+        invited: Boolean(deal.invited),
+      });
+      if (deals.length >= MEETING_LINK_SUGGEST_MAX) break;
+    }
+  }
+
+  return {
+    tainted: true,
+    ai: input.suggested.ai,
+    parties,
+    deals,
+  };
+}
+
+export function filterAddablePartyChoices<T extends { id: string; name: string }>(input: {
+  candidates: readonly T[] | null | undefined;
+  existingLinks: readonly Pick<ResolvedMeetingLink, 'kind' | 'targetId'>[];
+}): T[] {
+  if (!Array.isArray(input.candidates) || input.candidates.length === 0) return [];
+  const linked = new Set<string>();
+  for (const link of input.existingLinks) {
+    if (link.kind === 'party') linked.add(link.targetId.toLowerCase());
+  }
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of input.candidates) {
+    if (!item || !isValidUuid(item.id)) continue;
+    const key = item.id.toLowerCase();
+    const name = item.name.trim();
+    if (name.length === 0 || linked.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...item, name });
+  }
+  return out;
+}
+
+export function filterAddableProjectChoices(input: {
+  projects: readonly MeetingProjectPickerItem[] | null | undefined;
+  query?: string;
+  existingProjectId?: string | null;
+}): MeetingProjectPickerItem[] {
+  if (!Array.isArray(input.projects) || input.projects.length === 0) return [];
+  const normalizedExisting = input.existingProjectId?.trim().toLowerCase() ?? '';
+  const needle = (input.query ?? '').trim().toLowerCase();
+  const seen = new Set<string>();
+  const out: MeetingProjectPickerItem[] = [];
+  for (const project of input.projects) {
+    if (!project || !isValidUuid(project.id)) continue;
+    const key = project.id.toLowerCase();
+    const name = project.name.trim();
+    if (name.length === 0 || key === normalizedExisting || seen.has(key)) continue;
+    if (needle.length > 0 && !name.toLowerCase().includes(needle)) continue;
+    seen.add(key);
+    out.push({ ...project, name });
+  }
+  return out;
+}
+
+export type MeetingLabelProblem = 'empty' | 'too_long' | 'control' | 'address' | 'digits';
+
+/**
+ * Matches `cleanLabelText` in `@ludy/kernel-contract/src/meeting-labels.ts`:
+ * normalizes NFC, collapses horizontal spaces/tabs/NBSP to one space, and trims ends.
+ * Preserves line breaks so `validateMeetingLabel` can reject them as `'control'`.
+ */
+export function cleanMeetingLabelText(text: string): string {
+  return text.normalize('NFC').replace(/[ \t\u00a0]+/g, ' ').trim();
+}
+
+/**
+ * Case-folded deduplication key matching `labelKey` in `@ludy/kernel-contract/src/meeting-labels.ts`.
+ */
+export function meetingLabelKey(text: string): string {
+  return cleanMeetingLabelText(text).toLowerCase();
+}
+
+/**
+ * Exact client-side mirror of `labelProblem` in `@ludy/kernel-contract/src/meeting-labels.ts`:
+ * rejects empty text, > 40 code points, control/bidi/invisible characters, `@`, and 7+ digit sequences (after NFKC).
+ */
+export function validateMeetingLabel(text: string): MeetingLabelProblem | null {
+  const clean = cleanMeetingLabelText(text);
+  if (clean === '') return 'empty';
+  if ([...clean].length > MEETING_LABEL_LENGTH_MAX) return 'too_long';
+  for (const ch of clean) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x061c ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x2069) ||
+      code === 0xfeff ||
+      (code >= 0xfff9 && code <= 0xfffb) ||
+      (code >= 0xe0000 && code <= 0xe007f)
+    ) {
+      return 'control';
+    }
+  }
+  if (clean.includes('@')) return 'address';
+  if (/\p{Nd}(?:[\s.\-/()+]*\p{Nd}){6,}/u.test(clean.normalize('NFKC'))) return 'digits';
+  return null;
+}
+
+export function meetingLabelProblemKey(
+  problem: MeetingLabelProblem,
+):
+  | 'meetings.detail.labels.problem.empty'
+  | 'meetings.detail.labels.problem.tooLong'
+  | 'meetings.detail.labels.problem.control'
+  | 'meetings.detail.labels.problem.address'
+  | 'meetings.detail.labels.problem.digits' {
+  switch (problem) {
+    case 'empty':
+      return 'meetings.detail.labels.problem.empty';
+    case 'too_long':
+      return 'meetings.detail.labels.problem.tooLong';
+    case 'control':
+      return 'meetings.detail.labels.problem.control';
+    case 'address':
+      return 'meetings.detail.labels.problem.address';
+    case 'digits':
+      return 'meetings.detail.labels.problem.digits';
+  }
+}
+
+export function hasDuplicateMeetingLabel(
+  labels: readonly Pick<MeetingLabelItem, 'label'>[],
+  candidate: string,
+): boolean {
+  const key = meetingLabelKey(candidate);
+  if (key.length === 0) return false;
+  return labels.some((entry) => meetingLabelKey(entry.label) === key);
+}
+
+/**
+ * Collects distinct valid labels already used across the org's cached meetings list,
+ * sorted by usage frequency (then Vietnamese locale), excluding labels already on this meeting.
+ */
+export function collectKnownOrgLabels(input: {
+  meetings: readonly Pick<MeetingListItem, 'labels'>[];
+  currentLabels: readonly Pick<MeetingLabelItem, 'label'>[];
+  limit?: number;
+}): string[] {
+  const max = Math.max(0, Math.min(input.limit ?? MAX_ORG_LABEL_SUGGESTIONS, 50));
+  if (max === 0) return [];
+  const excluded = new Set<string>();
+  for (const current of input.currentLabels) {
+    const key = meetingLabelKey(current.label);
+    if (key.length > 0) excluded.add(key);
+  }
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const meeting of input.meetings) {
+    if (!meeting || !Array.isArray(meeting.labels)) continue;
+    for (const raw of meeting.labels) {
+      if (typeof raw !== 'string') continue;
+      if (validateMeetingLabel(raw) !== null) continue;
+      const clean = cleanMeetingLabelText(raw);
+      const key = meetingLabelKey(clean);
+      if (excluded.has(key)) continue;
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, { label: clean, count: 1 });
+      }
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'vi'))
+    .slice(0, max)
+    .map((entry) => entry.label);
+}
+
+/**
+ * Updates cached `meetings.list` pages in React Query immediately after a label add/remove
+ * so `MeetingsListScreen` badges stay in sync without waiting for background refetch.
+ */
+export function updateMeetingLabelsInCaches(
+  qc: Pick<QueryClient, 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    labels: readonly string[];
+  },
+): void {
+  const userKey = input.userId ?? '';
+  const nextLabels = input.labels.slice(0, MEETING_LABELS_MAX);
+
+  qc.setQueriesData<InfiniteData<MeetingListItem[]>>(
+    { queryKey: ['meetings', 'list', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!Array.isArray(page)) return page;
+        let pageChanged = false;
+        const nextPage = page.map((item) => {
+          if (item.id !== input.meetingId) return item;
+          const same =
+            item.labels.length === nextLabels.length &&
+            item.labels.every((val, idx) => val === nextLabels[idx]);
+          if (same) return item;
+          pageChanged = true;
+          changed = true;
+          return { ...item, labels: [...nextLabels] };
+        });
+        return pageChanged ? nextPage : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
   );
 }
 

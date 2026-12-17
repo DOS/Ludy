@@ -8,6 +8,8 @@ import {
   ACTION_ITEM_TITLE_MAX,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildMeetingLinkAddPayload,
+  buildMeetingLinkRemovePayload,
   buildMeetingListInput,
   buildOpenActionsInput,
   buildSaveSummaryPayload,
@@ -16,21 +18,35 @@ import {
   buildUpcomingPrepCards,
   canEditActionItem,
   canManageMeetingMinutesLinks,
+  cleanMeetingLabelText,
   cleanSpeakerDisplayName,
   filterActiveOrgTemplates,
+  hasDuplicateMeetingLabel,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  isOptionalModuleForbiddenError,
+  isOptionalModuleUnavailableError,
   isRecorderUserId,
   MAX_BULK_ACCEPT_ITEMS,
+  MAX_DEAL_LOOKUP_PARTIES,
+  MAX_LINKABLE_PROJECTS,
+  MEETING_LINK_SUGGEST_MAX,
+  MEETING_LABELS_MAX,
+  meetingLabelKey,
+  normalizeResolvedMeetingLinks,
   offeredPositionsForItem,
+  PARTY_SEARCH_LIMIT,
+  PARTY_SEARCH_MIN_CHARS,
+  PARTY_SEARCH_QUERY_MAX,
   resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
   sanitizeUpcomingAgendaList,
   selectCleanActionItems,
   validateMeetingAskQuestion,
+  validateMeetingLabel,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
   type ActionItemCreated,
@@ -41,17 +57,27 @@ import {
   type ChartPosition,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
+  type MeetingAddableLinkKind,
   type MeetingAskAnswer,
   type MeetingAskLines,
   type MeetingAskStatus,
+  type MeetingDealPickerItem,
   type MeetingDeleted,
   type MeetingDetail,
   type MeetingDraftReviewed,
   type MeetingFailureReasonKey,
+  type MeetingLabelAdded,
+  type MeetingLabelItem,
+  type MeetingLabelRemoved,
   type MeetingLink,
+  type MeetingLinkRemoved,
+  type MeetingLinksSnapshot,
+  type MeetingLinkSuggested,
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingPartyChoice,
+  type MeetingProjectPickerItem,
   type MeetingReaderResult,
   type MeetingRenamed,
   type MeetingResultPublished,
@@ -78,6 +104,7 @@ import {
   type OpenActionItemsResult,
   type OpenActionOwnerScope,
   type OrgMemberSummary,
+  type ResolvedMeetingLink,
   type UpcomingAgendaEvent,
   type UpcomingPrepCard,
 } from './model.ts';
@@ -256,6 +283,33 @@ function mapMeetingError<T>(
   }
   if (code === 'MEETING_TITLE_TOO_LONG') {
     return { ok: false, reason: 'meeting-title-too-long', code };
+  }
+  if (code === 'LINK_TARGET_NOT_FOUND') {
+    return { ok: false, reason: 'link-target-not-found', code };
+  }
+  if (code === 'LINK_NOT_FOUND') {
+    return { ok: false, reason: 'link-not-found', code };
+  }
+  if (code === 'MEETING_HAS_DEAL') {
+    return { ok: false, reason: 'meeting-has-deal', code };
+  }
+  if (code === 'MEETING_HAS_PROJECT') {
+    return { ok: false, reason: 'meeting-has-project', code };
+  }
+  if (code === 'DEAL_LINK_UNAVAILABLE') {
+    return { ok: false, reason: 'deal-link-unavailable', code };
+  }
+  if (code === 'PROJECT_LINK_UNAVAILABLE') {
+    return { ok: false, reason: 'project-link-unavailable', code };
+  }
+  if (code === 'MEETING_LABEL_INVALID') {
+    return { ok: false, reason: 'label-invalid', code };
+  }
+  if (code === 'MEETING_LABEL_LIMIT') {
+    return { ok: false, reason: 'label-limit', code };
+  }
+  if (code === 'MEETING_LABEL_NOT_FOUND') {
+    return { ok: false, reason: 'label-not-found', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -1745,6 +1799,585 @@ export async function deleteMeeting(
       meetingId: input.meetingId,
     });
     return { ok: true, value: deleted };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3l: Post-meeting entity linking, Vy link suggestions, and meeting labels (#9610) ---
+
+function mapOptionalModuleError<T>(
+  error: unknown,
+  moduleKind: 'crm' | 'projects',
+  entityNotFoundCodes: readonly string[],
+  onKernelError?: (error: unknown) => void,
+): MeetingActionOutcome<T> {
+  if (isStepUpRequired(error) || isMfaRequired(error)) {
+    onKernelError?.(error);
+    return { ok: false, reason: 'kernel-step-up' };
+  }
+  if (isAuthBlockingError(error)) {
+    onKernelError?.(error);
+    return { ok: false, reason: 'auth' };
+  }
+  const { code } = readErrorCodeAndStatus(error);
+  if (
+    isOptionalModuleUnavailableError(error, entityNotFoundCodes) ||
+    isOptionalModuleForbiddenError(error)
+  ) {
+    return {
+      ok: false,
+      reason: moduleKind === 'crm' ? 'crm-module-disabled' : 'projects-module-disabled',
+      code,
+    };
+  }
+  const rate = isRateLimitedError(error);
+  if (rate.rateLimited) {
+    return {
+      ok: false,
+      reason: 'rate-limited',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (isLikelyNetworkError(error)) {
+    return { ok: false, reason: 'offline' };
+  }
+  return { ok: false, reason: 'refused', code };
+}
+
+/**
+ * Loads links for one meeting (`meetings.links.list`) and resolves display names for at most one
+ * linked Deal (`crm.deals.get`) and at most one linked Project (`projects.get`).
+ * Gracefully handles disabled/forbidden CRM or Projects modules without failing the links list.
+ */
+export async function loadMeetingLinks(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingLinksSnapshot>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  let rawLinks: MeetingLink[];
+  try {
+    rawLinks = await deps.client.meetings.links.list({ meetingId: input.meetingId });
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  let crmUnavailable = false;
+  let projectsUnavailable = false;
+
+  const dealLink = rawLinks.find(
+    (link) => link.kind === 'deal' && (!link.label || link.label.trim().length === 0) && isValidUuid(link.targetId),
+  );
+  const projectLink = rawLinks.find(
+    (link) => link.kind === 'project' && (!link.label || link.label.trim().length === 0) && isValidUuid(link.targetId),
+  );
+
+  const dealGetFn = (
+    deps.client as {
+      crm?: { deals?: { get?: (args: { dealId: string }) => Promise<{ title: string; partyName: string }> } };
+    }
+  ).crm?.deals?.get;
+  const projectGetFn = (
+    deps.client as {
+      projects?: { get?: (args: { id: string }) => Promise<{ name: string }> };
+    }
+  ).projects?.get;
+
+  const [dealRes, projectRes] = await Promise.allSettled([
+    dealLink && typeof dealGetFn === 'function'
+      ? dealGetFn({ dealId: dealLink.targetId })
+      : Promise.resolve(null),
+    projectLink && typeof projectGetFn === 'function'
+      ? projectGetFn({ id: projectLink.targetId })
+      : Promise.resolve(null),
+  ]);
+
+  let resolvedDealName: string | null = null;
+  if (dealRes.status === 'fulfilled' && dealRes.value) {
+    const title = typeof dealRes.value.title === 'string' ? dealRes.value.title.trim() : '';
+    const partyName = typeof dealRes.value.partyName === 'string' ? dealRes.value.partyName.trim() : '';
+    if (title.length > 0) {
+      resolvedDealName = partyName.length > 0 ? `${title} (${partyName})` : title;
+    }
+  } else if (dealRes.status === 'rejected') {
+    const err = dealRes.reason;
+    if (isStepUpRequired(err) || isMfaRequired(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'kernel-step-up' };
+    }
+    if (isAuthBlockingError(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'auth' };
+    }
+    if (
+      isOptionalModuleUnavailableError(err, ['DEAL_NOT_FOUND']) ||
+      isOptionalModuleForbiddenError(err)
+    ) {
+      crmUnavailable = true;
+    }
+  }
+
+  let resolvedProjectName: string | null = null;
+  if (projectRes.status === 'fulfilled' && projectRes.value) {
+    const name = typeof projectRes.value.name === 'string' ? projectRes.value.name.trim() : '';
+    if (name.length > 0) {
+      resolvedProjectName = name;
+    }
+  } else if (projectRes.status === 'rejected') {
+    const err = projectRes.reason;
+    if (isStepUpRequired(err) || isMfaRequired(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'kernel-step-up' };
+    }
+    if (isAuthBlockingError(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'auth' };
+    }
+    if (
+      isOptionalModuleUnavailableError(err, ['PROJECT_NOT_FOUND']) ||
+      isOptionalModuleForbiddenError(err)
+    ) {
+      projectsUnavailable = true;
+    }
+  }
+
+  const resolved: ResolvedMeetingLink[] = rawLinks.map((link) => {
+    let displayName: string | null =
+      typeof link.label === 'string' && link.label.trim().length > 0 ? link.label.trim() : null;
+    if (!displayName && dealLink && link.id === dealLink.id) {
+      displayName = resolvedDealName;
+    }
+    if (!displayName && projectLink && link.id === projectLink.id) {
+      displayName = resolvedProjectName;
+    }
+    return {
+      id: link.id,
+      meetingId: link.meetingId,
+      kind: link.kind,
+      targetId: link.targetId,
+      displayName,
+      createdBy: link.createdBy,
+      createdAt: link.createdAt,
+    };
+  });
+
+  return {
+    ok: true,
+    value: {
+      links: normalizeResolvedMeetingLinks(resolved),
+      crmUnavailable,
+      projectsUnavailable,
+    },
+  };
+}
+
+/**
+ * Links a Customer (`party`), Deal (`deal`), or Project (`project`) to a meeting (`meetings.links.add`).
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function addMeetingLink(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    kind: MeetingAddableLinkKind;
+    targetId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingLink>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildMeetingLinkAddPayload({
+    meetingId: input.meetingId,
+    kind: input.kind,
+    targetId: input.targetId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const added = await deps.client.meetings.links.add(built.payload);
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes an entity link from a meeting (`meetings.links.remove`) after explicit human confirmation.
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function removeMeetingLink(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    linkId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLinkRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
+
+  const built = buildMeetingLinkRemovePayload({
+    meetingId: input.meetingId,
+    linkId: input.linkId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.links.remove(built.payload);
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads Vy's tainted contact and deal link proposals (`meetings.links.suggest`) for the meeting recorder.
+ * Never auto-links any target; returns an empty tainted proposal cleanly when AI is off or no transcript exists.
+ */
+export async function loadMeetingLinkSuggestions(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    hasTranscript: boolean;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLinkSuggested>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled || !input.hasTranscript) {
+    return {
+      ok: true,
+      value: {
+        tainted: true,
+        ai: 'off',
+        parties: [],
+        deals: [],
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.links.suggest({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: {
+        tainted: true,
+        ai: raw.ai,
+        parties: Array.isArray(raw.parties) ? raw.parties.slice(0, MEETING_LINK_SUGGEST_MAX) : [],
+        deals: Array.isArray(raw.deals) ? raw.deals.slice(0, MEETING_LINK_SUGGEST_MAX) : [],
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Searches org customers/parties via `crm.parties.search` for post-meeting entity linking.
+ * Bounded by query length (2..100) and `PARTY_SEARCH_LIMIT`; degrades cleanly when CRM is disabled.
+ */
+export async function searchMeetingParties(
+  deps: MeetingActionDeps,
+  input: {
+    query: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    limit?: number;
+  },
+): Promise<MeetingActionOutcome<MeetingPartyChoice[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const rawTrimmed = input.query.replaceAll('\u0000', '').trim();
+  let trimmed = rawTrimmed.slice(0, PARTY_SEARCH_QUERY_MAX);
+  if (trimmed.length > 0 && rawTrimmed.length > PARTY_SEARCH_QUERY_MAX) {
+    const lastCode = trimmed.charCodeAt(trimmed.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
+  if (trimmed.length < PARTY_SEARCH_MIN_CHARS) {
+    return { ok: true, value: [] };
+  }
+  const limit = Math.max(1, Math.min(Math.trunc(input.limit ?? 10), PARTY_SEARCH_LIMIT));
+
+  try {
+    const found = await deps.client.crm.parties.search({ q: trimmed, limit });
+    return { ok: true, value: Array.isArray(found) ? found.slice(0, limit) : [] };
+  } catch (error) {
+    return mapOptionalModuleError(error, 'crm', ['PARTY_NOT_FOUND'], deps.onKernelError);
+  }
+}
+
+/**
+ * Loads CRM deals for linked customer parties via `crm.deals.byParty` (bounded to first 5 unique parties).
+ * Degrades cleanly when CRM is disabled or forbidden without revoking the Meetings session.
+ */
+export async function loadMeetingPartyDeals(
+  deps: MeetingActionDeps,
+  input: {
+    partyIds: readonly string[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingDealPickerItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const uniquePartyIds: string[] = [];
+  const seenParty = new Set<string>();
+  for (const rawId of input.partyIds) {
+    if (!isValidUuid(rawId)) continue;
+    const key = rawId.toLowerCase();
+    if (seenParty.has(key)) continue;
+    seenParty.add(key);
+    uniquePartyIds.push(rawId);
+    if (uniquePartyIds.length >= MAX_DEAL_LOOKUP_PARTIES) break;
+  }
+  if (uniquePartyIds.length === 0) {
+    return { ok: true, value: [] };
+  }
+
+  const results = await Promise.allSettled(
+    uniquePartyIds.map((partyId) => deps.client.crm.deals.byParty({ partyId })),
+  );
+
+  const seenDeals = new Set<string>();
+  const deals: MeetingDealPickerItem[] = [];
+  let firstError: unknown = null;
+  let crmDisabledError: unknown = null;
+  let fulfilledCount = 0;
+
+  for (const res of results) {
+    if (res.status === 'fulfilled') {
+      fulfilledCount += 1;
+      for (const deal of res.value ?? []) {
+        if (!deal || !isValidUuid(deal.id)) continue;
+        const key = deal.id.toLowerCase();
+        if (seenDeals.has(key)) continue;
+        seenDeals.add(key);
+        const title = deal.title.trim();
+        const partyName = deal.partyName.trim();
+        if (title.length === 0) continue;
+        deals.push({
+          id: deal.id,
+          title,
+          partyId: deal.partyId,
+          partyName,
+          stageKind: deal.stageKind,
+        });
+      }
+    } else {
+      const err = res.reason;
+      if (isStepUpRequired(err) || isMfaRequired(err)) {
+        deps.onKernelError?.(err);
+        return { ok: false, reason: 'kernel-step-up' };
+      }
+      if (isAuthBlockingError(err)) {
+        deps.onKernelError?.(err);
+        return { ok: false, reason: 'auth' };
+      }
+      if (
+        isOptionalModuleUnavailableError(err, ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND']) ||
+        isOptionalModuleForbiddenError(err)
+      ) {
+        crmDisabledError = crmDisabledError ?? err;
+      } else {
+        firstError = firstError ?? err;
+      }
+    }
+  }
+
+  if (fulfilledCount === 0) {
+    if (crmDisabledError) {
+      return mapOptionalModuleError(
+        crmDisabledError,
+        'crm',
+        ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND'],
+        deps.onKernelError,
+      );
+    }
+    if (firstError) {
+      return mapOptionalModuleError(
+        firstError,
+        'crm',
+        ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND'],
+        deps.onKernelError,
+      );
+    }
+  }
+
+  return { ok: true, value: deals };
+}
+
+/**
+ * Loads active/on-hold Projects (`projects.list`) that the recorder can link to a meeting.
+ * Degrades cleanly when the Projects module is disabled or forbidden without revoking Meetings.
+ */
+export async function loadMeetingLinkableProjects(
+  deps: MeetingActionDeps,
+  input: { isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingProjectPickerItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  try {
+    const res = await deps.client.projects.list({
+      status: ['active', 'on_hold'],
+      limit: MAX_LINKABLE_PROJECTS,
+    });
+    const seen = new Set<string>();
+    const out: MeetingProjectPickerItem[] = [];
+    for (const proj of res.projects ?? []) {
+      if (!proj || !isValidUuid(proj.id)) continue;
+      const key = proj.id.toLowerCase();
+      const name = proj.name.trim();
+      if (name.length === 0 || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: proj.id, name, status: proj.status });
+      if (out.length >= MAX_LINKABLE_PROJECTS) break;
+    }
+    return { ok: true, value: out };
+  } catch (error) {
+    return mapOptionalModuleError(error, 'projects', ['PROJECT_NOT_FOUND'], deps.onKernelError);
+  }
+}
+
+/**
+ * Loads plain-text labels attached to a meeting (`meetings.label.list`).
+ * Non-viewer members who can read the meeting see its labels.
+ */
+export async function loadMeetingLabels(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingLabelItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const res = await deps.client.meetings.label.list({ meetingId: input.meetingId });
+    const seen = new Set<string>();
+    const out: MeetingLabelItem[] = [];
+    for (const item of res.labels ?? []) {
+      if (!item || !isValidUuid(item.id)) continue;
+      const idKey = item.id.toLowerCase();
+      const label = cleanMeetingLabelText(item.label);
+      if (label.length === 0 || seen.has(idKey)) continue;
+      seen.add(idKey);
+      out.push({ id: item.id, label });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return { ok: true, value: out };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds a plain-text label to a meeting (`meetings.label.add`).
+ * Validates against the exact contract rules (max 40 code points, no control chars, no `@`, no 7+ digit runs),
+ * enforces the 5-label cap, and handles case-insensitive duplicates idempotently.
+ */
+export async function addMeetingLabel(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    label: string;
+    existingLabels?: readonly MeetingLabelItem[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingLabelAdded>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  const problem = validateMeetingLabel(input.label);
+  if (problem !== null) {
+    return { ok: false, reason: 'label-invalid' };
+  }
+  const cleaned = cleanMeetingLabelText(input.label);
+  const existing = input.existingLabels ?? [];
+  if (hasDuplicateMeetingLabel(existing, cleaned)) {
+    const matched = existing.find((item) => meetingLabelKey(item.label) === meetingLabelKey(cleaned));
+    if (matched) {
+      return {
+        ok: true,
+        value: {
+          meetingId: input.meetingId,
+          labelId: matched.id,
+          label: matched.label,
+          created: false,
+        },
+      };
+    }
+  }
+  if (existing.length >= MEETING_LABELS_MAX) {
+    return { ok: false, reason: 'label-limit' };
+  }
+
+  try {
+    const added = await deps.client.meetings.label.add({
+      meetingId: input.meetingId,
+      label: cleaned,
+    });
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a plain-text label from a meeting (`meetings.label.remove`) after explicit confirmation.
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function removeMeetingLabel(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    labelId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLabelRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId) || !isValidUuid(input.labelId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.label.remove({
+      meetingId: input.meetingId,
+      labelId: input.labelId,
+    });
+    return { ok: true, value: removed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
