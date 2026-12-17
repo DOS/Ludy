@@ -13,6 +13,7 @@ import {
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
   addTodoLocalDays,
+  isSopReviewOverdue,
   weekdayOf,
   zId,
   zNoteAcceptSummary,
@@ -22,7 +23,9 @@ import {
   zonedDate,
   zonedInstant,
   type Interval,
+  type NoteDocKind,
   type NoteKnowledgeCitation,
+  type NoteSopStatus,
   type NoteVyStatus,
   type NoteWritten,
   type ProjectTaskProjectEntry,
@@ -766,8 +769,10 @@ function buildKnowledgeExcerpt(body: string, title: string, keywords: readonly s
   return `…${slice}${suffix}`.slice(0, NOTE_KNOWLEDGE_QA_EXCERPT_MAX);
 }
 
-// Member-scoped caller RLS-filtered knowledge base search for @Vy Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049):
-// searches ONLY the caller's own private notes + shared org notes (never trashed notes, never another member's private notes).
+// Member-scoped caller RLS-filtered knowledge base search for @Vy Q&A (Wave 17A Slice 3, #8345; Wave 26 Slice 3, #9589; ADR-0037, ADR-0049):
+// searches ONLY the caller's own private notes + shared org notes (never trashed notes, never another member's private notes),
+// excludes archived notes/SOPs by default unless `includeArchived === true`, applies caller-scoped filters (`scope`, `notebookId`),
+// hydrates notebook & SOP governance metadata, and deterministically boosts active verified SOPs above rough notes.
 export const notesVyKnowledgeSearch = defineQuery({
   name: 'notes.vy.knowledge_search',
   input: zNoteKnowledgeSearchInput,
@@ -779,35 +784,101 @@ export const notesVyKnowledgeSearch = defineQuery({
     const rankQuery = keywords.length > 0 ? keywords.join(' ') : questionSlice;
     const candidateLimit = Math.min(40, Math.max(input.limit * 4, 24));
     const ilikeFallback = `%${escapeIlikePattern(questionSlice.slice(0, 64))}%`;
+    const scope = input.scope ?? 'all';
+    const includeArchived = input.includeArchived === true;
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_notes.note')
-      .select(['id', 'title', 'body', 'tags', 'visibility', 'editable_by_org', 'revision', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('deleted_at', 'is', null)
+    let query = ctx.trx
+      .selectFrom('ludy_notes.note as n')
+      .leftJoin('ludy_notes.notebook as nb', (join) =>
+        join
+          .onRef('nb.id', '=', 'n.notebook_id')
+          .on('nb.org_id', '=', ctx.orgId)
+          .on((eb) => eb.or([eb('nb.author_user_id', '=', userId), eb('nb.visibility', '=', 'org')])),
+      )
+      .select([
+        'n.id',
+        'n.title',
+        'n.body',
+        'n.tags',
+        'n.visibility',
+        'n.editable_by_org',
+        'n.revision',
+        'n.updated_at',
+        'n.doc_kind',
+        'n.sop_status',
+        'n.review_due_on',
+        'n.verified_at',
+        'n.archived_at',
+        'nb.name as notebook_name',
+      ])
+      .where('n.org_id', '=', ctx.orgId)
+      .where('n.deleted_at', 'is', null)
       // Defense-in-depth on top of PG SELECT RLS: caller sees only own private notes + shared org notes.
-      .where((eb) => eb.or([eb('author_user_id', '=', userId), eb('visibility', '=', 'org')]))
+      .where((eb) => eb.or([eb('n.author_user_id', '=', userId), eb('n.visibility', '=', 'org')]));
+
+    if (!includeArchived) {
+      query = query
+        .where('n.archived_at', 'is', null)
+        .where((eb) => eb.or([eb('n.sop_status', 'is', null), eb('n.sop_status', '<>', 'archived')]));
+    }
+
+    if (scope === 'active_sop') {
+      query = query.where('n.doc_kind', '=', 'sop').where('n.sop_status', '=', 'active');
+    } else if (scope === 'org') {
+      query = query.where('n.visibility', '=', 'org');
+    } else if (scope === 'private') {
+      query = query.where('n.visibility', '=', 'private').where('n.author_user_id', '=', userId);
+    }
+
+    if (input.notebookId !== undefined) {
+      // Require joined notebook row to be caller-readable (RLS + author/org check) so foreign private notebookIds yield 0 rows.
+      query = query.where('n.notebook_id', '=', input.notebookId).where('nb.id', 'is not', null);
+    }
+
+    const rows = await query
       .where((eb) => {
-        const predicates: Expression<SqlBool>[] = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
+        const predicates: Expression<SqlBool>[] = [sql<boolean>`n.search @@ ludy_kernel.search_query(${questionSlice})`];
         if (rankQuery !== questionSlice) {
-          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${rankQuery})`);
+          predicates.push(sql<boolean>`n.search @@ ludy_kernel.search_query(${rankQuery})`);
         }
         for (const kw of keywords) {
-          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${kw})`);
+          predicates.push(sql<boolean>`n.search @@ ludy_kernel.search_query(${kw})`);
         }
         if (keywords.length === 0) {
-          predicates.push(eb('title', 'ilike', ilikeFallback));
-          predicates.push(eb('body', 'ilike', ilikeFallback));
+          predicates.push(eb('n.title', 'ilike', ilikeFallback));
+          predicates.push(eb('n.body', 'ilike', ilikeFallback));
         }
         return eb.or(predicates);
       })
-      .orderBy(sql`COALESCE(pg_catalog.ts_rank(note.search, ludy_kernel.search_query(${rankQuery})), 0)`, 'desc')
-      .orderBy('updated_at', 'desc')
-      .orderBy('id', 'asc')
+      .orderBy(
+        sql`COALESCE(pg_catalog.ts_rank(n.search, ludy_kernel.search_query(${rankQuery})), 0)
+          + CASE
+              WHEN n.doc_kind = 'sop' AND n.sop_status = 'active' AND n.verified_at IS NOT NULL THEN 0.35
+              WHEN n.doc_kind = 'sop' AND n.sop_status = 'active' THEN 0.15
+              ELSE 0
+            END`,
+        'desc',
+      )
+      .orderBy('n.updated_at', 'desc')
+      .orderBy('n.id', 'asc')
       .limit(candidateLimit)
       .execute();
 
     const scored = rows.map((row) => {
+      const docKind: NoteDocKind = row.doc_kind === 'sop' ? 'sop' : 'note';
+      const sopStatus: NoteSopStatus | null =
+        docKind === 'sop'
+          ? row.sop_status === 'active' || row.sop_status === 'archived' || row.sop_status === 'draft'
+            ? row.sop_status
+            : 'draft'
+          : null;
+      const reviewDueOn = docKind === 'sop' ? (row.review_due_on ?? null) : null;
+      const verifiedAt = docKind === 'sop' && row.verified_at !== null ? new Date(row.verified_at).toISOString() : null;
+      const reviewOverdue = isSopReviewOverdue(docKind, sopStatus, reviewDueOn, todayIso);
+      const archivedAt = row.archived_at !== null ? new Date(row.archived_at).toISOString() : null;
+      const isActiveVerifiedSop = docKind === 'sop' && sopStatus === 'active' && verifiedAt !== null;
+
       const foldedTitle = foldKnowledgeText(row.title);
       const foldedTags = foldKnowledgeText(Array.isArray(row.tags) ? row.tags.join(' ') : '');
       const foldedBody = foldKnowledgeText(row.body);
@@ -825,20 +896,52 @@ export const notesVyKnowledgeSearch = defineQuery({
       if (keywords.length > 0 && matchedKeywords === keywords.length) {
         score += 6;
       }
+      // Deterministic ranking boost: prioritize active verified SOPs above rough notes and drafts; demote archived records when included.
+      if (archivedAt !== null || sopStatus === 'archived') {
+        score -= 3;
+      } else if (isActiveVerifiedSop) {
+        score += reviewOverdue ? 2 : 5;
+      } else if (docKind === 'sop' && sopStatus === 'active') {
+        score += reviewOverdue ? 1 : 2;
+      }
       const updatedMs = new Date(row.updated_at).getTime();
-      return { row, score, updatedMs };
+      return {
+        row,
+        docKind,
+        sopStatus,
+        reviewDueOn,
+        reviewOverdue,
+        verifiedAt,
+        archivedAt,
+        isActiveVerifiedSop,
+        score,
+        updatedMs,
+      };
     });
 
-    scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs || a.row.id.localeCompare(b.row.id));
+    scored.sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(b.isActiveVerifiedSop) - Number(a.isActiveVerifiedSop) ||
+        b.updatedMs - a.updatedMs ||
+        a.row.id.localeCompare(b.row.id),
+    );
 
-    return scored.slice(0, input.limit).map(({ row }) => ({
-      noteId: row.id,
-      title: row.title,
-      visibility: row.visibility as 'private' | 'org',
-      editableByOrg: Boolean(row.editable_by_org),
-      revision: row.revision,
-      updatedAt: new Date(row.updated_at).toISOString(),
-      excerpt: buildKnowledgeExcerpt(row.body, row.title, keywords),
+    return scored.slice(0, input.limit).map((item) => ({
+      noteId: item.row.id,
+      title: item.row.title,
+      visibility: item.row.visibility as 'private' | 'org',
+      editableByOrg: Boolean(item.row.editable_by_org),
+      revision: item.row.revision,
+      updatedAt: new Date(item.row.updated_at).toISOString(),
+      excerpt: buildKnowledgeExcerpt(item.row.body, item.row.title, keywords),
+      docKind: item.docKind,
+      sopStatus: item.sopStatus,
+      reviewDueOn: item.reviewDueOn,
+      reviewOverdue: item.reviewOverdue,
+      verifiedAt: item.verifiedAt,
+      archivedAt: item.archivedAt,
+      notebookName: item.row.notebook_name ?? null,
     }));
   },
 });

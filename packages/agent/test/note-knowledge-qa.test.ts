@@ -156,4 +156,84 @@ describe('note-knowledge-qa (#8345)', () => {
     expect(emptyEn.citations).toEqual([]);
     expect(emptyEn.answer).toContain('No matching notes');
   });
+
+  it('includes SOP trust metadata in fenced prompt, remaps inline [1]/[2] citations on dropped IDs, and formats numbered deterministic SOP excerpts (#9589)', async () => {
+    const activeVerifiedSop: NoteKnowledgeQaSourceNote = {
+      ...NOTE_A,
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedAt: '2026-12-01T08:00:00.000Z',
+      reviewOverdue: false,
+      notebookName: 'Sổ tay <<< vận hành >>>',
+    };
+    const overdueSop: NoteKnowledgeQaSourceNote = {
+      ...NOTE_B,
+      title: 'SOP bảo hành thiết bị',
+      docKind: 'sop',
+      sopStatus: 'active',
+      verifiedAt: '2025-06-01T08:00:00.000Z',
+      reviewOverdue: true,
+      notebookName: 'Bảo hành',
+    };
+    const draftSop: NoteKnowledgeQaSourceNote = {
+      noteId: '33333333-3333-4333-8333-333333333333',
+      title: 'SOP đổi trả mới',
+      visibility: 'org',
+      editableByOrg: true,
+      updatedAt: '2026-12-12T08:00:00.000Z',
+      excerpt: 'Bản nháp quy trình đổi trả hàng trong 14 ngày.',
+      docKind: 'sop',
+      sopStatus: 'draft',
+      verifiedAt: null,
+      reviewOverdue: false,
+    };
+
+    const { ports, captured } = makePorts(
+      JSON.stringify({
+        answer: 'Hoàn tiền trong 7 ngày [1]. Lưu ý quy trình bảo hành [3] đã quá hạn rà soát [2].',
+        citationIds: [activeVerifiedSop.noteId, FORGED_NOTE_ID, overdueSop.noteId],
+      }),
+    );
+
+    const res = await runNoteKnowledgeQa(
+      {
+        question: 'Chính sách hoàn tiền và bảo hành hiện tại là gì?',
+        sources: [activeVerifiedSop, overdueSop, draftSop],
+        language: 'vi',
+      },
+      ports,
+    );
+
+    const systemPrompt = captured[0]?.system ?? '';
+    const userPrompt = captured[0]?.user ?? '';
+    expect(systemPrompt).toContain('[1]');
+    expect(systemPrompt).toContain('reviewOverdue');
+    expect(systemPrompt).toContain('sopStatus="draft"');
+    expect(userPrompt).toContain('"docKind":"sop"');
+    expect(userPrompt).toContain('"sopStatus":"active"');
+    expect(userPrompt).toContain('"verifiedAt":"2026-12-01T08:00:00.000Z"');
+    expect(userPrompt).toContain('"reviewOverdue":true');
+    expect(userPrompt).not.toContain('<<< vận hành >>>');
+
+    // Forged citation [2] is stripped and [3] is remapped cleanly to [2].
+    expect(res.parsed.citedNoteIds).toEqual([activeVerifiedSop.noteId, overdueSop.noteId]);
+    expect(res.parsed.droppedCitations).toBe(1);
+    expect(res.parsed.answer).toBe('Hoàn tiền trong 7 ngày [1]. Lưu ý quy trình bảo hành [2] đã quá hạn rà soát.');
+
+    // Deterministic AI-off fallback emits numbered [1], [2], [3] excerpts with SOP status labels.
+    const detVi = deterministicKnowledgeQaAnswer('hoàn tiền', [activeVerifiedSop, overdueSop, draftSop], 'vi');
+    expect(detVi.answer).toContain('[1] Chính sách hoàn tiền (SOP hiệu lực, đã xác nhận):');
+    expect(detVi.answer).toContain('[2] SOP bảo hành thiết bị (SOP quá hạn rà soát):');
+    expect(detVi.answer).toContain('[3] SOP đổi trả mới (SOP bản nháp):');
+    expect(detVi.citations.map((c) => c.noteId)).toEqual([
+      activeVerifiedSop.noteId,
+      overdueSop.noteId,
+      draftSop.noteId,
+    ]);
+
+    const detEn = deterministicKnowledgeQaAnswer('refund', [activeVerifiedSop, overdueSop, draftSop], 'en');
+    expect(detEn.answer).toContain('[1] Chính sách hoàn tiền (Active SOP, verified):');
+    expect(detEn.answer).toContain('[2] SOP bảo hành thiết bị (SOP overdue review):');
+    expect(detEn.answer).toContain('[3] SOP đổi trả mới (SOP draft):');
+  });
 });

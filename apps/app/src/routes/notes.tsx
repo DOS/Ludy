@@ -3123,11 +3123,23 @@ export function NotesPage() {
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const workspaceMoreBtnRef = useRef<HTMLButtonElement>(null);
   const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  const [knowledgeQaInitialQuestion, setKnowledgeQaInitialQuestion] = useState(
+    search.askVy === '1' && search.askQ ? search.askQ : '',
+  );
+  const prevQaSlugRef = useRef(slug);
   const [wikiAuditOpen, setWikiAuditOpen] = useState(false);
   useEffect(() => {
+    if (prevQaSlugRef.current !== slug) {
+      prevQaSlugRef.current = slug;
+      setKnowledgeQaOpen(search.askVy === '1');
+      setKnowledgeQaInitialQuestion(search.askVy === '1' && search.askQ ? search.askQ : '');
+    }
     if (search.askVy === '1') {
+      if (search.askQ) {
+        setKnowledgeQaInitialQuestion(search.askQ);
+      }
       setKnowledgeQaOpen(true);
-      const { askVy: _ignored, ...rest } = search;
+      const { askVy: _ignored, askQ: _ignoredQ, ...rest } = search;
       void navigate({ to: '/$slug/notes', params: { slug }, search: rest, replace: true });
     }
   }, [search, navigate, slug]);
@@ -4047,7 +4059,21 @@ export function NotesPage() {
           <NoteKnowledgeQaPanel
             slug={slug}
             open={knowledgeQaOpen}
-            onOpenChange={setKnowledgeQaOpen}
+            onOpenChange={(nextOpen) => {
+              setKnowledgeQaOpen(nextOpen);
+              if (!nextOpen) setKnowledgeQaInitialQuestion('');
+            }}
+            initialQuestion={knowledgeQaInitialQuestion}
+            notebooks={notebooksList}
+            canSaveAsNote={writer}
+            onSavedNoteCreated={() => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              void refreshNotes();
+            }}
+            onOpenSavedNote={(noteId) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              go({ list: 'mine', note: noteId });
+            }}
             onSelectCitation={(citation) => {
               go({
                 list: citation.visibility === 'org' ? 'shared' : 'mine',
