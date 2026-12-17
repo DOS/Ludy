@@ -171,6 +171,14 @@ body,
   body:has(.note-print-sheet) #root {
     display: none;
   }
+  body:has(.voucher-print-sheet) > :not(.voucher-print-sheet) {
+    display: none !important;
+  }
+  .voucher-print-sheet {
+    color-scheme: light;
+    background: #fff;
+    color: #000;
+  }
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
   body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],
   body:has(.note-print-sheet) [data-slot='dialog-overlay'],
