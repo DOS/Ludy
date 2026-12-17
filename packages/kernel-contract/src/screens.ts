@@ -12,6 +12,8 @@ const KERNEL_SCREENS = {
   routes: [
     // What waits for the user in this org today (#1249): the landing page of an org (#3225), first in the app switcher and an app of no one.
     { path: 'overview' },
+    // Vy Proactive Workspace (#9274)
+    { path: 'vy' },
     // The AI Inbox of proposals: the first tab ("Chờ duyệt") of Tài chính > Chứng từ (#3225), where finance runs.
     { path: 'inbox', app: 'finance', find: 'inbox' },
     { path: 'inbox/$id', app: 'finance' },
