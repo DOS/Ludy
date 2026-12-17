@@ -55,7 +55,12 @@ describe('desktop security boundaries invariants', () => {
     expect(mainSrc).not.toContain('contextIsolation: false');
     expect(mainSrc).not.toContain('sandbox: false');
     expect(mainSrc).not.toContain('webSecurity: false');
-    expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
+    if (mainSrc.includes('isAllowedDesktopNavigationOrigin')) {
+      expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
+      expect(mainSrc).toContain("contents.on('will-redirect', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
+    } else {
+      expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
+    }
     expect(mainSrc).toContain("contents.setWindowOpenHandler(() => ({ action: 'deny' }));");
 
     expect(uiBundleSrc).toContain("default-src 'self'");
