@@ -84,13 +84,19 @@ function makePreview(): CrmEnrichmentPreviewOutput {
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  aiEnabled: false,
   coverage: null as CrmEnrichmentCoverageOutput | null,
   preview: null as CrmEnrichmentPreviewOutput | null,
   hygiene: null as CrmHygieneSummaryOutput | null,
   dyHint: null as CrmEnrichmentDyHintOutput | null,
   websiteProbe: null as CrmEnrichmentWebsiteProbeOutput | null,
+  previewInputs: [] as Array<Record<string, unknown>>,
   applyCalls: [] as Array<Record<string, unknown>>,
   applyError: null as unknown,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'crm'], aiEnabled: testState.aiEnabled }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -111,7 +117,12 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
                 if (route === 'crm.enrichment.coverage') return testState.coverage;
-                if (route === 'crm.enrichment.preview') return testState.preview;
+                if (route === 'crm.enrichment.preview') {
+                  if (opts?.input && typeof opts.input === 'object') {
+                    testState.previewInputs.push(opts.input as Record<string, unknown>);
+                  }
+                  return testState.preview;
+                }
                 if (route === 'crm.enrichment.hygiene') return testState.hygiene;
                 if (route === 'chart.get') return { agents: [] };
                 if (route === 'chart.templates') return [];
@@ -225,7 +236,9 @@ describe('CrmEnrichmentPanel (#8943)', () => {
   let activeRoot: ReturnType<typeof createRoot> | null = null;
 
   beforeEach(() => {
+    testState.aiEnabled = false;
     testState.coverage = makeCoverage();
+    testState.previewInputs = [];
     testState.preview = makePreview();
     testState.hygiene = {
       bouncedEmails: [
@@ -499,6 +512,132 @@ describe('CrmEnrichmentPanel (#8943)', () => {
           field: 'address',
           value: '20 Lê Lợi, Quận 1',
           source: 'vietnam_mst_lookup',
+        },
+      ],
+    });
+  });
+
+  it('renders signature/quote/booking provenance badges, createCompany badge & payload, AI toggle, and zero Hoi Dy buttons (#9547)', async () => {
+    testState.aiEnabled = true;
+    testState.preview = {
+      items: [
+        {
+          id: '00000000-0000-4000-8000-000000000031:job_title:email_signature',
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyKind: 'person',
+          partyName: 'Nguyen Thi Lan',
+          partyVersion: 1,
+          field: 'job_title',
+          source: 'email_signature',
+          sourceLabel: 'Truong phong Mua hang',
+          currentValue: null,
+          proposedValue: 'Truong phong Mua hang',
+          refinedByAi: true,
+          isHumanVerified: false,
+          tainted: true,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000031:company:quote',
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyKind: 'person',
+          partyName: 'Nguyen Thi Lan',
+          partyVersion: 1,
+          field: 'company',
+          source: 'quote',
+          sourceLabel: 'BG-9547',
+          currentValue: null,
+          proposedValue: 'Cong ty TNHH Tan Tien',
+          proposedLabel: 'Cong ty TNHH Tan Tien',
+          createCompany: true,
+          isHumanVerified: false,
+          tainted: true,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000032:phone:booking',
+          partyId: '00000000-0000-4000-8000-000000000032',
+          partyKind: 'person',
+          partyName: 'Tran Van Hung',
+          partyVersion: 1,
+          field: 'phone',
+          source: 'booking',
+          sourceLabel: '0900000004',
+          currentValue: null,
+          proposedValue: '0900000004',
+          isHumanVerified: false,
+          tainted: true,
+        },
+      ],
+      partiesScanned: 3,
+      taxLookupEnabled: true,
+      taxLookupApplied: false,
+      taxLookupStopReason: null,
+      aiSignatureState: 'paused',
+      aiSignatureApplied: false,
+    };
+
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <CrmEnrichmentPanel canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-open-preview"]')), 'open preview btn');
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-open-preview"]') as FakeDomNode);
+    });
+
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-source-email_signature"]')), 'sheet rendered');
+    const sheet = rootNode.querySelector('[data-testid="enrichment-preview-sheet"]') as FakeDomNode;
+    expect(sheet.textContent).toContain('Chữ ký email');
+    expect(sheet.textContent).toContain('Báo giá');
+    expect(sheet.textContent).toContain('Lịch hẹn');
+    expect(sheet.textContent).toContain('Tạo công ty mới');
+    expect(sheet.textContent).toContain('Gợi ý AI');
+    expect(sheet.textContent).not.toContain('Hỏi Dy');
+    expect(rootNode.querySelector('[data-testid="enrichment-ai-signature-status"]')?.textContent).toContain('tạm dừng');
+
+    // Toggle includeAiSignature checkbox -> triggers preview query with includeAiSignature: true.
+    const aiToggle = rootNode.querySelector('[data-testid="enrichment-include-ai-signature"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(aiToggle);
+    });
+    await waitUntil(() => testState.previewInputs.some((inp) => inp.includeAiSignature === true), 'ai toggle query');
+
+    // Select createCompany candidate and apply -> forwards createCompany: true to crm.enrichment.apply.
+    const candidateCheckboxes = sheet.querySelectorAll('[role="checkbox"]');
+    const companyCheckbox = candidateCheckboxes.find((el) =>
+      String(el.getAttribute('aria-label') ?? '').includes('Công ty') &&
+      String(el.getAttribute('aria-label') ?? '').includes('Nguyen Thi Lan'),
+    );
+    expect(companyCheckbox).toBeDefined();
+    await act(async () => {
+      clickNode(companyCheckbox!);
+    });
+    const applyBtn = rootNode.querySelector('[data-testid="enrichment-apply-button"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(applyBtn);
+    });
+    await waitUntil(() => testState.applyCalls.length === 1, 'company create apply');
+    expect(testState.applyCalls[0]).toMatchObject({
+      items: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000031',
+          expectedVersion: 1,
+          field: 'company',
+          value: 'Cong ty TNHH Tan Tien',
+          source: 'quote',
+          createCompany: true,
         },
       ],
     });

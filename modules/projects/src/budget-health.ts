@@ -36,6 +36,18 @@ const THIRTY = new Decimal(30);
 const EIGHTY = new Decimal(80);
 const MILESTONE_CONTEXT_LIMIT = 5;
 
+const LEGACY_IANA_TIMEZONES: Readonly<Record<string, string>> = {
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+};
+
+function canonicalTimeZone(tz: string | null | undefined): string {
+  const raw = tz ?? DEFAULT_TIME_ZONE;
+  return LEGACY_IANA_TIMEZONES[raw] ?? raw;
+}
+
 export interface MonthlyTimeBucket {
   billableMinutes: number;
   nonBillableMinutes: number;
@@ -302,7 +314,7 @@ export const projectBudgetRetainerRollover = defineQuery({
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     const months = input.months ?? PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT;
-    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const timeZone = canonicalTimeZone(input.timeZone);
 
     const { rows: clockRows } = await sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(ctx.trx);
     const nowDate = clockRows[0]?.now_ts ? new Date(clockRows[0].now_ts) : new Date();
@@ -354,7 +366,7 @@ export const projectBudgetHealthInputs = defineQuery({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const months = input.months ?? PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT;
-    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const timeZone = canonicalTimeZone(input.timeZone);
 
     const { rows: metaRows } = await sql<{
       now_ts: Date | string;

@@ -1562,6 +1562,8 @@ export const KERNEL_ERROR_CODES = [
   'LEGAL_ENTITY_REQUIRED',
   'LEGAL_ENTITY_NOT_ALLOWED',
   'SOURCE_LEGAL_ENTITY',
+  // Document request bank-line ownership & existence validation (#9562).
+  'DOCUMENT_REQUEST_BANK_LINE_INVALID',
   // The expense variance card compares only a month that has ended (#4392).
   'MONTH_NOT_ENDED',
   // Marking an entry as reviewed on the unusual entries card needs the entry to be a hit of that month (#5182).
@@ -2872,10 +2874,11 @@ export const KERNEL_ERROR_CODES = [
   'FCT_ZERO_TAX',
   'PURCHASE_DOCUMENT_NOT_FOUND',
   'TT58_BOOK_NOT_APPLICABLE',
-  // CRM data enrichment (#8943, #9083).
+  // CRM data enrichment (#8943, #9083, #9547).
   'COMPANY_NOT_FOUND',
   'DUPLICATE_ENRICHMENT_FIELD',
   'INVALID_COMPANY_ID',
+  'INVALID_COMPANY_NAME',
   'INVALID_COMPANY_TARGET',
   'INVALID_PARTY_KIND',
   'NO_ACTIVE_HYGIENE_RISK',

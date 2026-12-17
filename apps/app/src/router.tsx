@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -963,9 +963,56 @@ function HouseholdScreen() {
 }
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
+type HrEmployeesTabParam =
+  | 'directory'
+  | 'records'
+  | 'approvals'
+  | 'settings'
+  | 'probation'
+  | 'offboarding'
+  | 'contracts';
+
+interface HrEmployeesSearch {
+  action?: 'new';
+  employeeId?: string;
+  tab?: HrEmployeesTabParam;
+  focus?: 'probation' | 'expiring';
+}
+
+const HR_EMPLOYEES_TABS: ReadonlySet<string> = new Set([
+  'directory',
+  'records',
+  'approvals',
+  'settings',
+  'probation',
+  'offboarding',
+  'contracts',
+]);
+const HR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseHrEmployeesSearch(search: Record<string, unknown>): HrEmployeesSearch {
+  const out: HrEmployeesSearch = {};
+  if (search.action === 'new') out.action = 'new';
+  if (typeof search.employeeId === 'string' && HR_UUID_RE.test(search.employeeId)) {
+    out.employeeId = search.employeeId.toLowerCase();
+  }
+  if (typeof search.tab === 'string' && HR_EMPLOYEES_TABS.has(search.tab)) {
+    out.tab = search.tab as HrEmployeesTabParam;
+  }
+  if (search.focus === 'probation' || search.focus === 'expiring') {
+    out.focus = search.focus;
+  }
+  return out;
+}
+
 // The HR app's staff list (#2530), with the hr module: owners and admins only.
 // Sensitive HR reads log access in Runtime.query(), so they are intentionally not prefetched on hover (#7905).
-const hrEmployeesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/employees', component: HrEmployeesPage });
+const hrEmployeesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/employees',
+  validateSearch: parseHrEmployeesSearch,
+  component: HrEmployeesPage,
+});
 const hrAttendanceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/attendance', remountDeps: ({ params }) => params, component: HrAttendancePage });
 // Lightweight recruiting (#3425): job openings, candidate pipeline, calendar interviews, 1-click hire and Ly brief.
 const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/recruiting', component: HrRecruitingPage });
@@ -974,8 +1021,50 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
+type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin';
+
+interface HrMySearch {
+  tab?: HrMyTabParam;
+  runId?: string;
+  timesheetPeriodId?: string;
+  qr?: string;
+}
+
+const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin']);
+
+export function parseHrMySearch(search: Record<string, unknown>): HrMySearch {
+  const out: HrMySearch = {};
+  if (typeof search.tab === 'string' && HR_MY_TABS.has(search.tab)) {
+    out.tab = search.tab as HrMyTabParam;
+  }
+  if (typeof search.runId === 'string' && HR_UUID_RE.test(search.runId)) {
+    out.runId = search.runId.toLowerCase();
+  }
+  if (typeof search.timesheetPeriodId === 'string' && HR_UUID_RE.test(search.timesheetPeriodId)) {
+    out.timesheetPeriodId = search.timesheetPeriodId.toLowerCase();
+  }
+  if (typeof search.qr === 'string') {
+    const qr = search.qr.trim();
+    if (qr !== '' && qr.length <= HR_ATTENDANCE_QR_TOKEN_MAX) {
+      out.qr = qr;
+    }
+  }
+  return out;
+}
+
 // Sensitive HR self-service profile reads log access in Runtime.query(), so intentionally not prefetched on hover (#7905).
-const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });
+const hrMyRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/my',
+  validateSearch: parseHrMySearch,
+  remountDeps: ({ params, search }) => ({
+    ...params,
+    tab: search.tab,
+    runId: search.runId,
+    timesheetPeriodId: search.timesheetPeriodId,
+  }),
+  component: HrSelfServicePage,
+});
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });

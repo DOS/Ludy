@@ -16,6 +16,7 @@
 #   deploy.sh check-auth-settings <file>
 #   deploy.sh check-modules <list>
 #   deploy.sh check-meetings-ai <file>
+#   deploy.sh check-mcp-oauth <file>
 #
 # compose.pilot.yml (the pilot's split API and worker, #2133) is taken from the directory of the --compose file and
 # staged with the release; the host chooses the layout by listing it in COMPOSE_FILE of the env file. A --compose file
@@ -4387,10 +4388,9 @@ meetings_ai_set_names() {
 # Opt-in MCP OAuth settings (#9505). Writes the allowlisted MCP OAuth settings
 # into the host's env file via --mcp-oauth-settings <file> using the same single dated backup and rollback path.
 MCP_OAUTH_SETTING_NAMES=(OAUTH_SERVER OAUTH_JWKS OAUTH_COOKIE_KEYS OPENAI_APPS_CHALLENGE_TOKEN)
-MCP_OAUTH_NON_SECRET_NAMES=(OAUTH_SERVER OPENAI_APPS_CHALLENGE_TOKEN)
 MCP_OAUTH_LINES=()
 
-# mcp_oauth_settings_load <file>: checks the file with shell builtins only and builds MCP_OAUTH_LINES.
+# mcp_oauth_settings_load <file>: validates the file and builds MCP_OAUTH_LINES.
 # Prints the names that fail, never a value. Returns 1 when anything fails.
 mcp_oauth_settings_load() {
   local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
@@ -4402,6 +4402,11 @@ mcp_oauth_settings_load() {
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
+    if [[ "$line" == *$'\r'* ]]; then
+      err 'a line of the MCP OAuth settings contains a carriage return'
+      bad=1
+      continue
+    fi
     if ! [[ "$line" =~ ^([A-Z][A-Z0-9_]{0,63})=(.*)$ ]]; then
       err 'a line of the MCP OAuth settings is not NAME=value'
       bad=1
@@ -4430,52 +4435,61 @@ mcp_oauth_settings_load() {
   fi
   ((bad == 0)) || return 1
 
-  if [ -z "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then MCP_OAUTH_SET[OAUTH_SERVER]='off'; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_JWKS]+x}" ]; then MCP_OAUTH_SET[OAUTH_JWKS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]+x}" ]; then MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]=''; fi
-
-  if [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
     err 'OAUTH_SERVER must be on or off'
     bad=1
   fi
-  
-  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
-    if ! command -v jq >/dev/null || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; .crv == "P-256" and .kty == "EC" and .kid != null and .d != null))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
-      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
+
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    if ! command -v jq >/dev/null; then
+      err 'jq is required to validate OAUTH_JWKS'
+      bad=1
+    elif [[ "${MCP_OAUTH_SET[OAUTH_JWKS]}" == *'$'* ]] || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; type == "object" and .crv == "P-256" and .kty == "EC" and (.kid | type == "string" and length > 0) and (.d | type == "string" and length > 0)))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
+      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including non-empty string kid and d'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_JWKS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
     if ! [[ "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" =~ ^[A-Za-z0-9+/=]{32,}(,[A-Za-z0-9+/=]{32,})*$ ]]; then
       err 'OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings (each at least 32 chars)'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_COOKIE_KEYS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" ]; then
-    local challenge_re='^[ -~]{1,4096}$'
-    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
-      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
+    local challenge_re='^[A-Za-z0-9._:+/=-]+$'
+    if ((${#MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]} > 4096)) || ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
+      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a safe dotenv token (1-4096 chars of A-Za-z0-9._:+/=-)'
       bad=1
     fi
   fi
 
   ((bad == 0)) || return 1
 
-  # Commit.
-  for key in "${MCP_OAUTH_SETTING_NAMES[@]}"; do
-    if [ -n "${MCP_OAUTH_SET[$key]+x}" ]; then
-      MCP_OAUTH_LINES+=("$key=${MCP_OAUTH_SET[$key]}")
-    fi
-  done
+  # Commit only keys that are explicitly configured (never append empty secret placeholders).
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_SERVER=${MCP_OAUTH_SET[OAUTH_SERVER]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_JWKS=${MCP_OAUTH_SET[OAUTH_JWKS]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_COOKIE_KEYS=${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then
+    MCP_OAUTH_LINES+=("OPENAI_APPS_CHALLENGE_TOKEN=${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}")
+  fi
+  if ((${#MCP_OAUTH_LINES[@]} == 0)); then
+    err 'the MCP OAuth settings file sets no values'
+    return 1
+  fi
   return 0
 }
 
@@ -4518,6 +4532,7 @@ restore_env_of() {
   case "$kind" in
     module) ENV_CHANGE_LABEL='the module settings' ;;
     meetings-ai) ENV_CHANGE_LABEL='the meetings AI settings' ;;
+    mcp-oauth) ENV_CHANGE_LABEL='the MCP OAuth settings' ;;
     *) ENV_CHANGE_LABEL='the identity provider settings' ;;
   esac
   ENV_UNDO_KIND="$kind"
@@ -4621,7 +4636,7 @@ auth_settings_probe() {
 }
 
 # apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1]: writes AUTH_LINES,
-# LUDY_MODULES=<list>, and/or MEETINGS_AI_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
+# LUDY_MODULES=<list>, MEETINGS_AI_LINES, and/or MCP_OAUTH_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
 # next to it (mode 600).
 # Returns 0 (done, or the file already had exactly these settings: then no copy is made), 1 (nothing changed) or 2 (the write
 # failed and the file could not be put back: the copy is kept and named).
@@ -4655,15 +4670,9 @@ apply_env_settings() {
     fi
   fi
   if ((has_mcp_oauth)); then
-    for key in "${MCP_OAUTH_NON_SECRET_NAMES[@]}"; do
-      managed[$key]=1
+    for line in "${MCP_OAUTH_LINES[@]}"; do
+      managed[${line%%=*}]=1
     done
-    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
-      managed[OAUTH_JWKS]=1
-    fi
-    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
-      managed[OAUTH_COOKIE_KEYS]=1
-    fi
   fi
 
 
@@ -4740,6 +4749,12 @@ apply_env_settings() {
     fi
     if ((has_meetings_ai)); then
       for line in "${MEETINGS_AI_LINES[@]}"; do
+        printf '%s%s\n' "$line" "$cr"
+        written_count=$((written_count + 1))
+      done
+    fi
+    if ((has_mcp_oauth)); then
+      for line in "${MCP_OAUTH_LINES[@]}"; do
         printf '%s%s\n' "$line" "$cr"
         written_count=$((written_count + 1))
       done
@@ -5147,6 +5162,12 @@ do_deploy() {
         meetings_ai_given=1
         shift 2
         ;;
+      --mcp-oauth-settings)
+        (($# >= 2)) || die "$EXIT_USAGE" '--mcp-oauth-settings requires a file path'
+        mcp_oauth_settings="$2"
+        mcp_oauth_given=1
+        shift 2
+        ;;
       --modules)
         (($# >= 2)) || die "$EXIT_USAGE" '--modules requires a comma-separated module list'
         modules_list="$2"
@@ -5210,7 +5231,7 @@ do_deploy() {
   if ((mcp_oauth_given)); then
     valid_path "$mcp_oauth_settings" || die "$EXIT_USAGE" "--mcp-oauth-settings must be an absolute path without spaces: '$mcp_oauth_settings'"
     case "/$mcp_oauth_settings/" in
-      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain 047..047: '$mcp_oauth_settings'" ;;
+      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain '..': '$mcp_oauth_settings'" ;;
     esac
     if [ "$mcp_oauth_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$mcp_oauth_settings" -ef "$compose" ]; then
       die "$EXIT_USAGE" "--mcp-oauth-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed"
@@ -5272,6 +5293,9 @@ do_deploy() {
   fi
   if [ -n "$meetings_ai_settings" ]; then
     log "meetings AI settings given: $(meetings_ai_set_names)"
+  fi
+  if [ -n "$mcp_oauth_settings" ]; then
+    log "MCP OAuth settings given: $(mcp_oauth_settings_summary)"
   fi
 
   # Stage the release (before anything changes, so a failure here leaves the running stack alone).
@@ -5589,6 +5613,7 @@ do_deploy() {
       if [ -n "$auth_settings" ]; then rm -f "$(state_dir)/env-backup-kind"
       elif ((modules_given)); then (umask 077; write_state env-backup-kind module)
       elif [ -n "$meetings_ai_settings" ]; then (umask 077; write_state env-backup-kind meetings-ai)
+      elif [ -n "$mcp_oauth_settings" ]; then (umask 077; write_state env-backup-kind mcp-oauth)
       fi
     elif [ "$first_digest" = "$ENV_PRE_DIGEST" ] && valid_path "$first_path" && [ -f "$first_path" ]; then
       (umask 077; write_state env-backup "$name $first_path $ENV_WRITTEN_DIGEST")
@@ -5604,7 +5629,7 @@ do_deploy() {
   fi
   record "deploy $name ok image=$image extract=$extract media=$media$([ "$ENV_CHANGED" = 1 ] && echo ' env=changed')"
   prune_releases
-  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ]; then prune_env_backups; fi
+  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ]; then prune_env_backups; fi
   log "deployed $release ($name)"
 }
 
@@ -5818,7 +5843,7 @@ main() {
       (($# >= 2 && $# <= 3)) || die "$EXIT_USAGE" 'usage: deploy.sh check-app-build <app url> <expected build> [api url]'
       check_app_build "$1" "$2" "${3:-}" || exit "$EXIT_FAILED"
       ;;
-    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai (see the header of this file)' ;;
+    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai|check-mcp-oauth (see the header of this file)' ;;
   esac
 }
 

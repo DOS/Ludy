@@ -482,28 +482,142 @@ export async function loadProjectMarginSummary(
   return map.get(project.id)!;
 }
 
-export async function syncProjectCostAlertState(
-  trx: Trx,
-  orgId: string,
-  project: Pick<ProjectRow, 'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'>,
-  now: Date,
-): Promise<ProjectMarginSummary> {
-  const marginSummary = await loadProjectMarginSummary(trx, orgId, project);
-  const nextTier = marginSummary.costAlertTier;
-  const nextNegative = marginSummary.marginStatus === 'negative';
+function costAlertTierRank(tier: ProjectCostAlertTier): number {
+  if (tier === 'over_100') return 2;
+  if (tier === 'warning_80') return 1;
+  return 0;
+}
+
+async function persistProjectCostAlertTransition(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<void> {
+  if (project.status === 'archived') {
+    return;
+  }
+
+  const budgetDec = project.budget_amount !== null ? money(project.budget_amount) : null;
+  const hasPositiveBudget = budgetDec !== null && budgetDec.greaterThan(0);
+
+  // Fast path: when no positive money budget is configured and no persisted alert state needs clearing, skip DB scans.
+  if (!hasPositiveBudget && project.cost_alert_tier === 'none' && !project.margin_negative_alerted) {
+    return;
+  }
+
+  let nextTier: ProjectCostAlertTier = 'none';
+  let nextNegative = false;
+  if (hasPositiveBudget && budgetDec !== null) {
+    // Aggregates directly on time_entry and project_expense (both tenant + project_visibility RLS, without
+    // joining LE-filtered kernel.task) so project-wide cost alert state stays accurate across all legal entities
+    // while never returning hidden amounts or rows to the caller.
+    const [{ rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+      sql<{ labor_cost_amount: string; has_explicit_cost_rate: boolean }>`
+        SELECT
+          COALESCE(
+            pg_catalog.sum(
+              pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+            ),
+            0
+          )::text AS labor_cost_amount,
+          COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate
+        FROM ludy_projects.time_entry te
+        JOIN ludy_projects.project p
+          ON p.org_id = te.org_id
+         AND p.id = te.project_id
+        WHERE te.org_id = ${ctx.orgId}::uuid
+          AND te.project_id = ${project.id}::uuid
+          AND te.ended_at IS NOT NULL
+          AND te.duration_minutes IS NOT NULL
+          AND te.duration_minutes > 0`.execute(ctx.trx),
+      sql<{ expense_total_amount: string; expense_count: number }>`
+        SELECT
+          COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_total_amount,
+          pg_catalog.count(*)::int AS expense_count
+        FROM ludy_projects.project_expense pe
+        WHERE pe.org_id = ${ctx.orgId}::uuid
+          AND pe.project_id = ${project.id}::uuid
+          AND pe.currency = ${project.budget_currency}`.execute(ctx.trx),
+    ]);
+
+    const tAgg = timeRows[0];
+    const eAgg = expenseRows[0];
+    const totalCostDec = money(tAgg?.labor_cost_amount ?? '0')
+      .plus(money(eAgg?.expense_total_amount ?? '0'))
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const hasCostData =
+      project.default_hourly_cost_rate !== null ||
+      Boolean(tAgg?.has_explicit_cost_rate) ||
+      Number(eAgg?.expense_count ?? 0) > 0 ||
+      totalCostDec.greaterThan(0);
+
+    if (totalCostDec.greaterThanOrEqualTo(budgetDec)) {
+      nextTier = 'over_100';
+    } else if (totalCostDec.mul(100).greaterThanOrEqualTo(budgetDec.mul(80))) {
+      nextTier = 'warning_80';
+    } else {
+      nextTier = 'none';
+    }
+    nextNegative = hasCostData && totalCostDec.greaterThan(budgetDec);
+  }
+
+  const prevRank = costAlertTierRank(project.cost_alert_tier);
   if (nextTier !== project.cost_alert_tier || nextNegative !== project.margin_negative_alerted) {
-    await trx
+    await ctx.trx
       .updateTable('ludy_projects.project')
       .set({
         cost_alert_tier: nextTier,
         margin_negative_alerted: nextNegative,
-        updated_at: now,
+        updated_at: ctx.now,
       })
-      .where('org_id', '=', orgId)
+      .where('org_id', '=', ctx.orgId)
       .where('id', '=', project.id)
       .execute();
+
+    const crossedThresholds: Array<'warning_80' | 'over_100' | 'margin_negative'> = [];
+    if (costAlertTierRank(nextTier) > prevRank) {
+      crossedThresholds.push(nextTier === 'over_100' ? 'over_100' : 'warning_80');
+    }
+    const marginNegativeCrossed = !project.margin_negative_alerted && nextNegative;
+    if (marginNegativeCrossed) {
+      crossedThresholds.push('margin_negative');
+    }
+    if (crossedThresholds.length > 0) {
+      await ctx.emit('projects.budget.threshold_crossed', {
+        projectId: project.id,
+        previousTier: project.cost_alert_tier,
+        costAlertTier: nextTier,
+        marginNegativeCrossed,
+        crossedThresholds,
+      });
+    }
   }
-  return marginSummary;
+}
+
+export async function syncProjectCostAlertStateOnly(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<void> {
+  await persistProjectCostAlertTransition(ctx, project);
+}
+
+export async function syncProjectCostAlertState(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<ProjectMarginSummary> {
+  await persistProjectCostAlertTransition(ctx, project);
+  return loadProjectMarginSummary(ctx.trx, ctx.orgId, project);
 }
 
 export interface MemberProfile {
