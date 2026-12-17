@@ -165,6 +165,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
   const uploadedQueueIdsRef = useRef<Set<string>>(new Set());
+  const linkedAgendaQueueIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -199,6 +200,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setRecordPrefill(null);
     setPendingAgendaIds(new Set());
     uploadedQueueIdsRef.current.clear();
+    linkedAgendaQueueIdsRef.current.clear();
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
@@ -283,11 +285,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setPendingUploadCount(0);
       setPendingAgendaIds(new Set());
       uploadedQueueIdsRef.current.clear();
+      linkedAgendaQueueIdsRef.current.clear();
       return;
     }
     let cancelled = false;
     let initialized = false;
     uploadedQueueIdsRef.current.clear();
+    linkedAgendaQueueIdsRef.current.clear();
     const syncCount = () => {
       void meetingRecordingController.load(recordingScope).then((items) => {
         if (cancelled) return;
@@ -295,9 +299,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         setPendingUploadCount(pending);
         const queuedAgenda = new Set<string>();
         let sawNewUpload = false;
+        let sawNewAgendaLink = false;
         for (const item of items) {
           if ((item.status === 'queued' || item.status === 'uploading') && item.agendaId) {
             queuedAgenda.add(item.agendaId.toLowerCase());
+          }
+          if (item.agendaLinked === true) {
+            if (!initialized) {
+              linkedAgendaQueueIdsRef.current.add(item.id);
+            } else if (!linkedAgendaQueueIdsRef.current.has(item.id)) {
+              linkedAgendaQueueIdsRef.current.add(item.id);
+              sawNewAgendaLink = true;
+            }
           }
           if (item.status === 'uploaded') {
             if (!initialized) {
@@ -310,7 +323,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         }
         initialized = true;
         setPendingAgendaIds(queuedAgenda);
-        if (sawNewUpload) handleRecordingUploaded();
+        if (sawNewUpload) {
+          handleRecordingUploaded();
+        } else if (sawNewAgendaLink) {
+          void qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] });
+        }
       });
     };
     syncCount();

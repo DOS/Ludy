@@ -325,6 +325,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const uploadedIdsRef = useRef<Set<string>>(new Set());
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const pendingAgendaIdRef = useRef(pendingAgendaId);
+  pendingAgendaIdRef.current = pendingAgendaId;
   const lastHandledPrefillRef = useRef<RecordMeetingPrefill | null | undefined>(props.initialPrefill);
   const consumedPrefillRef = useRef<RecordMeetingPrefill | null>(null);
   const tenantScopeKey = `${serverUrl}|${orgSlug}|${userId ?? ''}`;
@@ -356,8 +360,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const resolved = resolveRecordPrefillDraft({
         hasActiveRecording: hasLive,
         isRecorderBusy: isBusy,
-        currentTitle: '',
-        currentAgendaId: null,
+        currentTitle: titleRef.current,
+        currentAgendaId: pendingAgendaIdRef.current,
         prefill: props.initialPrefill,
       });
       if (resolved.applied) {
@@ -1285,6 +1289,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                 {errText ? (
                   <Banner tone="danger">
                     <Body tone="danger">{errText}</Body>
+                  </Banner>
+                ) : null}
+
+                {item.status === 'uploaded' && item.agendaLinkFailed ? (
+                  <Banner tone="warn">
+                    <Body tone="warning">{t('meetings.record.agendaLinkSkipped')}</Body>
                   </Banner>
                 ) : null}
 

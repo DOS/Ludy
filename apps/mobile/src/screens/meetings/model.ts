@@ -35,7 +35,6 @@ export type AgendaPrepItem = AgendaPrepResult['items'][number];
 export type AgendaPrepActionItem = AgendaPrepItem['openActions'][number];
 export type AgendaNextResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['next']>>;
 export type AgendaNextEvent = AgendaNextResult['events'][number];
-export type AgendaListInput = Parameters<LudyClient['meetings']['agenda']['list']>[0];
 export type AgendaListResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['list']>>;
 export type UpcomingAgendaEvent = AgendaListResult['events'][number];
 export type OpenActionItemsInput = Parameters<LudyClient['meetings']['actionItems']['openList']>[0];

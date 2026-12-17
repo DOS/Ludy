@@ -513,7 +513,7 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
-    onAgendaLinked?: () => Promise<void>;
+    onAgendaLinked?: (status: 'linked' | 'skipped') => Promise<void>;
     onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },
 ): Promise<MeetingRecordingUploadOutcome> {
@@ -556,10 +556,11 @@ export async function uploadMeetingRecordingToServer(
   }
 
   const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
+  const needsAgendaLink = pendingAgendaId !== null && input.item.agendaLinked !== true;
   let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
   const client =
-    !meetingId || pendingAgendaId !== null || remainingNotes.length > 0
+    !meetingId || needsAgendaLink || remainingNotes.length > 0
       ? deps.createClient(origin, input.scope.orgSlug, token)
       : null;
 
@@ -585,7 +586,7 @@ export async function uploadMeetingRecordingToServer(
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
   }
 
-  if (pendingAgendaId) {
+  if (pendingAgendaId && needsAgendaLink) {
     const linkAgenda = client?.meetings?.agenda?.link;
     if (typeof linkAgenda === 'function') {
       if (input.isActive && !input.isActive()) {
@@ -593,7 +594,7 @@ export async function uploadMeetingRecordingToServer(
       }
       try {
         await linkAgenda({ agendaId: pendingAgendaId, meetingId });
-        await input.onAgendaLinked?.();
+        await input.onAgendaLinked?.('linked');
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
         if (
@@ -605,13 +606,13 @@ export async function uploadMeetingRecordingToServer(
         ) {
           return classified;
         }
-        // Best-effort link matching Web recording-controller: permanent calendar/link conflicts
-        // clear pending agendaId so retries do not loop, while preserving audio upload and retrying
-        // transient link errors cleanly so promised calendar links are never silently lost.
-        await input.onAgendaLinked?.();
+        // Best-effort link matching Web: permanent calendar/link conflicts (e.g. AGENDA_EVENT_LINKED 409,
+        // AGENDA_NOT_FOUND 404) mark the link as skipped so audio upload never gets blocked while the
+        // completed queue card surfaces feedback to the user; transient/auth errors return above to retry.
+        await input.onAgendaLinked?.('skipped');
       }
     } else {
-      await input.onAgendaLinked?.();
+      await input.onAgendaLinked?.('skipped');
     }
   }
 
@@ -947,19 +948,32 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 writeOpts(scope, startEpoch),
               );
             },
-            onAgendaLinked: async () => {
+            onAgendaLinked: async (linkStatus) => {
               if (!isActive(scope, startEpoch)) return;
               await deps.store.update(
                 scope,
                 (current) => {
                   const target = current.find((i) => i.id === itemId);
-                  if (!target || !target.agendaId) {
+                  if (!target) {
                     return { items: current, write: false, result: undefined };
                   }
-                  const { agendaId: _clearedAgenda, ...rest } = target;
+                  if (linkStatus === 'linked') {
+                    if (target.agendaLinked === true && target.agendaLinkFailed !== true) {
+                      return { items: current, write: false, result: undefined };
+                    }
+                    const { agendaLinkFailed: _clearedFailed, ...rest } = target;
+                    return {
+                      items: current.map((i) =>
+                        i.id === itemId ? { ...rest, agendaLinked: true, updatedAt: deps.now() } : i,
+                      ),
+                      write: true,
+                      result: undefined,
+                    };
+                  }
+                  const { agendaId: _clearedAgenda, agendaLinked: _clearedLinked, ...rest } = target;
                   return {
                     items: current.map((i) =>
-                      i.id === itemId ? { ...rest, updatedAt: deps.now() } : i,
+                      i.id === itemId ? { ...rest, agendaLinkFailed: true, updatedAt: deps.now() } : i,
                     ),
                     write: true,
                     result: undefined,
@@ -1013,7 +1027,12 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target) return { items: current, write: false, result: 'missing' };
 
             if (outcome.ok) {
-              const { pendingNotes: _clearedNotes, agendaId: _clearedAgenda, ...rest } = target;
+              const {
+                pendingNotes: _clearedNotes,
+                agendaId: _clearedAgenda,
+                agendaLinked: _clearedLinked,
+                ...rest
+              } = target;
               const updated: QueuedMeetingRecording = {
                 ...rest,
                 status: 'uploaded',
@@ -1318,8 +1337,10 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           }
           // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
           const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
+          const { agendaLinked: _resetLinked, agendaLinkFailed: _resetFailed, ...baseTarget } = target;
+          const base = startOver ? baseTarget : target;
           const updated: QueuedMeetingRecording = {
-            ...target,
+            ...base,
             ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
             status: 'queued',
             attempts: 0,

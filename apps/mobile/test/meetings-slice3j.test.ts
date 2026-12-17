@@ -579,6 +579,21 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
       title: 'Đang chuẩn bị dừng',
       agendaId: null,
     });
+
+    // User already typed a custom title or selected an agenda -> refuses overwrite even with empty prefill title.
+    expect(
+      resolveRecordPrefillDraft({
+        hasActiveRecording: false,
+        isRecorderBusy: false,
+        currentTitle: 'Cuộc họp tự đặt tên',
+        currentAgendaId: null,
+        prefill: { title: '', agendaId: AGENDA_1 },
+      }),
+    ).toEqual({
+      applied: false,
+      title: 'Cuộc họp tự đặt tên',
+      agendaId: null,
+    });
   });
 
   it('preserves agendaId in active/held stores, queue persistence, and links meeting via meetings.agenda.link on upload (AI off)', async () => {
@@ -757,6 +772,7 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drain1.uploadedCount).toBe(1);
     expect(drain1.items[0]?.status).toBe('uploaded');
     expect(drain1.items[0]?.agendaId).toBeUndefined();
+    expect(drain1.items[0]?.agendaLinkFailed).toBe(true);
 
     // Case 2: existing serverMeetingId deleted on server (MEETING_NOT_FOUND) -> preserves agendaId for retry.
     const kv2 = memoryStore();
@@ -1089,6 +1105,74 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(finishRetry.uploadedCount).toBe(1);
     expect(finishRetry.items[0]?.status).toBe('uploaded');
     expect(finishRetry.items[0]?.agendaId).toBeUndefined();
+    expect(finishRetry.items[0]?.agendaLinkFailed).toBeUndefined();
+
+    // (e) agenda.link succeeds BEFORE audio upload hits transient 503 -> retains agendaId and marks agendaLinked: true on queued item so duplicate Record CTA stays disabled; retry skips agenda.link and strips both on uploaded.
+    clearCaptureConfigCache();
+    const kvE = memoryStore();
+    const storeE = createMeetingRecordingQueueStore(kvE);
+    const linkCallsE: unknown[] = [];
+    const { fn: fetchFnE } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: false })],
+      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [
+        jsonResponse(503, { message: 'Temporary upload error' }),
+        jsonResponse(200, { fileId: FILE_1 }),
+      ],
+    });
+    const controllerE = createMeetingRecordingController({
+      store: storeE,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_1 }),
+            agenda: {
+              link: async (payload: unknown) => {
+                linkCallsE.push(payload);
+                return payload;
+              },
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/linked-media-retry.m4a': AUDIO_BYTES }),
+      fetchFn: fetchFnE,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_765_000_000_000,
+    });
+    await controllerE.enqueue(
+      SCOPE,
+      {
+        title: 'Họp đã gắn chờ audio',
+        language: 'vi',
+        visibility: 'attendees',
+        consentMethod: 'told_at_start',
+        consentConfirmed: true,
+        consentPolicy: 'standard',
+        role: 'member',
+        agendaId: AGENDA_2,
+        asset: {
+          uri: 'file:///var/mobile/linked-media-retry.m4a',
+          filename: 'linked-media-retry.m4a',
+          mimeType: 'audio/mp4',
+          sizeBytes: AUDIO_BYTES.byteLength,
+          durationMs: 12_000,
+        },
+      },
+      { isOffline: true },
+    );
+
+    const linkedThenMediaFail = await controllerE.drain(SCOPE);
+    expect(linkCallsE).toEqual([{ agendaId: AGENDA_2, meetingId: MEETING_1 }]);
+    expect(linkedThenMediaFail.items[0]?.status).toBe('queued');
+    expect(linkedThenMediaFail.items[0]?.agendaLinked).toBe(true);
+    expect(linkedThenMediaFail.items[0]?.agendaId).toBe(AGENDA_2);
+
+    const finishMediaRetry = await controllerE.drain(SCOPE, { force: true });
+    expect(linkCallsE).toHaveLength(1);
+    expect(finishMediaRetry.uploadedCount).toBe(1);
+    expect(finishMediaRetry.items[0]?.status).toBe('uploaded');
+    expect(finishMediaRetry.items[0]?.agendaId).toBeUndefined();
+    expect(finishMediaRetry.items[0]?.agendaLinked).toBeUndefined();
   });
 });
 
@@ -1164,11 +1248,15 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
     expect(listSource).toContain('upcomingAgendaQuery.data.enabled');
     expect(listSource).toContain('upcomingAgendaQuery.data.events.length > 0');
     expect(listSource).toContain("qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] })");
+    expect(listSource).toContain('linkedAgendaQueueIdsRef');
 
     // RecordMeetingScreen: prefill uses resolveRecordPrefillDraft, consumedPrefillRef guard, hides unlink when active, and propagates agendaId cleanly.
     expect(recordSource).toContain('resolveRecordPrefillDraft');
+    expect(recordSource).toContain('titleRef.current');
+    expect(recordSource).toContain('pendingAgendaIdRef.current');
     expect(recordSource).toContain('consumedPrefillRef');
     expect(recordSource).toContain('activeMetaHere === null && busyAction === null');
+    expect(recordSource).toContain('item.agendaLinkFailed');
     expect(recordSource).toContain('agendaId: pendingAgendaId');
     expect(recordSource).toContain('agendaId: meta.agendaId ?? null');
     expect(recordSource).not.toContain('accessible={true}');
@@ -1179,6 +1267,7 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
     const newKeys = [
       'meetings.record.linkedAgendaBanner',
       'meetings.record.unlinkAgendaButton',
+      'meetings.record.agendaLinkSkipped',
       'meetings.upcoming.heading',
       'meetings.upcoming.count',
       'meetings.upcoming.untitled',

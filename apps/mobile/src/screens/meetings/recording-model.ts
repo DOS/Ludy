@@ -140,7 +140,13 @@ export function resolveRecordPrefillDraft(input: {
   title: string;
   agendaId: string | null;
 } {
-  if (input.hasActiveRecording || input.isRecorderBusy || !input.prefill) {
+  if (
+    input.hasActiveRecording ||
+    input.isRecorderBusy ||
+    !input.prefill ||
+    input.currentTitle.trim().length > 0 ||
+    input.currentAgendaId !== null
+  ) {
     return {
       applied: false,
       title: input.currentTitle,
