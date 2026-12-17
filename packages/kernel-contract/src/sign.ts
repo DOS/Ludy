@@ -52,6 +52,7 @@ export const SIGN_IMAGE_PNG_MAX_HEIGHT = 2000;
 export const SIGN_IMAGE_PNG_BASE64_MAX = 700_000;
 export const SIGN_MAX_IMAGE_FIELDS = 5;
 export const SIGN_FIELD_TEXT_MAX = 2000;
+export const SIGN_FIELD_PREFILL_MAX = 500;
 export const SIGN_FIELD_OPTIONS_MAX = 50;
 export const SIGN_FIELD_OPTION_CHARS_MAX = 200;
 export const SIGN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
@@ -2667,11 +2668,19 @@ export const zSignFieldItemInput = z
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
     validation: zSignFieldValidation.nullable().optional(),
+    prefillValue: z.string().trim().max(SIGN_FIELD_PREFILL_MAX).nullable().optional(),
   })
   .superRefine((item, ctx) => {
     validateSignFieldTypeOptions(item, ctx);
     validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
+    if (item.fieldType !== 'text' && item.prefillValue !== undefined && item.prefillValue !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['prefillValue'],
+        message: 'prefillValue is only valid on text fields',
+      });
+    }
   });
 
 export const zSignFieldSetInput = z

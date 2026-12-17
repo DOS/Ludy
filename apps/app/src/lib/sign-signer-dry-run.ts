@@ -211,6 +211,7 @@ export interface DryRunPreviewCopy {
   readonly missingBadge: string;
   readonly conditionalBadge: string;
   readonly formulaBadge: string;
+  readonly prefilledBadge: string;
   readonly signSampleToggleOff: string;
   readonly signSampleToggleOn: string;
   readonly stampSampleToggleOff: string;
@@ -277,6 +278,7 @@ const PREVIEW_COPY_VI: DryRunPreviewCopy = {
   missingBadge: 'Chưa hoàn tất',
   conditionalBadge: 'Có điều kiện',
   formulaBadge: 'Tự tính Decimal',
+  prefilledBadge: 'Đã điền sẵn',
   signSampleToggleOff: 'Chạm để ký thử',
   signSampleToggleOn: 'Đã ký thử (bấm để bỏ)',
   stampSampleToggleOff: 'Chạm để đóng dấu thử',
@@ -378,6 +380,7 @@ const PREVIEW_COPY_EN: DryRunPreviewCopy = {
   missingBadge: 'Incomplete',
   conditionalBadge: 'Conditional',
   formulaBadge: 'Decimal formula',
+  prefilledBadge: 'Pre-filled',
   signSampleToggleOff: 'Tap to place sample signature',
   signSampleToggleOn: 'Sample signature placed (click to clear)',
   stampSampleToggleOff: 'Tap to place sample stamp',

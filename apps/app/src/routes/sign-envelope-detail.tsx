@@ -143,11 +143,13 @@ import {
   isChoiceFieldType,
   isPricingTableFieldType,
   normalizeChoiceOptions,
+  normalizeFieldPrefillValue,
   nudgeFieldBox,
   planDetectedTagsForSigners,
   planInitialAllPrecedingPages,
   planInitialsForAllSigners,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
+  SIGN_FIELD_PREFILL_MAX_CHARS,
   planAttachmentChecklistPack,
   type SignAttachmentChecklistPackKey,
   resizeFieldBox,
@@ -160,6 +162,7 @@ import {
   type SignRoutingMode,
 } from '../lib/sign-fields.ts';
 import {
+  STUDIO_CONTACT_PRESETS,
   canEditDraftEnvelope,
   canRedoFieldHistory,
   canUndoFieldHistory,
@@ -169,8 +172,12 @@ import {
   matchStudioHistoryShortcut,
   pushFieldHistory,
   redoFieldHistory,
+  resolveContactPresetPrefillValue,
+  resolveUniqueContactFieldKey,
   undoFieldHistory,
   type FieldHistoryState,
+  type StudioContactPresetId,
+  type StudioCrmContactContext,
 } from '../lib/sign-prepare-studio.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard, rememberSignToken } from '../lib/sign-hash.ts';
 import { extractPdfPagesText } from '../lib/sign-pdf.ts';
@@ -365,6 +372,7 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     condition: f.condition ?? null,
     formula: f.formula ?? null,
     validation: f.validation ?? null,
+    prefillValue: f.fieldType === 'text' ? (f.valueText ?? null) : null,
   }));
 }
 
@@ -880,6 +888,7 @@ export function SignEnvelopeDetailPage() {
         options: df.options,
         condition: df.condition ?? null,
         formula: df.formula ?? null,
+        valueText: df.fieldType === 'text' ? (df.prefillValue ?? null) : null,
       }));
     }
     return (detailQuery.data?.fields ?? []).map((sf) => ({
@@ -1475,6 +1484,9 @@ export function SignEnvelopeDetailPage() {
           ...(fItem.fieldType === 'text' && fItem.validation
             ? { validation: fItem.validation }
             : { validation: null }),
+          ...(fItem.fieldType === 'text'
+            ? { prefillValue: normalizeFieldPrefillValue(fItem.prefillValue) }
+            : {}),
         })),
       );
       return { result, revision };
@@ -2140,6 +2152,63 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(localId);
   };
 
+  const handleAddContactPreset = (
+    presetId: StudioContactPresetId,
+    coords?: { pageNumber: number; xCenterNorm: number; yCenterNorm: number },
+  ) => {
+    if (!canEditDraft || !activeSignerId) return;
+    const preset = STUDIO_CONTACT_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    const targetPage = coords?.pageNumber ?? pageNumber;
+    const existingOnPageCount = fieldsForActiveDoc.filter((item) => item.pageNumber === targetPage).length;
+    const box = createPlacedFieldBox({
+      fieldType: 'text',
+      ...(coords ? { xCenterNorm: coords.xCenterNorm, yCenterNorm: coords.yCenterNorm } : {}),
+      existingOnPageCount,
+    });
+    const activeSignerRecord = signers.find((s) => s.id === activeSignerId) ?? null;
+    const crmItems = (crmContactsForDirectoryQuery.data?.items ?? []) as readonly StudioCrmContactContext[];
+    const prefillValue = resolveContactPresetPrefillValue(preset.id, activeSignerRecord, crmItems);
+    const localId = `draft-${globalThis.crypto.randomUUID()}`;
+    const label = t(`prepareStudio.contactPresets.${preset.id}`);
+    updateDraftFields((prev) => {
+      const existingKeys = new Set(prev.map((f) => f.fieldKey).filter((k): k is string => Boolean(k)));
+      const fieldKey = resolveUniqueContactFieldKey(preset.fieldKey, existingKeys);
+      return [
+        ...prev,
+        {
+          localId,
+          documentId: activeDocId,
+          signerId: activeSignerId,
+          fieldType: 'text',
+          pageNumber: targetPage,
+          ...box,
+          label,
+          required: true,
+          proposedByAi: false,
+          options: null,
+          fieldKey,
+          condition: null,
+          formula: null,
+          prefillValue,
+        },
+      ];
+    });
+    setSelectedFieldId(localId);
+  };
+
+  const handleUpdateFieldPrefill = (fieldId: string, nextValue: string | null) => {
+    if (!canEditDraft) return;
+    const bounded = nextValue === null ? null : nextValue.slice(0, SIGN_FIELD_PREFILL_MAX_CHARS);
+    updateDraftFields((prev) =>
+      prev.map((item) =>
+        item.localId === fieldId && item.fieldType === 'text'
+          ? { ...item, prefillValue: bounded && bounded.length > 0 ? bounded : null }
+          : item,
+      ),
+    );
+  };
+
   const handleAddAttachmentPack = (packKey: SignAttachmentChecklistPackKey) => {
     if (!canEditDraft || !activeSignerId) return;
     const presetKeys = SIGN_ATTACHMENT_CHECKLIST_PACKS[packKey];
@@ -2730,6 +2799,38 @@ export function SignEnvelopeDetailPage() {
               }}
             />
           </div>
+
+          {selectedField.fieldType === 'text' ? (
+            <div className="space-y-1" data-testid="field-prefill-inspector">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="field-prefill-input" className="text-xs">
+                  {t('prepareStudio.senderPrefill.inspectorLabel')}
+                </Label>
+                {selectedField.prefillValue?.trim() ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 px-2 text-xs"
+                    data-testid="field-prefill-clear-btn"
+                    onClick={() => handleUpdateFieldPrefill(selectedField.localId, null)}
+                  >
+                    {t('prepareStudio.senderPrefill.clearButton')}
+                  </Button>
+                ) : null}
+              </div>
+              <Input
+                id="field-prefill-input"
+                value={selectedField.prefillValue ?? ''}
+                maxLength={SIGN_FIELD_PREFILL_MAX_CHARS}
+                placeholder={t('prepareStudio.senderPrefill.inspectorPlaceholder')}
+                className="min-h-11 text-xs"
+                data-testid="field-prefill-input"
+                onChange={(e) => handleUpdateFieldPrefill(selectedField.localId, e.target.value || null)}
+              />
+              <p className="text-xs text-muted-foreground">{t('prepareStudio.senderPrefill.inspectorHint')}</p>
+            </div>
+          ) : null}
 
           <label htmlFor="field-required-checkbox" className="flex cursor-pointer items-center gap-2">
             <Checkbox
@@ -4022,6 +4123,7 @@ export function SignEnvelopeDetailPage() {
                   fields={draftFields}
                   editable={canEditDraft}
                   onAddField={(fieldType, labelOverride) => handleAddField(fieldType, undefined, labelOverride)}
+                  onAddContactPreset={(presetId) => handleAddContactPreset(presetId)}
                   onAddAttachmentPack={handleAddAttachmentPack}
                   effectivePageCount={effectivePageCount}
                   initialAllPosition={initialAllPosition}
@@ -4180,6 +4282,13 @@ export function SignEnvelopeDetailPage() {
                 canEditDraft && !isViewingSealedUnified
                   ? (fieldType, targetPage, xNorm, yNorm) => {
                       handleAddField(fieldType, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
+                    }
+                  : undefined
+              }
+              onContactPresetDrop={
+                canEditDraft && !isViewingSealedUnified
+                  ? (presetId, targetPage, xNorm, yNorm) => {
+                      handleAddContactPreset(presetId, { pageNumber: targetPage, xCenterNorm: xNorm, yCenterNorm: yNorm });
                     }
                   : undefined
               }
@@ -5229,6 +5338,8 @@ export function SignEnvelopeDetailPage() {
           selectedFieldId={selectedFieldId}
           onSelectField={setSelectedFieldId}
           onAddField={handleAddField}
+          onAddContactPreset={handleAddContactPreset}
+          onUpdateFieldPrefill={handleUpdateFieldPrefill}
           onUpdateFieldBox={handleUpdateFieldBox}
           onCommitFieldBox={handleCommitFieldBox}
           onDeleteField={handleDeleteField}
