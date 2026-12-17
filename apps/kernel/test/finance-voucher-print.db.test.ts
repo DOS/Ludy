@@ -93,7 +93,7 @@ suite('finance.voucher.print_payload', () => {
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc',
-      lines: [{ account: '331', amount: '1000' }]
+      lines: [{ account: '6422', amount: '1000' }]
     }, orgId, owner);
     await approve(proposalId, orgId, owner);
     const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
@@ -102,7 +102,7 @@ suite('finance.voucher.print_payload', () => {
     if (!res) throw new Error('Expected result');
     expect(res.template).toBe('02-TT');
     expect(res.lines).toHaveLength(1);
-    expect(res.lines[0]!.debitAccount).toBe('331');
+    expect(res.lines[0]!.debitAccount).toBe('6422');
     expect(res.lines[0]!.creditAccount).toBe('1111');
     expect(res.draftWatermark).toBe(false);
   });
@@ -115,7 +115,7 @@ suite('finance.voucher.print_payload', () => {
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc 2',
-      lines: [{ account: '131', amount: '1000' }]
+      lines: [{ account: '711', amount: '1000' }]
     }, orgId, owner);
     await approve(proposalId, orgId, owner);
     const { rows: [{ id: voucherId, entry_id: journalEntryId }] } = await admin(async (c) => c.query(`SELECT v.id, e.id AS entry_id FROM ludy_finance.cash_voucher v JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_id = v.id AND e.source_type = 'finance.cash_voucher' AND e.reverses_entry_id IS NULL WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
@@ -142,8 +142,19 @@ suite('finance.voucher.print_payload', () => {
       const e1 = rows[0]!.id;
       const partyId = randomUUID();
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Test Party')`, [orgId, partyId]);
-      await c.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 2000, 2000, 0, 'VND', '2023-01-01', 'INV1', $4)`, [orgId, pd1, e1, partyId]);
-      await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by, reversal_entry_id, reason) VALUES ($1, $2, '2023-01-01', $3, $4, 'void test')`, [orgId, pd1, owner, randomUUID()]);
+      await c.query('BEGIN');
+      try {
+        await c.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 2000, 2000, 0, 'VND', '2023-01-01', 'INV1', $4)`, [orgId, pd1, e1, partyId]);
+        const jeId = randomUUID();
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date) VALUES ($1, $2, $3, 'finance.purchase_document', $4, '2023-01-01')`, [orgId, jeId, e1, pd1]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, 1, '6422', 2000, 0)`, [orgId, randomUUID(), jeId]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, 2, '331', 0, 2000)`, [orgId, randomUUID(), jeId]);
+        await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by, reversal_entry_id, reason) VALUES ($1, $2, '2023-01-01', $3, $4, 'void test')`, [orgId, pd1, owner, randomUUID()]);
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
@@ -160,7 +171,7 @@ suite('finance.voucher.print_payload', () => {
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test',
-      lines: [{ account: '331', amount: '1000' }]
+      lines: [{ account: '6422', amount: '1000' }]
     }, orgId, owner);
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: p1 }, { actor: asUser(owner), orgId });
@@ -178,7 +189,7 @@ suite('finance.voucher.print_payload', () => {
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc',
-      lines: [{ account: '331', amount: '1000' }]
+      lines: [{ account: '6422', amount: '1000' }]
     }, orgId, owner);
     await approve(proposalId, orgId, owner);
     const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
