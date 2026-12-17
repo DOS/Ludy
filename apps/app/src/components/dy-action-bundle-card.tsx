@@ -30,7 +30,6 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { RepStyleSetting } from './rep-style-setting.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { putReplyHandoff } from '../lib/reply-handoff.ts';
 
@@ -65,7 +64,6 @@ export function DyActionBundleCard({
   onDismiss,
 }: DyActionBundleCardProps) {
   const t = useTranslations('deals.dyBundle');
-  const coworkers = useCoworkerNames();
   const available = useMemo(() => availableItemKinds(bundle), [bundle]);
   const [selected, setSelected] = useState<Set<DyBundleItemKind>>(() => new Set(available));
   const [editing, setEditing] = useState(false);
@@ -159,7 +157,7 @@ export function DyActionBundleCard({
       as="article"
       proposed
       className={compact ? 'space-y-3 p-3' : 'space-y-3 p-4'}
-      aria-label={t('cardLabel', { sales: coworkers.sales })}
+      aria-label={t('cardLabel')}
       data-testid={`dy-bundle-card-${bundle.id}`}
       data-dy-bundle-origin={bundle.origin}
     >
@@ -179,7 +177,7 @@ export function DyActionBundleCard({
                 </Badge>
               )}
               <InfoPopover label={t('safetyInfoLabel')} title={t('safetyInfoTitle')}>
-                <p>{t('safetyInfoBody', { sales: coworkers.sales })}</p>
+                <p>{t('safetyInfoBody')}</p>
               </InfoPopover>
             </div>
           }
@@ -486,7 +484,6 @@ export function DyActionBundleSection({
   onReplyDraftReady,
 }: DyActionBundleSectionProps) {
   const t = useTranslations('deals.dyBundle');
-  const coworkers = useCoworkerNames();
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const crmInstalled = installedModules().includes('crm');
 
@@ -606,7 +603,7 @@ export function DyActionBundleSection({
   return (
     <section
       className="space-y-2.5"
-      aria-label={t('sectionLabel', { sales: coworkers.sales })}
+      aria-label={t('sectionLabel')}
       data-testid="dy-bundle-section"
     >
       {statusBanner && (
@@ -648,7 +645,7 @@ export function DyActionBundleSection({
 
       {canEdit && bundles.length > 0 && !compact && (
         <DisclosureCard
-          title={t('styleDisclosureTitle', { sales: coworkers.sales })}
+          title={t('styleDisclosureTitle')}
           summary={t('styleDisclosureSummary')}
           data-testid="dy-bundle-style-disclosure"
         >

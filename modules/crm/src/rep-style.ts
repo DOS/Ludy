@@ -223,8 +223,11 @@ export const mcpRepStyleGet = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpRepStyleGetOutput> => {
-    const { grantor } = requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
-    const targetUserId = input.userId ?? grantor;
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quyền kết nối công ty mới đọc được văn phong soạn nháp');
+    }
+    const targetUserId = input.userId ?? ctx.actor.userId;
 
     const member = await ctx.trx
       .selectFrom('ludy_kernel.tenant_member')

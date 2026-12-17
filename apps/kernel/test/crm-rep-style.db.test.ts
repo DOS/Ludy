@@ -4,7 +4,7 @@
 //   - Direct SQL RLS isolation: member cannot read/update/delete another member's profile; SQL CHECK refuses arbitrary PII in style_hints
 //   - Bounded edit-delta capture on crm.dy_bundle.approve when rep edits reply draft (zero customer PII stored)
 //   - External MCP ludy_rep_style_get (crm.mcp.rep_style_get): company ludy.engage.write only, tainted: true, refusals
-//   - engage.proposal_decided outbox event (kernel.proposal.decided) on MCP bundle approve, dismiss, and expire (never builtin)
+//   - MCP bundle approve, dismiss, and expire lifecycle with bounded rep style capture
 //   - PDPL personal_data.find / personal_data.erase on default_sign_off (with shortNumber guard) and org_purge cleanup
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,6 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
-  PROPOSAL_DECIDED_EVENT,
   type DyBundleApproveOutput,
   type PipelineStage,
   type RepStyleProfile,
@@ -274,7 +273,7 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
     ).rejects.toThrow();
   });
 
-  it('captures closed-vocabulary non-PII style hints on edited bundle approve, emits engage.proposal_decided, and exposes updated style via ludy_rep_style_get', async () => {
+  it('captures closed-vocabulary non-PII style hints on edited bundle approve and exposes updated style via ludy_rep_style_get', async () => {
     const engageGrant = await createGrant(orgA, ownerA, 'company', ['ludy.read', 'ludy.engage.write']);
     const readOnlyGrant = await createGrant(orgA, ownerA, 'company', ['ludy.read']);
     const memberGrant = await createGrant(orgA, memberA1, 'member', ['ludy.read']);
@@ -352,19 +351,7 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
     expect(JSON.stringify(updatedStyle.styleHints)).not.toContain('0912345678');
     expect(JSON.stringify(updatedStyle.styleHints)).not.toContain('bi-mat@example.com');
 
-    // 4. Outbox carries kernel.proposal.decided for the MCP grant with outcome='approved' (zero PII).
-    const decidedEvents = await rows<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 AND payload ->> 'proposalId' = $3`,
-      [orgA, PROPOSAL_DECIDED_EVENT, staged.id],
-    );
-    expect(decidedEvents).toHaveLength(1);
-    expect(decidedEvents[0]!.payload).toMatchObject({
-      proposalId: staged.id,
-      grantId: engageGrant.mcp!.grantId,
-      outcome: 'approved',
-    });
-
-    // 5. ludy_rep_style_get reflects the updated closed-vocabulary hints (zero customer PII).
+    // 4. ludy_rep_style_get reflects the updated closed-vocabulary hints (zero customer PII).
     const mcpUpdatedStyle = await rt.query<{
       userId: string;
       styleHints: string[];
@@ -375,7 +362,7 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
     expect(JSON.stringify(mcpUpdatedStyle)).not.toContain('0912345678');
     expect(JSON.stringify(mcpUpdatedStyle)).not.toContain('bi-mat@example.com');
 
-    // 6. Dismissing an MCP bundle emits kernel.proposal.decided with outcome='rejected'.
+    // 5. Dismissing and expiring MCP bundles transition status cleanly.
     const stagedDismiss = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -390,14 +377,12 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       { actor: engageGrant, orgId: orgA },
     );
     await rt.execute('crm.dy_bundle.dismiss', { bundleId: stagedDismiss.id }, { actor: asUser(memberA1), orgId: orgA });
-    const dismissEvents = await rows<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 AND payload ->> 'proposalId' = $3`,
-      [orgA, PROPOSAL_DECIDED_EVENT, stagedDismiss.id],
+    const dismissedRow = await rows<{ status: string }>(
+      `SELECT status FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      [orgA, stagedDismiss.id],
     );
-    expect(dismissEvents).toHaveLength(1);
-    expect(dismissEvents[0]!.payload).toMatchObject({ outcome: 'rejected', grantId: engageGrant.mcp!.grantId });
+    expect(dismissedRow[0]?.status).toBe('dismissed');
 
-    // 7. Expiring an MCP bundle emits kernel.proposal.decided with outcome='expired'.
     const stagedExpire = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -415,13 +400,13 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       orgA,
       stagedExpire.id,
     ]);
-    await worker.execute('crm.dy_bundle.expire', {}, { actor: { type: 'system', component: 'test.expire' }, orgId: orgA });
-    const expireEvents = await rows<{ payload: Record<string, unknown> }>(
-      `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 AND payload ->> 'proposalId' = $3`,
-      [orgA, PROPOSAL_DECIDED_EVENT, stagedExpire.id],
+    const expireRes = await worker.execute<{ expired: number }>('crm.dy_bundle.expire', {}, { actor: { type: 'system', component: 'test.expire' }, orgId: orgA });
+    expect(expireRes.expired).toBeGreaterThanOrEqual(1);
+    const expiredRow = await rows<{ status: string }>(
+      `SELECT status FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      [orgA, stagedExpire.id],
     );
-    expect(expireEvents).toHaveLength(1);
-    expect(expireEvents[0]!.payload).toMatchObject({ outcome: 'expired', grantId: engageGrant.mcp!.grantId });
+    expect(expiredRow[0]?.status).toBe('expired');
   });
 
   it('covers rep_style_profile.default_sign_off in PDPL personal_data.find/erase (with shortNumber guard) and org_purge', async () => {

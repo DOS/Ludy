@@ -14,7 +14,6 @@ import type { MemberRole } from '@ludy/db';
 import {
   computeInboundSourceVersion,
   computeMcpSourceSnapshotToken,
-  emitProposalDecided,
   loadMcpInboundSnapshot,
   qualifyingInboundCustomerWhere,
   snapshotTokensEqual,
@@ -1562,10 +1561,6 @@ export const dyBundleApprove = defineCommand({
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid AND id = ${row.id}::uuid`.execute(ctx.trx);
 
-    if (row.origin === 'mcp' && row.ai_grant_id !== null) {
-      await emitProposalDecided(ctx, { id: row.id, requested_by_grant: row.ai_grant_id }, 'approved');
-    }
-
     const view = await fetchBundleViewById(ctx, row.id);
     if (!view) throw new DomainError('BUNDLE_NOT_FOUND', 500, 'Không đọc lại được gói hành động sau khi duyệt');
 
@@ -1726,10 +1721,6 @@ export const dyBundleDismiss = defineCommand({
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid AND id = ${row.id}::uuid`.execute(ctx.trx);
 
-    if (row.origin === 'mcp' && row.ai_grant_id !== null) {
-      await emitProposalDecided(ctx, { id: row.id, requested_by_grant: row.ai_grant_id }, 'rejected');
-    }
-
     const view = await fetchBundleViewById(ctx, row.id);
     if (!view) throw new DomainError('BUNDLE_NOT_FOUND', 500, 'Không đọc lại được gói hành động sau khi bỏ qua');
 
@@ -1798,19 +1789,14 @@ export const dyBundleExpire = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đóng gói hành động quá hạn');
     }
-    const { rows } = await sql<{ id: string; origin: DyBundleOrigin; ai_grant_id: string | null }>`
+    const { rows } = await sql<{ id: string }>`
       UPDATE ludy_crm.dy_action_bundle
          SET status = 'expired',
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid
          AND status = 'pending'
          AND expires_at <= ${ctx.now}
-       RETURNING id, origin, ai_grant_id`.execute(ctx.trx);
-    for (const r of rows) {
-      if (r.origin === 'mcp' && r.ai_grant_id !== null) {
-        await emitProposalDecided(ctx, { id: r.id, requested_by_grant: r.ai_grant_id }, 'expired');
-      }
-    }
+       RETURNING id`.execute(ctx.trx);
     if (rows.length > 0) ctx.audit({ expired: rows.length });
     return { expired: rows.length };
   },

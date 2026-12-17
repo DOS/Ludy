@@ -20,7 +20,6 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 
 const repStyleOptions = () => orpc.crm.repStyle.get.queryOptions({ input: {} });
 
@@ -31,7 +30,6 @@ export interface RepStyleSettingProps {
 
 export function RepStyleSetting({ compact = false }: RepStyleSettingProps) {
   const t = useTranslations('deals.repStyle');
-  const coworkers = useCoworkerNames();
   const headingId = useId();
   const current = useQuery(repStyleOptions());
   const [salutation, setSalutation] = useState<RepStyleSalutation>('auto');
@@ -92,13 +90,13 @@ export function RepStyleSetting({ compact = false }: RepStyleSettingProps) {
     >
       <div className="flex items-center gap-1.5">
         <p id={headingId} className="text-sm font-semibold text-foreground">
-          {t('title', { sales: coworkers.sales })}
+          {t('title')}
         </p>
         <InfoPopover label={t('privacyInfoLabel')} title={t('privacyInfoTitle')}>
-          <p>{t('privacyInfoBody', { sales: coworkers.sales })}</p>
+          <p>{t('privacyInfoBody')}</p>
         </InfoPopover>
       </div>
-      <p className="text-xs text-muted-foreground">{t('hint', { sales: coworkers.sales })}</p>
+      <p className="text-xs text-muted-foreground">{t('hint')}</p>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={t('salutationLabel')}>

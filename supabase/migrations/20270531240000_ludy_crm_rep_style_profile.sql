@@ -52,9 +52,13 @@ DROP POLICY IF EXISTS rep_style_profile_read ON ludy_crm.rep_style_profile;
 CREATE POLICY rep_style_profile_read ON ludy_crm.rep_style_profile AS RESTRICTIVE FOR SELECT TO ludy_tenant
   USING (
     user_id = (SELECT ludy_kernel.ctx_user_id())
-    OR ((SELECT ludy_kernel.ctx_actor_type()) = 'user' AND ((SELECT ludy_kernel.ctx_verified()) ->> 'role') IN ('owner', 'admin'))
-    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR ((SELECT ludy_kernel.ctx_verified()) ->> 'kind') = 'mcp_company'
+    OR (SELECT ludy_kernel.ctx_actor_type()) IN ('system', 'agent')
+    OR EXISTS (
+      SELECT 1 FROM ludy_kernel.tenant_member m
+      WHERE m.org_id = rep_style_profile.org_id
+        AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+        AND m.role IN ('owner', 'admin')
+    )
   );
 
 DROP POLICY IF EXISTS rep_style_profile_insert ON ludy_crm.rep_style_profile;
@@ -67,19 +71,52 @@ CREATE POLICY rep_style_profile_insert ON ludy_crm.rep_style_profile AS RESTRICT
 DROP POLICY IF EXISTS rep_style_profile_update ON ludy_crm.rep_style_profile;
 CREATE POLICY rep_style_profile_update ON ludy_crm.rep_style_profile AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
-    ((SELECT ludy_kernel.ctx_actor_type()) = 'user' AND (user_id = (SELECT ludy_kernel.ctx_user_id()) OR ((SELECT ludy_kernel.ctx_verified()) ->> 'role') IN ('owner', 'admin')))
-    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (
+        user_id = (SELECT ludy_kernel.ctx_user_id())
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = rep_style_profile.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin')
+        )
+      )
+    )
   )
   WITH CHECK (
-    ((SELECT ludy_kernel.ctx_actor_type()) = 'user' AND (user_id = (SELECT ludy_kernel.ctx_user_id()) OR ((SELECT ludy_kernel.ctx_verified()) ->> 'role') IN ('owner', 'admin')))
-    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (
+        user_id = (SELECT ludy_kernel.ctx_user_id())
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = rep_style_profile.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin')
+        )
+      )
+    )
   );
 
 DROP POLICY IF EXISTS rep_style_profile_delete ON ludy_crm.rep_style_profile;
 CREATE POLICY rep_style_profile_delete ON ludy_crm.rep_style_profile AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
-    ((SELECT ludy_kernel.ctx_actor_type()) = 'user' AND (user_id = (SELECT ludy_kernel.ctx_user_id()) OR ((SELECT ludy_kernel.ctx_verified()) ->> 'role') IN ('owner', 'admin')))
-    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (
+        user_id = (SELECT ludy_kernel.ctx_user_id())
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = rep_style_profile.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin')
+        )
+      )
+    )
   );
 
 -- Restate ludy_kernel.org_purge(integer) verbatim from 20270531210000 adding ludy_crm.rep_style_profile.
