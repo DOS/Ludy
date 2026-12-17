@@ -2,6 +2,7 @@
 // Ensures orgless resolvers are audited as protected paths.
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+// @ts-expect-error: no types for this CI script
 import { classify } from '../../../../tools/ci/protected-paths.mjs';
 
 describe('orgless public resolvers drift guard', () => {
