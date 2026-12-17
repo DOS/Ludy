@@ -147,6 +147,7 @@ import {
   type MeetingListItem,
   type MeetingResults,
   type MeetingTranscript,
+  type MeetingTranscriptSegment,
   type MobileTranscriptExportFormat,
   type OrgMemberSummary,
 } from './model.ts';
@@ -2005,6 +2006,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'highlight-not-found') {
+          if (existing) {
+            qc.setQueryData<MeetingHighlights>(highlightsQueryKey, (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    highlights: prev.highlights.filter((h) => h.id !== existing.id),
+                  }
+                : prev,
+            );
+          }
           await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
         }
         if (!isSameTenantEpoch(activeScope, startEpoch)) {
@@ -2025,6 +2036,35 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         return;
       }
 
+      if (existing) {
+        qc.setQueryData<MeetingHighlights>(highlightsQueryKey, (prev) =>
+          prev
+            ? {
+                ...prev,
+                highlights: prev.highlights.filter((h) => h.id !== existing.id),
+              }
+            : prev,
+        );
+      } else {
+        const addedId = outcome.value.highlightId;
+        qc.setQueryData<MeetingHighlights>(highlightsQueryKey, (prev) => {
+          const list = prev?.highlights ?? [];
+          if (list.some((h) => h.id === addedId)) {
+            return prev ?? { meetingId, highlights: list };
+          }
+          const next = [
+            ...list,
+            {
+              id: addedId,
+              startSeconds: targetSecond,
+              endSeconds: targetSecond,
+              mine: true,
+              markedBy: null,
+            },
+          ].sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds);
+          return { meetingId, highlights: next };
+        });
+      }
       await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;

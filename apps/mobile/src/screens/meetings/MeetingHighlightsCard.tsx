@@ -294,6 +294,14 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'highlight-not-found') {
+          qc.setQueryData<MeetingHighlights>(highlightsQueryKey, (prev) =>
+            prev
+              ? {
+                  ...prev,
+                  highlights: prev.highlights.filter((h) => h.id !== item.id),
+                }
+              : prev,
+          );
           await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
         }
         if (!isSameTenantEpoch(activeScope, startEpoch)) {
@@ -311,6 +319,14 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
         return;
       }
 
+      qc.setQueryData<MeetingHighlights>(highlightsQueryKey, (prev) =>
+        prev
+          ? {
+              ...prev,
+              highlights: prev.highlights.filter((h) => h.id !== item.id),
+            }
+          : prev,
+      );
       await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
       if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
