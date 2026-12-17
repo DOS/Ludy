@@ -53,7 +53,7 @@ vi.mock('electron', () => {
     }),
   };
 
-  const mockBrowserWindow = vi.fn(() => mockWin);
+  const mockBrowserWindow = vi.fn(function() { return mockWin; });
 
   const mockNotification = vi.fn(function(this: any) {
     this.show = vi.fn();
