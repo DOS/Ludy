@@ -126,7 +126,7 @@ describe('Workspace Shell', () => {
     setupWorkspaceHandlers(config);
     
     const setBadge = vi.mocked(app.setBadgeCount);
-    const fakeEvent = { sender: win.webContents };
+    const fakeEvent = { sender: win!.webContents };
 
     ipcMain.emit('workspace-set-badge-count', fakeEvent, 5);
     expect(setBadge).toHaveBeenCalledWith(5);
@@ -147,7 +147,7 @@ describe('Workspace Shell', () => {
     const win = vi.mocked(BrowserWindow).mock.results[0]?.value;
     setupWorkspaceHandlers(config);
 
-    const fakeEvent = { sender: win.webContents };
+    const fakeEvent = { sender: win!.webContents };
     ipcMain.emit('workspace-show-notification', fakeEvent, 'Hello', { body: 'World', route: '/chat', inject: 'bad' });
     
     expect(Notification).toHaveBeenCalledWith({ title: 'Hello', body: 'World' });
