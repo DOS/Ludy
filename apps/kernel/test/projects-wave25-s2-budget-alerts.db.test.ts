@@ -129,12 +129,12 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
           crossedThresholds: string[];
         };
       }>(
-        `SELECT event_id, payload
+        `SELECT id AS event_id, payload
            FROM ludy_kernel.outbox_event
           WHERE org_id = $1::uuid
             AND type = 'projects.budget.threshold_crossed'
             AND payload->>'projectId' = $2
-          ORDER BY created_at ASC, event_id ASC`,
+          ORDER BY created_at ASC, id ASC`,
         [orgId, projectId],
       );
       return rows;

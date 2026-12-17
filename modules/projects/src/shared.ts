@@ -587,7 +587,7 @@ async function persistProjectCostAlertTransition(
     if (marginNegativeCrossed) {
       crossedThresholds.push('margin_negative');
     }
-    if (crossedThresholds.length > 0 && project.status !== 'archived') {
+    if (crossedThresholds.length > 0) {
       await ctx.emit('projects.budget.threshold_crossed', {
         projectId: project.id,
         previousTier: project.cost_alert_tier,

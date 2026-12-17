@@ -970,16 +970,22 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     const instr = projectAutomationRuleDraftInstructions('vi');
     expect(instr).toContain('budget.threshold_crossed');
 
-    const validBudgetRule = checkProjectAutomationRuleDraft(baseRuleFacts, {
-      name: 'Cảnh báo vượt 80% ngân sách',
-      description: null,
-      triggerEvent: 'budget.threshold_crossed',
-      triggerDaysBefore: null,
-      triggerFieldId: null,
-      conditions: [],
-      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
-      reason: null,
-    });
+    const validBudgetRule = checkProjectAutomationRuleDraft(
+      {
+        ...baseRuleFacts,
+        promptText: 'Khi chi phí vượt 80% ngân sách thì báo chủ dự án',
+      },
+      {
+        name: 'Cảnh báo vượt 80% ngân sách',
+        description: null,
+        triggerEvent: 'budget.threshold_crossed',
+        triggerDaysBefore: null,
+        triggerFieldId: null,
+        conditions: [],
+        actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+        reason: null,
+      },
+    );
     expect(validBudgetRule.kind).toBe('draft');
     if (validBudgetRule.kind === 'draft') {
       expect(validBudgetRule.draft.triggerEvent).toBe('budget.threshold_crossed');
