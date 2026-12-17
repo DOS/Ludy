@@ -33,8 +33,12 @@ suite('finance.books_health.summary', () => {
       const fileId = randomUUID();
       const sha = randomUUID().replaceAll('-', '').repeat(2);
       await root.query(`INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'ds.xlsx', 'application/octet-stream', 10, 'upload')`, [o.orgId, fileId, sha, `org/${o.orgId}/${sha}`]);
-      const defaultEntity = (await root.query<{ id: string }>(`SELECT id FROM ludy_finance.legal_entity WHERE org_id = $1 LIMIT 1`, [o.orgId])).rows[0].id;
-      const id = String((await root.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, direction, legal_entity_id) VALUES ($1, $2, $3, 'ds.xlsx', $4, $5) RETURNING id`, [o.orgId, period, fileId, direction, defaultEntity])).rows[0]?.id);
+      const entityRow = (await root.query<{ id: string }>(`SELECT id FROM ludy_finance.legal_entity WHERE org_id = $1 LIMIT 1`, [o.orgId])).rows[0];
+      if (!entityRow) throw new Error('No legal entity found');
+      const defaultEntity = entityRow.id;
+      const listRow = (await root.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, direction, legal_entity_id) VALUES ($1, $2, $3, 'ds.xlsx', $4, $5) RETURNING id`, [o.orgId, period, fileId, direction, defaultEntity])).rows[0];
+      if (!listRow) throw new Error('Failed to insert list');
+      const id = String(listRow.id);
       const quarter = /^(\d{4})-Q(\d)$/.exec(period);
       const issued = quarter ? `${quarter[1]}-${String((Number(quarter[2]) - 1) * 3 + 1).padStart(2, '0')}-10` : `${period}-10`;
       for (const [i, number] of numbers.entries()) {
