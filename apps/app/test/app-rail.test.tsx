@@ -17,7 +17,7 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useNavigate: () => vi.fn(),
-  useLocation: () => ({ pathname: mockPathname }),
+  useLocation: (opts?: { select?: (s: { pathname: string }) => unknown }) => (opts?.select ? opts.select({ pathname: mockPathname }) : { pathname: mockPathname }),
 }));
 
 vi.mock('@ludy/ui/components/tooltip', () => ({
