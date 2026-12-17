@@ -435,6 +435,8 @@ export const projectUpdate = defineCommand({
           id: row.id,
           status: row.status,
           budget_amount: nextBudgetAmount,
+          budget_currency: nextBudgetCurrency,
+          default_hourly_cost_rate: nextDefaultCostRate,
           cost_alert_tier: row.cost_alert_tier,
           margin_negative_alerted: row.margin_negative_alerted,
         });
@@ -474,7 +476,10 @@ export const projectSetStatus = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project', ['status', 'updated_at']), TIME_ENTRY_STOP_WRITE],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project', ['status', 'cost_alert_tier', 'margin_negative_alerted', 'updated_at']),
+    TIME_ENTRY_STOP_WRITE,
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; status: ProjectStatus }> => {
     const userId = userOf(ctx.actor);
@@ -491,6 +496,9 @@ export const projectSetStatus = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.id)
         .execute();
+      if (row.status === 'archived' && input.status !== 'archived') {
+        await syncProjectCostAlertStateOnly(ctx, { ...row, status: input.status });
+      }
       await ctx.emit('projects.project.status_set', { projectId: row.id, status: input.status });
       await ctx.activity('projects.project', row.id, 'projects.project.status_set', 'Đổi trạng thái dự án');
     }

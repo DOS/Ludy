@@ -550,7 +550,8 @@ function buildAllowedSummaryInput(
   };
 }
 
-const NEGATIVE_MARGIN_WORD_RE = /\b(?:negative|loss|deficit|overrun|over\s+budget)\b|(?:âm|lỗ|vượt\s+chi\s+phí|vượt\s+dự\s+toán)/iu;
+const NEGATIVE_MARGIN_WORD_RE =
+  /(?<!\p{L})(?:âm|lỗ|vượt\s+chi\s+phí)(?!\p{L})|\b(?:negative|loss|deficit)\b/iu;
 const INTERNAL_COST_DRAFT_WORD_RE =
   /\b(?:gross\s+margin|labor\s+cost|actual\s+cost|burn\s+rate|runway)\b|(?:biên\s+lợi\s+nhuận|chi\s+phí\s+nhân\s+công|chi\s+phí\s+thực|tốc\s+độ\s+chi)/iu;
 
@@ -606,7 +607,8 @@ function violatesNegativeMarginSign(
       while ((match = re.exec(text)) !== null) {
         const idx = match.index;
         const precededByMinus = idx > 0 && text[idx - 1] === '-';
-        if (!precededByMinus && !NEGATIVE_MARGIN_WORD_RE.test(text)) {
+        const localWindow = text.slice(Math.max(0, idx - 28), Math.min(text.length, idx + form.length + 20));
+        if (!precededByMinus && !NEGATIVE_MARGIN_WORD_RE.test(localWindow)) {
           return true;
         }
       }

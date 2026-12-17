@@ -492,11 +492,11 @@ async function persistProjectCostAlertTransition(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
   project: Pick<
     ProjectRow,
-    'id' | 'status' | 'budget_amount' | 'cost_alert_tier' | 'margin_negative_alerted'
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
   >,
 ): Promise<void> {
-  const hasPositiveBudget =
-    project.budget_amount !== null && money(project.budget_amount).greaterThan(0);
+  const budgetDec = project.budget_amount !== null ? money(project.budget_amount) : null;
+  const hasPositiveBudget = budgetDec !== null && budgetDec.greaterThan(0);
 
   // Fast path: when no positive money budget is configured and no persisted alert state needs clearing, skip DB scans.
   if (!hasPositiveBudget && project.cost_alert_tier === 'none' && !project.margin_negative_alerted) {
@@ -505,15 +505,61 @@ async function persistProjectCostAlertTransition(
 
   let nextTier: ProjectCostAlertTier = 'none';
   let nextNegative = false;
-  if (hasPositiveBudget) {
-    const { rows } = await sql<{ cost_alert_tier: string; margin_negative: boolean }>`
-      SELECT cost_alert_tier, margin_negative
-        FROM ludy_projects.project_cost_alert_state(${ctx.orgId}::uuid, ${project.id}::uuid)`.execute(ctx.trx);
-    const evaluated = rows[0];
-    if (evaluated) {
-      nextTier = evaluated.cost_alert_tier as ProjectCostAlertTier;
-      nextNegative = Boolean(evaluated.margin_negative);
+  if (hasPositiveBudget && budgetDec !== null) {
+    // Aggregates directly on time_entry and project_expense (both tenant + project_visibility RLS, without
+    // joining LE-filtered kernel.task) so project-wide cost alert state stays accurate across all legal entities
+    // while never returning hidden amounts or rows to the caller.
+    const [{ rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+      sql<{ labor_cost_amount: string; has_explicit_cost_rate: boolean }>`
+        SELECT
+          COALESCE(
+            pg_catalog.sum(
+              pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+            ),
+            0
+          )::text AS labor_cost_amount,
+          COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate
+        FROM ludy_projects.time_entry te
+        JOIN ludy_projects.project p
+          ON p.org_id = te.org_id
+         AND p.id = te.project_id
+        WHERE te.org_id = ${ctx.orgId}::uuid
+          AND te.project_id = ${project.id}::uuid
+          AND te.ended_at IS NOT NULL
+          AND te.duration_minutes IS NOT NULL
+          AND te.duration_minutes > 0`.execute(ctx.trx),
+      sql<{ expense_total_amount: string; expense_count: number }>`
+        SELECT
+          COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_total_amount,
+          pg_catalog.count(*)::int AS expense_count
+        FROM ludy_projects.project_expense pe
+        WHERE pe.org_id = ${ctx.orgId}::uuid
+          AND pe.project_id = ${project.id}::uuid
+          AND pe.currency = ${project.budget_currency}`.execute(ctx.trx),
+    ]);
+
+    const tAgg = timeRows[0];
+    const eAgg = expenseRows[0];
+    const totalCostDec = money(tAgg?.labor_cost_amount ?? '0')
+      .plus(money(eAgg?.expense_total_amount ?? '0'))
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const hasCostData =
+      project.default_hourly_cost_rate !== null ||
+      Boolean(tAgg?.has_explicit_cost_rate) ||
+      Number(eAgg?.expense_count ?? 0) > 0 ||
+      totalCostDec.greaterThan(0);
+
+    if (totalCostDec.greaterThanOrEqualTo(budgetDec)) {
+      nextTier = 'over_100';
+    } else if (totalCostDec.mul(100).greaterThanOrEqualTo(budgetDec.mul(80))) {
+      nextTier = 'warning_80';
+    } else {
+      nextTier = 'none';
     }
+    nextNegative = hasCostData && totalCostDec.greaterThan(budgetDec);
   }
 
   const prevRank = costAlertTierRank(project.cost_alert_tier);
@@ -553,7 +599,7 @@ export async function syncProjectCostAlertStateOnly(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
   project: Pick<
     ProjectRow,
-    'id' | 'status' | 'budget_amount' | 'cost_alert_tier' | 'margin_negative_alerted'
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
   >,
 ): Promise<void> {
   await persistProjectCostAlertTransition(ctx, project);
