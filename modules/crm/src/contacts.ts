@@ -193,9 +193,9 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
   referrals,
   actorOrigin: r.actor_origin,
   tainted: r.tainted,
-  profile:
-    r.profile_id !== null && r.profile_lifecycle_stage !== null && r.profile_updated_at !== null
-      ? {
+  ...(r.profile_id !== null && r.profile_lifecycle_stage !== null && r.profile_updated_at !== null
+    ? {
+        profile: {
           id: r.profile_id,
           partyId: r.id,
           lifecycleStage: r.profile_lifecycle_stage,
@@ -203,8 +203,9 @@ const toContact = (r: ContactRow, referrals: PartyReferralCounts): Contact => ({
           targetOwnerUserId: r.profile_target_owner_user_id,
           targetNotes: r.profile_target_notes,
           updatedAt: r.profile_updated_at.toISOString(),
-        }
-      : null,
+        },
+      }
+    : {}),
 });
 
 export const contactList = defineQuery({

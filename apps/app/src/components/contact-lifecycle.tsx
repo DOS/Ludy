@@ -149,6 +149,7 @@ export function ContactLifecycleEditor({
               <NativeSelect
                 id={`lifecycle-stage-${partyId}`}
                 size="sm"
+                className={PHONE_TARGET}
                 value={stage}
                 onChange={(e) => setStage(e.target.value as PartyLifecycleStage)}
                 data-testid="contact-lifecycle-stage-select"
@@ -167,6 +168,7 @@ export function ContactLifecycleEditor({
               <NativeSelect
                 id={`target-tier-${partyId}`}
                 size="sm"
+                className={PHONE_TARGET}
                 value={tier}
                 onChange={(e) => setTier(e.target.value as '' | TargetAccountTier)}
                 data-testid="contact-target-tier-select"
@@ -188,6 +190,7 @@ export function ContactLifecycleEditor({
             <NativeSelect
               id={`target-owner-${partyId}`}
               size="sm"
+              className={PHONE_TARGET}
               value={ownerUserId}
               onChange={(e) => setOwnerUserId(e.target.value)}
               data-testid="contact-target-owner-select"

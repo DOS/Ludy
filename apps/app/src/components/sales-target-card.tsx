@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
+  zSalesTargetAmount,
   type SalesTargetAttainmentRow,
   type SalesTargetPeriodKind,
   type SalesTargetProgress,
@@ -23,6 +24,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { parseMoneyInput } from '../lib/money-input.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { CardSkeleton, DataTable, Empty, ErrorText, MoneyText } from './ui.tsx';
 
@@ -57,12 +59,11 @@ export function formatTargetPeriodLabel(kind: SalesTargetPeriodKind, periodStart
   return `Q${quarter}/${year}`;
 }
 
-/** Normalizes user-typed VND input into a non-negative decimal string (up to 2 decimals) or null when invalid. */
+/** Normalizes user-typed VND input via parseMoneyInput() into a non-negative decimal string matching numeric(18,2), or null when invalid. */
 export function parseTargetAmountInput(raw: string): string | null {
-  const stripped = raw.replace(/[\s,_]/g, '').replace(/\.(?=\d{3}(?:\D|$))/g, '');
-  if (stripped === '') return null;
-  if (!/^\d{1,16}(\.\d{1,2})?$/.test(stripped)) return null;
-  return stripped;
+  const canonical = parseMoneyInput(raw);
+  if (canonical === null) return null;
+  return zSalesTargetAmount.safeParse(canonical).success ? canonical : null;
 }
 
 /** Clamps a decimal-string attainment percentage to an integer 0..100 CSS bar width without money float math. */
@@ -148,6 +149,7 @@ function SalesTargetForm({
           <NativeSelect
             id="sales-target-scope"
             size="sm"
+            className={PHONE_TARGET}
             value={scopeKind}
             onChange={(e) => handleScopeChange(e.target.value as SalesTargetScopeKind)}
             data-testid="sales-target-scope-select"
@@ -165,6 +167,7 @@ function SalesTargetForm({
             <NativeSelect
               id="sales-target-member"
               size="sm"
+              className={PHONE_TARGET}
               value={userId}
               onChange={(e) => handleMemberChange(e.target.value)}
               data-testid="sales-target-member-select"
@@ -368,9 +371,12 @@ export function SalesTargetCard() {
               type="button"
               variant="outline"
               size="sm"
-              className={PHONE_TARGET}
+              className={`min-w-11 md:min-w-8 ${PHONE_TARGET}`}
               aria-label={t('prevPeriod')}
-              onClick={() => setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, -1))}
+              onClick={() => {
+                setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, -1));
+                setEditing(false);
+              }}
               data-testid="sales-target-prev"
             >
               ‹
@@ -382,9 +388,12 @@ export function SalesTargetCard() {
               type="button"
               variant="outline"
               size="sm"
-              className={PHONE_TARGET}
+              className={`min-w-11 md:min-w-8 ${PHONE_TARGET}`}
               aria-label={t('nextPeriod')}
-              onClick={() => setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, 1))}
+              onClick={() => {
+                setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, 1));
+                setEditing(false);
+              }}
               data-testid="sales-target-next"
             >
               ›
@@ -412,7 +421,9 @@ export function SalesTargetCard() {
         <CardSkeleton />
       ) : (
         <div className="space-y-4">
-          {editing && canManage && <SalesTargetForm progress={progress} onDone={() => setEditing(false)} />}
+          {editing && canManage && (
+            <SalesTargetForm key={`${progress.periodKind}:${progress.periodStart}`} progress={progress} onDone={() => setEditing(false)} />
+          )}
 
           {removeTarget.error != null && <ErrorText>{errorMessage(removeTarget.error)}</ErrorText>}
 

@@ -53,6 +53,9 @@ describe('SalesTargetCard (#9551 Slice 2)', () => {
     expect(formatTargetPeriodLabel('quarter', '2026-04-01')).toBe('Q2/2026');
     expect(parseTargetAmountInput('500.000.000')).toBe('500000000');
     expect(parseTargetAmountInput('125000.50')).toBe('125000.50');
+    expect(parseTargetAmountInput('125000,50')).toBe('125000.50');
+    expect(parseTargetAmountInput('5.000.000,50')).toBe('5000000.50');
+    expect(parseTargetAmountInput('1,2,3')).toBeNull();
     expect(parseTargetAmountInput('-100')).toBeNull();
     expect(parseTargetAmountInput('abc')).toBeNull();
     expect(progressBarWidthPct(null)).toBe(0);

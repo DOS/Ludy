@@ -152,7 +152,7 @@ function validateTargetAmount(raw: string): string {
 
 function normalizeTargetNotes(raw: string | null | undefined): string | null {
   if (raw === undefined || raw === null) return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/\r\n?/g, '\n').trim();
   if (trimmed === '') return null;
   if (trimmed.length > PARTY_PROFILE_NOTES_MAX || [...trimmed].some((ch) => ch !== '\n' && ch !== '\t' && /\p{Cc}/u.test(ch))) {
     throw new DomainError('PARTY_PROFILE_NOTES_INVALID', 422, 'Ghi chú khách hàng mục tiêu không hợp lệ');
@@ -351,9 +351,12 @@ export const partyProfileSet = defineCommand({
   handler: async (ctx, input): Promise<PartyProfile> => {
     const actorUserId = userOf(ctx.actor);
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
-    const targetTier: TargetAccountTier | null = input.targetTier ?? null;
-    const targetOwnerUserId: string | null = input.targetOwnerUserId ?? null;
-    const targetNotes = normalizeTargetNotes(input.targetNotes);
+    const hasTier = input.targetTier !== undefined;
+    const hasOwner = input.targetOwnerUserId !== undefined;
+    const hasNotes = input.targetNotes !== undefined;
+    const targetTier: TargetAccountTier | null = hasTier ? (input.targetTier ?? null) : null;
+    const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
+    const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
     if (targetOwnerUserId !== null) await assertOrgMember(ctx, targetOwnerUserId);
 
     const res = await sql<PartyProfileRow>`
@@ -373,9 +376,9 @@ export const partyProfileSet = defineCommand({
       )
       ON CONFLICT (org_id, party_id) DO UPDATE SET
         lifecycle_stage = EXCLUDED.lifecycle_stage,
-        target_tier = EXCLUDED.target_tier,
-        target_owner_user_id = EXCLUDED.target_owner_user_id,
-        target_notes = EXCLUDED.target_notes,
+        target_tier = CASE WHEN ${hasTier}::boolean THEN EXCLUDED.target_tier ELSE ludy_crm.party_profile.target_tier END,
+        target_owner_user_id = CASE WHEN ${hasOwner}::boolean THEN EXCLUDED.target_owner_user_id ELSE ludy_crm.party_profile.target_owner_user_id END,
+        target_notes = CASE WHEN ${hasNotes}::boolean THEN EXCLUDED.target_notes ELSE ludy_crm.party_profile.target_notes END,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
       RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, updated_at
@@ -493,7 +496,7 @@ export const salesTargetProgress = defineQuery({
     const { periodStart, periodEnd } = resolveSalesTargetPeriod(periodKind, input.periodStart, new Date());
     const { fromIso, toExclusiveIso } = salesTargetUtcWindow(periodStart, periodEnd);
 
-    const [targetsRes, wonRes, openRes, membersRes] = await Promise.all([
+    const [targetsRes, dealsAggRes, membersRes] = await Promise.all([
       sql<SalesTargetRow>`
         SELECT t.id, t.period_kind, t.period_start::text AS period_start, t.period_end::text AS period_end,
                t.scope_kind, t.user_id, t.target_amount::text AS target_amount, t.currency, t.created_at, t.updated_at
@@ -503,28 +506,34 @@ export const salesTargetProgress = defineQuery({
           AND t.period_start = ${periodStart}::date
         ORDER BY t.scope_kind ASC, t.created_at ASC, t.id ASC
       `.execute(ctx.trx),
-      sql<DealRevenueAggRow>`
+      // Single MVCC snapshot aggregating won deals and open pipeline together so a concurrent move never double-counts or drops a deal.
+      sql<{ user_id: string | null; won_count: number; won_amount: string; open_count: number; open_amount: string }>`
         SELECT d.owner_user_id AS user_id,
-               pg_catalog.count(*)::int AS deal_count,
-               coalesce(pg_catalog.sum(d.amount), 0)::text AS amount
+               pg_catalog.count(*) FILTER (
+                 WHERE s.kind = 'won'
+                   AND d.closed_at IS NOT NULL
+                   AND d.closed_at >= ${fromIso}::timestamptz
+                   AND d.closed_at < ${toExclusiveIso}::timestamptz
+               )::int AS won_count,
+               coalesce(pg_catalog.sum(d.amount) FILTER (
+                 WHERE s.kind = 'won'
+                   AND d.closed_at IS NOT NULL
+                   AND d.closed_at >= ${fromIso}::timestamptz
+                   AND d.closed_at < ${toExclusiveIso}::timestamptz
+               ), 0)::text AS won_amount,
+               pg_catalog.count(*) FILTER (
+                 WHERE s.kind = 'open'
+                   AND (d.expected_close IS NULL OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
+               )::int AS open_count,
+               coalesce(pg_catalog.sum(d.amount) FILTER (
+                 WHERE s.kind = 'open'
+                   AND (d.expected_close IS NULL OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
+               ), 0)::text AS open_amount
         FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
         WHERE d.org_id = ${ctx.orgId}::uuid
-          AND s.kind = 'won'
-          AND d.closed_at IS NOT NULL
-          AND d.closed_at >= ${fromIso}::timestamptz
-          AND d.closed_at < ${toExclusiveIso}::timestamptz
-        GROUP BY d.owner_user_id
-      `.execute(ctx.trx),
-      sql<DealRevenueAggRow>`
-        SELECT d.owner_user_id AS user_id,
-               pg_catalog.count(*)::int AS deal_count,
-               coalesce(pg_catalog.sum(d.amount), 0)::text AS amount
-        FROM ludy_crm.deal d
-        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-        WHERE d.org_id = ${ctx.orgId}::uuid
-          AND s.kind = 'open'
-          AND (d.expected_close IS NULL OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
+          AND d.currency = 'VND'
+          AND s.kind IN ('won', 'open')
         GROUP BY d.owner_user_id
       `.execute(ctx.trx),
       sql<{ user_id: string; role: MemberRole }>`
@@ -534,6 +543,13 @@ export const salesTargetProgress = defineQuery({
         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, m.user_id ASC
       `.execute(ctx.trx),
     ]);
+
+    const wonByOwner: DealRevenueAggRow[] = dealsAggRes.rows
+      .filter((r) => r.won_count > 0)
+      .map((r) => ({ user_id: r.user_id, deal_count: r.won_count, amount: r.won_amount }));
+    const openByOwner: DealRevenueAggRow[] = dealsAggRes.rows
+      .filter((r) => r.open_count > 0)
+      .map((r) => ({ user_id: r.user_id, deal_count: r.open_count, amount: r.open_amount }));
 
     const memberIds = membersRes.rows.map((m) => m.user_id);
     const profilesById = new Map<string, string>();
@@ -559,8 +575,8 @@ export const salesTargetProgress = defineQuery({
       periodStart,
       periodEnd,
       targets: targetsRes.rows.map(salesTargetView),
-      wonByOwner: wonRes.rows,
-      openByOwner: openRes.rows,
+      wonByOwner,
+      openByOwner,
       memberOptions,
     });
   },

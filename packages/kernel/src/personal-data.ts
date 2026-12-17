@@ -215,6 +215,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) binding proven customer Zalo notice consent to the verified phone; never stores the raw phone number',
   },
+  // CRM Target Account & Contact Lifecycle Stage free-text notes (#9551 Slice 2): cleared for erased persons and mention-redacted when referencing a person's contact details.
+  'ludy_crm.party_profile.target_notes': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Free-text notes on a contact or target account profile that may name or hold contact details of a person (#9551)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',
@@ -3731,6 +3737,7 @@ async function findPersonalData(
       row: r.row,
     });
   }
+<<<<<<< HEAD
   const seenActivityIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.activity_log.') && m.rowId !== null).map((m) => m.rowId!));
   const activityEntry = PERSONAL_DATA_COLUMNS['ludy_crm.activity_log.title'];
   const linkedActivities = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -3777,6 +3784,35 @@ async function findPersonalData(
       column: 'ludy_kernel.task.title',
       handling: activityTaskEntry.handling,
       reason: 'A follow-up task linked from a CRM activity log entry of a matched person: its title and description are cleared with the person, by the link',
+=======
+  // CRM Target Account & Contact Lifecycle Stage notes (#9551 Slice 2): match free-text mentions or notes attached to a matched person party.
+  const partyProfileNotesEntry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.target_notes'];
+  const partyProfileNotes = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT pp.id,
+           pg_catalog.jsonb_build_object(
+             'id', pp.id,
+             'party_id', pp.party_id,
+             'lifecycle_stage', pp.lifecycle_stage,
+             'target_tier', pp.target_tier,
+             'target_notes', pp.target_notes
+           ) AS row
+      FROM ludy_crm.party_profile pp
+      JOIN ludy_kernel.party p ON p.org_id = pp.org_id AND p.id = pp.party_id
+     WHERE pp.org_id = ${orgId}::uuid
+       AND pp.target_notes IS NOT NULL
+       AND (
+         ${freeTextMatch(probe, sql.ref('pp.target_notes'))}
+         OR (p.kind = 'person' AND ${partySignalFilter})
+       )
+     ORDER BY pp.updated_at DESC, pp.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (partyProfileNotes.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of partyProfileNotes.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    matches.push({
+      column: 'ludy_crm.party_profile.target_notes',
+      handling: partyProfileNotesEntry.handling,
+      reason: partyProfileNotesEntry.reason,
+>>>>>>> 9454195269 (fix(crm): address pre-PR review findings for schema unions, PDPL notes, money input, and snapshot consistency (Refs #9551))
       rowId: r.id,
       row: r.row,
     });
@@ -4643,6 +4679,24 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
       add('ludy_crm.booking.prep_points', Number(b.prep_points));
     }
+    // CRM Target Account & Contact Lifecycle Stage free-text notes (#9551 Slice 2): clear notes on erased person parties and redact direct mentions on any profile.
+    const linkedPersonProfilePred =
+      linkedPartyIds.length > 0
+        ? sql<boolean>`pp.party_id IN (SELECT lp.id FROM ludy_kernel.party lp WHERE lp.org_id = pp.org_id AND lp.id = ANY(${linkedPartyIds}::uuid[]) AND lp.kind = 'person')`
+        : never;
+    const profileMentionPred = freeTextMatch(probe, sql.ref('pp.target_notes'));
+    const { rows: clearedProfiles } = await sql<{ id: string }>`
+      UPDATE ludy_crm.party_profile pp
+         SET target_notes = CASE
+               WHEN ${linkedPersonProfilePred} THEN NULL
+               ELSE pg_catalog.left(${freeTextRedact(probe, sql.ref('pp.target_notes'), REDACTED_MARK)}, 2000)
+             END,
+             updated_at = ${ctx.now}
+       WHERE pp.org_id = ${ctx.orgId}::uuid
+         AND pp.target_notes IS NOT NULL
+         AND (${linkedPersonProfilePred} OR ${profileMentionPred})
+       RETURNING pp.id`.execute(ctx.trx);
+    add('ludy_crm.party_profile.target_notes', clearedProfiles.length);
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
     if (bookings.length > 0) {

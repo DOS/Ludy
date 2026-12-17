@@ -166,7 +166,18 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
     expect(leads.items.map((c) => c.id)).toContain(p2.partyId);
     expect(leads.items.map((c) => c.id)).not.toContain(p1.partyId);
 
-    // Upsert updates existing row in place
+    // Omitting optional fields on upsert preserves existing tier/owner/notes instead of wiping them
+    const stageOnly = await exec<PartyProfile>(orgA, 'crm.party_profile.set', {
+      partyId: p1.partyId,
+      lifecycleStage: 'prospect',
+    });
+    expect(stageOnly.id).toBe(saved.id);
+    expect(stageOnly.lifecycleStage).toBe('prospect');
+    expect(stageOnly.targetTier).toBe('a');
+    expect(stageOnly.targetOwnerUserId).toBe(orgA.member);
+    expect(stageOnly.targetNotes).toBe('Ưu tiên Q2');
+
+    // Explicit null clears fields cleanly
     const updated = await exec<PartyProfile>(orgA, 'crm.party_profile.set', {
       partyId: p1.partyId,
       lifecycleStage: 'customer',
@@ -262,6 +273,7 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
       title: 'Hợp đồng tháng 5',
       stageId: openStage.id,
       amount: '150000000.50',
+      expectedClose: null,
       ownerUserId: orgA.member,
     });
     await exec(orgA, 'crm.deal.move', { dealId: dWonMay.id, stageId: wonStage.id, version: dWonMay.version });
@@ -271,6 +283,7 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
       title: 'Hợp đồng tháng 6',
       stageId: openStage.id,
       amount: '999000000',
+      expectedClose: null,
       ownerUserId: orgA.member,
     });
     await exec(orgA, 'crm.deal.move', { dealId: dWonJune.id, stageId: wonStage.id, version: dWonJune.version });
