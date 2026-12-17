@@ -443,7 +443,7 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: 'Virtual account number assigned to a payment collection intent; removed on org purge',
   },
   'ludy_finance.payment_collection_intent.description': {
-    kind: 'note',
+    kind: 'free_text',
     handling: 'erase',
     reason: 'Free-text payment description on a collection intent; removed on org purge',
   },
@@ -453,7 +453,7 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: 'Destination virtual account number reported in an inbound payment webhook; removed on org purge',
   },
   'ludy_finance.payment_collection_webhook_event.raw_payload': {
-    kind: 'note',
+    kind: 'free_text',
     handling: 'erase',
     reason: 'Inbound payment webhook payload retained for deduplication and reconciliation; removed on org purge',
   },
