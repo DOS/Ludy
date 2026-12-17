@@ -4,7 +4,6 @@
 // PR's own vitest.config.ts cannot exclude or weaken them. It takes tools/test-db/ from the base branch too (#9386), the
 // globalSetup and setup file below, the serial-file list and the shard plan, so the PR cannot change how a test database
 // is made for the suite, which files run beside each other, or which shard runs which file.
-import { availableParallelism } from 'node:os';
 import { relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
@@ -25,7 +24,8 @@ const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const SERIAL = serialDbFiles(invariantTestFiles(ROOT), ROOT);
 const PARALLEL = dbFileParallelism();
 const isCi = process.env['CI'] === 'true' || process.env['CI'] === '1';
-const maxWorkers = isCi ? Math.min(CI_INVARIANT_WORKERS, Math.max(1, availableParallelism() - 1)) : undefined;
+// A fixed count on CI, as the shard plan assumes (the database clones are I/O-bound, so no CPU is held back).
+const maxWorkers = isCi ? CI_INVARIANT_WORKERS : undefined;
 
 // `--shard=i/n` (protected.yml) by measured time rather than vitest's hash of the file name (invariant-shards.mjs). Every
 // shard plans over the same full list, so each file runs in exactly one shard.
