@@ -462,6 +462,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMetaFieldSchema: async () => ({
+      output: {
+        suggestions: [
+          {
+            key: 'gia_tri_hd',
+            label: 'Gia tri HD',
+            fieldType: 'money',
+            currencyCode: 'VND',
+            reason: 'Theo doi tong gia tri hop dong theo tung du an.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCommsThreadDigest: async () => ({
       output: {
         summary: 'Nhom da thong nhat lich ban giao trang chu va con mot cau hoi ve tai lieu huong dan.',

@@ -25267,6 +25267,7 @@ export const vi = {
       projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',
       projects_custom_fields_schema_suggest: 'Gợi ý bộ trường tùy chỉnh cho dự án bằng Vy',
       projects_custom_fields_fill_suggest: 'Gợi ý điền trường tùy chỉnh trống trên công việc bằng Vy',
+      projects_meta_fields_schema_suggest: 'Gợi ý trường thông tin dự án dùng chung toàn công ty bằng {gm}',
       projects_comms_thread_digest: 'Tóm tắt chủ đề thảo luận dự án và đề xuất công việc bằng Vy',
       projects_comms_decision_note_draft: 'Soạn bản nháp ghi chú quyết định từ chủ đề thảo luận dự án bằng Vy',
       projects_comms_blocker_summary: 'Tổng hợp điểm nghẽn từ check-in dự án hàng tuần bằng {gm}',
@@ -39574,6 +39575,15 @@ export const vi = {
       member: {
         add: 'Thêm thành viên vào dự án',
         remove: 'Gỡ thành viên khỏi dự án',
+      },
+      meta_field: {
+        ai_schema_source: 'Đọc thông tin trường và dự án để {gm} gợi ý trường thông tin dự án',
+        archive: 'Lưu trữ trường thông tin dự án của tổ chức',
+        create: 'Tạo trường thông tin dự án của tổ chức',
+        list: 'Xem danh sách trường thông tin dự án của tổ chức',
+        reorder: 'Sắp xếp lại thứ tự trường thông tin dự án',
+        set_value: 'Cập nhật giá trị trường thông tin trên dự án',
+        update: 'Cập nhật trường thông tin dự án của tổ chức',
       },
       member_completed_tasks: 'Đọc các công việc đã hoàn thành của thành viên để đánh giá thử việc',
       milestone: {

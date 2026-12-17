@@ -25264,6 +25264,7 @@ export const en = {
       projects_goal_checkin_draft: 'Drafting a weekly project goal check-in update with Vy',
       projects_custom_fields_schema_suggest: 'Suggesting custom field schema for a project with Vy',
       projects_custom_fields_fill_suggest: 'Suggesting empty custom field values on a project task with Vy',
+      projects_meta_fields_schema_suggest: 'Suggesting organization-wide project meta field schema with {gm}',
       projects_comms_thread_digest: 'Summarizing a project discussion thread and suggesting tasks with Vy',
       projects_comms_decision_note_draft: 'Drafting a structured Decision Note from a project discussion thread with Vy',
       projects_comms_blocker_summary: 'Summarizing weekly project check-in blockers with {gm}',
@@ -39570,6 +39571,15 @@ export const en = {
       member: {
         add: 'Add a member to a project',
         remove: 'Remove a member from a project',
+      },
+      meta_field: {
+        ai_schema_source: 'Read project and field context for {gm} project meta field suggestions',
+        archive: 'Archive an organization project meta field',
+        create: 'Create an organization project meta field',
+        list: 'List organization project meta fields',
+        reorder: 'Reorder organization project meta fields',
+        set_value: 'Set or clear a project meta field value',
+        update: 'Update an organization project meta field',
       },
       member_completed_tasks: 'Read completed tasks of a member for probation review',
       milestone: {

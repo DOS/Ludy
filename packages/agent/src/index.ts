@@ -90,6 +90,7 @@ export * from './hr-okr.ts';
 export * from './project-goal-checkin.ts';
 export * from './project-portfolio-brief.ts';
 export * from './project-custom-fields.ts';
+export * from './project-meta-fields.ts';
 export * from './projects-comms-digest.ts';
 export * from './projects-comms-decision-note.ts';
 export * from './projects-comms-blocker-summary.ts';

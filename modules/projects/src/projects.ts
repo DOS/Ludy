@@ -67,6 +67,11 @@ import { allocateProjectTaskNumber } from './github.ts';
 import { loadProjectAlignedGoalsSummary, loadProjectsAlignedGoalsMap, readProjectsGoalsEnabled } from './goals.ts';
 import { loadIssueTemplateForTaskCreate, loadProjectIssueTemplates } from './issue-templates.ts';
 import { loadProjectLabels, loadTaskLabelsMap, syncTaskLabels, validateProjectLabelIds } from './labels.ts';
+import {
+  computeProjectMetaFieldRollups,
+  loadOrgMetaFields,
+  loadProjectMetaFieldValuesMap,
+} from './meta-fields.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
 import { parseStoredRecurrence } from './recurring.ts';
 import { loadTaskAttachmentAndSubIssueStats } from './sub-issues.ts';
@@ -945,12 +950,15 @@ export const projectList = defineQuery({
   handler: async (ctx, input): Promise<ProjectListResult> => {
     const userId = userOf(ctx.actor);
     const canWrite = ctx.role !== null && ctx.role !== 'viewer';
-    const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
+    const [goalsEnabled, metaFields] = await Promise.all([
+      readProjectsGoalsEnabled(ctx.trx, ctx.orgId),
+      loadOrgMetaFields(ctx.trx, ctx.orgId, false),
+    ]);
     if (input.status !== undefined && input.status.length === 0) {
-      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, metaFields, metaFieldRollups: [], truncated: false, nextCursor: null };
     }
     if (input.goalId !== undefined && !goalsEnabled) {
-      return { projects: [], canWrite, goalsEnabled: false, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled: false, metaFields, metaFieldRollups: [], truncated: false, nextCursor: null };
     }
 
     const limit = input.limit ?? PROJECT_LIST_LIMIT;
@@ -1023,13 +1031,13 @@ export const projectList = defineQuery({
     const truncated = rows.length > limit;
     const page = truncated ? rows.slice(0, limit) : rows;
     if (page.length === 0) {
-      return { projects: [], canWrite, goalsEnabled, truncated: false, nextCursor: null };
+      return { projects: [], canWrite, goalsEnabled, metaFields, metaFieldRollups: [], truncated: false, nextCursor: null };
     }
     const nextCursor = truncated ? (page[page.length - 1]?.id ?? null) : null;
 
     const projectIds = page.map((r) => r.id);
     const ownerIds = page.map((r) => r.owner_user_id).filter((id): id is string => id !== null);
-    const [profiles, memberCountsRes, taskCountsRes, goalsByProject] = await Promise.all([
+    const [profiles, memberCountsRes, taskCountsRes, goalsByProject, metaValuesByProject] = await Promise.all([
       memberProfilesMap(ctx.trx, ownerIds),
       sql<{ project_id: string; n: string }>`
         SELECT project_id, pg_catalog.count(*)::text AS n
@@ -1048,11 +1056,13 @@ export const projectList = defineQuery({
            AND pt.project_id = ANY(${projectIds}::uuid[])
          GROUP BY pt.project_id`.execute(ctx.trx),
       goalsEnabled ? loadProjectsAlignedGoalsMap(ctx, projectIds) : Promise.resolve(new Map()),
+      loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, projectIds),
     ]);
     const membersByProject = new Map(memberCountsRes.rows.map((r) => [r.project_id, Number(r.n)]));
     const tasksByProject = new Map(
       taskCountsRes.rows.map((r) => [r.project_id, { open: Number(r.open_n), done: Number(r.done_n) }]),
     );
+    const metaFieldRollups = computeProjectMetaFieldRollups(metaFields, metaValuesByProject);
 
     const projects: ProjectSummary[] = page.map((r) => {
       const counts = tasksByProject.get(r.id);
@@ -1080,12 +1090,13 @@ export const projectList = defineQuery({
         doneTaskCount: counts?.done ?? 0,
         canManage: canManageProject(ctx.role, userId, r.owner_user_id),
         ...(goalsEnabled ? { goals: goalsByProject.get(r.id) ?? [] } : {}),
+        metaFieldValues: metaValuesByProject.get(r.id) ?? [],
         createdAt: new Date(r.created_at).toISOString(),
         updatedAt: new Date(r.updated_at).toISOString(),
       };
     });
 
-    return { projects, canWrite, goalsEnabled, truncated, nextCursor };
+    return { projects, canWrite, goalsEnabled, metaFields, metaFieldRollups, truncated, nextCursor };
   },
 });
 
@@ -1096,7 +1107,7 @@ export const projectGet = defineQuery({
   handler: async (ctx, input): Promise<ProjectDetail> => {
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
-    const [profiles, binding, goalSummary, budgetSummary] = await Promise.all([
+    const [profiles, binding, goalSummary, budgetSummary, metaFields, metaValuesMap] = await Promise.all([
       memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
       ctx.trx
         .selectFrom('ludy_projects.github_project_binding')
@@ -1106,6 +1117,8 @@ export const projectGet = defineQuery({
         .executeTakeFirst(),
       loadProjectAlignedGoalsSummary(ctx, row.id),
       loadProjectBudgetSummary(ctx.trx, ctx.orgId, row),
+      loadOrgMetaFields(ctx.trx, ctx.orgId, false),
+      loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, [row.id]),
     ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     return {
@@ -1133,6 +1146,8 @@ export const projectGet = defineQuery({
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
       ...(goalSummary.goalsEnabled ? { goals: goalSummary.projectGoals } : {}),
+      metaFields,
+      metaFieldValues: metaValuesMap.get(row.id) ?? [],
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
     };
