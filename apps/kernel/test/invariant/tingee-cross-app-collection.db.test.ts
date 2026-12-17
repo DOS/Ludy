@@ -26,7 +26,7 @@ import {
   type QuoteLinkCreated,
   type QuoteSent,
 } from '@ludy/kernel-contract';
-import { Runtime, contentGeneration, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
@@ -151,7 +151,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
   }): Promise<{ envelopeId: string; rawToken: string }> {
     const fileId = randomUUID();
     const fileSha256 = sha256Hex(`pdf-${fileId}`);
-    const storageKey = `org/${params.orgId}/sign/${fileId}.pdf`;
+    const storageKey = fileKey(params.orgId, fileSha256);
     const generation = contentGeneration(fileSha256);
     const envelopeId = randomUUID();
     const signerId = randomUUID();
