@@ -155,8 +155,12 @@ jobs:
             local head
             head="$(gh api "repos/$REPO/git/ref/heads/dev" --jq .object.sha)" || return 1
             [ -n "$head" ] && [ "$head" != "$SHA" ] || return 1
+            # The head must be a descendant of this commit (not a force-push back) and have a deploy run that was not
+            # cancelled, so the newer commit really takes over the release.
+            [ "$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status)" = ahead ] || return 1
             local runs_for_head
-            runs_for_head="$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?event=push&branch=dev&head_sha=$head&per_page=1" --jq .total_count)" || return 1
+            runs_for_head="$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?event=push&branch=dev&head_sha=$head&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | length')" || return 1
             [ "${runs_for_head:-0}" -gt 0 ] 2>/dev/null
           }
           skip_superseded() {
