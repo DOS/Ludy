@@ -51,6 +51,7 @@ const testState = vi.hoisted(() => ({
   role: 'owner' as 'owner' | 'admin' | 'member' | 'viewer',
   modules: ['kernel', 'hr'] as string[],
   apiCalls: [] as Array<{ route: string; input: unknown }>,
+  settledRoutes: new Set<string>(),
   navigations: [] as Array<Record<string, unknown>>,
   windowListeners: new Map<string, Set<(e: unknown) => void>>(),
 }));
@@ -135,7 +136,11 @@ vi.mock('../src/lib/api.ts', async () => {
       throw new Error('SECURITY VIOLATION: Cmd+K called hr.payroll.employees.list');
     }
     if (route === 'org.apps') {
-      return { apps: testState.modules.filter((m) => m !== 'kernel') };
+      return {
+        apps: testState.modules
+          .filter((m) => m !== 'kernel')
+          .map((id) => ({ id, effective: true })),
+      };
     }
     if (route === 'me.get') {
       return {
@@ -171,7 +176,13 @@ vi.mock('../src/lib/api.ts', async () => {
             const route = path.join('.');
             return {
               queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
-              queryFn: async () => resolveRoute(route, opts?.input),
+              queryFn: async () => {
+                const res = resolveRoute(route, opts?.input);
+                queueMicrotask(() => {
+                  testState.settledRoutes.add(route);
+                });
+                return res;
+              },
             };
           };
         }
@@ -260,6 +271,7 @@ const bootstrapHarness = createScopedDomHarness();
 const bootstrapBody = bootstrapHarness.installScopedDom();
 const restoreBootstrapWindow = installWindowGlobals(bootstrapBody);
 const { createRoot } = await import('react-dom/client');
+const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { OrgLayout } = await import('../src/routes/org-layout.tsx');
 const { setOrgModules } = await import('../src/lib/org-modules.ts');
 restoreBootstrapWindow();
@@ -332,18 +344,21 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
 
   afterEach(async () => {
     await domHarness.teardownScopedDom();
+    setActiveLocale('vi');
     testState.role = 'owner';
     testState.modules = ['kernel', 'hr'];
     setOrgModules(null);
     testState.apiCalls = [];
+    testState.settledRoutes.clear();
     testState.navigations = [];
     testState.queryClient.clear();
   });
 
-  async function mountLayout() {
+  async function mountLayout(locale: 'vi' | 'en' = 'vi') {
     setOrgModules(testState.modules);
     const body = domHarness.installScopedDom();
     restoreWindow = installWindowGlobals(body);
+    setActiveLocale(locale);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -360,11 +375,23 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
       await Promise.resolve();
     });
     await waitUntil(
-      () => testState.apiCalls.some((c) => c.route === 'me.get') && testState.apiCalls.some((c) => c.route === 'org.apps'),
+      () => testState.settledRoutes.has('me.get') && testState.settledRoutes.has('org.apps'),
       'OrgLayout bootstrap queries (me.get, org.apps)',
     );
     await flushMicrotasks();
     return container;
+  }
+
+  async function openPaletteAndWaitForOption(container: FakeDomNode, expectedText: string) {
+    await act(async () => {
+      openPaletteWithShortcut();
+    });
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="mock-palette-dialog"]') !== null &&
+        container.querySelectorAll('[role="option"]').some((opt) => opt.textContent.includes(expectedText)),
+      `Cmd+K option containing "${expectedText}"`,
+    );
   }
 
   it('enables orpc.hr.team.directory only for managers when palette is open & settled, never hr.payroll.employees.list', async () => {
@@ -376,9 +403,7 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
     expect(testState.apiCalls.some((c) => c.route === 'hr.team.directory')).toBe(false);
 
     // Open Cmd+K: still no directory query before typing >= 2 chars.
-    await act(async () => {
-      openPaletteWithShortcut();
-    });
+    await openPaletteAndWaitForOption(container, 'Thêm nhân viên mới');
     expect(testState.apiCalls.some((c) => c.route === 'hr.team.directory')).toBe(false);
 
     // Click "Thêm nhân viên mới" quick action -> navigates to ?action=new.
@@ -395,9 +420,7 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
     });
 
     // Re-open Cmd+K and type unaccented "nguyen an".
-    await act(async () => {
-      openPaletteWithShortcut();
-    });
+    await openPaletteAndWaitForOption(container, 'Thêm nhân viên mới');
     const input = container.querySelector('input[role="combobox"]');
     expect(input).not.toBeNull();
     await act(async () => {
@@ -438,9 +461,7 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
     testState.modules = ['kernel', 'hr'];
     const container = await mountLayout();
 
-    await act(async () => {
-      openPaletteWithShortcut();
-    });
+    await openPaletteAndWaitForOption(container, 'Chấm công và xin nghỉ phép');
 
     const optionTexts = container.querySelectorAll('[role="option"]').map((o) => o.textContent);
     expect(optionTexts.some((t) => t.includes('Thêm nhân viên mới'))).toBe(false);
@@ -459,9 +480,7 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
       search: { tab: 'attendance' },
     });
 
-    await act(async () => {
-      openPaletteWithShortcut();
-    });
+    await openPaletteAndWaitForOption(container, 'Chấm công và xin nghỉ phép');
     const input = container.querySelector('input[role="combobox"]');
     await act(async () => {
       setInputValue(input!, 'nguyen an');
@@ -478,11 +497,10 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
     testState.modules = ['kernel', 'hr'];
     const container = await mountLayout();
 
-    await act(async () => {
-      openPaletteWithShortcut();
-    });
+    await openPaletteAndWaitForOption(container, 'Đổi giao diện');
 
     const optionTexts = container.querySelectorAll('[role="option"]').map((o) => o.textContent);
+    expect(optionTexts.length).toBeGreaterThan(0);
     expect(optionTexts.some((t) => t.includes('Thêm nhân viên mới'))).toBe(false);
     expect(optionTexts.some((t) => t.includes('Chấm công và xin nghỉ phép'))).toBe(false);
     expect(optionTexts.some((t) => t.includes('Xem phiếu lương của tôi'))).toBe(false);
@@ -496,5 +514,26 @@ describe('OrgLayout mounted Cmd+K HR behavior (#9515)', () => {
 
     expect(testState.apiCalls.some((c) => c.route === 'hr.team.directory')).toBe(false);
     expect(testState.apiCalls.some((c) => c.route.includes('payroll.employees'))).toBe(false);
+  });
+
+  it('renders bilingual English HR quick actions when active locale is en', async () => {
+    testState.role = 'owner';
+    testState.modules = ['kernel', 'hr'];
+    const container = await mountLayout('en');
+
+    await openPaletteAndWaitForOption(container, 'Add new employee');
+
+    const addEmpEn = container
+      .querySelectorAll('[role="option"]')
+      .find((opt) => opt.textContent.includes('Add new employee'));
+    expect(addEmpEn).toBeDefined();
+    await act(async () => {
+      clickNode(addEmpEn!);
+    });
+    expect(testState.navigations).toContainEqual({
+      to: '/$slug/hr/employees',
+      params: { slug: 'acme' },
+      search: { action: 'new' },
+    });
   });
 });

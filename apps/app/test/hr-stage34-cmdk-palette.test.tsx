@@ -342,7 +342,7 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
       idNumber: '001094000002',
       bankAccount: '000022220002',
       taxCode: '8123456789',
-      bhxhNumber: '7912345678',
+      bhxhNumber: '7900000001',
       address: '123 Secret Address',
       phone: '0909123456',
     })) as unknown as HrTeamDirectoryMember[];
@@ -387,7 +387,7 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
       '001094000002',
       '000022220002',
       '8123456789',
-      '7912345678',
+      '7900000001',
       '123 Secret Address',
       '0909123456',
     ]) {
