@@ -5,8 +5,6 @@
 import { formatDateShort, type Locale } from '../approvals/format.ts';
 import {
   normalizeOpenActionsSearchQuery,
-  OPEN_ACTIONS_SEARCH_MAX,
-  OPEN_ACTIONS_WORDS_MAX,
   type OpenActionItemRow,
   type OpenActionOwnerScope,
 } from './model.ts';
@@ -64,7 +62,7 @@ export type OpenActionsListEntry =
       row: OpenActionItemRow;
     };
 
-export { normalizeOpenActionsSearchQuery, OPEN_ACTIONS_SEARCH_MAX, OPEN_ACTIONS_WORDS_MAX };
+export { normalizeOpenActionsSearchQuery };
 
 const CONTACT_VALUE_RE = /(?:\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d)/;
 
