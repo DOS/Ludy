@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import {
+  ACTION_ITEM_TEXT_MAX,
   ACTION_ITEM_TITLE_MAX,
   AGENDA_PREP_ACTIONS_MAX,
   AGENDA_PREP_DECISIONS_MAX,
@@ -15,14 +16,19 @@ import {
   AGENDA_PREP_MAX_ITEMS,
   ASK_QUESTION_MAX,
   ASK_QUESTION_MIN,
+  buildActionItemCreatePayload,
+  buildActionItemEditPayload,
   buildMinutesShareUrl,
   buildSaveSummaryPayload,
   buildTranscriptSearchInput,
+  cleanMeetingTitleText,
   cleanSpeakerDisplayName,
   foldSpeakerName,
+  ITEMS_PER_MEETING_MAX,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
   MEETING_SEARCH_PAGE_MAX,
+  MEETING_TITLE_MAX as MODEL_MEETING_TITLE_MAX,
   MINUTES_LINK_DAYS,
   MINUTES_LINK_STATES,
   MINUTES_LINKS_MAX,
@@ -37,6 +43,7 @@ import {
   SUMMARY_TEMPLATE_SECTIONS,
   TRANSCRIPT_SPEAKER_MAX,
   validateMeetingAskQuestion,
+  validateMeetingRenameTitle,
   validateSpeakerRenameInput,
 } from '../src/screens/meetings/model.ts';
 import {
@@ -80,10 +87,13 @@ interface ContractExports {
   ASK_QUESTION_MAX: number;
   ASK_QUESTION_MIN: number;
   cleanSpeakerName: (raw: string | null | undefined) => string;
+  cleanTemplateText: (raw: string) => string;
   CONSENT_NOTICE_VERSION: string;
   DIRECT_UPLOAD_MAX_BYTES: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
+  ITEM_TEXT_MAX: number;
   ITEM_TITLE_MAX: number;
+  ITEMS_PER_MEETING_MAX: number;
   KNOWN_CONSENT_NOTICE_VERSIONS: readonly string[];
   LIVE_CONSENT_METHODS: readonly string[];
   MAX_MEETING_AUDIO_BYTES: number;
@@ -112,7 +122,10 @@ interface ContractExports {
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
+  zActionItemCreate: ContractSchema;
   zActionItemDismiss: ContractSchema;
+  zActionItemEdit: ContractSchema;
+  zActionItemRef: ContractSchema;
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
@@ -120,6 +133,7 @@ interface ContractExports {
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zMeetingRename: ContractSchema;
   zMeetingResultSave: ContractSchema;
   zMeetingSearchInput: ContractSchema;
   zMinutesLinkCreate: ContractSchema;
@@ -810,5 +824,109 @@ describe('mobile meetings.create request body matches contract schema', () => {
         confirmMerge: true,
       }).success,
     ).toBe(true);
+  });
+
+  it('keeps manual action-item create/edit/delete and meeting title rename synced with @ludy/kernel-contract (Slice 3i)', async () => {
+    const contract = await loadContract();
+    const ITEM_ID = '00000000-0000-4000-8000-000000000b01';
+    const ATTENDEE_ID = '00000000-0000-4000-8000-000000000c01';
+
+    expect(ACTION_ITEM_TITLE_MAX).toBe(contract.ITEM_TITLE_MAX);
+    expect(ACTION_ITEM_TEXT_MAX).toBe(contract.ITEM_TEXT_MAX);
+    expect(ITEMS_PER_MEETING_MAX).toBe(contract.ITEMS_PER_MEETING_MAX);
+    expect(MODEL_MEETING_TITLE_MAX).toBe(contract.MEETING_TITLE_MAX);
+    expect(MEETING_TITLE_MAX).toBe(contract.MEETING_TITLE_MAX);
+
+    const titleSamples = [
+      '  Họp   tuần   nhóm bán hàng ',
+      'Báo\u200b giá\u202e Q4  ',
+      '   \u0000\u200b   ',
+      'H\ud800ọp đồng bộ',
+      'Cuộc họp dài '.repeat(25),
+    ];
+    for (const sample of titleSamples) {
+      expect(cleanMeetingTitleText(sample)).toBe(contract.cleanTemplateText(sample));
+    }
+
+    const validRename = validateMeetingRenameTitle('  Họp\u200b  tổng kết   Q4  ', 'Họp tuần');
+    expect(validRename).toEqual({
+      ok: true,
+      title: 'Họp tổng kết Q4',
+      unchanged: false,
+    });
+    if (validRename.ok) {
+      expect(
+        contract.zMeetingRename.safeParse({
+          meetingId: MEETING_ID,
+          title: validRename.title,
+        }).success,
+      ).toBe(true);
+    }
+    expect(contract.zMeetingRename.safeParse({ meetingId: MEETING_ID, title: '' }).success).toBe(false);
+    expect(
+      contract.zMeetingRename.safeParse({
+        meetingId: MEETING_ID,
+        title: 'A'.repeat(contract.MEETING_TITLE_MAX + 1),
+      }).success,
+    ).toBe(false);
+
+    const fullCreate = buildActionItemCreatePayload({
+      meetingId: MEETING_ID,
+      title: '  Gửi hợp đồng cho khách  ',
+      who: '  Chị Lan  ',
+      whoUserId: ATTENDEE_ID,
+      when: '  Thứ Sáu  ',
+      whenDate: ' 2026-12-18 ',
+    });
+    expect(fullCreate.ok).toBe(true);
+    if (fullCreate.ok) {
+      expect(contract.zActionItemCreate.safeParse(fullCreate.payload).success).toBe(true);
+    }
+
+    const minimalCreate = buildActionItemCreatePayload({
+      meetingId: MEETING_ID,
+      title: 'Gọi lại khách hàng',
+      who: '',
+      whoUserId: null,
+      when: '',
+      whenDate: '',
+    });
+    expect(minimalCreate.ok).toBe(true);
+    if (minimalCreate.ok) {
+      expect(contract.zActionItemCreate.safeParse(minimalCreate.payload).success).toBe(true);
+    }
+
+    const partialEdit = buildActionItemEditPayload({
+      itemId: ITEM_ID,
+      baseline: {
+        title: 'Gửi hợp đồng cũ',
+        who: 'Lan',
+        whoUserId: ATTENDEE_ID,
+        when: 'Thứ Năm',
+        whenDate: '2026-12-17',
+        basedOn: '2026-12-16T08:00:00.000Z',
+      },
+      draft: {
+        title: '  Gửi hợp đồng bản mới  ',
+        who: 'Lan',
+        whoUserId: ATTENDEE_ID,
+        when: '',
+        whenDate: '',
+      },
+    });
+    expect(partialEdit.ok).toBe(true);
+    if (partialEdit.ok) {
+      expect(partialEdit.payload).toEqual({
+        itemId: ITEM_ID,
+        title: 'Gửi hợp đồng bản mới',
+        when: '',
+        whenDate: null,
+        basedOn: '2026-12-16T08:00:00.000Z',
+      });
+      expect(partialEdit.payload).not.toHaveProperty('whoUserId');
+      expect(contract.zActionItemEdit.safeParse(partialEdit.payload).success).toBe(true);
+    }
+
+    expect(contract.zActionItemRef.safeParse({ itemId: ITEM_ID }).success).toBe(true);
   });
 });

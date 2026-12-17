@@ -63,6 +63,12 @@ export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['
 export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
 export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
 export type MeetingSpeakerNamed = Awaited<ReturnType<LudyClient['meetings']['results']['nameSpeaker']>>;
+export type ActionItemCreateInput = Parameters<LudyClient['meetings']['actionItems']['create']>[0];
+export type ActionItemCreated = Awaited<ReturnType<LudyClient['meetings']['actionItems']['create']>>;
+export type ActionItemEditInput = Parameters<LudyClient['meetings']['actionItems']['edit']>[0];
+export type ActionItemEdited = Awaited<ReturnType<LudyClient['meetings']['actionItems']['edit']>>;
+export type ActionItemDeleted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['delete']>>;
+export type MeetingRenamed = Awaited<ReturnType<LudyClient['meetings']['rename']>>;
 export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
 export type OrgMemberSummary = OrgSummary['members'][number];
@@ -88,7 +94,10 @@ export const MINUTES_LINK_DAYS = 30;
 export const MINUTES_LINKS_MAX = 10;
 export const MINUTES_LINK_STATES = ['live', 'expired', 'revoked'] as const;
 export const MINUTES_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const MEETING_TITLE_MAX = 200;
 export const ACTION_ITEM_TITLE_MAX = 300;
+export const ACTION_ITEM_TEXT_MAX = 200;
+export const ITEMS_PER_MEETING_MAX = 100;
 export const MAX_BULK_ACCEPT_ITEMS = 100;
 export const AGENDA_PREP_MAX_ITEMS = 5;
 export const AGENDA_PREP_DECISIONS_MAX = 3;
@@ -1081,6 +1090,11 @@ export type MeetingFailureReasonKey =
   | 'nothing-to-publish'
   | 'chapter-anchor-lost'
   | 'template-mismatch'
+  | 'too-many-items'
+  | 'invalid-reader'
+  | 'meeting-title-empty'
+  | 'meeting-title-too-long'
+  | 'item-locked'
   | 'invalid-input'
   | 'stale'
   | 'rate-limited'
@@ -1130,6 +1144,11 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.publish.error.nothingToPublish'
   | 'meetings.detail.publish.error.chapterAnchorLost'
   | 'meetings.detail.draft.error.templateMismatch'
+  | 'meetings.detail.actionItem.error.tooManyItems'
+  | 'meetings.detail.actionItem.error.invalidReader'
+  | 'meetings.detail.rename.validation.empty'
+  | 'meetings.detail.rename.error.tooLong'
+  | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
@@ -1209,6 +1228,16 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.publish.error.chapterAnchorLost';
     case 'template-mismatch':
       return 'meetings.detail.draft.error.templateMismatch';
+    case 'too-many-items':
+      return 'meetings.detail.actionItem.error.tooManyItems';
+    case 'invalid-reader':
+      return 'meetings.detail.actionItem.error.invalidReader';
+    case 'meeting-title-empty':
+      return 'meetings.detail.rename.validation.empty';
+    case 'meeting-title-too-long':
+      return 'meetings.detail.rename.error.tooLong';
+    case 'item-locked':
+      return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
     case 'stale':
@@ -2318,6 +2347,511 @@ export function buildSpeakerSuggestionOptions(input: {
   }
 
   return options;
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Cleans a meeting title identically to server `cleanTemplateText`:
+ * strips lone surrogates and invisible/control/bidi characters, collapses whitespace, and trims.
+ */
+export function cleanMeetingTitleText(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+export type MeetingRenameValidationError = 'empty' | 'too-long';
+
+export function validateMeetingRenameTitle(
+  rawTitle: string,
+  currentTitle?: string | null,
+):
+  | { ok: true; title: string; unchanged: boolean }
+  | { ok: false; reason: MeetingRenameValidationError } {
+  const title = cleanMeetingTitleText(rawTitle);
+  if (title.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (title.length > MEETING_TITLE_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  const unchanged =
+    currentTitle !== undefined && currentTitle !== null
+      ? title === cleanMeetingTitleText(currentTitle)
+      : false;
+  return { ok: true, title, unchanged };
+}
+
+/**
+ * Matches kernel `meetings.meeting.rename` and Web `canRenameMeeting`:
+ * non-viewer recorder only, regardless of AI toggle or transcript availability.
+ */
+export function canRenameMeeting(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+}): boolean {
+  return Boolean(!options.isReadOnly && options.isRecorder && options.role !== 'viewer');
+}
+
+export function canCreateActionItem(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly: boolean;
+  resultsRestricted: boolean;
+  results: MeetingResults | null | undefined;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly &&
+      !options.resultsRestricted &&
+      options.results &&
+      options.isRecorder &&
+      options.role !== 'viewer',
+  );
+}
+
+/**
+ * Matches kernel `meetings.action_item.edit` and Web `canEditActionItem`:
+ * non-viewer recorder only on unaccepted/undismissed draft items.
+ */
+export function canEditActionItem(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  stage: MeetingActionItem['stage'];
+  status: MeetingActionItem['status'];
+  isReadOnly?: boolean;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly &&
+      options.isRecorder &&
+      options.role !== 'viewer' &&
+      options.stage === 'draft' &&
+      options.status === 'suggested',
+  );
+}
+
+export function canDeleteActionItem(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  stage: MeetingActionItem['stage'];
+  status: MeetingActionItem['status'];
+  isReadOnly?: boolean;
+}): boolean {
+  return canEditActionItem(options);
+}
+
+export function validateActionItemDateInput(
+  raw: string,
+): { ok: true; value: string | null } | { ok: false; reason: 'invalid-date' } {
+  const trimmed = raw.replaceAll('\u0000', '').trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  const match = ISO_DATE_RE.exec(trimmed);
+  if (!match) {
+    return { ok: false, reason: 'invalid-date' };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return { ok: false, reason: 'invalid-date' };
+  }
+  if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return { ok: false, reason: 'invalid-date' };
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return { ok: false, reason: 'invalid-date' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export type ActionItemFormBuildError =
+  | 'invalid-meeting'
+  | 'invalid-item'
+  | 'title-empty'
+  | 'title-too-long'
+  | 'who-too-long'
+  | 'when-too-long'
+  | 'invalid-date'
+  | 'invalid-assignee';
+
+export interface ActionItemEditBaseline {
+  title: string;
+  who: string;
+  whoUserId: string | null;
+  when: string;
+  whenDate: string | null;
+  basedOn: string | undefined;
+}
+
+export interface ActionItemEditDraft {
+  title: string;
+  who: string;
+  whoUserId: string | null;
+  when: string;
+  whenDate: string;
+}
+
+export function buildActionItemCreatePayload(input: {
+  meetingId: string;
+  title: string;
+  who: string;
+  whoUserId: string | null;
+  when: string;
+  whenDate: string;
+}): { ok: true; payload: ActionItemCreateInput } | { ok: false; reason: ActionItemFormBuildError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const title = input.title.replaceAll('\u0000', '').trim();
+  if (title.length === 0) {
+    return { ok: false, reason: 'title-empty' };
+  }
+  if (title.length > ACTION_ITEM_TITLE_MAX) {
+    return { ok: false, reason: 'title-too-long' };
+  }
+  const who = input.who.replaceAll('\u0000', '').trim();
+  if (who.length > ACTION_ITEM_TEXT_MAX) {
+    return { ok: false, reason: 'who-too-long' };
+  }
+  const when = input.when.replaceAll('\u0000', '').trim();
+  if (when.length > ACTION_ITEM_TEXT_MAX) {
+    return { ok: false, reason: 'when-too-long' };
+  }
+  const whoUserId = input.whoUserId ? input.whoUserId.trim() : null;
+  if (whoUserId !== null && !isValidUuid(whoUserId)) {
+    return { ok: false, reason: 'invalid-assignee' };
+  }
+  const dateResult = validateActionItemDateInput(input.whenDate);
+  if (!dateResult.ok) {
+    return dateResult;
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      title,
+      who,
+      whoUserId,
+      when,
+      whenDate: dateResult.value,
+      transcriptSeconds: null,
+    },
+  };
+}
+
+/**
+ * Builds partial `meetings.actionItems.edit` payloads matching Web:
+ * trims text, includes `basedOn` when present, omits unchanged `whoUserId`, and returns `null` when nothing changed.
+ */
+export function buildActionItemEditPayload(input: {
+  itemId: string;
+  baseline: ActionItemEditBaseline;
+  draft: ActionItemEditDraft;
+}): { ok: true; payload: ActionItemEditInput | null } | { ok: false; reason: ActionItemFormBuildError } {
+  if (!isValidUuid(input.itemId)) {
+    return { ok: false, reason: 'invalid-item' };
+  }
+  const nextTitle = input.draft.title.replaceAll('\u0000', '').trim();
+  if (nextTitle.length === 0) {
+    return { ok: false, reason: 'title-empty' };
+  }
+  if (nextTitle.length > ACTION_ITEM_TITLE_MAX) {
+    return { ok: false, reason: 'title-too-long' };
+  }
+  const nextWho = input.draft.who.replaceAll('\u0000', '').trim();
+  if (nextWho.length > ACTION_ITEM_TEXT_MAX) {
+    return { ok: false, reason: 'who-too-long' };
+  }
+  const nextWhen = input.draft.when.replaceAll('\u0000', '').trim();
+  if (nextWhen.length > ACTION_ITEM_TEXT_MAX) {
+    return { ok: false, reason: 'when-too-long' };
+  }
+  const nextWhoUserId = input.draft.whoUserId ? input.draft.whoUserId.trim() : null;
+  if (nextWhoUserId !== null && !isValidUuid(nextWhoUserId)) {
+    return { ok: false, reason: 'invalid-assignee' };
+  }
+  const dateResult = validateActionItemDateInput(input.draft.whenDate);
+  if (!dateResult.ok) {
+    return dateResult;
+  }
+  const nextWhenDate = dateResult.value;
+
+  const baseWhoUserId = input.baseline.whoUserId ?? null;
+  const baseWhenDate = input.baseline.whenDate ?? null;
+  const whoUserIdChanged = (nextWhoUserId?.toLowerCase() ?? null) !== (baseWhoUserId?.toLowerCase() ?? null);
+
+  const changed =
+    nextTitle !== input.baseline.title ||
+    nextWho !== input.baseline.who ||
+    whoUserIdChanged ||
+    nextWhen !== input.baseline.when ||
+    nextWhenDate !== baseWhenDate;
+
+  if (!changed) {
+    return { ok: true, payload: null };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      itemId: input.itemId,
+      ...(nextTitle !== input.baseline.title ? { title: nextTitle } : {}),
+      ...(nextWho !== input.baseline.who ? { who: nextWho } : {}),
+      ...(whoUserIdChanged ? { whoUserId: nextWhoUserId } : {}),
+      ...(nextWhen !== input.baseline.when ? { when: nextWhen } : {}),
+      ...(nextWhenDate !== baseWhenDate ? { whenDate: nextWhenDate } : {}),
+      ...(input.baseline.basedOn === undefined ? {} : { basedOn: input.baseline.basedOn }),
+    },
+  };
+}
+
+export function attendeeOptionIds(
+  readers: readonly string[],
+  recorderUserId: string | null | undefined,
+  currentWhoUserId?: string | null,
+): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string | null | undefined) => {
+    if (!id || !isValidUuid(id)) return;
+    const normalized = id.toLowerCase();
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    ids.push(id);
+  };
+  push(recorderUserId);
+  for (const r of readers) push(r);
+  push(currentWhoUserId);
+  return ids;
+}
+
+export function formatMemberDisplayLabel(
+  members: readonly Pick<OrgMemberSummary, 'userId' | 'displayName' | 'email'>[],
+  userId: string,
+  fallback: string,
+): string {
+  const normalized = userId.toLowerCase();
+  const matched = members.find((m) => m.userId.toLowerCase() === normalized);
+  if (!matched) return fallback;
+  return matched.displayName?.trim() || matched.email?.trim() || fallback;
+}
+
+/**
+ * Fingerprint of an item's assignee fields and resolved positions/suggestions so ActionItemCard
+ * resets stale seat selections whenever `who`, `whoUserId`, `suggestion`, or `positions` changes.
+ */
+export function actionItemAssigneeSignature(
+  item: Pick<MeetingActionItem, 'id' | 'who' | 'whoUserId' | 'positions' | 'suggestion'>,
+): string {
+  const posIds = item.positions.map((p) => p.id).join(',');
+  const sugSig = item.suggestion
+    ? `${item.suggestion.userId}:${item.suggestion.source}:${item.suggestion.name}:${item.suggestion.positions.map((p) => p.id).join(',')}`
+    : '';
+  return `${item.id}|${item.who}|${item.whoUserId ?? ''}|${posIds}|${sugSig}`;
+}
+
+export function resolveNextSelectedSeatId(options: {
+  previousSeatId: string | null;
+  assigneeChanged: boolean;
+  acceptState: Pick<ActionItemAcceptState, 'preselectedSeatId' | 'selectableSeats'>;
+}): string | null {
+  if (options.acceptState.preselectedSeatId) {
+    return options.acceptState.preselectedSeatId;
+  }
+  if (options.assigneeChanged) {
+    return null;
+  }
+  if (
+    options.previousSeatId &&
+    options.acceptState.selectableSeats.some((seat) => seat.id === options.previousSeatId)
+  ) {
+    return options.previousSeatId;
+  }
+  return null;
+}
+
+export type ActionItemEditReloadResult =
+  | { kind: 'preserve-transient-error' }
+  | { kind: 'missing-on-server' }
+  | { kind: 'locked'; item: MeetingActionItem }
+  | {
+      kind: 'reloaded';
+      item: MeetingActionItem;
+      draft: ActionItemEditDraft;
+      baseline: ActionItemEditBaseline;
+    };
+
+/**
+ * Resolves a manual "Reload latest" attempt after `DRAFT_STALE` without losing unsaved edits on
+ * transient network/5xx failures, while surfacing server locks or deletions cleanly.
+ */
+export function resolveActionItemEditReload(input: {
+  refreshedResults: MeetingResults | null;
+  itemId: string;
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly: boolean;
+}): ActionItemEditReloadResult {
+  if (!input.refreshedResults) {
+    return { kind: 'preserve-transient-error' };
+  }
+  const latestItem = input.refreshedResults.items.find((entry) => entry.id === input.itemId);
+  if (!latestItem) {
+    return { kind: 'missing-on-server' };
+  }
+  if (
+    !canEditActionItem({
+      isRecorder: input.isRecorder,
+      role: input.role,
+      stage: latestItem.stage,
+      status: latestItem.status,
+      isReadOnly: input.isReadOnly,
+    })
+  ) {
+    return { kind: 'locked', item: latestItem };
+  }
+  return {
+    kind: 'reloaded',
+    item: latestItem,
+    draft: {
+      title: latestItem.title,
+      who: latestItem.who,
+      whoUserId: latestItem.whoUserId,
+      when: latestItem.when,
+      whenDate: latestItem.whenDate ?? '',
+    },
+    baseline: {
+      title: latestItem.title,
+      who: latestItem.who,
+      whoUserId: latestItem.whoUserId,
+      when: latestItem.when,
+      whenDate: latestItem.whenDate,
+      basedOn: latestItem.updatedAt,
+    },
+  };
+}
+
+export function shouldCloseMeetingEditors(options: {
+  accessRevoked: boolean;
+  isReadOnly: boolean;
+  isRecorder: boolean;
+  role: OrgRole;
+  resultsRestricted?: boolean;
+}): boolean {
+  return Boolean(
+    options.accessRevoked ||
+      options.isReadOnly ||
+      !options.isRecorder ||
+      options.role === 'viewer' ||
+      options.resultsRestricted,
+  );
+}
+
+/**
+ * Updates cached meeting detail, list, open-actions, and transcript-search queries for the active
+ * `(serverUrl, orgSlug, userId)` scope when the meeting title is renamed manually.
+ */
+export function updateMeetingTitleInCaches(
+  qc: Pick<QueryClient, 'setQueryData' | 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    title: string;
+  },
+): void {
+  const userKey = input.userId ?? '';
+
+  qc.setQueryData<{ meeting: MeetingDetail } & Record<string, unknown>>(
+    ['meetings', 'detail', input.serverUrl, input.orgSlug, userKey, input.meetingId],
+    (prev) => {
+      if (!prev || !prev.meeting || prev.meeting.id !== input.meetingId) return prev;
+      return {
+        ...prev,
+        meeting: {
+          ...prev.meeting,
+          title: input.title,
+        },
+      };
+    },
+  );
+
+  qc.setQueriesData<InfiniteData<MeetingListItem[]>>(
+    { queryKey: ['meetings', 'list', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!Array.isArray(page)) return page;
+        let pageChanged = false;
+        const nextPage = page.map((item) => {
+          if (item.id === input.meetingId && item.title !== input.title) {
+            pageChanged = true;
+            changed = true;
+            return { ...item, title: input.title };
+          }
+          return item;
+        });
+        return pageChanged ? nextPage : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+
+  qc.setQueriesData<InfiniteData<{ result: OpenActionItemsResult } & Record<string, unknown>>>(
+    { queryKey: ['meetings', 'open-actions', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!page || !page.result || !Array.isArray(page.result.rows)) return page;
+        let pageChanged = false;
+        const rows = page.result.rows.map((row) => {
+          if (row.meetingId === input.meetingId && row.meetingTitle !== input.title) {
+            pageChanged = true;
+            changed = true;
+            return { ...row, meetingTitle: input.title };
+          }
+          return row;
+        });
+        return pageChanged ? { ...page, result: { ...page.result, rows } } : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+
+  qc.setQueriesData<InfiniteData<MeetingSearchResult>>(
+    { queryKey: ['meetings', 'transcript-search', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!page || !Array.isArray(page.hits)) return page;
+        let pageChanged = false;
+        const hits = page.hits.map((hit) => {
+          if (hit.meetingId === input.meetingId && hit.meetingTitle !== input.title) {
+            pageChanged = true;
+            changed = true;
+            return { ...hit, meetingTitle: input.title };
+          }
+          return hit;
+        });
+        return pageChanged ? { ...page, hits } : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
 }
 
 export { isLikelyNetworkError };

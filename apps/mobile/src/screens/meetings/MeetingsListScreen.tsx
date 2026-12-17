@@ -641,10 +641,36 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
-            prev && prev.serverUrl === serverUrl && prev.orgSlug === orgSlug
+            prev && prev.serverUrl === serverUrl && prev.orgSlug === orgSlug && prev.userId === userId
               ? evictMeetingFromSnapshot(prev, notFoundId)
               : prev,
           );
+        }}
+        onMeetingRenamed={(renamedId, nextTitle) => {
+          setSelectedMeetingSummary((prev) =>
+            prev?.id === renamedId ? { ...prev, title: nextTitle } : prev,
+          );
+          setCachedSnapshot((prev) => {
+            if (!prev || prev.serverUrl !== serverUrl || prev.orgSlug !== orgSlug || prev.userId !== userId) {
+              return prev;
+            }
+            const existingDetail = prev.details[renamedId];
+            return {
+              ...prev,
+              meetings: prev.meetings.map((m) =>
+                m.id === renamedId ? { ...m, title: nextTitle } : m,
+              ),
+              details: existingDetail
+                ? {
+                    ...prev.details,
+                    [renamedId]: {
+                      ...existingDetail,
+                      meeting: { ...existingDetail.meeting, title: nextTitle },
+                    },
+                  }
+                : prev.details,
+            };
+          });
         }}
       />
     );

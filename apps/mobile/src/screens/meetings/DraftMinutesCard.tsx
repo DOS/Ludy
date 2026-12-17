@@ -66,6 +66,7 @@ export interface DraftMinutesCardProps {
   isReadOnly: boolean;
   isDetailPending: boolean;
   hasLiveResults: boolean;
+  hasActiveActionItemEdit?: boolean;
   onRefreshMeeting: () => Promise<RefreshedMeetingDraftState | null>;
   onAfterPublish: () => Promise<void>;
   onSummaryRunReady?: (runId: string) => void;
@@ -112,6 +113,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     isReadOnly,
     isDetailPending,
     hasLiveResults,
+    hasActiveActionItemEdit = false,
     onRefreshMeeting,
     onAfterPublish,
     onSummaryRunReady,
@@ -731,7 +733,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   }
 
   async function handleExecutePublish() {
-    if (!mountedRef.current || actingRef.current || actionsDisabled) return;
+    if (!mountedRef.current || actingRef.current || actionsDisabled || hasActiveActionItemEdit) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     actingRef.current = true;
@@ -791,6 +793,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       actingRef.current ||
       actionsDisabled ||
       isEditingDraft ||
+      hasActiveActionItemEdit ||
       unreadTargets.needsReview ||
       !canPublish
     ) {
@@ -1236,6 +1239,9 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
             {isEditingDraft ? (
               <Body tone="warning">{t('meetings.detail.draft.unsavedPublishHint')}</Body>
             ) : null}
+            {hasActiveActionItemEdit ? (
+              <Body tone="warning">{t('meetings.detail.actionItem.editPendingBulkGuard')}</Body>
+            ) : null}
               <PrimaryButton
                 label={
                   publishing
@@ -1248,6 +1254,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
                   anyBusy ||
                   actionsDisabled ||
                   isEditingDraft ||
+                  hasActiveActionItemEdit ||
                   unreadTargets.needsReview
                 }
                 onPress={handleConfirmPublish}

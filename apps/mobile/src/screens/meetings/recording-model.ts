@@ -5,9 +5,9 @@ import type { MessageKey } from '../../i18n.ts';
 import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
 import { isSafeLocalReceiptUri } from '../../platform/media.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { type MeetingVisibility } from './model.ts';
+import { MEETING_TITLE_MAX, type MeetingVisibility } from './model.ts';
 
-export const MEETING_TITLE_MAX = 200;
+export { MEETING_TITLE_MAX };
 /** Matches NOTES_BODY_MAX and NOTES_APPEND_TEXT_MAX in packages/kernel-contract/src/meetings.ts. */
 export const NOTES_BODY_MAX = 6000;
 export const NOTES_APPEND_TEXT_MAX = 500;
