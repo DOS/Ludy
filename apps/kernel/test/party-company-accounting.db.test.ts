@@ -299,6 +299,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.enrichment_external_proposal.party_id',
       // Manual CRM activity logs (#9550) attach meetings, calls, and notes to a customer party (person or company) without reading party.kind.
       'ludy_crm.activity_log.party_id',
+      // Partner pitch deck & company profile 3-column verifiable dossiers (#9552): optional company reference; ON DELETE SET NULL without pinning party.kind in SQL.
+      'ludy_crm.company_dossier.party_id',
       // Target Accounts & Contact Lifecycle Stage profile (#9551 Slice 2) attaches lifecycle/target metadata to any party (person or organization) without reading party.kind.
       'ludy_crm.party_profile.party_id',
       // Event-driven Dy pre-staged action bundles (#9313) cache the canonical deal party_id for PDPL erasure/filtering without reading party.kind.

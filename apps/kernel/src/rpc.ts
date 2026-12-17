@@ -92,7 +92,6 @@ import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
   TODAY_WEEKLY_READ,
-  TaxLookupLimiter,
   TaxLookupUpstreamError,
   caldavUrlHashes,
   clientOverviews,
@@ -135,6 +134,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
+import { analyzeCompanyDossierFromBase64, getSharedTaxLookupLimiter, getSharedWebsiteProbe } from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
@@ -391,7 +391,6 @@ import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipel
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
 import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
-import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
@@ -1136,7 +1135,7 @@ export function createRpcHandler(
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
-  const defaultTaxLookupLimiter = new TaxLookupLimiter();
+  const defaultTaxLookupLimiter = getSharedTaxLookupLimiter(runtime);
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
@@ -1667,7 +1666,7 @@ export function createRpcHandler(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
     drafts,
   );
-  const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
   const enrichmentConnectors = createEnrichmentConnectorService();
   const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
@@ -5480,6 +5479,50 @@ export function createRpcHandler(
                 triggerKind: 'manual',
               },
               { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
+      },
+      dossier: {
+        analyze: os.crm.dossier.analyze.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            analyzeCompanyDossierFromBase64({
+              runtime,
+              orgId,
+              actor,
+              input,
+              taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
+              defaultTaxLookupLimiter,
+              websiteProbe: companyWebsiteProbe,
+            }),
+          ),
+        ),
+        list: os.crm.dossier.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.list', input, { actor, orgId })),
+        ),
+        get: os.crm.dossier.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.get', input, { actor, orgId })),
+        ),
+        requestResearch: os.crm.dossier.requestResearch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.request_research',
+              { dossierId: input.dossierId },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+            ),
+          ),
+        ),
+        applyToCompany: os.crm.dossier.applyToCompany.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.apply_to_company',
+              {
+                dossierId: input.dossierId,
+                partyId: input.partyId,
+                fields: input.fields,
+                confirmOverwriteVerified: input.confirmOverwriteVerified,
+              },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
             ),
           ),
         ),

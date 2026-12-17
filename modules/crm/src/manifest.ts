@@ -13,6 +13,7 @@ export const crmManifest = defineModule({
       booking_feed: columns(['org_id', 'id', 'user_id', 'token_sha256', 'created_at', 'revoked_at']),
       booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       booking_zns_send: columns(['org_id', 'id', 'booking_id', 'order_id', 'shipment_id', 'notice_type', 'channel_connection_id', 'template_id', 'month_key', 'lead', 'cost_vnd', 'status', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'created_at', 'settled_at', 'phone_hash', 'claimed_at']),
+      company_dossier: columns(['org_id', 'id', 'party_id', 'deal_id', 'source_file_id', 'status', 'created_by_user_id', 'created_at', 'updated_at'], { source_filename: 'pii', deck_claims: 'pii', public_verified: 'pii', unverified_and_questions: 'pii' }),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
@@ -61,6 +62,7 @@ export const crmManifest = defineModule({
   entities: [
     { type: 'crm.activity', table: 'activity_log', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },

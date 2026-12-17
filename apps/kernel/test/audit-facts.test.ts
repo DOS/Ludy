@@ -92,6 +92,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   },
   'packages/kernel/src/org-address.ts': { 'cleared <- email === null': 'whether the contact address was cleared, a boolean' },
   'modules/crm/src/booking-feed.ts': { 'member <- userId = data.data.userId': "the removed member's user id, from the event's parsed payload (zod's .data)" },
+  'modules/crm/src/company-dossier.ts': { 'claimsCount <- claimsCount = input.deckClaims.claims.length': 'count of deck claims extracted from a partner deck, never their quotes or text (#9552)' },
   'modules/finance/src/accounts.ts': {
     'name <- account.name': "the previous name of an account of the org's chart (ludy_finance.account.name, internal)",
     'name <- name = input.name ?? account.name': "the new name of an account of the org's chart (ludy_finance.account.name, internal)",

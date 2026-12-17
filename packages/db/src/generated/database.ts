@@ -45,6 +45,7 @@ export interface LudyCrmSchema {
   'ludy_crm.booking_feed': CrmBookingFeedTable;
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
+  'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
@@ -1103,6 +1104,23 @@ export interface CrmBookingZnsSendTable {
   shipment_id: string | null;
   notice_type: string | null;
   claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.company_dossier */
+export interface CrmCompanyDossierTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: string | null;
+  deal_id: string | null;
+  source_file_id: ColumnType<string | null, string | null, NotGranted>;
+  source_filename: string;
+  status: Generated<string>;
+  deck_claims: ColumnType<unknown, string | undefined, string>;
+  public_verified: ColumnType<unknown, string | undefined, string>;
+  unverified_and_questions: ColumnType<unknown, string | undefined, string>;
+  created_by_user_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.deal_next_step */

@@ -70,6 +70,17 @@ import {
   zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
 import {
+  zCrmCompanyDossier,
+  zCrmDossierAnalyzeInput,
+  zCrmDossierApplyToCompanyInput,
+  zCrmDossierApplyToCompanyOutput,
+  zCrmDossierGetInput,
+  zCrmDossierListInput,
+  zCrmDossierListOutput,
+  zCrmDossierRequestResearchInput,
+  zCrmDossierRequestResearchOutput,
+} from './crm-dossier.ts';
+import {
   zHrCandidateEmailDeliveryView,
   zHrCandidateEmailDraftAsk,
   zHrCandidateEmailDraftResult,
@@ -1278,6 +1289,14 @@ export const crmContract = {
     list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
     approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
     dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
+  },
+  // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+  dossier: {
+    analyze: oc.input(zCrmDossierAnalyzeInput).output(zCrmCompanyDossier),
+    list: oc.input(zCrmDossierListInput).output(zCrmDossierListOutput),
+    get: oc.input(zCrmDossierGetInput).output(zCrmCompanyDossier),
+    requestResearch: oc.input(zCrmDossierRequestResearchInput).output(zCrmDossierRequestResearchOutput),
+    applyToCompany: oc.input(zCrmDossierApplyToCompanyInput).output(zCrmDossierApplyToCompanyOutput),
   },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.
