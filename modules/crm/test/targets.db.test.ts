@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { ContactPage, Deal, PartyProfile, PipelineStage, SalesTarget, SalesTargetProgress } from '@ludy/kernel-contract';
+import { ACTIVITY_SHORT_NUMBER_REASON, createOrg, kernelCommands, kernelManifest, kernelQueries, REDACTED_MARK, upsertIdentity } from '@ludy/kernel';
+import type { ContactPage, Deal, PartyProfile, PersonalDataErasure, PersonalDataResult, PipelineStage, SalesTarget, SalesTargetProgress } from '@ludy/kernel-contract';
 import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
 
@@ -32,6 +32,7 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
     type: 'user' as const,
     userId,
     aal: 'aal2' as const,
+    sessionId: randomUUID(),
     mfaAt: Math.floor(Date.now() / 1000),
   });
 
@@ -353,5 +354,78 @@ suite('crm.party_profile & crm.sales_target on PostgreSQL (#9551 Slice 2)', () =
 
     const deleted = await exec(orgA, 'crm.sales_target.delete', { targetId: memberTarget.id });
     expect(deleted).toEqual({ targetId: memberTarget.id, deleted: true });
+  });
+
+  it('enforces PDPL find deduplication, short-number redaction guard, person-note erasure, and erased-party write refusal', async () => {
+    const orgA = await org();
+    const subjectEmail = 'pdpl-target-subject@example.test';
+    const shortProbe = '23456789';
+
+    const person = await exec<{ partyId: string }>(orgA, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Nguyễn Văn Thử',
+      email: subjectEmail,
+    });
+    const company = await exec<{ partyId: string }>(orgA, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Công ty Mục Tiêu PDPL',
+    });
+
+    // Person's own target_notes also mentions their email -> find must emit exactly 1 row (no duplicate), plus 1 for company mention.
+    const personProfile = await exec<PartyProfile>(orgA, 'crm.party_profile.set', {
+      partyId: person.partyId,
+      lifecycleStage: 'prospect',
+      targetNotes: `Khách cá nhân liên hệ qua ${subjectEmail}`,
+    });
+    const companyProfile = await exec<PartyProfile>(orgA, 'crm.party_profile.set', {
+      partyId: company.partyId,
+      lifecycleStage: 'target',
+      targetTier: 'a',
+      targetNotes: `Đầu mối ${subjectEmail}, mã đơn ${shortProbe}`,
+    });
+
+    // 1. kernel.personal_data.find deduplicates party_profile.target_notes rows
+    const found = await exec<PersonalDataResult>(orgA, 'kernel.personal_data.find', { value: subjectEmail });
+    const profileMatches = found.matches.filter((m) => m.column === 'ludy_crm.party_profile.target_notes');
+    expect(profileMatches.map((m) => m.rowId).sort()).toEqual([personProfile.id, companyProfile.id].sort());
+
+    // 2. Short-number (8-digit) erase preserves company target_notes and reports kept with ACTIVITY_SHORT_NUMBER_REASON
+    const shortErase = await exec<PersonalDataErasure>(orgA, 'kernel.personal_data.erase', { value: shortProbe });
+    expect(shortErase.erased.map((e) => e.column)).not.toContain('ludy_crm.party_profile.target_notes');
+    expect(shortErase.kept).toContainEqual({
+      column: 'ludy_crm.party_profile.target_notes',
+      rows: 1,
+      reason: ACTIVITY_SHORT_NUMBER_REASON,
+    });
+    const companyAfterShort = await query<PartyProfile | null>(orgA, 'crm.party_profile.get', { partyId: company.partyId });
+    expect(companyAfterShort?.targetNotes).toBe(`Đầu mối ${subjectEmail}, mã đơn ${shortProbe}`);
+
+    // 3. Full email erase clears person-linked target_notes to NULL and redacts the mention in company target_notes
+    const fullErase = await exec<PersonalDataErasure>(orgA, 'kernel.personal_data.erase', { value: subjectEmail });
+    expect(fullErase.erased).toContainEqual({ column: 'ludy_crm.party_profile.target_notes', rows: 2 });
+
+    const personNotesRow = await adminPool.query<{ target_notes: string | null }>(
+      'SELECT target_notes FROM ludy_crm.party_profile WHERE org_id = $1 AND id = $2',
+      [orgA.orgId, personProfile.id],
+    );
+    expect(personNotesRow.rows[0]?.target_notes).toBeNull();
+
+    const companyAfterFull = await query<PartyProfile | null>(orgA, 'crm.party_profile.get', { partyId: company.partyId });
+    expect(companyAfterFull?.targetNotes).toContain(REDACTED_MARK);
+    expect(companyAfterFull?.targetNotes).not.toContain(subjectEmail);
+    expect(companyAfterFull?.targetNotes).toContain(shortProbe);
+
+    // 4. crm.party_profile.set (and get) reject the PDPL-erased person party with 404 PARTY_NOT_FOUND
+    await expect(
+      exec(orgA, 'crm.party_profile.set', {
+        partyId: person.partyId,
+        lifecycleStage: 'lead',
+        targetNotes: 'Ghi chú mới sau khi xóa',
+      }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 } satisfies Partial<DomainError>);
+    await expect(query(orgA, 'crm.party_profile.get', { partyId: person.partyId })).rejects.toMatchObject({
+      code: 'PARTY_NOT_FOUND',
+      status: 404,
+    } satisfies Partial<DomainError>);
   });
 });

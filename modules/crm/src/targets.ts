@@ -307,7 +307,11 @@ async function resolveCanonicalPartyId(ctx: Pick<QueryContext, 'trx' | 'orgId'>,
     SELECT p.id
     FROM ludy_kernel.party src
     JOIN ludy_kernel.party p ON p.org_id = src.org_id AND p.id = coalesce(src.duplicate_of, src.id)
-    WHERE src.org_id = ${ctx.orgId}::uuid AND src.id = ${partyId}::uuid AND p.duplicate_of IS NULL
+    WHERE src.org_id = ${ctx.orgId}::uuid
+      AND src.id = ${partyId}::uuid
+      AND src.erased_at IS NULL
+      AND p.duplicate_of IS NULL
+      AND p.erased_at IS NULL
     LIMIT 1
   `.execute(ctx.trx);
   const row = res.rows[0];
