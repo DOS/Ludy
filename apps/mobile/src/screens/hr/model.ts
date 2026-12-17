@@ -545,6 +545,33 @@ export function buildShiftsListInput(
   return {};
 }
 
+export function resolvePhaseGeofenceRequirements(
+  geofencePolicy: HrSelfGeofencePolicy | null,
+  phase: 'checkin' | 'checkout',
+): { requiresCoordinates: boolean; requiresWifi: boolean; isStrict: boolean } {
+  if (!geofencePolicy) {
+    return { requiresCoordinates: false, requiresWifi: false, isStrict: false };
+  }
+  const relevantWorkplaces =
+    phase === 'checkout'
+      ? geofencePolicy.workplaces.filter((w) => w.requireOnCheckout)
+      : geofencePolicy.workplaces;
+  return {
+    requiresCoordinates:
+      relevantWorkplaces.length > 0
+        ? relevantWorkplaces.some((w) => w.requiresCoordinates)
+        : geofencePolicy.requiresCoordinates,
+    requiresWifi:
+      relevantWorkplaces.length > 0
+        ? relevantWorkplaces.some((w) => w.requiresWifi)
+        : geofencePolicy.requiresWifi,
+    isStrict:
+      relevantWorkplaces.length > 0
+        ? relevantWorkplaces.some((w) => w.enforcementMode === 'strict')
+        : geofencePolicy.enforcementMode === 'strict',
+  };
+}
+
 export function evaluateTapGeofenceReadiness(options: {
   showGeofencePrompt: boolean;
   geofencePolicy: HrSelfGeofencePolicy | null;
@@ -556,19 +583,10 @@ export function evaluateTapGeofenceReadiness(options: {
   if (!options.showGeofencePrompt || !options.geofencePolicy) {
     return { canSubmit: true, gpsNotice: null };
   }
-  const phase = options.phase ?? 'checkin';
-  const relevantWorkplaces =
-    phase === 'checkout'
-      ? options.geofencePolicy.workplaces.filter((w) => w.requireOnCheckout)
-      : options.geofencePolicy.workplaces;
-  const requiresCoordinates =
-    relevantWorkplaces.length > 0
-      ? relevantWorkplaces.some((w) => w.requiresCoordinates)
-      : options.geofencePolicy.requiresCoordinates;
-  const isStrict =
-    relevantWorkplaces.length > 0
-      ? relevantWorkplaces.some((w) => w.enforcementMode === 'strict')
-      : options.geofencePolicy.enforcementMode === 'strict';
+  const { requiresCoordinates, isStrict } = resolvePhaseGeofenceRequirements(
+    options.geofencePolicy,
+    options.phase ?? 'checkin',
+  );
 
   const hasWifi = options.wifiSsid.trim().length > 0 || options.wifiBssid.trim().length > 0;
   if (!options.coords && requiresCoordinates && !hasWifi) {

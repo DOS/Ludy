@@ -31,6 +31,7 @@ import {
   hrFailureMessageKey,
   resolveAttendanceUiState,
   resolveEffectiveAttendanceStatus,
+  resolvePhaseGeofenceRequirements,
   resolveTodayShiftBadge,
   shiftWeekStartDate,
   stepYearMonth,
@@ -113,27 +114,56 @@ function makeLog(overrides: Partial<HrAttendanceLogView> = {}): HrAttendanceLogV
 }
 
 function makeGeofencePolicy(overrides: Partial<HrSelfGeofencePolicy> = {}): HrSelfGeofencePolicy {
+  const mode = overrides.enforcementMode ?? 'strict';
+  const requireOnCheckout = overrides.requireOnCheckout ?? false;
+  const requiresCoordinates = overrides.requiresCoordinates ?? true;
+  const requiresWifi = overrides.requiresWifi ?? true;
   return {
     enabledCount: 1,
-    requiresCoordinates: true,
-    requiresWifi: true,
+    requiresCoordinates,
+    requiresWifi,
     wifiSsids: ['Ludy-Office', 'Ludy-Guest'],
-    enforcementMode: 'strict',
-    requireOnCheckout: false,
+    enforcementMode: mode,
+    requireOnCheckout,
     workplaces: [
       {
         id: GEOFENCE_ID,
         name: 'HQ District 1',
         radiusMeters: 150,
-        requiresCoordinates: true,
-        requiresWifi: true,
+        requiresCoordinates,
+        requiresWifi,
         wifiSsid: 'Ludy-Office',
-        enforcementMode: 'strict',
-        requireOnCheckout: false,
+        enforcementMode: mode,
+        requireOnCheckout,
       },
     ],
     ...overrides,
   };
+}
+
+function extractUseEffectBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  let idx = source.indexOf('useEffect(');
+  while (idx !== -1) {
+    let depth = 0;
+    let i = idx + 'useEffect'.length;
+    let started = false;
+    for (; i < source.length; i += 1) {
+      const ch = source[i];
+      if (ch === '(') {
+        depth += 1;
+        started = true;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (started && depth === 0) {
+          blocks.push(source.slice(idx, i + 1));
+          break;
+        }
+      }
+    }
+    idx = source.indexOf('useEffect(', i + 1);
+  }
+  return blocks;
 }
 
 function makeAttendanceList(
@@ -324,7 +354,12 @@ describe('LocationPort (PDPL 91/2025/QH15 one-shot tap location)', () => {
       'utf8',
     );
     expect(viewSrc).toContain('requestOneShotCoords');
-    expect(viewSrc).not.toMatch(/useEffect\([\s\S]*requestOneShotCoords/);
+    const effectBlocks = extractUseEffectBlocks(viewSrc);
+    expect(effectBlocks.length).toBeGreaterThan(0);
+    for (const block of effectBlocks) {
+      expect(block).not.toContain('requestOneShotCoords');
+      expect(block).not.toContain('locationPort');
+    }
   });
 });
 
@@ -511,6 +546,16 @@ describe('HR mobile model helpers, roles, decimal strings, shifts, and errors', 
         phase: 'checkout',
       }),
     ).toEqual({ canSubmit: true, gpsNotice: 'advisory' });
+    expect(resolvePhaseGeofenceRequirements(mixedPolicy, 'checkin')).toEqual({
+      requiresCoordinates: true,
+      requiresWifi: false,
+      isStrict: true,
+    });
+    expect(resolvePhaseGeofenceRequirements(mixedPolicy, 'checkout')).toEqual({
+      requiresCoordinates: true,
+      requiresWifi: false,
+      isStrict: false,
+    });
   });
 });
 

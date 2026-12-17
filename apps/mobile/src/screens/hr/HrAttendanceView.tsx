@@ -47,6 +47,7 @@ import {
   hrFailureMessageKey,
   resolveAttendanceUiState,
   resolveEffectiveAttendanceStatus,
+  resolvePhaseGeofenceRequirements,
   resolveTodayShiftBadge,
   shiftWeekStartDate,
   stepYearMonth,
@@ -361,6 +362,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const logs = attendanceQuery.data?.logs ?? [];
   const summary = attendanceQuery.data?.summary ?? null;
   const geofencePolicy = uiState.geofencePolicy;
+  const tapPhase: 'checkin' | 'checkout' = uiState.canCheckOut ? 'checkout' : 'checkin';
+  const phaseGeofence = resolvePhaseGeofenceRequirements(geofencePolicy, tapPhase);
 
   const capturedCoords =
     capturedFix && Date.now() - capturedFix.capturedAtMs <= CAPTURED_COORDS_MAX_AGE_MS
@@ -438,7 +441,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     if (!isFreshFix && capturedFix !== null) {
       setCapturedFix(null);
     }
-    if (uiState.showGeofencePrompt && geofencePolicy?.requiresCoordinates && !coords) {
+    if (uiState.showGeofencePrompt && phaseGeofence.requiresCoordinates && !coords) {
       coords = await captureOneShotCoords();
       if (!mountedRef.current || scopeRef.current !== callScope) return null;
     }
@@ -484,7 +487,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       onScopeRevoked?.(outcome.reason);
       return false;
     }
-    setActionError(t(hrFailureMessageKey(outcome.reason, geofencePolicy?.enforcementMode)));
+    setActionError(t(hrFailureMessageKey(outcome.reason, phaseGeofence.isStrict ? 'strict' : 'advisory')));
     if (
       outcome.reason === 'already-checked-in' ||
       outcome.reason === 'already-checked-out' ||
@@ -821,9 +824,9 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                     {t('hr.attendance.geofence.title')}
                   </Text>
                   <Badge
-                    tone={geofencePolicy.enforcementMode === 'strict' ? 'warn' : 'info'}
+                    tone={phaseGeofence.isStrict ? 'warn' : 'info'}
                     label={
-                      geofencePolicy.enforcementMode === 'strict'
+                      phaseGeofence.isStrict
                         ? t('hr.attendance.geofence.modeStrict')
                         : t('hr.attendance.geofence.modeAdvisory')
                     }
@@ -842,7 +845,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                   </Text>
                 ) : null}
 
-                {geofencePolicy.requiresCoordinates ? (
+                {phaseGeofence.requiresCoordinates ? (
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={
@@ -879,7 +882,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                   <Body tone="danger">{t('hr.attendance.geofence.gpsStrictNotice')}</Body>
                 ) : null}
 
-                {geofencePolicy.requiresWifi ? (
+                {phaseGeofence.requiresWifi ? (
                   <View style={{ gap: 8 }}>
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {t('hr.attendance.geofence.wifiSsidLabel')}
