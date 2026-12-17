@@ -91,11 +91,13 @@ describe('invariant shard plan', () => {
     const log = [
       'Invariant suite (from base, shard 1 of 4)\tRun\t2026-12-17T07:00:14Z  \u001b[32m✓\u001b[39m apps/kernel/test/invariant/rls-matrix.db.test.ts (2983 tests) 68574ms',
       'Invariant suite (from base, shard 2 of 4)\tRun\t2026-12-17T07:00:14Z  ✓ invariant-serial packages/db/test/invariant/migrate.db.test.ts (18 tests) 44.41s',
+      'Invariant suite (from base, shard 3 of 4)\tRun\t2026-12-17T07:00:14Z  ✓ |invariant| modules/sign/test/invariant/x.db.test.ts (2 tests) 1500ms',
       'Database tests (shard 1 of 18)\tRun\t2026-12-17T07:00:14Z  ✓ apps/kernel/test/invariant/other.db.test.ts (1 test) 100ms',
     ].join('\n');
     expect(parseInvariantTimes(log)).toEqual({
       'apps/kernel/test/invariant/rls-matrix.db.test.ts': 68.6,
       'packages/db/test/invariant/migrate.db.test.ts': 44.4,
+      'modules/sign/test/invariant/x.db.test.ts': 1.5,
     });
   });
 });

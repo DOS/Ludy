@@ -41,12 +41,18 @@ export function invariantTestFiles(root = ROOT) {
 
 export function loadInvariantTimes(root = ROOT) {
   const url = new URL('tools/test-db/invariant-test-times.json', pathToFileURL(root.endsWith('/') ? root : `${root}/`));
+  let text;
   try {
-    return JSON.parse(readFileSync(url, 'utf8'));
-  } catch {
-    // No times (or unreadable ones): every file weighs the same and the plan still covers every file once.
-    return {};
+    text = readFileSync(url, 'utf8');
+  } catch (error) {
+    // No times file: every file weighs the same, the same in every shard. Any other read error fails the run rather than
+    // let one shard plan differently from the others (a file could then run in no shard).
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return {};
+    throw error;
   }
+  const times = JSON.parse(text);
+  if (times === null || typeof times !== 'object' || Array.isArray(times)) throw new Error('invariant-test-times.json is not an object');
+  return times;
 }
 
 const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + b, 0) / values.length);
@@ -96,7 +102,7 @@ export function parseInvariantTimes(text) {
   for (const line of text.replace(ANSI, '').split('\n')) {
     const job = line.includes('\t') ? line.slice(0, line.indexOf('\t')) : '';
     if (job !== '' && !job.startsWith('Invariant suite')) continue;
-    const m = /\s✓\s+(?:invariant(?:-serial)?\s+)?(\S+\/test\/invariant\/\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(m?s)\s*$/.exec(line);
+    const m = /\s✓\s+(?:\|?invariant(?:-serial)?\|?\s+)?(\S+\/test\/invariant\/\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(m?s)\s*$/.exec(line);
     if (m) {
       const seconds = m[3] === 'ms' ? Number(m[2]) / 1000 : Number(m[2]);
       times[m[1]] = Math.round(seconds * 10) / 10;
@@ -110,6 +116,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (a === '--refresh' && rest.length > 0) {
     const fresh = {};
     for (const file of rest) Object.assign(fresh, parseInvariantTimes(readFileSync(file, 'utf8')));
+    if (Object.keys(fresh).length === 0) {
+      console.error('no timed invariant test file found in the logs');
+      process.exit(1);
+    }
     const old = loadInvariantTimes();
     const out = {};
     for (const f of invariantTestFiles()) if (fresh[f] !== undefined || old[f] !== undefined) out[f] = fresh[f] ?? old[f];
