@@ -1966,10 +1966,15 @@ export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
 export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
 export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable', 'no_matches'] as const;
 export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
+export const NOTE_KNOWLEDGE_QA_SCOPES = ['all', 'active_sop', 'org', 'private'] as const;
+export type NoteKnowledgeQaScope = (typeof NOTE_KNOWLEDGE_QA_SCOPES)[number];
 
 export const zNoteKnowledgeSearchInput = z.strictObject({
   question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
   limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).default(NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT),
+  scope: z.enum(NOTE_KNOWLEDGE_QA_SCOPES).optional(),
+  notebookId: zId.optional(),
+  includeArchived: z.boolean().optional(),
 });
 export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>;
 
@@ -1981,6 +1986,14 @@ export const zNoteKnowledgeCitation = z.object({
   revision: z.number().int().positive(),
   updatedAt: z.string(),
   excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: z.string().nullable().optional(),
+  reviewOverdue: z.boolean().optional(),
+  verifiedAt: z.string().nullable().optional(),
+  archivedAt: z.string().nullable().optional(),
+  notebookName: z.string().nullable().optional(),
+  tainted: z.boolean().optional(),
 });
 export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
 
@@ -1988,6 +2001,9 @@ export const zNoteKnowledgeQaInput = z.strictObject({
   question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
   limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).optional(),
   language: zNoteAiLanguage.default('vi'),
+  scope: z.enum(NOTE_KNOWLEDGE_QA_SCOPES).optional(),
+  notebookId: zId.optional(),
+  includeArchived: z.boolean().optional(),
 });
 export type NoteKnowledgeQaInput = z.input<typeof zNoteKnowledgeQaInput>;
 

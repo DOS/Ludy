@@ -2,6 +2,7 @@
 // The notes screens' small rules (issue #1671, #3559, plan docs/plan/notes.md §3.9 and §3.10, docs/plan/notes-v2.md V2-4).
 import {
   NOTE_EMBED_MAX_IDS,
+  NOTE_KNOWLEDGE_QA_QUESTION_MAX,
   NOTE_LIST_VIEWS,
   NOTE_MAX_DEPTH,
   NOTE_TAGS_MAX,
@@ -62,6 +63,7 @@ export interface NotesSearch {
   tag?: string;
   q?: string;
   askVy?: '1';
+  askQ?: string;
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -200,6 +202,10 @@ export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
   }
   if (typeof search.q === 'string' && search.q.trim() !== '') out.q = search.q.trim().slice(0, 200);
   if (search.askVy === '1' || search.askVy === 1 || search.askVy === true) out.askVy = '1';
+  if (typeof search.askQ === 'string') {
+    const askQ = search.askQ.trim().slice(0, NOTE_KNOWLEDGE_QA_QUESTION_MAX);
+    if (askQ !== '') out.askQ = askQ;
+  }
   return out;
 }
 
