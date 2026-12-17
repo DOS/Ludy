@@ -2,9 +2,9 @@
 // "Tuyển dụng", the lightweight recruiting screen of the HR app (#3425, Part of #3403 Stage 3 slice 3b-2):
 // job openings, candidate pipeline, calendar interview scheduling without candidate PII in calendar titles,
 // 1-click hire to payroll employee + initial employment, R3 candidate erasure, and Ly pseudonymized screening brief.
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CANDIDATE_PAGE_MAX,
@@ -44,9 +44,18 @@ import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
+import {
+  applyOptimisticQueueRow,
+  handleOptimisticQueueError,
+  isSameOrgContext,
+  prepareOptimisticQueueMutation,
+  useMountedRef,
+} from '../components/hr/hr-optimistic-queue.ts';
+import { HrDataTableSkeleton } from '../components/hr/hr-skeletons.tsx';
 import { CvIntakePanel, EngageInvitePanel, FunnelAnalyticsSection } from '../components/hr-recruiting-stage5d.tsx';
 import {
   CandidateCvAndConsentSummary,
@@ -83,9 +92,11 @@ export {
   ReturningApplicantHistoryPanel,
 };
 import { DateInput, datesBlockSave } from '../components/date-input.tsx';
-import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
@@ -255,10 +266,17 @@ export function OpeningForm({
         throw err;
       }
     },
-    onSuccess: ({ reqId, res }) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: ({ reqId, res }, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       if (reqId !== jdDraftSeqRef.current || !res) return;
       setJdProposal(res);
       setPublicDescription(res.fullText);
+      toast(t('toast.jdDraftReady'), 'success');
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -328,9 +346,22 @@ export function OpeningForm({
         ...(cleanPublicDesc ? { publicDescription: cleanPublicDesc } : {}),
       });
     },
-    onSuccess: async () => {
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      wasEditing: Boolean(opening),
+    }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(
+        context?.wasEditing ? t('toast.openingUpdated') : t('toast.openingCreated'),
+        'success',
+      );
       await refresh();
       closeForm();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -338,11 +369,11 @@ export function OpeningForm({
     <Card className="mb-6 block p-4" data-testid="hr-opening-form">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-base font-medium text-foreground">{opening ? t('openingForm.editTitle') : t('openingForm.newTitle')}</h2>
-        <Button variant="ghost" size="sm" onClick={closeForm}>
+        <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={closeForm}>
           {t('close')}
         </Button>
       </div>
-      <div className="mb-4 space-y-2 rounded-md border border-border bg-muted/20 p-3" data-testid="hr-opening-sme-template-box">
+      <div className="mb-4 space-y-2 rounded-md bg-muted/30 p-3" data-testid="hr-opening-sme-template-box">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Label htmlFor="hr-open-sme-template" className="text-xs font-medium text-foreground">
             {t('smeTemplates.pickerLabel')}
@@ -374,7 +405,7 @@ export function OpeningForm({
                 <li key={criterion}>{criterion}</li>
               ))}
             </ul>
-            <p className="text-subtle-foreground">
+            <p className="text-muted-foreground">
               {t('smeTemplates.probationTierHint', {
                 tier: t(`smeTemplates.probationTiers.${appliedTemplate.probationRoleTier}`),
               })}
@@ -549,10 +580,10 @@ export function OpeningForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
-        <Button loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
+        <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={() => save.mutate()} data-testid="hr-opening-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={closeForm}>
+        <Button variant="ghost" className="max-md:min-w-11" onClick={closeForm}>
           {t('cancel')}
         </Button>
       </div>
@@ -597,12 +628,14 @@ export function CandidateForm({
   cvDraft,
   openings,
   defaultOpeningId,
+  embedded = false,
   onClose,
 }: {
   candidate?: HrCandidateView;
   cvDraft?: HrCvExtractDraft;
   openings: readonly HrOpeningView[];
   defaultOpeningId?: string;
+  embedded?: boolean;
   onClose: () => void;
 }) {
   const t = useTranslations('hrRecruiting');
@@ -695,20 +728,33 @@ export function CandidateForm({
         ...(cleanNotes ? { notes: cleanNotes } : {}),
       });
     },
-    onSuccess: async () => {
+    onMutate: () => ({
+      startedOrg: getCurrentOrg(),
+      wasEditing: Boolean(candidate),
+    }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(
+        context?.wasEditing ? t('toast.candidateUpdated') : t('toast.candidateCreated'),
+        'success',
+      );
       await refresh();
       onClose();
     },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
-  return (
-    <Card className="mb-6 block p-4" data-testid="hr-candidate-form" data-date-block>
+  const formContent = (
+    <div data-date-block>
       <div className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-medium text-foreground">{candidate ? t('candidateForm.editTitle') : t('candidateForm.newTitle')}</h2>
           {cvDraft && <Badge variant="proposal">{t('cvExtract.proposalBadge')}</Badge>}
         </div>
-        <Button variant="ghost" size="sm" onClick={onClose}>
+        <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={onClose}>
           {t('close')}
         </Button>
       </div>
@@ -878,13 +924,27 @@ export function CandidateForm({
       </div>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex gap-2">
-        <Button loading={save.isPending} disabled={!canSave} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) save.mutate(); }} data-testid="hr-candidate-save">
+        <Button className="max-md:min-w-11" loading={save.isPending} disabled={!canSave} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) save.mutate(); }} data-testid="hr-candidate-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" className="max-md:min-w-11" onClick={onClose}>
           {t('cancel')}
         </Button>
       </div>
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div className="mb-4 rounded-md bg-muted/30 p-4" data-testid="hr-candidate-form">
+        {formContent}
+      </div>
+    );
+  }
+
+  return (
+    <Card className="mb-6 block p-4" data-testid="hr-candidate-form">
+      {formContent}
     </Card>
   );
 }
@@ -907,17 +967,23 @@ export function RecruitingBriefPanel({
   const [errorKey, setErrorKey] = useState<string | null>(null);
 
   const ask = useMutation({
-    mutationFn: async (args: { requestedKey: string; sendNotes: boolean }) => {
+    mutationFn: async (args: { requestedKey: string; sendNotes: boolean; startedOrg: string | null }) => {
       const result = await client.hr.recruiting.brief({ candidateId, lang, includeNotes: args.sendNotes });
       return { requestedKey: args.requestedKey, result };
     },
-    onSuccess: ({ requestedKey, result }) => {
+    onSuccess: ({ requestedKey, result }, args) => {
+      if (args.startedOrg !== getCurrentOrg()) return;
       if (requestedKey !== currentVersionRef.current) return;
       setErrorKey(null);
       setBriefState({ key: requestedKey, result });
+      toast(t('toast.lyBriefReady'), 'success');
     },
-    onError: (_err, { requestedKey }) => {
-      if (requestedKey === currentVersionRef.current) setErrorKey(requestedKey);
+    onError: (err, { requestedKey, startedOrg }) => {
+      if (startedOrg !== getCurrentOrg()) return;
+      if (requestedKey === currentVersionRef.current) {
+        setErrorKey(requestedKey);
+        toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
+      }
     },
   });
 
@@ -929,19 +995,19 @@ export function RecruitingBriefPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium text-foreground">{t('ly.title')}</h3>
-          <p className="text-xs text-subtle-foreground">{t('ly.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('ly.subtitle')}</p>
         </div>
         <Button
           size="sm"
           variant="outline"
           loading={ask.isPending}
-          onClick={() => ask.mutate({ requestedKey: versionKey, sendNotes: includeNotes })}
+          onClick={() => ask.mutate({ requestedKey: versionKey, sendNotes: includeNotes, startedOrg: getCurrentOrg() })}
           data-testid="hr-recruiting-ly-brief"
         >
           {t('ly.run')}
         </Button>
       </div>
-      <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-subtle-foreground" data-testid="hr-recruiting-ly-include-notes-label">
+      <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground" data-testid="hr-recruiting-ly-include-notes-label">
         <Checkbox
           checked={includeNotes}
           onCheckedChange={(checked) => setIncludeNotes(Boolean(checked))}
@@ -951,7 +1017,7 @@ export function RecruitingBriefPanel({
       </label>
       {showError && ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
       {brief && (
-        <div className="mt-3 space-y-2 rounded-md border bg-muted/20 p-3 text-sm" data-testid="hr-recruiting-ly-result">
+        <div className="mt-3 space-y-2 rounded-md bg-muted/30 p-3 text-sm" data-testid="hr-recruiting-ly-result">
           <div className="flex flex-wrap gap-2">
             <Badge variant="outline">{t(`ly.wageComparisons.${brief.readiness.wageComparison}`)}</Badge>
             <Badge variant="secondary">
@@ -999,7 +1065,7 @@ export function RecruitingBriefPanel({
             </div>
           )}
           {brief.returningDelta && (
-            <div className="mt-2 rounded-md border border-border bg-card p-2.5 text-xs" data-testid="hr-recruiting-ly-returning-delta">
+            <div className="mt-2 rounded-md bg-background/70 p-2.5 text-xs" data-testid="hr-recruiting-ly-returning-delta">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-medium text-foreground">{t('stage9d.lyDeltaTitle')}</p>
                 <Badge variant="outline">{t('stage9d.humanDecisionBadge')}</Badge>
@@ -1107,24 +1173,39 @@ export function InterviewSchedulePanel({
   });
 
   const schedule = useMutation({
-    mutationFn: (slot: { startsAt: string; endsAt: string }) =>
+    mutationFn: (slot: { startsAt: string; endsAt: string; mode: 'slot' | 'custom' }) =>
       client.hr.recruiting.candidates.scheduleInterview({
         candidateId: candidate.id,
-        ...slot,
+        startsAt: slot.startsAt,
+        endsAt: slot.endsAt,
         ...(activeInterviewerId ? { interviewerUserId: activeInterviewerId } : {}),
       }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _slot, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.interviewScheduled'), 'success');
       await refresh();
       setOpen(false);
+    },
+    onError: (err, _slot, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
   const cancelInterview = useMutation({
     mutationFn: () => client.hr.recruiting.candidates.cancelInterview({ candidateId: candidate.id }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setConfirmCancel(false);
       setOpen(false);
+      toast(t('toast.interviewCancelled'), 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -1136,7 +1217,7 @@ export function InterviewSchedulePanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium text-foreground">{t('interview.title')}</h3>
-          <p className="text-xs text-subtle-foreground">
+          <p className="text-xs text-muted-foreground">
             {candidate.interviewStartsAt ? t('interview.current', { at: f.dateTime(candidate.interviewStartsAt) }) : t('interview.none')}
           </p>
           {candidate.interviewStartsAt && (candidate.interviewerName || candidate.interviewerUserId) && (
@@ -1152,6 +1233,7 @@ export function InterviewSchedulePanel({
             <Button
               size="sm"
               variant="outline"
+              aria-expanded={open}
               onClick={() => {
                 setConfirmCancel(false);
                 setOpen((v) => !v);
@@ -1165,6 +1247,7 @@ export function InterviewSchedulePanel({
                 size="sm"
                 variant="outline"
                 className="min-h-11 text-destructive hover:text-destructive"
+                aria-expanded={confirmCancel}
                 onClick={() => {
                   setOpen(false);
                   setConfirmCancel(true);
@@ -1178,7 +1261,7 @@ export function InterviewSchedulePanel({
         )}
       </div>
       {canSchedule && hasActiveInterview && confirmCancel && (
-        <div className="mt-3 space-y-2 rounded-md border border-destructive/40 p-3" data-testid="hr-interview-cancel-confirm-box">
+        <div className="mt-3 space-y-2 rounded-md bg-destructive/10 p-3" data-testid="hr-interview-cancel-confirm-box">
           <p className="text-sm text-foreground">{t('interview.cancelConfirmText')}</p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -1186,6 +1269,7 @@ export function InterviewSchedulePanel({
               variant="destructive"
               className="min-h-11"
               loading={cancelInterview.isPending}
+              disabled={cancelInterview.isPending || schedule.isPending}
               onClick={() => cancelInterview.mutate()}
               data-testid="hr-interview-cancel-confirm"
             >
@@ -1195,6 +1279,7 @@ export function InterviewSchedulePanel({
               size="sm"
               variant="ghost"
               className="min-h-11"
+              disabled={cancelInterview.isPending}
               onClick={() => setConfirmCancel(false)}
               data-testid="hr-interview-cancel-keep"
             >
@@ -1205,7 +1290,7 @@ export function InterviewSchedulePanel({
         </div>
       )}
       {open && canSchedule && (
-        <div className="mt-3 space-y-3 rounded-md border p-3">
+        <div className="mt-3 space-y-3 rounded-md bg-muted/30 p-3">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <Label htmlFor="hr-slot-interviewer">{t('interview.interviewer')}</Label>
@@ -1250,7 +1335,16 @@ export function InterviewSchedulePanel({
             <Alert>{t('interview.defaultHoursNote', { tz: slotsQuery.data.timeZone })}</Alert>
           )}
           {!slotsReady || slotsQuery.isPending ? (
-            <p className="text-xs text-muted-foreground">{t('loading')}</p>
+            <div
+              className="flex flex-wrap gap-2"
+              aria-busy="true"
+              data-testid="hr-interview-slots-skeleton"
+            >
+              <span className="sr-only">{t('loading')}</span>
+              {Array.from({ length: 4 }, (_, idx) => (
+                <Skeleton key={idx} className="h-8 w-32 rounded-md" />
+              ))}
+            </div>
           ) : slotsQuery.error ? (
             <ErrorText>{errorMessage(slotsQuery.error)}</ErrorText>
           ) : (slotsQuery.data?.slots.length ?? 0) === 0 ? (
@@ -1262,8 +1356,13 @@ export function InterviewSchedulePanel({
                   key={s.startIso}
                   size="sm"
                   variant="secondary"
-                  loading={schedule.isPending}
-                  onClick={() => schedule.mutate({ startsAt: s.startIso, endsAt: s.endIso })}
+                  loading={
+                    schedule.isPending &&
+                    schedule.variables?.mode === 'slot' &&
+                    schedule.variables?.startsAt === s.startIso
+                  }
+                  disabled={schedule.isPending || cancelInterview.isPending}
+                  onClick={() => schedule.mutate({ startsAt: s.startIso, endsAt: s.endIso, mode: 'slot' })}
                   data-testid="hr-interview-slot"
                 >
                   {f.dateTime(s.startIso)}
@@ -1296,14 +1395,21 @@ export function InterviewSchedulePanel({
             </div>
             <Button
               size="sm"
-              loading={schedule.isPending}
-              disabled={!customStart || customDuration < 15 || customDuration > 240}
+              loading={schedule.isPending && schedule.variables?.mode === 'custom'}
+              disabled={
+                !customStart ||
+                customDuration < 15 ||
+                customDuration > 240 ||
+                schedule.isPending ||
+                cancelInterview.isPending
+              }
               onClick={() => {
                 const startMs = new Date(customStart).getTime();
                 if (!Number.isFinite(startMs)) return;
                 schedule.mutate({
                   startsAt: new Date(startMs).toISOString(),
                   endsAt: new Date(startMs + customDuration * 60_000).toISOString(),
+                  mode: 'custom',
                 });
               }}
             >
@@ -1463,8 +1569,15 @@ export function HireCandidatePanel({
         allowDirectHire: draft.allowDirectHire,
       });
     },
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.candidateHired'), 'success');
       await refresh();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.actionFailed', { message: errorMessage(err) }), 'error');
     },
   });
 
@@ -1607,12 +1720,12 @@ export function HireCandidatePanel({
       {draft.contractType === 'fixed_term' && !termMonthsValid && <ErrorText>{t('hire.fixedTermRangeError')}</ErrorText>}
       {fixedTermEndBeforeStart && <ErrorText>{t('hire.fixedTermEndBeforeStart')}</ErrorText>}
       {fixedTermMissing && (
-        <p className="mt-2 text-xs text-subtle-foreground" data-testid="hr-hire-fixed-term-hint">
+        <p className="mt-2 text-xs text-muted-foreground" data-testid="hr-hire-fixed-term-hint">
           {t('hire.fixedTermHint')}
         </p>
       )}
       {needsOverride && (
-        <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-subtle-foreground">
+        <label className="mt-3 flex min-h-11 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
           <Checkbox
             checked={draft.allowDirectHire}
             onCheckedChange={(checked) => updateField('allowDirectHire', Boolean(checked))}
@@ -1638,6 +1751,113 @@ export function HireCandidatePanel({
   );
 }
 
+type CandidateListSnapshot = ReadonlyArray<readonly [QueryKey, InfiniteData<HrCandidateView[]> | undefined]>;
+
+interface CandidateOptimisticContext {
+  startedOrg: string | null;
+  listSnapshots: CandidateListSnapshot;
+  detailKey: QueryKey;
+  detailSnapshot: HrCandidateView | undefined;
+  seededDetail: boolean;
+}
+
+export function extractStageFilterFromQueryKey(key: QueryKey): string {
+  const rawLast = key.at(-1) as { stage?: string; input?: { stage?: string } } | undefined;
+  const keyInput = rawLast?.input && typeof rawLast.input === 'object' ? rawLast.input : rawLast;
+  return typeof keyInput?.stage === 'string' ? keyInput.stage : '';
+}
+
+async function prepareCandidateOptimisticUpdate(args: {
+  candidate: HrCandidateView;
+  nextStage?: HrCandidateStage;
+  updateRow: (row: HrCandidateView) => HrCandidateView;
+}): Promise<CandidateOptimisticContext> {
+  const startedOrg = getCurrentOrg();
+  const detailKey = orpc.hr.recruiting.candidates.get.queryOptions({
+    input: { candidateId: args.candidate.id },
+  }).queryKey;
+  const qc = queryClient as {
+    cancelQueries?: (opts: { queryKey: QueryKey }) => Promise<void>;
+    getQueriesData?: <T>(opts: { queryKey: QueryKey }) => Array<readonly [QueryKey, T | undefined]>;
+    getQueryData?: <T>(key: QueryKey) => T | undefined;
+    setQueryData?: <T>(key: QueryKey, updater: T) => void;
+  };
+
+  if (typeof qc.cancelQueries === 'function') {
+    await qc.cancelQueries({ queryKey: orpc.hr.recruiting.candidates.key() });
+  }
+  if (getCurrentOrg() !== startedOrg) {
+    return {
+      startedOrg,
+      listSnapshots: [],
+      detailKey,
+      detailSnapshot: undefined,
+      seededDetail: false,
+    };
+  }
+
+  const listSnapshots =
+    typeof qc.getQueriesData === 'function'
+      ? qc.getQueriesData<InfiniteData<HrCandidateView[]>>({
+          queryKey: orpc.hr.recruiting.candidates.list.key(),
+        })
+      : [];
+  const detailSnapshot = qc.getQueryData?.<HrCandidateView>(detailKey);
+  let removedFromAnyList = false;
+
+  if (typeof qc.setQueryData === 'function') {
+    for (const [key, data] of listSnapshots) {
+      if (!data?.pages) continue;
+      const stageFilter = extractStageFilterFromQueryKey(key);
+      if (args.nextStage && stageFilter !== '' && stageFilter !== args.nextStage) {
+        removedFromAnyList = true;
+      }
+      const nextPages = data.pages.map((page) =>
+        args.nextStage
+          ? applyOptimisticQueueRow(page, args.candidate.id, stageFilter, args.nextStage, args.updateRow)
+          : page.map((row) => (row.id === args.candidate.id ? args.updateRow(row) : row)),
+      );
+      qc.setQueryData(key, { ...data, pages: nextPages });
+    }
+    if (detailSnapshot !== undefined) {
+      qc.setQueryData(detailKey, args.updateRow(detailSnapshot));
+    } else if (removedFromAnyList) {
+      qc.setQueryData(detailKey, args.updateRow(args.candidate));
+    }
+  }
+
+  return {
+    startedOrg,
+    listSnapshots,
+    detailKey,
+    detailSnapshot,
+    seededDetail: detailSnapshot === undefined && removedFromAnyList,
+  };
+}
+
+function restoreCandidateOptimisticUpdate(
+  context: CandidateOptimisticContext | undefined,
+): boolean {
+  const sameOrg = !context || context.startedOrg === getCurrentOrg();
+  if (!sameOrg) return false;
+  if (!context) return true;
+  const qc = queryClient as {
+    setQueryData?: <T>(key: QueryKey, updater: T) => void;
+    removeQueries?: (opts: { queryKey: QueryKey; exact?: boolean }) => void;
+  };
+  if (typeof qc.setQueryData === 'function') {
+    for (const [key, prev] of context.listSnapshots) {
+      qc.setQueryData(key, prev);
+    }
+    if (context.detailSnapshot !== undefined) {
+      qc.setQueryData(context.detailKey, context.detailSnapshot);
+    } else if (context.seededDetail) {
+      qc.removeQueries?.({ queryKey: context.detailKey, exact: true });
+    }
+  }
+  return true;
+}
+
 export function CandidateDetailPanel({
   candidate,
   openings,
@@ -1653,10 +1873,20 @@ export function CandidateDetailPanel({
 }) {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
+  const mountedRef = useMountedRef();
   const [editing, setEditing] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
   const [latestBookingPath, setLatestBookingPath] = useState<string | null>(null);
-  const opening = openings.find((o) => o.id === candidate.openingId) ?? null;
+  const [optimisticPatch, setOptimisticPatch] = useState<{
+    candidateId: string;
+    fromStage?: HrCandidateStage;
+    patch: Partial<HrCandidateView>;
+  } | null>(null);
+  const activeCandidate: HrCandidateView =
+    optimisticPatch && optimisticPatch.candidateId === candidate.id
+      ? { ...candidate, ...optimisticPatch.patch }
+      : candidate;
+  const opening = openings.find((o) => o.id === activeCandidate.openingId) ?? null;
   const interviewersQuery = useQuery({
     ...orpc.hr.recruiting.interviewers.list.queryOptions(),
     ...ONCE,
@@ -1669,127 +1899,191 @@ export function CandidateDetailPanel({
         toStage,
         ...(candidate.stage === 'rejected' ? { allowReopen: true } : {}),
       }),
-    onSuccess: async () => {
+    onMutate: async (toStage) => {
+      const fromStage = candidate.stage;
+      const ctx = await prepareCandidateOptimisticUpdate({
+        candidate,
+        nextStage: toStage,
+        updateRow: (row) => ({ ...row, stage: toStage }),
+      });
+      if (mountedRef.current && (!ctx || ctx.startedOrg === getCurrentOrg())) {
+        setOptimisticPatch({ candidateId: candidate.id, fromStage, patch: { stage: toStage } });
+      }
+      return ctx;
+    },
+    onError: (err, _toStage, context) => {
+      const sameOrg = restoreCandidateOptimisticUpdate(context);
+      if (!sameOrg) return;
+      if (mountedRef.current) setOptimisticPatch(null);
+      toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
+    },
+    onSuccess: (_res, _toStage, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('toast.candidateStageMoved'), 'success');
+    },
+    onSettled: async (_res, _err, _toStage, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       await refresh();
+      if (mountedRef.current && (!context || context.startedOrg === getCurrentOrg())) {
+        setOptimisticPatch(null);
+      }
     },
   });
 
   const erase = useMutation({
     mutationFn: () => client.hr.recruiting.candidates.erase({ candidateId: candidate.id }),
-    onSuccess: async () => {
-      setConfirmErase(false);
+    onMutate: async () => {
+      const nowIso = new Date().toISOString();
+      const ctx = await prepareCandidateOptimisticUpdate({
+        candidate,
+        updateRow: (row) => ({ ...row, erasedAt: nowIso }),
+      });
+      if (mountedRef.current && (!ctx || ctx.startedOrg === getCurrentOrg())) {
+        setOptimisticPatch({ candidateId: candidate.id, patch: { erasedAt: nowIso } });
+      }
+      return ctx;
+    },
+    onError: (err, _vars, context) => {
+      const sameOrg = restoreCandidateOptimisticUpdate(context);
+      if (!sameOrg) return;
+      if (mountedRef.current) setOptimisticPatch(null);
+      if (!isStepUpRequired(err)) {
+        toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
+      }
+    },
+    onSuccess: (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (mountedRef.current) setConfirmErase(false);
+      toast(t('toast.candidateErased'), 'success');
+    },
+    onSettled: async (_res, _err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       await refresh();
+      if (mountedRef.current && (!context || context.startedOrg === getCurrentOrg())) {
+        setOptimisticPatch(null);
+      }
     },
   });
 
-  const canErase = owner && candidate.erasedAt === null && (candidate.stage === 'hired' || candidate.stage === 'rejected');
+  const showNotErased = activeCandidate.erasedAt === null || erase.isPending;
+  const showErasedBanner = activeCandidate.erasedAt !== null && !erase.isPending;
+  const transitionBaseStage =
+    move.isPending && optimisticPatch?.candidateId === candidate.id && optimisticPatch.fromStage
+      ? optimisticPatch.fromStage
+      : activeCandidate.stage;
+  const canErase =
+    owner &&
+    showNotErased &&
+    !move.isPending &&
+    (activeCandidate.stage === 'hired' || activeCandidate.stage === 'rejected');
 
   return (
     <Card className="mb-6 block p-4" data-testid="hr-candidate-detail">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-foreground">{candidate.displayName}</h2>
-            <Badge variant="outline">{t(`stages.${candidate.stage}`)}</Badge>
-            <ReturningApplicantBadge count={candidate.returningCount} />
+            <h2 className="text-base font-semibold text-foreground">{activeCandidate.displayName}</h2>
+            <Badge variant="outline">{t(`stages.${activeCandidate.stage}`)}</Badge>
+            <ReturningApplicantBadge count={activeCandidate.returningCount} />
           </div>
           <p className="text-xs text-muted-foreground">
-            {candidate.openingTitle ?? t('fields.noOpening')}
-            {candidate.departmentName ? ` (${candidate.departmentName})` : ''}
+            {activeCandidate.openingTitle ?? t('fields.noOpening')}
+            {activeCandidate.departmentName ? ` (${activeCandidate.departmentName})` : ''}
           </p>
         </div>
         <div className="flex gap-2">
-          {candidate.stage !== 'hired' && candidate.erasedAt === null && (
-            <Button size="sm" variant="outline" onClick={() => setEditing((v) => !v)}>
+          {activeCandidate.stage !== 'hired' && showNotErased && (
+            <Button size="sm" variant="outline" className="max-md:min-w-11" aria-expanded={editing} onClick={() => setEditing((v) => !v)}>
               {t('edit')}
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="sm" variant="ghost" className="max-md:min-w-11" onClick={onClose}>
             {t('close')}
           </Button>
         </div>
       </div>
 
-      {editing && candidate.erasedAt === null && (
+      {editing && showNotErased && (
         <div className="mt-4">
-          <CandidateForm candidate={candidate} openings={openings} onClose={() => setEditing(false)} />
+          <CandidateForm candidate={activeCandidate} openings={openings} embedded onClose={() => setEditing(false)} />
         </div>
       )}
 
       <dl className="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.email')}</dt>
-          <dd>{candidate.email ?? '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.email')}</dt>
+          <dd>{activeCandidate.email ?? '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.phone')}</dt>
-          <dd>{candidate.phone ?? '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.phone')}</dt>
+          <dd>{activeCandidate.phone ?? '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.yearsExperience')}</dt>
-          <dd>{candidate.yearsExperience !== null ? String(candidate.yearsExperience) : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.yearsExperience')}</dt>
+          <dd>{activeCandidate.yearsExperience !== null ? String(activeCandidate.yearsExperience) : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.expectedWage')}</dt>
-          <dd className="tabular-nums">{candidate.expectedWage ? f.money(candidate.expectedWage, 'VND') : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.expectedWage')}</dt>
+          <dd className="tabular-nums">{activeCandidate.expectedWage ? f.money(activeCandidate.expectedWage, 'VND') : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.agreedWage')}</dt>
-          <dd className="tabular-nums">{candidate.agreedWage ? f.money(candidate.agreedWage, 'VND') : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.agreedWage')}</dt>
+          <dd className="tabular-nums">{activeCandidate.agreedWage ? f.money(activeCandidate.agreedWage, 'VND') : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('sourceLabel')}</dt>
-          <dd>{t(`sources.${candidate.source}`)}</dd>
+          <dt className="text-xs text-muted-foreground">{t('sourceLabel')}</dt>
+          <dd>{t(`sources.${activeCandidate.source}`)}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('channelLabel')}</dt>
-          <dd>{candidate.sourceChannel ? t(`channels.${candidate.sourceChannel}`) : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('channelLabel')}</dt>
+          <dd>{activeCandidate.sourceChannel ? t(`channels.${activeCandidate.sourceChannel}`) : '-'}</dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('fields.plannedStartOn')}</dt>
-          <dd>{candidate.plannedStartOn ? f.date(candidate.plannedStartOn) : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.plannedStartOn')}</dt>
+          <dd>{activeCandidate.plannedStartOn ? f.date(activeCandidate.plannedStartOn) : '-'}</dd>
         </div>
-        {candidate.hiredAt && (
+        {activeCandidate.hiredAt && (
           <div>
-            <dt className="text-xs text-subtle-foreground">{t('stages.hired')}</dt>
-            <dd>{f.dateTime(candidate.hiredAt)}</dd>
+            <dt className="text-xs text-muted-foreground">{t('stages.hired')}</dt>
+            <dd>{f.dateTime(activeCandidate.hiredAt)}</dd>
           </div>
         )}
         <div className="sm:col-span-2 lg:col-span-3">
-          <dt className="text-xs text-subtle-foreground">{t('fields.matchedSkills')}</dt>
-          <dd>{candidate.matchedSkills.length > 0 ? candidate.matchedSkills.join(', ') : '-'}</dd>
+          <dt className="text-xs text-muted-foreground">{t('fields.matchedSkills')}</dt>
+          <dd>{activeCandidate.matchedSkills.length > 0 ? activeCandidate.matchedSkills.join(', ') : '-'}</dd>
         </div>
-        {candidate.notes && (
+        {activeCandidate.notes && (
           <div className="sm:col-span-2 lg:col-span-3">
-            <dt className="text-xs text-subtle-foreground">{t('fields.notes')}</dt>
-            <dd className="whitespace-pre-wrap text-muted-foreground">{candidate.notes}</dd>
+            <dt className="text-xs text-muted-foreground">{t('fields.notes')}</dt>
+            <dd className="whitespace-pre-wrap text-muted-foreground">{activeCandidate.notes}</dd>
           </div>
         )}
       </dl>
 
-      {candidate.erasedAt === null && <CandidateCvAndConsentSummary candidate={candidate} />}
-      {candidate.erasedAt === null && <ReturningApplicantHistoryPanel candidate={candidate} />}
+      {showNotErased && <CandidateCvAndConsentSummary candidate={activeCandidate} />}
+      {showNotErased && <ReturningApplicantHistoryPanel candidate={activeCandidate} />}
 
-      {candidate.erasedAt === null && candidate.stage !== 'hired' && (
+      {showNotErased && activeCandidate.stage !== 'hired' && (
         <section className="mt-4 border-t pt-4">
           <p className="mb-2 text-xs font-medium text-foreground">{t('pipeline.moveTo')}</p>
           <div className="flex flex-wrap gap-2">
-            {HR_CANDIDATE_TRANSITION_STAGES.filter((s) => s !== candidate.stage).map((targetStage) => {
+            {HR_CANDIDATE_TRANSITION_STAGES.filter((s) => s !== transitionBaseStage).map((targetStage) => {
               const check = checkCandidateTransition({
-                from: candidate.stage,
+                from: transitionBaseStage,
                 to: targetStage,
-                hasScheduledInterview: candidate.interviewEventId !== null,
-                agreedWage: candidate.agreedWage,
-                startDate: candidate.plannedStartOn,
-                allowReopen: candidate.stage === 'rejected',
+                hasScheduledInterview: activeCandidate.interviewEventId !== null,
+                agreedWage: activeCandidate.agreedWage,
+                startDate: activeCandidate.plannedStartOn,
+                allowReopen: transitionBaseStage === 'rejected',
               });
               return (
                 <Button
                   key={targetStage}
                   size="sm"
                   variant={targetStage === 'rejected' ? 'outline' : 'secondary'}
-                  disabled={!check.allowed}
-                  loading={move.isPending}
+                  className="max-md:min-w-11"
+                  disabled={!check.allowed || move.isPending || erase.isPending}
+                  loading={move.isPending && move.variables === targetStage}
                   onClick={() => move.mutate(targetStage)}
                   data-testid={`hr-stage-${targetStage}`}
                 >
@@ -1802,58 +2096,60 @@ export function CandidateDetailPanel({
         </section>
       )}
 
-      {candidate.erasedAt === null && (
+      {showNotErased && (
         <>
           <InterviewSchedulePanel
-            key={`${candidate.id}-${candidate.interviewStartsAt ?? 'none'}-${candidate.interviewerUserId ?? 'none'}`}
-            candidate={candidate}
+            key={`${activeCandidate.id}-${activeCandidate.interviewStartsAt ?? 'none'}-${activeCandidate.interviewerUserId ?? 'none'}`}
+            candidate={activeCandidate}
           />
           <InterviewBookingLinksPanel
-            candidate={candidate}
+            candidate={activeCandidate}
             interviewers={interviewersQuery.data ?? []}
             onCreatedPath={(path) => setLatestBookingPath(path)}
           />
           <RecruitingBriefPanel
-            candidateId={candidate.id}
-            candidateVersion={`${candidate.updatedAt}:${candidate.openingId ?? ''}:${candidate.interviewEventId ?? ''}:${opening?.updatedAt ?? ''}:${candidate.openingTitle ?? ''}:${candidate.departmentName ?? ''}`}
+            candidateId={activeCandidate.id}
+            candidateVersion={`${activeCandidate.updatedAt}:${activeCandidate.openingId ?? ''}:${activeCandidate.interviewEventId ?? ''}:${opening?.updatedAt ?? ''}:${activeCandidate.openingTitle ?? ''}:${activeCandidate.departmentName ?? ''}`}
           />
           <CandidateScreenPanel
-            candidateId={candidate.id}
-            candidateVersion={`${candidate.updatedAt}:${candidate.openingId ?? ''}:${opening?.updatedAt ?? ''}:${candidate.matchedSkills.join(',')}:${candidate.yearsExperience ?? ''}:${candidate.expectedWage ?? ''}`}
+            candidateId={activeCandidate.id}
+            candidateVersion={`${activeCandidate.updatedAt}:${activeCandidate.openingId ?? ''}:${opening?.updatedAt ?? ''}:${activeCandidate.matchedSkills.join(',')}:${activeCandidate.yearsExperience ?? ''}:${activeCandidate.expectedWage ?? ''}`}
           />
-          <InterviewScorecardsPanel candidate={candidate} interviewers={interviewersQuery.data ?? []} />
-          <JobOffersPanel candidate={candidate} opening={opening} />
+          <InterviewScorecardsPanel candidate={activeCandidate} interviewers={interviewersQuery.data ?? []} />
+          <JobOffersPanel candidate={activeCandidate} opening={opening} />
           <CandidateEmailPanel
-            key={candidate.id}
-            candidate={candidate}
+            key={`email:${activeCandidate.id}`}
+            candidate={activeCandidate}
             opening={opening}
             latestBookingPath={latestBookingPath}
           />
-          {candidate.stage !== 'hired' && candidate.stage !== 'rejected' && <EngageInvitePanel candidate={candidate} />}
-          <HireCandidatePanel key={candidate.id} candidate={candidate} opening={opening} departments={departments} />
+          {activeCandidate.stage !== 'hired' && activeCandidate.stage !== 'rejected' && (
+            <EngageInvitePanel candidate={activeCandidate} />
+          )}
+          <HireCandidatePanel key={`hire:${activeCandidate.id}`} candidate={activeCandidate} opening={opening} departments={departments} />
         </>
       )}
 
-      <HrRecordMinutesPanel candidateId={candidate.id} />
+      <HrRecordMinutesPanel candidateId={activeCandidate.id} />
 
-      {candidate.erasedAt !== null && (
-        <Alert className="mt-4">{t('erase.done', { at: f.dateTime(candidate.erasedAt) })}</Alert>
+      {showErasedBanner && activeCandidate.erasedAt !== null && (
+        <Alert className="mt-4">{t('erase.done', { at: f.dateTime(activeCandidate.erasedAt) })}</Alert>
       )}
 
       {canErase && (
         <section className="mt-4 border-t pt-4" data-testid="hr-candidate-erase-panel">
           {!confirmErase ? (
-            <Button size="sm" variant="destructive" onClick={() => setConfirmErase(true)} data-testid="hr-candidate-erase-ask">
+            <Button size="sm" variant="destructive" aria-expanded={confirmErase} onClick={() => setConfirmErase(true)} data-testid="hr-candidate-erase-ask">
               {t('erase.action')}
             </Button>
           ) : (
-            <div className="space-y-2 rounded-md border border-destructive/40 p-3">
+            <div className="space-y-2 rounded-md bg-destructive/10 p-3">
               <p className="text-sm text-foreground">{t('erase.confirmText')}</p>
               <div className="flex gap-2">
-                <Button size="sm" variant="destructive" loading={erase.isPending} onClick={() => erase.mutate()} data-testid="hr-candidate-erase-confirm">
+                <Button size="sm" variant="destructive" loading={erase.isPending} disabled={erase.isPending || move.isPending} onClick={() => erase.mutate()} data-testid="hr-candidate-erase-confirm">
                   {t('erase.confirmButton')}
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmErase(false)}>
+                <Button size="sm" variant="ghost" className="max-md:min-w-11" disabled={erase.isPending} onClick={() => setConfirmErase(false)}>
                   {t('cancel')}
                 </Button>
               </div>
@@ -1872,14 +2168,16 @@ export function CandidateDetailPanel({
 }
 
 function readInitialCandidateId(): string | null {
-  if (typeof window === 'undefined') return null;
-  const candidateId = new URLSearchParams(window.location.search).get('candidateId');
+  const search = typeof window === 'undefined' ? undefined : window.location?.search;
+  if (!search) return null;
+  const candidateId = new URLSearchParams(search).get('candidateId');
   return candidateId && /^[0-9a-f-]{36}$/i.test(candidateId) ? candidateId : null;
 }
 
 export function HrRecruitingContent() {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
+  const mountedRef = useMountedRef();
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const isManager = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -1898,8 +2196,11 @@ export function HrRecruitingContent() {
 
   const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
   const deptQuery = useQuery({ ...orpc.hr.departments.list.queryOptions({ input: { includeArchived: false } }), ...ONCE });
+  const openingsListOptions = orpc.hr.recruiting.openings.list.queryOptions({
+    input: { status: 'all', limit: 200 },
+  });
   const openingsQuery = useQuery({
-    ...orpc.hr.recruiting.openings.list.queryOptions({ input: { status: 'all', limit: 200 } }),
+    ...openingsListOptions,
     ...ONCE,
   });
   const openings = openingsQuery.data ?? [];
@@ -1923,8 +2224,38 @@ export function HrRecruitingContent() {
   });
 
   const toggleOpening = useMutation({
-    mutationFn: (o: HrOpeningView) => client.hr.recruiting.openings.close({ openingId: o.id, reopen: o.status === 'closed' }),
-    onSuccess: async () => {
+    mutationFn: (o: HrOpeningView) =>
+      client.hr.recruiting.openings.close({ openingId: o.id, reopen: o.status === 'closed' }),
+    onMutate: (o) =>
+      prepareOptimisticQueueMutation<HrOpeningView>({
+        itemId: o.id,
+        cancelPrefixKey: orpc.hr.recruiting.openings.list.key(),
+        queryKey: openingsListOptions.queryKey,
+        statusFilter: '',
+        nextStatus: o.status === 'closed' ? 'open' : 'closed',
+        previousNote: undefined,
+        updateRow: (row) => ({
+          ...row,
+          status: o.status === 'closed' ? 'open' : 'closed',
+          closedAt: o.status === 'closed' ? null : new Date().toISOString(),
+        }),
+      }),
+    onError: (err, _o, context) =>
+      handleOptimisticQueueError({
+        err,
+        context,
+        mountedRef,
+        formatRollbackToast: (message) => t('toast.rollbackFailed', { message }),
+      }),
+    onSuccess: (_res, o, context) => {
+      if (!isSameOrgContext(context)) return;
+      toast(
+        o.status === 'closed' ? t('toast.openingReopened') : t('toast.openingClosed'),
+        'success',
+      );
+    },
+    onSettled: async (_res, _err, _o, context) => {
+      if (!isSameOrgContext(context)) return;
       await refresh();
     },
   });
@@ -1963,12 +2294,13 @@ export function HrRecruitingContent() {
         info={t('subtitleInfo')}
         actions={
           <>
-            <Button variant="outline" className="max-md:min-h-11" disabled={addingOpening} onClick={() => setAddingOpening(true)} data-testid="hr-opening-new">
+            <Button variant="outline" className="max-md:min-h-11" aria-expanded={addingOpening} disabled={addingOpening} onClick={() => setAddingOpening(true)} data-testid="hr-opening-new">
               {t('newOpening')}
             </Button>
             <Button
               variant="outline"
               className="max-md:min-h-11"
+              aria-expanded={uploadingCv}
               disabled={uploadingCv}
               onClick={() => {
                 setUploadingCv(true);
@@ -1981,6 +2313,7 @@ export function HrRecruitingContent() {
             </Button>
             <Button
               className="max-md:min-h-11"
+              aria-expanded={addingCandidate}
               disabled={addingCandidate}
               onClick={() => {
                 setCvDraftProposal(null);
@@ -2038,6 +2371,29 @@ export function HrRecruitingContent() {
           }}
         />
       )}
+      {openCandidateId && !selectedCandidate && deepLinkCandidateQuery.isPending && (
+        <Card className="mb-6 block space-y-4 p-4" aria-busy="true" data-testid="hr-candidate-detail-skeleton">
+          <span className="sr-only">{t('loading')}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-1.5">
+              <Skeleton className="h-5 w-48" />
+              <Skeleton className="h-3.5 w-36" />
+            </div>
+            <div className="flex gap-2">
+              <Skeleton className="h-8 w-16 rounded-md" />
+              <Skeleton className="h-8 w-16 rounded-md" />
+            </div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 9 }, (_, idx) => (
+              <div key={idx} className="space-y-1.5">
+                <Skeleton className="h-3 w-24" />
+                <Skeleton className="h-4 w-40 max-w-full" />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       {openCandidateId && !selectedCandidate && deepLinkCandidateQuery.error && (
         <div className="mb-4" role="alert" data-testid="hr-recruiting-deeplink-error">
           <ErrorText>{errorMessage(deepLinkCandidateQuery.error)}</ErrorText>
@@ -2054,54 +2410,65 @@ export function HrRecruitingContent() {
           label={t('candidatesTitle')}
           value={f.number(trustworthyTotal ?? candidates.length)}
           active={selectedStage === ''}
-          onClick={() => setSelectedStage('')}
+          onClick={() => startTransition(() => setSelectedStage(''))}
         />
         <StatCard
           density="compact"
           label={t('stages.interview')}
           value={f.number(interviewCount)}
           active={selectedStage === 'interview'}
-          onClick={() => setSelectedStage((cur) => (cur === 'interview' ? '' : 'interview'))}
+          onClick={() => startTransition(() => setSelectedStage((cur) => (cur === 'interview' ? '' : 'interview')))}
         />
         <StatCard
           density="compact"
           label={t('stages.offer')}
           value={f.number(offerCount)}
           active={selectedStage === 'offer'}
-          onClick={() => setSelectedStage((cur) => (cur === 'offer' ? '' : 'offer'))}
+          onClick={() => startTransition(() => setSelectedStage((cur) => (cur === 'offer' ? '' : 'offer')))}
         />
       </StatStrip>
 
-      {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
-      {isManager && <HrPreboardingPanel candidates={candidates} />}
       {isManager && (
-        <HrRecruitingFollowUpPanel
-          entities={entities}
-          onReviewCandidate={(candidateId) => setOpenCandidateId(candidateId)}
-        />
+        <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+          <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />
+        </div>
+      )}
+      {isManager && (
+        <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+          <HrPreboardingPanel candidates={candidates} />
+        </div>
+      )}
+      {isManager && (
+        <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+          <HrRecruitingFollowUpPanel
+            entities={entities}
+            onReviewCandidate={(candidateId) => setOpenCandidateId(candidateId)}
+          />
+        </div>
       )}
 
       {openings.some((o) => o.status === 'open' && o.publicEnabled) && (
         <PublicCareersLinkBar orgSlug={org.data?.slug} />
       )}
 
-      <section className="mb-6 min-w-0">
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+      <section className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-medium text-foreground">{t('openingsTitle')}</h2>
-          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-subtle-foreground">
-            <Checkbox checked={showClosed} onCheckedChange={(checked) => setShowClosed(Boolean(checked))} />
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+            <Checkbox checked={showClosed} onCheckedChange={(checked) => startTransition(() => setShowClosed(Boolean(checked)))} />
             {t('showClosedOpenings')}
           </label>
         </div>
         {toggleOpening.error && <ErrorText>{errorMessage(toggleOpening.error)}</ErrorText>}
         {openingsQuery.isPending ? (
-          <TableSkeleton columns={5} />
+          <HrDataTableSkeleton columns={5} rows={3} testId="hr-openings-skeleton" />
         ) : openingsQuery.error ? (
           <ErrorText>{errorMessage(openingsQuery.error)}</ErrorText>
         ) : visibleOpenings.length === 0 ? (
           <Empty title={t('emptyOpenings')} hint={t('emptyOpeningsHint')} />
         ) : (
-          <DataTable head={[t('fields.openingTitle'), t('fields.departmentName'), t('fields.budgetBand'), t('fields.candidateCount'), '']} numeric={[2, 3]}>
+          <DataTable stacked head={[t('fields.openingTitle'), t('fields.departmentName'), t('fields.budgetBand'), t('fields.candidateCount'), '']} numeric={[2, 3]}>
             {visibleOpenings.map((o) => {
               const band =
                 o.budgetMinWage && o.budgetMaxWage
@@ -2113,11 +2480,12 @@ export function HrRecruitingContent() {
                       : '-';
               return (
                 <TableRow key={o.id} data-testid="hr-opening-row">
-                  <TableCell className="font-medium">
+                  <TableCell data-label={t('fields.openingTitle')} className="font-medium">
                     <button
                       type="button"
+                      aria-pressed={selectedOpeningId === o.id}
                       className="inline-flex items-center text-left hover:underline max-md:min-h-11"
-                      onClick={() => setSelectedOpeningId((cur) => (cur === o.id ? '' : o.id))}
+                      onClick={() => startTransition(() => setSelectedOpeningId((cur) => (cur === o.id ? '' : o.id)))}
                     >
                       {o.title}
                     </button>
@@ -2132,14 +2500,21 @@ export function HrRecruitingContent() {
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell>{o.departmentName ?? '-'}</TableCell>
-                  <TableCell className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
-                  <TableCell className={NUM}>{o.candidateCount}</TableCell>
+                  <TableCell data-label={t('fields.departmentName')}>{o.departmentName ?? '-'}</TableCell>
+                  <TableCell data-label={t('fields.budgetBand')} className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
+                  <TableCell data-label={t('fields.candidateCount')} className={NUM}>{o.candidateCount}</TableCell>
                   <TableCell className="space-x-1 text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setEditingOpening(o)}>
+                    <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setEditingOpening(o)}>
                       {t('edit')}
                     </Button>
-                    <Button variant="ghost" size="sm" loading={toggleOpening.isPending} onClick={() => toggleOpening.mutate(o)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="max-md:min-w-11"
+                      loading={toggleOpening.isPending && toggleOpening.variables?.id === o.id}
+                      disabled={toggleOpening.isPending}
+                      onClick={() => toggleOpening.mutate(o)}
+                    >
                       {o.status === 'open' ? t('closeOpening') : t('reopenOpening')}
                     </Button>
                   </TableCell>
@@ -2149,7 +2524,9 @@ export function HrRecruitingContent() {
           </DataTable>
         )}
       </section>
+      </div>
 
+      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
       <section className="min-w-0">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-medium text-foreground">{t('candidatesTitle')}</h2>
@@ -2160,7 +2537,7 @@ export function HrRecruitingContent() {
             data-testid="hr-recruiting-candidates-filter"
             filters={
               <>
-                <NativeSelect className="min-w-0 max-w-full" value={selectedOpeningId} onChange={(e) => setSelectedOpeningId(e.target.value)} aria-label={t('fields.opening')}>
+                <NativeSelect className="min-w-0 max-w-full" value={selectedOpeningId} onChange={(e) => { const v = e.target.value; startTransition(() => setSelectedOpeningId(v)); }} aria-label={t('fields.opening')}>
                   <NativeSelectOption value="">{t('allOpenings')}</NativeSelectOption>
                   {openings.map((o) => (
                     <NativeSelectOption key={o.id} value={o.id}>
@@ -2168,7 +2545,7 @@ export function HrRecruitingContent() {
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                <NativeSelect className="min-w-0 max-w-full" value={selectedStage} onChange={(e) => setSelectedStage(e.target.value as HrCandidateStage | '')} aria-label={t('fields.stage')}>
+                <NativeSelect className="min-w-0 max-w-full" value={selectedStage} onChange={(e) => { const v = e.target.value as HrCandidateStage | ''; startTransition(() => setSelectedStage(v)); }} aria-label={t('fields.stage')}>
                   <NativeSelectOption value="">{t('allStages')}</NativeSelectOption>
                   {HR_CANDIDATE_STAGES.map((st) => (
                     <NativeSelectOption key={st} value={st}>
@@ -2179,7 +2556,7 @@ export function HrRecruitingContent() {
                 <NativeSelect
                   className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
                   value={selectedSource}
-                  onChange={(e) => setSelectedSource(e.target.value as HrCandidateSource | '')}
+                  onChange={(e) => { const v = e.target.value as HrCandidateSource | ''; startTransition(() => setSelectedSource(v)); }}
                   aria-label={t('sourceLabel')}
                   data-testid="hr-filter-source"
                 >
@@ -2193,7 +2570,7 @@ export function HrRecruitingContent() {
                 <NativeSelect
                   className="min-w-0 max-w-full max-md:[&_select]:min-h-11"
                   value={selectedSourceChannel}
-                  onChange={(e) => setSelectedSourceChannel(e.target.value as HrCandidateSourceChannel | '')}
+                  onChange={(e) => { const v = e.target.value as HrCandidateSourceChannel | ''; startTransition(() => setSelectedSourceChannel(v)); }}
                   aria-label={t('channelLabel')}
                   data-testid="hr-filter-source-channel"
                 >
@@ -2207,17 +2584,19 @@ export function HrRecruitingContent() {
               </>
             }
             hasActiveFilters={selectedOpeningId !== '' || selectedStage !== '' || selectedSource !== '' || selectedSourceChannel !== ''}
-            onClearAll={() => {
-              setSelectedOpeningId('');
-              setSelectedStage('');
-              setSelectedSource('');
-              setSelectedSourceChannel('');
-            }}
+            onClearAll={() =>
+              startTransition(() => {
+                setSelectedOpeningId('');
+                setSelectedStage('');
+                setSelectedSource('');
+                setSelectedSourceChannel('');
+              })
+            }
             clearLabel={t('clearFilters')}
           />
           {candidatesQuery.isPending ? (
             <div className="p-4">
-              <TableSkeleton columns={7} />
+              <HrDataTableSkeleton columns={7} rows={4} testId="hr-candidates-skeleton" />
             </div>
           ) : candidatesQuery.error && candidates.length === 0 ? (
             <div className="p-4">
@@ -2228,23 +2607,23 @@ export function HrRecruitingContent() {
               <Empty title={t('emptyCandidates')} hint={t('emptyCandidatesHint')} compact />
             </div>
           ) : (
-            <DataTable head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage'), t('fields.interview'), '']} numeric={[4]}>
+            <DataTable stacked head={[t('fields.candidateName'), t('fields.opening'), t('sourceLabel'), t('fields.stage'), t('fields.expectedWage'), t('fields.interview'), '']} numeric={[4]}>
               {candidates.map((c) => (
                 <TableRow key={c.id} data-testid="hr-candidate-row">
-                  <TableCell className="font-medium">
+                  <TableCell data-label={t('fields.candidateName')} className="font-medium">
                     <span>{c.displayName}</span>
                     {c.erasedAt === null && <ReturningApplicantBadge count={c.returningCount} />}
                   </TableCell>
-                  <TableCell>{c.openingTitle ?? '-'}</TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('fields.opening')}>{c.openingTitle ?? '-'}</TableCell>
+                  <TableCell data-label={t('sourceLabel')}>
                     <Badge variant="outline">
                       {c.sourceChannel ? t(`channels.${c.sourceChannel}`) : t(`sources.${c.source}`)}
                     </Badge>
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('fields.stage')}>
                     <Badge variant="outline">{t(`stages.${c.stage}`)}</Badge>
                   </TableCell>
-                  <TableCell className={NUM}>
+                  <TableCell data-label={t('fields.expectedWage')} className={NUM}>
                     {c.agreedWage ? (
                       <MoneyText>{f.money(c.agreedWage, 'VND')}</MoneyText>
                     ) : c.expectedWage ? (
@@ -2253,7 +2632,7 @@ export function HrRecruitingContent() {
                       '-'
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell data-label={t('fields.interview')}>
                     {c.interviewStartsAt ? (
                       <div>
                         <span>{f.dateTime(c.interviewStartsAt)}</span>
@@ -2264,7 +2643,7 @@ export function HrRecruitingContent() {
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setOpenCandidateId(c.id)} data-testid="hr-candidate-open">
+                    <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setOpenCandidateId(c.id)} data-testid="hr-candidate-open">
                       {t('open')}
                     </Button>
                   </TableCell>
@@ -2301,6 +2680,7 @@ export function HrRecruitingContent() {
           </div>
         )}
       </section>
+      </div>
     </PageCanvas>
   );
 }

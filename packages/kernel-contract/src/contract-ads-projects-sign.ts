@@ -368,6 +368,16 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  zProjectCalendarFeedGetInput,
+  zProjectCalendarFeedRevokeInput,
+  zProjectCalendarFeedRevokeResult,
+  zProjectCalendarFeedRotateInput,
+  zProjectCalendarFeedRotateResult,
+  zProjectCalendarFeedUpsertInput,
+  zProjectCalendarFeedUpsertResult,
+  zProjectCalendarFeedView,
+} from './projects-calendar-feed.ts';
+import {
   zProjectScheduleAssistInput,
   zProjectScheduleAssistResult,
 } from './projects-schedule.ts';
@@ -1362,6 +1372,14 @@ export const projectsContract = {
     revoke: oc
       .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
       .output(zProjectIntakeFormMutateResult),
+  },
+  calendarFeed: {
+    get: oc.input(zProjectCalendarFeedGetInput).output(zProjectCalendarFeedView.nullable()),
+    upsert: oc.input(zProjectCalendarFeedUpsertInput).output(zProjectCalendarFeedUpsertResult),
+    rotate: oc.input(zProjectCalendarFeedRotateInput).output(zProjectCalendarFeedRotateResult),
+    revoke: oc
+      .input(zProjectCalendarFeedRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCalendarFeedRevokeResult),
   },
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
   automationSlaSummary: oc.input(zProjectAutomationSlaSummaryInput).output(zProjectAutomationSlaSummaryResult),

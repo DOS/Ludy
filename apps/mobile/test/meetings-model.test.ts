@@ -7,6 +7,8 @@ import { createSharePort } from '../src/platform/share.ts';
 import {
   agendaJoinHostLabel,
   areMeetingTemplatesEqual,
+  ASK_QUESTION_MAX,
+  ASK_QUESTION_MIN,
   audioErrorMessageKey,
   buildMeetingListInput,
   buildMeetingsListWebPath,
@@ -15,6 +17,7 @@ import {
   buildOpenActionsInput,
   buildSaveSummaryPayload,
   buildSectionDraftValues,
+  buildSpeakerSuggestionOptions,
   buildTranscriptSearchInput,
   buildTranscriptWindow,
   buildUpcomingPrepCards,
@@ -22,15 +25,22 @@ import {
   canEditMeetingDraft,
   canManageMeetingMinutesLinks,
   canPublishMeetingDraft,
+  canRenameMeetingSpeaker,
   canRunTranscriptSearch,
+  canShowMeetingAskVy,
   canShowMeetingAudioPlayer,
+  cleanSpeakerDisplayName,
+  collectDistinctSpeakerLabels,
   collectUnreadDraftReviewTargets,
   computeAudioProgressRatio,
+  countSpeakerLines,
   createMeetingSearchDebouncer,
   findActiveSegmentIndex,
   findNearestTranscriptSegmentIndex,
   foldSearchWord,
+  foldSpeakerName,
   formatActionItemDue,
+  formatAskEstimateCost,
   formatMeetingDuration,
   formatPlaybackClock,
   formatPublishedMinutesForShare,
@@ -38,6 +48,8 @@ import {
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  mapAskBlockedReasonKey,
+  mapAskErrorCodeKey,
   mapVySummaryErrorCode,
   mapVySummaryStatusReasonKey,
   MEETING_SEARCH_HITS_MAX,
@@ -57,10 +69,14 @@ import {
   nextOpenActionsOffset,
   nextTranscriptSearchOffset,
   normalizeDraftDecisions,
+  normalizeMeetingAskQuestion,
   normalizeMeetingSearchQuery,
+  normalizeSpeakerDisplayText,
   openActionTaskStatusLabelKey,
   parseSummaryTextToSections,
   resolveActionItemAcceptState,
+  resolveAskVyAvailability,
+  resolveCitedSegmentTarget,
   resolveFocusedSegmentId,
   resolveMeetingMinutesView,
   resolveMeetingTemplateSections,
@@ -78,6 +94,9 @@ import {
   selectCleanActionItems,
   shouldAutoCopyVySummary,
   splitMatchedSnippetParts,
+  TRANSCRIPT_SPEAKER_MAX,
+  validateMeetingAskQuestion,
+  validateSpeakerRenameInput,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingListItem,
@@ -1396,5 +1415,313 @@ describe('Slice 3e transcript search, segment jump, and shareable minutes link h
     expect(miniPlayerSource).toContain('onAccessibilityAction');
     expect(miniPlayerSource).toContain('onCycleRate');
     expect(miniPlayerSource).toContain('onToggleAutoFollow');
+  });
+
+  it('gates Ask Vy visibility, validates questions, resolves AI-off/budget fallbacks, and maps citations to segments/audio (Slice 3h)', () => {
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: true },
+        role: 'member',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(true);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: false },
+        hasTranscriptSegments: true,
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(true);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: true },
+        role: 'viewer',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: true },
+        role: 'admin',
+        isModuleDisabled: true,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: true },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: true,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: true },
+        role: 'owner',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: true,
+      }),
+    ).toBe(false);
+    expect(
+      canShowMeetingAskVy({
+        meeting: { hasTranscript: false },
+        role: 'member',
+        isModuleDisabled: false,
+        isNotFound: false,
+        isAuthError: false,
+      }),
+    ).toBe(false);
+
+    expect(normalizeMeetingAskQuestion('  Khách \u0000 chốt giá bao nhiêu?  ')).toBe('Khách  chốt giá bao nhiêu?');
+    expect(validateMeetingAskQuestion('   \u0000   ')).toEqual({ ok: false, reason: 'empty' });
+    expect(validateMeetingAskQuestion('giá')).toEqual({ ok: false, reason: 'too-short' });
+    expect(validateMeetingAskQuestion('a'.repeat(ASK_QUESTION_MAX + 1))).toEqual({ ok: false, reason: 'too-long' });
+    expect(validateMeetingAskQuestion('  Chiết khấu 10%?  ')).toEqual({ ok: true, question: 'Chiết khấu 10%?' });
+    expect(ASK_QUESTION_MIN).toBe(6);
+    expect(ASK_QUESTION_MAX).toBe(300);
+
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: true, status: { enabled: true, reason: null } })).toEqual({
+      mode: 'offline',
+      blockedReason: 'offline',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: false, isReadOnly: false, status: { enabled: true, reason: null } })).toEqual({
+      mode: 'plain',
+      blockedReason: 'off',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: false, status: null })).toEqual({
+      mode: 'plain',
+      blockedReason: 'off',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: false, status: { enabled: false, reason: 'budget' } })).toEqual({
+      mode: 'plain',
+      blockedReason: 'budget',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: false, status: { enabled: false, reason: 'paused' } })).toEqual({
+      mode: 'plain',
+      blockedReason: 'paused',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: false, status: { enabled: false, reason: 'forbidden' } })).toEqual({
+      mode: 'plain',
+      blockedReason: 'forbidden',
+    });
+    expect(resolveAskVyAvailability({ aiEnabled: true, isReadOnly: false, status: { enabled: true, reason: null } })).toEqual({
+      mode: 'vy',
+      blockedReason: null,
+    });
+
+    expect(mapAskBlockedReasonKey('off')).toBe('meetings.detail.ask.status.off');
+    expect(mapAskBlockedReasonKey('budget')).toBe('meetings.detail.ask.status.budget');
+    expect(mapAskBlockedReasonKey('paused')).toBe('meetings.detail.ask.status.paused');
+    expect(mapAskBlockedReasonKey('forbidden')).toBe('meetings.detail.ask.status.forbidden');
+    expect(mapAskBlockedReasonKey('offline')).toBe('meetings.detail.ask.status.offline');
+
+    expect(mapAskErrorCodeKey('AI_BUDGET_EXHAUSTED')).toBe('meetings.detail.ask.codes.AI_BUDGET_EXHAUSTED');
+    expect(mapAskErrorCodeKey('ASK_TIMEOUT')).toBe('meetings.detail.ask.codes.ASK_TIMEOUT');
+    expect(mapAskErrorCodeKey('ASK_BUSY')).toBe('meetings.detail.ask.codes.ASK_BUSY');
+    expect(mapAskErrorCodeKey('UNKNOWN')).toBe('meetings.detail.ask.codes.default');
+
+    expect(formatAskEstimateCost('0.012500', 'vi')).toBe('0,0125');
+    expect(formatAskEstimateCost('0.012500', 'en')).toBe('0.0125');
+    expect(formatAskEstimateCost('bad', 'vi')).toBeNull();
+    expect(formatAskEstimateCost(null, 'en')).toBeNull();
+
+    const segA = '00000000-0000-4000-8000-000000000a01';
+    const segB = '00000000-0000-4000-8000-000000000a02';
+    const segments = [
+      { id: segA, startSeconds: 10, endSeconds: 20 },
+      { id: segB, startSeconds: 30, endSeconds: 45 },
+    ];
+    expect(resolveCitedSegmentTarget(segments, { segmentId: segB.toUpperCase(), startSeconds: 32 })).toEqual({
+      segmentId: segB,
+      isExactSegment: true,
+      seekSeconds: 32,
+    });
+    expect(resolveCitedSegmentTarget(segments, { segmentId: 'missing-id', startSeconds: 28 })).toEqual({
+      segmentId: segB,
+      isExactSegment: false,
+      seekSeconds: 28,
+    });
+    expect(resolveCitedSegmentTarget([], { segmentId: segA, startSeconds: -5 })).toEqual({
+      segmentId: null,
+      isExactSegment: false,
+      seekSeconds: 0,
+    });
+  });
+
+  it('validates speaker rename inputs, normalizes invisible characters, builds deterministic suggestions, and checks Slice 3h UI wiring', () => {
+    expect(
+      canRenameMeetingSpeaker({
+        role: 'member',
+        isRecorder: true,
+        transcriptStage: 'draft',
+        isReadOnly: false,
+      }),
+    ).toBe(true);
+    expect(
+      canRenameMeetingSpeaker({
+        role: 'viewer',
+        isRecorder: true,
+        transcriptStage: 'draft',
+        isReadOnly: false,
+      }),
+    ).toBe(false);
+    expect(
+      canRenameMeetingSpeaker({
+        role: 'owner',
+        isRecorder: false,
+        transcriptStage: 'draft',
+        isReadOnly: false,
+      }),
+    ).toBe(false);
+    expect(
+      canRenameMeetingSpeaker({
+        role: 'member',
+        isRecorder: true,
+        transcriptStage: 'published',
+        isReadOnly: false,
+      }),
+    ).toBe(false);
+    expect(
+      canRenameMeetingSpeaker({
+        role: 'member',
+        isRecorder: true,
+        transcriptStage: 'draft',
+        isReadOnly: true,
+      }),
+    ).toBe(false);
+
+    expect(normalizeSpeakerDisplayText('  Chị\u200b  Lan\u202e  ')).toBe('Chị Lan');
+    expect(cleanSpeakerDisplayName('A'.repeat(TRANSCRIPT_SPEAKER_MAX))).toBe('A'.repeat(TRANSCRIPT_SPEAKER_MAX));
+    expect(cleanSpeakerDisplayName('A'.repeat(TRANSCRIPT_SPEAKER_MAX + 1))).toBe('');
+    expect(foldSpeakerName('Nguyễn Văn Đạt')).toBe('nguyen van dat');
+
+    expect(
+      validateSpeakerRenameInput({
+        oldLabel: 'Người nói 1',
+        rawName: '   \u200b   ',
+      }),
+    ).toEqual({ ok: false, reason: 'empty' });
+    expect(
+      validateSpeakerRenameInput({
+        oldLabel: 'Người nói 1',
+        rawName: 'A'.repeat(TRANSCRIPT_SPEAKER_MAX + 1),
+      }),
+    ).toEqual({ ok: false, reason: 'too-long' });
+    expect(
+      validateSpeakerRenameInput({
+        oldLabel: 'Người nói 1',
+        rawName: '  Người nói 1  ',
+      }),
+    ).toEqual({ ok: false, reason: 'unchanged' });
+    expect(
+      validateSpeakerRenameInput({
+        oldLabel: 'Người nói 2',
+        rawName: 'trần thị lan',
+        existingLabels: ['Trần Thị Lan', 'Người nói 2'],
+      }),
+    ).toEqual({
+      ok: true,
+      newName: 'trần thị lan',
+      requiresMergeConfirm: true,
+    });
+    expect(
+      validateSpeakerRenameInput({
+        oldLabel: 'Người nói 2',
+        rawName: 'Anh\u200b  Minh (Khách)',
+        existingLabels: ['Trần Thị Lan', 'Người nói 2'],
+      }),
+    ).toEqual({
+      ok: true,
+      newName: 'Anh Minh (Khách)',
+      requiresMergeConfirm: false,
+    });
+
+    const segs = [
+      { speakerLabel: 'Người nói 1', stage: 'draft' as const },
+      { speakerLabel: 'Người nói 2', stage: 'draft' as const },
+      { speakerLabel: 'Người nói 1', stage: 'published' as const },
+      { speakerLabel: 'Trần Thị Lan', stage: 'draft' as const },
+      { speakerLabel: 'Đã chốt', stage: 'published' as const },
+    ];
+    expect(collectDistinctSpeakerLabels(segs)).toEqual(['Người nói 1', 'Người nói 2', 'Trần Thị Lan', 'Đã chốt']);
+    expect(collectDistinctSpeakerLabels(segs, { stage: 'draft' })).toEqual([
+      'Người nói 1',
+      'Người nói 2',
+      'Trần Thị Lan',
+    ]);
+    expect(countSpeakerLines(segs, 'Người nói 1')).toBe(2);
+    expect(countSpeakerLines(segs, 'Người nói 1', { stage: 'draft' })).toBe(1);
+    expect(countSpeakerLines(segs, null)).toBe(0);
+
+    const options = buildSpeakerSuggestionOptions({
+      targetLabel: 'Người nói 1',
+      vySuggestions: [
+        { label: 'Người nói 1', name: 'Hoàng Văn Ghi', seconds: 15 },
+        { label: 'Người nói 2', name: 'Ignored Other Label', seconds: 30 },
+      ],
+      attendeeNames: ['Hoàng Văn Ghi', 'Trần Thị Lan', 'An', 'Ân'],
+      contactNames: ['Chị Hương (Khách hàng)'],
+      existingLabels: ['Người nói 1', 'Người nói 2', 'Trần Thị Lan'],
+    });
+    expect(options).toEqual([
+      { name: 'Hoàng Văn Ghi', source: 'vy', seconds: 15, isMerge: false },
+      { name: 'Trần Thị Lan', source: 'attendee', isMerge: true },
+      { name: 'An', source: 'attendee', isMerge: false },
+      { name: 'Ân', source: 'attendee', isMerge: false },
+      { name: 'Chị Hương (Khách hàng)', source: 'contact', isMerge: false },
+      { name: 'Người nói 2', source: 'existing', isMerge: true },
+    ]);
+
+    expect(safeMeetingErrorKey('ask-off')).toBe('meetings.detail.ask.error.off');
+    expect(safeMeetingErrorKey('ask-busy')).toBe('meetings.detail.ask.error.busy');
+    expect(safeMeetingErrorKey('speaker-label-gone')).toBe('meetings.detail.speaker.error.labelGone');
+    expect(safeMeetingErrorKey('speaker-name-invalid')).toBe('meetings.detail.speaker.error.invalidName');
+    expect(safeMeetingErrorKey('speaker-name-taken')).toBe('meetings.detail.speaker.error.nameTaken');
+    expect(safeMeetingErrorKey('speaker-name-unchanged')).toBe('meetings.detail.speaker.error.unchanged');
+    expect(safeMeetingErrorKey('speaker-personal-data')).toBe('meetings.detail.speaker.error.personalData');
+    expect(safeMeetingErrorKey('speaker-redaction-forged')).toBe('meetings.detail.speaker.error.redactionForged');
+
+    const meetingsDir = join(import.meta.dirname, '..', 'src', 'screens', 'meetings');
+    const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const askCardSource = readFileSync(join(meetingsDir, 'AskVyMeetingCard.tsx'), 'utf8');
+    const renameModalSource = readFileSync(join(meetingsDir, 'SpeakerRenameModal.tsx'), 'utf8');
+    const draftCardSource = readFileSync(join(meetingsDir, 'DraftMinutesCard.tsx'), 'utf8');
+
+    expect(detailSource).toContain('AskVyMeetingCard');
+    expect(detailSource).toContain('SpeakerRenameModal');
+    expect(detailSource).toContain('handleJumpToCitation');
+    expect(detailSource).toContain('handleSpeakerRenamed');
+    expect(detailSource).toContain('canShowMeetingAskVy');
+    expect(detailSource).toContain('canRenameMeetingSpeaker');
+    expect(detailSource).toContain('onSummaryRunReady');
+    expect(draftCardSource).toContain('onSummaryRunReady?.(outcome.value.runId)');
+
+    expect(askCardSource).toContain('minHeight: 48');
+    expect(askCardSource).toContain('minWidth: 48');
+    expect(askCardSource).toContain('isSameTenantEpoch');
+    expect(askCardSource).toContain('requestSeqRef');
+    expect(askCardSource).toContain('session.subscribe');
+    for (const forbiddenButton of ['Hỏi Ly', 'Hỏi Uy', 'Hỏi Dy', 'Hỏi My', 'Hỏi Ty', 'Ask Ly', 'Ask Uy', 'Ask Dy', 'Ask My', 'Ask Ty']) {
+      expect(askCardSource).not.toContain(forbiddenButton);
+      expect(detailSource).not.toContain(forbiddenButton);
+    }
+
+    expect(renameModalSource).toContain('minHeight: 48');
+    expect(renameModalSource).toContain('minWidth: 48');
+    expect(renameModalSource).toContain('isSameTenantEpoch');
+    expect(renameModalSource).toContain('requestSeqRef');
+    expect(renameModalSource).toContain('session.subscribe');
+    expect(renameModalSource).toContain('pendingMerge');
   });
 });

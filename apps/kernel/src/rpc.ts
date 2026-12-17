@@ -12222,6 +12222,20 @@ export function createRpcHandler(
         update: os.projects.intakeForms.update.handler(projectsCommand('projects.intake_form.update')),
         revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
+      calendarFeed: {
+        get: os.projects.calendarFeed.get.handler(projectsQuery('projects.calendar_feed.get')),
+        upsert: os.projects.calendarFeed.upsert.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.calendar_feed.upsert', input, { actor, orgId }),
+          ),
+        ),
+        rotate: os.projects.calendarFeed.rotate.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.calendar_feed.rotate', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.calendarFeed.revoke.handler(projectsCommand('projects.calendar_feed.revoke')),
+      },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       automationSlaSummary: os.projects.automationSlaSummary.handler(projectsQuery('projects.automation.sla_summary')),
       delivery: {
