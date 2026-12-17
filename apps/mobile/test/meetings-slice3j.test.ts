@@ -775,19 +775,14 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drain1.items[0]?.agendaLinkFailed).toBe(true);
 
     // Case 2: existing serverMeetingId deleted on server (MEETING_NOT_FOUND) -> preserves agendaId for retry.
+    clearCaptureConfigCache();
     const kv2 = memoryStore();
     const store2 = createMeetingRecordingQueueStore(kv2);
     let linkAttempt = 0;
     const linkedOnRetry: unknown[] = [];
     const { fn: fetchFn2 } = scriptedFetch({
-      [`${SERVER}/api/config`]: [
-        jsonResponse(200, { uploads: 'direct', aiEnabled: false }),
-        jsonResponse(200, { uploads: 'direct', aiEnabled: false }),
-      ],
-      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [
-        jsonResponse(404, { code: 'MEETING_NOT_FOUND', message: 'Meeting gone' }),
-        jsonResponse(200, { fileId: FILE_1 }),
-      ],
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: false })],
+      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [jsonResponse(200, { fileId: FILE_1 })],
     });
     const controller2 = createMeetingRecordingController({
       store: store2,
@@ -847,11 +842,12 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(firstFail.items[0]?.retryable).toBe(true);
     expect(firstFail.items[0]?.agendaId).toBe(AGENDA_2);
 
-    const retried = await controller2.retryItem(SCOPE, firstFail.items[0]!.id);
+    const retried = await controller2.retryItem(SCOPE, firstFail.items[0]!.id, { isOffline: true });
     expect(retried[0]?.status).toBe('queued');
-    await new Promise((r) => setTimeout(r, 20));
-    const afterRetry = await controller2.load(SCOPE);
-    expect(afterRetry[0]?.status).toBe('uploaded');
+    expect(retried[0]?.agendaLinked).toBeUndefined();
+    const afterRetry = await controller2.drain(SCOPE, { force: true });
+    expect(afterRetry.items[0]?.status).toBe('uploaded');
+    expect(afterRetry.items[0]?.agendaId).toBeUndefined();
     expect(linkedOnRetry).toEqual([{ agendaId: AGENDA_2, meetingId: MEETING_1 }]);
   });
 
