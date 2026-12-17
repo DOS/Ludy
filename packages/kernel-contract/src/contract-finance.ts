@@ -42,7 +42,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth, zPreparedJournalVoucher, zAdInvoicePostingRequest } from "./journal-voucher.ts";
+import { zMonth, zJournalVoucherRequest, zPreparedJournalVoucher, zAdInvoicePostingRequest } from "./journal-voucher.ts";
 import { zBankMultiMatch, zBankMultiMatchInput } from "./bank-multi-match.ts";
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
