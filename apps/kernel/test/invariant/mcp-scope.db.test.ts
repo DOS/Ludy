@@ -293,6 +293,8 @@ const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
+  // #9314 (Step 0): lightweight non-PII per-rep writing style read (salutation, lengthPref, scrubbed defaultSignOff <= 120 chars, closed-vocabulary styleHints, tainted: true) gated to company grants holding `ludy.engage.write`.
+  'crm.mcp.rep_style_get:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
