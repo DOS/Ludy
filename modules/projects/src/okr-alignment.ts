@@ -469,7 +469,10 @@ export const projectsOkrRiskBriefInputs = defineQuery({
 
     const targetObjectiveIds = targetObjectives.map((obj) => obj.id);
     const goalsEnabled = await readProjectsGoalsEnabled(ctx.trx, ctx.orgId);
-    const fetchLimit = PROJECTS_OKR_LINKED_PROJECTS_LIMIT + 1;
+    // Scan up to 200 linked projects org-wide (matching hr.okr.alignment_options / projects.today caps)
+    // and prioritize off_track/at_risk projects first so slipping workstreams are never crowded out.
+    const scanLimit = 200;
+    const fetchLimit = scanLimit + 1;
 
     const directRowsPromise = ctx.trx
       .selectFrom('ludy_projects.project as p')
@@ -491,6 +494,7 @@ export const projectsOkrRiskBriefInputs = defineQuery({
       .where('p.is_template', '=', false)
       .where('p.status', '<>', 'archived')
       .where('p.hr_okr_objective_id', 'in', targetObjectiveIds)
+      .orderBy(sql`CASE p.health_status WHEN 'off_track' THEN 0 WHEN 'at_risk' THEN 1 ELSE 2 END ASC`)
       .orderBy(sql`p.target_on ASC NULLS LAST`)
       .orderBy('p.updated_at', 'desc')
       .orderBy('p.id', 'desc')
@@ -543,7 +547,7 @@ export const projectsOkrRiskBriefInputs = defineQuery({
               AND g.hr_okr_objective_id = ANY(${targetObjectiveIds}::uuid[])
             ORDER BY p.id, g.hr_okr_objective_id, g.updated_at DESC
           ) dedup
-          ORDER BY dedup.target_on ASC NULLS LAST, dedup.updated_at DESC, dedup.id DESC
+          ORDER BY CASE dedup.health_status WHEN 'off_track' THEN 0 WHEN 'at_risk' THEN 1 ELSE 2 END ASC, dedup.target_on ASC NULLS LAST, dedup.updated_at DESC, dedup.id DESC
           LIMIT ${fetchLimit}`.execute(ctx.trx).then((res) => res.rows)
       : Promise.resolve([]);
 
@@ -573,7 +577,7 @@ export const projectsOkrRiskBriefInputs = defineQuery({
       projectIdsByObjective.set(objectiveId, set);
     };
 
-    for (const r of directRows.slice(0, PROJECTS_OKR_LINKED_PROJECTS_LIMIT)) {
+    for (const r of directRows.slice(0, scanLimit)) {
       if (!r.hr_okr_objective_id) continue;
       recordLink(r.hr_okr_objective_id, {
         id: r.id,
@@ -589,7 +593,7 @@ export const projectsOkrRiskBriefInputs = defineQuery({
         updated_at: r.updated_at,
       });
     }
-    for (const r of goalRows.slice(0, PROJECTS_OKR_LINKED_PROJECTS_LIMIT)) {
+    for (const r of goalRows.slice(0, scanLimit)) {
       recordLink(r.goal_hr_okr_objective_id, {
         id: r.id,
         name: r.name,
@@ -607,8 +611,8 @@ export const projectsOkrRiskBriefInputs = defineQuery({
 
     const allUniqueProjects = Array.from(projectById.values());
     const projectsTruncated =
-      directRows.length > PROJECTS_OKR_LINKED_PROJECTS_LIMIT ||
-      goalRows.length > PROJECTS_OKR_LINKED_PROJECTS_LIMIT;
+      directRows.length > scanLimit ||
+      goalRows.length > scanLimit;
 
     if (allUniqueProjects.length === 0) {
       return {
