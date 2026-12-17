@@ -22,7 +22,7 @@ import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 
 export const CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES = CRM_DOSSIER_MAX_PDF_BYTES + 256 * 1024;
 
-function optionalUuid(raw: FormDataEntryValue | null, field: string): string | undefined {
+function optionalUuid(raw: ReturnType<FormData['get']>, field: string): string | undefined {
   if (raw === null || typeof raw !== 'string' || raw.trim() === '') return undefined;
   const parsed = zId.safeParse(raw.trim());
   if (!parsed.success) {
