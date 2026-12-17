@@ -6804,7 +6804,7 @@ const REDACTION_BRACKET_LOOKALIKES: readonly string[] = [
 const BRACKET_LOOKALIKE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES.join('')}]`, 'u');
 
 /**
- * Mirrors `@ludy/kernel-contract` `hasDisallowedTranscriptWordChars` so invalid bracket/control
+ * Mirrors kernel contract `hasDisallowedTranscriptWordChars` so invalid bracket/control
  * characters are rejected before calling `wordMatches`, `replaceWord`, or `wordLookalikes`.
  */
 export function hasDisallowedTranscriptWordChars(word: string): boolean {

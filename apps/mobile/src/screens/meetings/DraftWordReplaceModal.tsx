@@ -292,7 +292,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
-    return !cur.readOnly && isSameReadableTenantSessionEpoch(startEpoch);
+    return cur.status === 'active' && !cur.readOnly && isSameReadableTenantSessionEpoch(startEpoch);
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
@@ -830,6 +830,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
               accessibilityLabel={t('meetings.detail.wordReplace.toLabel')}
               value={toInput}
               onChangeText={(next) => {
+                idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
                 setToInput(next);
                 setValidationError(null);
                 setSubmitError(null);
@@ -1109,7 +1110,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                 <View style={{ gap: 8 }}>
                   {visibleVySuggestions.map((candidate) => {
                     const summary = summarizeWordMatches(candidate.matches);
-                    const targetWord = vyForTo || toInput.trim();
+                    const targetWord = toInput.trim() || vyForTo;
                     return (
                       <View
                         key={candidate.token}

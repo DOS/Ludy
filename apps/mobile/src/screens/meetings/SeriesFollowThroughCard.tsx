@@ -297,10 +297,10 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         currentMeetingId: meetingId,
         currentStartedAt: startedAt,
         currentCreatedAt: createdAt,
-        recorderUserId: userId ?? recorderUserId,
+        recorderUserId,
         searchQuery: pickerSearch,
       }),
-    [pickerCandidates, meetingId, startedAt, createdAt, userId, recorderUserId, pickerSearch],
+    [pickerCandidates, meetingId, startedAt, createdAt, recorderUserId, pickerSearch],
   );
 
   async function loadPickerOptions() {
@@ -322,7 +322,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         currentMeetingId: meetingId,
         currentStartedAt: startedAt,
         currentCreatedAt: createdAt,
-        recorderUserId: userId ?? recorderUserId,
+        recorderUserId,
         role,
         isRecorder,
       },
