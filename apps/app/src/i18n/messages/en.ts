@@ -13666,6 +13666,33 @@ export const en = {
         none: 'No line looks like it.',
         showInContext: 'Show in the transcript',
       },
+      search: {
+        region: 'Search in transcript',
+        label: 'Search transcript keywords',
+        placeholder: 'Search words in transcript...',
+        matchCount: '{current} / {total}',
+        noMatches: 'No matches',
+        navGroup: 'Navigate search matches',
+        prev: 'Previous',
+        prevAria: 'Previous match',
+        next: 'Next',
+        nextAria: 'Next match',
+        clear: 'Clear',
+        clearAria: 'Clear transcript search',
+        emptyFiltered: 'No transcript lines match the current filter.',
+        resetFilters: 'Reset filters',
+      },
+      speakerFilters: {
+        label: 'Filter by speaker',
+        all: 'All ({count})',
+        showing: '{count, plural, one {Showing # line from {speaker}.} other {Showing # lines from {speaker}.}}',
+      },
+      copyQuote: 'Copy quote',
+      copiedQuote: 'Copied',
+      copyQuoteLine: 'Copy quote at {time}',
+      copiedQuoteLine: 'Copied quote at {time}',
+      quoteCopiedAt: 'Copied quote at {time}.',
+      quoteCopyFailed: 'Could not copy quote. You can select and copy the line directly.',
       // Download the transcript as a file (#4817).
       export: {
         label: 'Download the transcript',
@@ -15100,6 +15127,7 @@ export const en = {
       dismissed: 'Dismissed',
       flagContact: 'Has contact details',
       flagAskedAloud: 'Asked aloud',
+      jumpToTranscript: 'Jump to transcript at {time}',
       // Cues spoken to Vy in the meeting (#4807): found by code, no AI.
       voiceCues: {
         title: 'Cues spoken to Vy',
