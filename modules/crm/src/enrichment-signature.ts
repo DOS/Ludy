@@ -439,9 +439,9 @@ export function stripEmailQuotedTail(plainText: string): string {
         break;
       }
     }
-    if (i > 0 && trimmed.startsWith('>')) {
+    if (i > 0 && trimmed.startsWith('>') && !trimmed.startsWith('>>>')) {
       const nextTrimmed = lines[i + 1]?.trim() ?? '';
-      if (nextTrimmed.startsWith('>') || nextTrimmed === '') {
+      if ((nextTrimmed.startsWith('>') && !nextTrimmed.startsWith('>>>')) || nextTrimmed === '') {
         cutIndex = i;
         break;
       }
