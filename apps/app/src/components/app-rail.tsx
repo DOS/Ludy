@@ -64,7 +64,7 @@ export function AppRail({
         "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-start max-md:border-t max-md:border-r-0 max-md:z-50"
       )}
     >
-      <div className="flex flex-1 flex-col gap-2 p-2 max-md:flex-row max-md:justify-around max-md:p-1 max-md:items-center">
+      <div className={cn("flex flex-1 flex-col gap-2 max-md:flex-row max-md:justify-around max-md:p-1 max-md:items-center", collapsed ? "p-2 md:px-[5px] md:items-center" : "p-2")}>
         {canUseVy && (
           <Tooltip>
             <TooltipTrigger render={
@@ -133,7 +133,7 @@ export function AppRail({
         })}
       </div>
 
-      <div className="p-2 max-md:hidden">
+      <div className={cn("max-md:hidden", collapsed ? "p-2 md:px-[5px] md:flex md:justify-center" : "p-2")}>
         <Tooltip>
           <TooltipTrigger render={
             <button
