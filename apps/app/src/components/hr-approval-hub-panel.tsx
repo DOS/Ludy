@@ -185,6 +185,7 @@ export function HrApprovalHubPanel({
   const [triageResult, setTriageResult] = useState<HrApprovalTriageResult | null>(null);
 
   const [delegatorUserId, setDelegatorUserId] = useState('');
+  const [delegationEntityId, setDelegationEntityId] = useState('');
   const [delegateUserId, setDelegateUserId] = useState('');
   const [startsOn, setStartsOn] = useState(() => vietnamToday(new Date()));
   const [endsOn, setEndsOn] = useState(() => vietnamToday(new Date()));
@@ -329,6 +330,7 @@ export function HrApprovalHubPanel({
   const createDelegationMut = useMutation({
     mutationFn: () =>
       client.hr.approvals.delegation.create({
+        ...(effectiveDelegationEntityId ? { legalEntityId: effectiveDelegationEntityId } : {}),
         ...(canManage && delegatorUserId ? { delegatorUserId } : {}),
         delegateUserId,
         startsOn,
@@ -395,6 +397,16 @@ export function HrApprovalHubPanel({
     () => delegationQ.data?.memberOptions ?? [],
     [delegationQ.data?.memberOptions],
   );
+  const managedEntities = useMemo(
+    () => delegationQ.data?.managedEntities ?? [],
+    [delegationQ.data?.managedEntities],
+  );
+  const showDelegationEntitySelect = !legalEntityId && managedEntities.length > 1;
+  const effectiveDelegationEntityId =
+    legalEntityId ??
+    (managedEntities.some((e) => e.id === delegationEntityId)
+      ? delegationEntityId
+      : (managedEntities[0]?.id ?? ''));
   const delegations = delegationQ.data?.items ?? [];
 
   useEffect(() => {
@@ -786,6 +798,27 @@ export function HrApprovalHubPanel({
                 {memberOptions.map((m) => (
                   <NativeSelectOption key={m.userId} value={m.userId}>
                     {m.displayName}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+
+          {showDelegationEntitySelect && (
+            <div className="space-y-1">
+              <Label htmlFor="hr-del-entity" className="text-xs">
+                {t('delegationEntityLabel')}
+              </Label>
+              <NativeSelect
+                id="hr-del-entity"
+                value={effectiveDelegationEntityId}
+                onChange={(e) => setDelegationEntityId(e.target.value)}
+                className={`w-full max-w-full ${PHONE_SELECT_TARGET}`}
+                data-testid="hr-del-entity"
+              >
+                {managedEntities.map((entity) => (
+                  <NativeSelectOption key={entity.id} value={entity.id}>
+                    {entity.name}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
