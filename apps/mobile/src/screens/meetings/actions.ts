@@ -5,6 +5,16 @@ import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
+  buildHighlightAddPayload,
+  buildHighlightRemovePayload,
+  canRemoveMeetingHighlight,
+  isValidHighlightSecond,
+  type MeetingHighlight,
+  type MeetingHighlightAdded,
+  type MeetingHighlightRemoved,
+  type MeetingHighlights,
+} from './highlights.ts';
+import {
   ACTION_ITEM_TITLE_MAX,
   appendNoteLineToBody,
   buildActionItemCreatePayload,
@@ -372,6 +382,15 @@ function mapMeetingError<T>(
   }
   if (code === 'DRAFT_CHAPTERS_EXIST') {
     return { ok: false, reason: 'draft-chapters-exist', code };
+  }
+  if (code === 'HIGHLIGHT_LIMIT') {
+    return { ok: false, reason: 'highlight-limit', code };
+  }
+  if (code === 'HIGHLIGHT_NOT_ANCHORED') {
+    return { ok: false, reason: 'highlight-not-anchored', code };
+  }
+  if (code === 'HIGHLIGHT_NOT_FOUND') {
+    return { ok: false, reason: 'highlight-not-found', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -2905,6 +2924,113 @@ export async function appendContextHistoryItemToNotes(
         alreadyPresent: false,
       },
     };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads transcript highlights/bookmarks for a meeting (`meetings.highlight.list`).
+ * Kernel `ROLES` excludes viewers; returns only second anchors and author metadata (zero line text).
+ */
+export async function loadMeetingHighlights(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingHighlights>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.highlight.list({ meetingId: input.meetingId });
+    const highlights = Array.isArray(raw.highlights)
+      ? raw.highlights.filter(
+          (h): h is MeetingHighlight =>
+            Boolean(h) &&
+            typeof h.id === 'string' &&
+            isValidHighlightSecond(h.startSeconds) &&
+            isValidHighlightSecond(h.endSeconds) &&
+            h.endSeconds >= h.startSeconds &&
+            typeof h.mine === 'boolean' &&
+            (h.markedBy === null || typeof h.markedBy === 'string'),
+        )
+      : [];
+    return {
+      ok: true,
+      value: {
+        meetingId: typeof raw.meetingId === 'string' ? raw.meetingId : input.meetingId,
+        highlights,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds an anchor-only transcript highlight (`meetings.highlight.add`).
+ * Kernel `ROLES` excludes viewers and requires published line anchors (max 50/member).
+ */
+export async function addMeetingHighlight(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    startSeconds: number;
+    endSeconds: number;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingHighlightAdded>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const built = buildHighlightAddPayload({
+    meetingId: input.meetingId,
+    startSeconds: input.startSeconds,
+    endSeconds: input.endSeconds,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const added = await deps.client.meetings.highlight.add(built.payload);
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a highlight (`meetings.highlight.remove`).
+ * Enforces kernel ownership rule: caller may remove their own mark, or recorder may remove any mark; viewers never.
+ */
+export async function removeMeetingHighlight(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    highlightId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    mine: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingHighlightRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canRemoveMeetingHighlight({ role: input.role, isRecorder: input.isRecorder, mine: input.mine })) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildHighlightRemovePayload({
+    meetingId: input.meetingId,
+    highlightId: input.highlightId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const removed = await deps.client.meetings.highlight.remove(built.payload);
+    return { ok: true, value: removed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
