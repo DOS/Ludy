@@ -157,10 +157,14 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
   async function seedSignEnvelopeWithDeposit(params: {
     orgId: string;
     ownerId: string;
-    sourceKind: 'upload' | 'hr_contract';
+    sourceKind: 'standalone' | 'hr_contract';
     memoToken: string;
     amount: string;
   }): Promise<{ envelopeId: string; tokenHash: string }> {
+    const fileId = randomUUID();
+    const fileSha256 = sha256Hex(`pdf-${fileId}`);
+    const storageKey = `org/${params.orgId}/sign/${fileId}.pdf`;
+    const generation = `gen-${fileId}`;
     const envelopeId = randomUUID();
     const signerId = randomUUID();
     const tokenId = randomUUID();
@@ -170,9 +174,26 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_sign.envelope (org_id, id, title, status, source_kind, created_by, updated_by)
-         VALUES ($1, $2, $3, 'completed', $4, $5, $5)`,
-        [params.orgId, envelopeId, `Contract ${params.memoToken}`, params.sourceKind, params.ownerId],
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'contract.pdf', 'application/pdf', 128, 'sign_document', $6)`,
+        [params.orgId, fileId, fileSha256, storageKey, generation, params.ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, status, source_kind,
+           source_file_id, source_storage_key, source_generation, source_sha256, created_by
+         ) VALUES ($1, $2, $3, 'completed', $4, $5, $6, $7, $8, $9)`,
+        [
+          params.orgId,
+          envelopeId,
+          `Contract ${params.memoToken}`,
+          params.sourceKind,
+          fileId,
+          storageKey,
+          generation,
+          fileSha256,
+          params.ownerId,
+        ],
       );
       await c.query(
         `INSERT INTO ludy_sign.signer (org_id, id, envelope_id, name, email, role_label, routing_order, status)
@@ -180,20 +201,22 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
         [params.orgId, signerId, envelopeId],
       );
       await c.query(
-        `INSERT INTO ludy_sign.signing_token (org_id, id, envelope_id, signer_id, token_sha256, expires_at, used_at)
-         VALUES ($1, $2, $3, $4, $5, pg_catalog.now() + interval '7 days', pg_catalog.now())`,
-        [params.orgId, tokenId, envelopeId, signerId, tokenHash],
+        `INSERT INTO ludy_sign.signing_token (org_id, id, envelope_id, signer_id, token_sha256, expires_at, used_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, pg_catalog.now() + interval '7 days', pg_catalog.now(), $6)`,
+        [params.orgId, tokenId, envelopeId, signerId, tokenHash, params.ownerId],
       );
-      await c.query(
-        `INSERT INTO ludy_sign.envelope_deposit (
-           org_id, id, envelope_id, amount, amount_mode, currency, memo_token,
-           snapshot_frozen_at, snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder
-         ) VALUES (
-           $1, $2, $3, $4, 'fixed', 'VND', $5,
-           pg_catalog.now(), 'MB', 'MBBank', '0123456789', 'CONG TY TEST'
-         )`,
-        [params.orgId, depositId, envelopeId, params.amount, params.memoToken],
-      );
+      if (params.sourceKind !== 'hr_contract') {
+        await c.query(
+          `INSERT INTO ludy_sign.envelope_deposit (
+             org_id, id, envelope_id, amount, amount_mode, currency, memo_token,
+             snapshot_frozen_at, snapshot_bank_code, snapshot_bank_name, snapshot_account_number, snapshot_account_holder
+           ) VALUES (
+             $1, $2, $3, $4, 'fixed', 'VND', $5,
+             pg_catalog.now(), 'MB', 'MBBank', '0123456789', 'CONG TY TEST'
+           )`,
+          [params.orgId, depositId, envelopeId, params.amount, params.memoToken],
+        );
+      }
     });
 
     return { envelopeId, tokenHash };
@@ -388,14 +411,14 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const envA1 = await seedSignEnvelopeWithDeposit({
       orgId: orgA.orgId,
       ownerId: orgA.ownerId,
-      sourceKind: 'upload',
+      sourceKind: 'standalone',
       memoToken: 'CK-ENVA1111',
       amount: '5000000',
     });
     const envA2 = await seedSignEnvelopeWithDeposit({
       orgId: orgA.orgId,
       ownerId: orgA.ownerId,
-      sourceKind: 'upload',
+      sourceKind: 'standalone',
       memoToken: 'CK-ENVA2222',
       amount: '2500000',
     });
@@ -409,7 +432,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const envB = await seedSignEnvelopeWithDeposit({
       orgId: orgB.orgId,
       ownerId: orgB.ownerId,
-      sourceKind: 'upload',
+      sourceKind: 'standalone',
       memoToken: 'CK-ENVB3333',
       amount: '4000000',
     });

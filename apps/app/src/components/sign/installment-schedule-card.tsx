@@ -175,10 +175,12 @@ export function InstallmentScheduleCard({
   });
 
   const collectionIntentByCode = useMemo(() => {
+    const nowMs = Date.now();
     const map = new Map<string, PaymentCollectionIntentView>();
     for (const intent of paymentCollectionQuery.data ?? []) {
       if (intent.referenceKind !== 'deposit') continue;
       if (intent.status !== 'pending' && intent.status !== 'paid') continue;
+      if (intent.status === 'pending' && intent.expiresAt && new Date(intent.expiresAt).getTime() <= nowMs) continue;
       const existing = map.get(intent.referenceId);
       if (!existing || (intent.status === 'paid' && existing.status !== 'paid')) {
         map.set(intent.referenceId, intent);
