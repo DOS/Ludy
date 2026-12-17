@@ -1034,8 +1034,8 @@ export const projectMetaFieldSetValue = defineCommand({
       cleared: normalized === null,
       valueText: auditValue(PROJECT_META_FIELD_VALUE, 'value_text', normalized?.valueText ?? null),
     });
-    await ctx.activity('projects.project', project.id, 'projects.project.meta_field_updated', `Cập nhật trường thông tin "${field.key}"`);
     if (changed) {
+      await ctx.activity('projects.project', project.id, 'projects.project.meta_field_updated', `Cập nhật trường thông tin "${field.key}"`);
       await ctx.emit('projects.project.meta_field_updated', {
         projectId: project.id,
         fieldId: field.id,
