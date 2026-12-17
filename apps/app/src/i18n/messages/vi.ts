@@ -14970,6 +14970,7 @@ export const vi = {
       editConflict: 'Việc cần làm này đã thay đổi khi bạn đang sửa. Hãy tải lại bản mới nhất trước khi lưu.',
       editLocked: 'Việc cần làm này đã được chia sẻ, tạo việc hoặc bỏ qua nên không thể sửa nữa.',
       editReloadLatest: 'Tải lại bản mới nhất',
+      editPendingBulkGuard: 'Hãy hoàn tất hoặc hủy sửa việc đang mở trước khi tạo việc hoặc chia sẻ.',
       draft: 'Bản nháp',
       accepted: 'Đã tạo việc',
       dismissed: 'Đã bỏ qua',
