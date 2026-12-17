@@ -1,0 +1,16 @@
+{
+  "name": "@ludy/payment-collection",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tingee": "./src/tingee.ts",
+    "./sandbox": "./src/sandbox.ts"
+  },
+  "scripts": {},
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}
