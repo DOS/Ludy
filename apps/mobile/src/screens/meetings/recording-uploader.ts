@@ -513,7 +513,7 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
-    onMediaUploaded?: (meetingId: string, fileId: string) => Promise<void>;
+    onMediaUploaded?: (meetingId: string, fileId: string | null) => Promise<void>;
     onAgendaLinked?: (status: 'linked' | 'skipped') => Promise<void>;
     onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },

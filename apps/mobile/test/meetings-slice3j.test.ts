@@ -1252,7 +1252,7 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
     expect(listSource).toContain('upcomingAgendaQuery.data.enabled');
     expect(listSource).toContain('upcomingAgendaQuery.data.events.length > 0');
     expect(listSource).toContain("qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] })");
-    expect(listSource).toContain('nextUpcomingExpiryDelayMs');
+    expect(listSource).toContain('nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, Date.now())');
     expect(listSource).toContain('agendaClockMs');
 
     // RecordMeetingScreen: prefill uses resolveRecordPrefillDraft, consumedPrefillRef + titleDirtyRef guards, hides unlink when active, and propagates agendaId cleanly.

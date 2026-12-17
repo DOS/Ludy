@@ -522,10 +522,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }, [qc, upcomingAgendaQueryKey, isReadOnly, listScopeBlocked]);
 
   useEffect(() => {
-    if (upcomingAgendaQuery.isSuccess || (isActiveTab && !recordingOpen && !selectedMeetingId)) {
+    if (
+      upcomingAgendaQuery.isSuccess ||
+      (isActiveTab &&
+        subTab === 'meetings' &&
+        debouncedQuery === '' &&
+        !recordingOpen &&
+        !selectedMeetingId)
+    ) {
       setAgendaClockMs(Date.now());
     }
-  }, [upcomingAgendaQuery.isSuccess, upcomingAgendaQuery.dataUpdatedAt, isActiveTab, recordingOpen, selectedMeetingId]);
+  }, [
+    upcomingAgendaQuery.isSuccess,
+    upcomingAgendaQuery.dataUpdatedAt,
+    isActiveTab,
+    subTab,
+    debouncedQuery,
+    recordingOpen,
+    selectedMeetingId,
+  ]);
 
   const upcomingEventsForExpiry = useMemo(
     () =>
@@ -555,13 +570,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   );
 
   useEffect(() => {
-    const delayMs = nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, agendaClockMs);
+    if (upcomingEventsForExpiry.length === 0) return;
+    const delayMs = nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, Date.now());
     if (delayMs === null) return;
     const timer = setTimeout(() => {
       setAgendaClockMs(Date.now());
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [upcomingEventsForExpiry, agendaClockMs]);
+  }, [upcomingEventsForExpiry]);
 
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
