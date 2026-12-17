@@ -1124,12 +1124,14 @@ function NoteVersionHistoryDrawer({
   const [compareMode, setCompareMode] = useState<NoteVersionCompareMode>('current');
   const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<'unified' | 'side'>('unified');
-  const [confirmingSopRestoreId, setConfirmingSopRestoreId] = useState<string | null>(null);
+  const [confirmingSopRestore, setConfirmingSopRestore] = useState<{ versionId: string; revision: number } | null>(null);
+  const restoreBtnRef = useRef<HTMLButtonElement>(null);
+  const sopConfirmBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setSelectedId(null);
     setCompareTargetId(null);
-    setConfirmingSopRestoreId(null);
+    setConfirmingSopRestore(null);
   }, [note.id]);
 
   const versionsQuery = useQuery({
@@ -1244,11 +1246,31 @@ function NoteVersionHistoryDrawer({
     },
   });
 
-  const isVerifiedSop = (note.docKind ?? 'note') === 'sop' && note.verifiedAt !== null && note.verifiedAt !== undefined;
+  const isVerifiedSop =
+    (note.docKind ?? 'note') === 'sop' &&
+    ((note.verifiedAt !== null && note.verifiedAt !== undefined) ||
+      (note.verifiedBy !== null && note.verifiedBy !== undefined));
+  const willClearSopVerification =
+    isVerifiedSop && selected !== null && (selected.title !== currentTitle || selected.body !== currentBody);
   const taintedBlockedForNonAuthor = canRestore && !note.mine && !note.tainted && Boolean(selected?.tainted);
   const effectiveCanRestore = canRestore && !taintedBlockedForNonAuthor;
-  const confirmingSopRestore = isVerifiedSop && selected !== null && confirmingSopRestoreId === selected.id;
+  const isConfirmingSopRestore =
+    willClearSopVerification &&
+    selected !== null &&
+    confirmingSopRestore !== null &&
+    confirmingSopRestore.versionId === selected.id &&
+    confirmingSopRestore.revision === currentRev;
   const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
+
+  const prevConfirmingRef = useRef(false);
+  useEffect(() => {
+    if (isConfirmingSopRestore) {
+      sopConfirmBtnRef.current?.focus();
+    } else if (prevConfirmingRef.current) {
+      restoreBtnRef.current?.focus();
+    }
+    prevConfirmingRef.current = isConfirmingSopRestore;
+  }, [isConfirmingSopRestore]);
 
   const triggerRestore = (target: NoteVersion) => {
     restoreMutation.mutate({
@@ -1260,8 +1282,8 @@ function NoteVersionHistoryDrawer({
 
   const handleRestoreClick = () => {
     if (!selected || !effectiveCanRestore || restoreMutation.isPending) return;
-    if (isVerifiedSop && !confirmingSopRestore) {
-      setConfirmingSopRestoreId(selected.id);
+    if (willClearSopVerification && !isConfirmingSopRestore) {
+      setConfirmingSopRestore({ versionId: selected.id, revision: currentRev });
       return;
     }
     triggerRestore(selected);
@@ -1306,7 +1328,8 @@ function NoteVersionHistoryDrawer({
                         type="button"
                         onClick={() => {
                           setSelectedId(v.id);
-                          setConfirmingSopRestoreId(null);
+                          setConfirmingSopRestore(null);
+                          restoreMutation.reset();
                         }}
                         data-testid={`note-version-item-${v.revision}`}
                         aria-pressed={active}
@@ -1324,15 +1347,23 @@ function NoteVersionHistoryDrawer({
                           </div>
                           <span
                             data-testid={`note-version-delta-${v.revision}`}
-                            aria-label={t('versions.deltaBadgeAria', {
-                              added: delta.addedLines,
-                              removed: delta.removedLines,
-                            })}
                             className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums"
                           >
-                            <span className="text-success">+{delta.addedLines}</span>
-                            <span className="text-muted-foreground">/</span>
-                            <span className="text-destructive">-{delta.removedLines}</span>
+                            <span aria-hidden="true" className="text-success">
+                              +{delta.addedLines}
+                            </span>
+                            <span aria-hidden="true" className="text-muted-foreground">
+                              /
+                            </span>
+                            <span aria-hidden="true" className="text-destructive">
+                              -{delta.removedLines}
+                            </span>
+                            <span className="sr-only">
+                              {t('versions.deltaBadgeAria', {
+                                added: delta.addedLines,
+                                removed: delta.removedLines,
+                              })}
+                            </span>
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
@@ -1398,7 +1429,7 @@ function NoteVersionHistoryDrawer({
                             value={resolvedCompareTarget?.id ?? ''}
                             onChange={(e) => setCompareTargetId(e.target.value)}
                             data-testid="note-version-compare-target-select"
-                            className="max-md:min-h-11"
+                            className="w-full max-w-full max-md:min-h-11"
                           >
                             {otherVersions.map((item) => (
                               <NativeSelectOption key={item.id} value={item.id}>
@@ -1489,6 +1520,7 @@ function NoteVersionHistoryDrawer({
                           </p>
                         ) : diffMode === 'unified' ? (
                           <pre
+                            role="region"
                             tabIndex={0}
                             aria-label={t('versions.unifiedViewLabel')}
                             data-testid="note-version-unified-view"
@@ -1512,6 +1544,7 @@ function NoteVersionHistoryDrawer({
                           </pre>
                         ) : (
                           <div
+                            role="region"
                             tabIndex={0}
                             aria-label={t('versions.sideViewLabel')}
                             data-testid="note-version-side-view"
@@ -1547,78 +1580,82 @@ function NoteVersionHistoryDrawer({
                 </div>
               )}
 
-              {confirmingSopRestore && selected && (
-                <div
-                  role="alert"
-                  data-testid="note-version-sop-restore-warning"
-                  className="space-y-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
-                >
-                  <div className="space-y-1">
-                    <p className="font-semibold text-warning">{t('versions.sopRestoreWarningTitle')}</p>
-                    <p className="text-foreground">
-                      {t('versions.sopRestoreWarningBody', { revision: selected.revision })}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap justify-end gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={restoreMutation.isPending}
-                      onClick={() => setConfirmingSopRestoreId(null)}
-                      data-testid="note-version-sop-restore-cancel"
-                      className="max-md:min-h-11"
-                    >
-                      {t('cancel')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      loading={restoreMutation.isPending}
-                      disabled={restoreMutation.isPending}
-                      onClick={handleRestoreClick}
-                      data-testid="note-version-sop-restore-confirm"
-                      className="max-md:min-h-11"
-                    >
-                      {restoreMutation.isPending ? t('versions.restoring') : t('versions.sopRestoreConfirmBtn')}
-                    </Button>
-                  </div>
-                </div>
-              )}
-
               {restoreMutation.error && <ErrorText>{errorMessage(restoreMutation.error)}</ErrorText>}
             </>
           )}
         </SheetBody>
 
-        <SheetFooter className="sm:items-center sm:justify-between">
-          {!canRestore && versions.length > 0 ? (
-            <p className="text-xs text-subtle-foreground" data-testid="note-version-readonly-hint">
-              {isCollaborativeWiki ? t('versions.readOnlyHintWiki') : t('versions.readOnlyHint')}
-            </p>
-          ) : taintedBlockedForNonAuthor && versions.length > 0 ? (
-            <p className="text-xs text-subtle-foreground" data-testid="note-version-tainted-blocked-hint">
-              {t('versions.taintedAuthorOnlyHint')}
-            </p>
-          ) : (
-            <span />
+        <SheetFooter className="flex-col items-stretch gap-3 sm:flex-col sm:items-stretch">
+          {isConfirmingSopRestore && selected && (
+            <div
+              role="alert"
+              data-testid="note-version-sop-restore-warning"
+              className="space-y-2.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+            >
+              <div className="space-y-1">
+                <p className="font-semibold text-warning">{t('versions.sopRestoreWarningTitle')}</p>
+                <p className="text-foreground">
+                  {t('versions.sopRestoreWarningBody', { revision: selected.revision })}
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={restoreMutation.isPending}
+                  onClick={() => setConfirmingSopRestore(null)}
+                  data-testid="note-version-sop-restore-cancel"
+                  className="max-md:min-h-11"
+                >
+                  {t('cancel')}
+                </Button>
+                <Button
+                  ref={sopConfirmBtnRef}
+                  type="button"
+                  size="sm"
+                  loading={restoreMutation.isPending}
+                  disabled={restoreMutation.isPending}
+                  onClick={handleRestoreClick}
+                  data-testid="note-version-sop-restore-confirm"
+                  className="max-md:min-h-11"
+                >
+                  {restoreMutation.isPending ? t('versions.restoring') : t('versions.sopRestoreConfirmBtn')}
+                </Button>
+              </div>
+            </div>
           )}
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={onClose} className="max-md:min-h-11">
-              {t('cancel')}
-            </Button>
-            {canRestore && selected && !confirmingSopRestore && (
-              <Button
-                type="button"
-                loading={restoreMutation.isPending}
-                disabled={restoreMutation.isPending || taintedBlockedForNonAuthor}
-                onClick={handleRestoreClick}
-                data-testid="note-version-restore"
-                className="max-md:min-h-11"
-              >
-                {restoreMutation.isPending ? t('versions.restoring') : t('versions.restoreBtn')}
-              </Button>
+
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            {!canRestore && versions.length > 0 ? (
+              <p className="text-xs text-subtle-foreground" data-testid="note-version-readonly-hint">
+                {isCollaborativeWiki ? t('versions.readOnlyHintWiki') : t('versions.readOnlyHint')}
+              </p>
+            ) : taintedBlockedForNonAuthor && versions.length > 0 ? (
+              <p className="text-xs text-subtle-foreground" data-testid="note-version-tainted-blocked-hint">
+                {t('versions.taintedAuthorOnlyHint')}
+              </p>
+            ) : (
+              <span />
             )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={onClose} className="max-md:min-h-11">
+                {t('cancel')}
+              </Button>
+              {canRestore && selected && !isConfirmingSopRestore && (
+                <Button
+                  ref={restoreBtnRef}
+                  type="button"
+                  loading={restoreMutation.isPending}
+                  disabled={restoreMutation.isPending || taintedBlockedForNonAuthor}
+                  onClick={handleRestoreClick}
+                  data-testid="note-version-restore"
+                  className="max-md:min-h-11"
+                >
+                  {restoreMutation.isPending ? t('versions.restoring') : t('versions.restoreBtn')}
+                </Button>
+              )}
+            </div>
           </div>
         </SheetFooter>
       </SheetContent>

@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIME_ZONE, type Note, type NoteVersion } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -113,7 +113,9 @@ vi.mock('@ludy/ui/components/sheet', async () => {
 
 vi.mock('@ludy/ui/components/tabs', async () => {
   const { createContext, createElement, useContext } = await import('react');
-  const TabsCtx = createContext<{ value: string; onValueChange?: (next: string) => void }>({ value: 'unified' });
+  const TabsCtx = createContext<{ value: string; onValueChange?: ((next: string) => void) | undefined }>({
+    value: 'unified',
+  });
   return {
     Tabs: ({
       value,
@@ -121,7 +123,7 @@ vi.mock('@ludy/ui/components/tabs', async () => {
       children,
     }: {
       value: string;
-      onValueChange?: (next: string) => void;
+      onValueChange?: ((next: string) => void) | undefined;
       children?: ReactNode;
     }) => createElement(TabsCtx.Provider, { value: { value, onValueChange } }, createElement('div', {}, children)),
     TabsList: ({ children }: { children?: ReactNode }) => createElement('div', { role: 'tablist' }, children),
@@ -220,7 +222,7 @@ const SAMPLE_VERSIONS: NoteVersion[] = [
 ];
 
 describe('Wave 26 Slice 2: Collaborative Wiki & SOP Version History (#9588)', () => {
-  const domHarness = createScopedDomHarness(() => {
+  const resetState = () => {
     testState.currentOrg = 'demo-org';
     testState.versions = SAMPLE_VERSIONS;
     testState.versionsFetchCount = 0;
@@ -228,6 +230,11 @@ describe('Wave 26 Slice 2: Collaborative Wiki & SOP Version History (#9588)', ()
     testState.toasts.length = 0;
     testState.holdRestore = false;
     testState.deferredRestore = null;
+  };
+  const domHarness = createScopedDomHarness(resetState);
+
+  beforeEach(() => {
+    resetState();
   });
 
   afterEach(async () => {
@@ -357,8 +364,9 @@ describe('Wave 26 Slice 2: Collaborative Wiki & SOP Version History (#9588)', ()
     expect(container.querySelector('[data-testid="note-version-delta-3"]')?.textContent).toContain('+1/-1');
     expect(container.querySelector('[data-testid="note-version-delta-1"]')?.textContent).toContain('+1/-0');
 
-    // Mode 1 (default 'current'): Rev #3 vs Current (#4) in unified view with tabIndex=0 for Axe.
+    // Mode 1 (default 'current'): Rev #3 vs Current (#4) in unified view with role="region" + tabIndex=0 for Axe.
     const unified = container.querySelector('[data-testid="note-version-unified-view"]')!;
+    expect(unified.getAttribute('role')).toBe('region');
     expect(unified.getAttribute('tabIndex') ?? unified.getAttribute('tabindex')).toBe('0');
     expect(unified.textContent).toContain('- Dòng 2: Chốt sổ tạm');
     expect(unified.textContent).toContain('+ Dòng 2: Chốt sổ');
@@ -381,7 +389,7 @@ describe('Wave 26 Slice 2: Collaborative Wiki & SOP Version History (#9588)', ()
     expect(container.querySelector('[data-testid="note-version-oldest-note"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="note-version-unified-view"]')?.textContent).toContain('+ Dòng 1: Kiểm kê');
 
-    // Mode 3 ('custom'): pick Rev #3 from dropdown to compare against selected Rev #1.
+    // Mode 3 ('custom'): switch dropdown from default Rev #3 to Rev #2, then back to Rev #3, verifying real onChange.
     const customModeBtn = container.querySelector('[data-testid="note-version-compare-custom"]')!;
     await act(async () => {
       customModeBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
@@ -389,18 +397,26 @@ describe('Wave 26 Slice 2: Collaborative Wiki & SOP Version History (#9588)', ()
     const select = container.querySelector('[data-testid="note-version-compare-target-select"]')!;
     expect(select).not.toBeNull();
     await act(async () => {
+      (select as unknown as { value: string }).value = SAMPLE_VERSIONS[1]!.id;
+      select.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="note-version-unified-view"]')?.textContent).toContain(
+      '+ Dòng 2: Chốt sổ nháp AI',
+    );
+    await act(async () => {
       (select as unknown as { value: string }).value = SAMPLE_VERSIONS[0]!.id;
       select.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
     });
     const customUnified = container.querySelector('[data-testid="note-version-unified-view"]')!;
     expect(customUnified.textContent).toContain('+ Dòng 2: Chốt sổ tạm');
 
-    // Switch to side-by-side view in custom mode -> headers reflect Rev #1 vs Rev #3 and tabIndex=0 is set.
+    // Switch to side-by-side view in custom mode -> headers reflect Rev #1 vs Rev #3 and role="region" + tabIndex=0 are set.
     const sideTab = container.querySelector('[data-testid="note-version-diff-side"]')!;
     await act(async () => {
       sideTab.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     const sideView = container.querySelector('[data-testid="note-version-side-view"]')!;
+    expect(sideView.getAttribute('role')).toBe('region');
     expect(sideView.getAttribute('tabIndex') ?? sideView.getAttribute('tabindex')).toBe('0');
     expect(container.querySelector('[data-testid="note-version-side-left-heading"]')?.textContent).toContain('#1');
     expect(container.querySelector('[data-testid="note-version-side-right-heading"]')?.textContent).toContain('#3');

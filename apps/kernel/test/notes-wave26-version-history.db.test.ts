@@ -60,7 +60,7 @@ suite('notes Wave 26 Slice 2 collaborative Wiki & SOP version history on Postgre
     const author = await makeUser('author', 'Minh Tác Giả');
     const collaborator = await makeUser('collab', null);
     const departed = await makeUser('departed', 'Lan Cựu Nhân Viên');
-    const branchAdmin = await makeUser('branch-admin', 'Quản Trị Chi Nhánh');
+    const branchLimited = await makeUser('branch-limited', 'Nhân Viên Chi Nhánh');
     const viewer = await makeUser('viewer', 'Khách Xem');
     const outsider = await makeUser('outsider', 'Người Ngoài');
 
@@ -82,14 +82,14 @@ suite('notes Wave 26 Slice 2 collaborative Wiki & SOP version history on Postgre
                 ($1, $3, 'member'),
                 ($1, $4, 'member'),
                 ($1, $5, 'member'),
-                ($1, $6, 'admin'),
+                ($1, $6, 'member'),
                 ($1, $7, 'viewer')`,
-        [orgId, adminUser, author, collaborator, departed, branchAdmin, viewer],
+        [orgId, adminUser, author, collaborator, departed, branchLimited, viewer],
       );
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
-        [orgId, branchAdmin, branch, owner],
+        [orgId, branchLimited, branch, owner],
       );
     });
 
@@ -107,7 +107,7 @@ suite('notes Wave 26 Slice 2 collaborative Wiki & SOP version history on Postgre
       author,
       collaborator,
       departed,
-      branchAdmin,
+      branchLimited,
       viewer,
       outsider,
       exec,
@@ -354,7 +354,7 @@ suite('notes Wave 26 Slice 2 collaborative Wiki & SOP version history on Postgre
     // 3) Collaborative Wiki note (visibility = 'org', editable_by_org = true):
     //    - plain member collaborator -> 403 NOTE_AUTHOR_ONLY
     //    - viewer -> 403 FORBIDDEN
-    //    - branch-scoped admin -> 404 NOTE_NOT_FOUND (lacks '*' le_scope under RLS)
+    //    - branch-scoped member (lacks '*' le_scope under enter_context) -> 404 NOTE_NOT_FOUND under RLS
     const wiki = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
       title: 'Wiki nhóm',
       body: 'V1',
@@ -385,7 +385,7 @@ suite('notes Wave 26 Slice 2 collaborative Wiki & SOP version history on Postgre
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     await expect(
-      o.exec(o.branchAdmin, 'notes.note.restore_version', {
+      o.exec(o.branchLimited, 'notes.note.restore_version', {
         noteId: wiki.noteId,
         revision: 2,
         versionId: wikiVersion!.id,
