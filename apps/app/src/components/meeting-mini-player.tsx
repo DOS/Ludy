@@ -170,18 +170,18 @@ export function stepPlaybackRate(current: PlaybackRate, direction: 'down' | 'up'
 export interface ShortcutElementLike {
   tagName?: string | undefined;
   isContentEditable?: boolean | undefined;
-  contains?: ((node: unknown) => boolean) | undefined;
-  closest?: ((selector: string) => ShortcutElementLike | null) | undefined;
-  getAttribute?: ((name: string) => string | null) | undefined;
-  hasAttribute?: ((name: string) => boolean) | undefined;
-  querySelectorAll?: ((selector: string) => Iterable<ShortcutElementLike>) | undefined;
+  contains?(node: unknown): boolean;
+  closest?(selector: string): ShortcutElementLike | null;
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  querySelectorAll?(selector: string): Iterable<ShortcutElementLike>;
 }
 
 export interface ShortcutDocumentLike {
   body?: ShortcutElementLike | null | undefined;
   documentElement?: ShortcutElementLike | null | undefined;
   activeElement?: unknown;
-  querySelectorAll?: ((selector: string) => Iterable<ShortcutElementLike>) | undefined;
+  querySelectorAll?(selector: string): Iterable<ShortcutElementLike>;
 }
 
 export interface ShortcutKeyEventLike extends ImeKeyboardEventLike {
@@ -221,6 +221,7 @@ const EDITABLE_GUARD_SELECTOR = [
 ].join(', ');
 
 const OVERLAY_GUARD_SELECTOR = [
+  'dialog[open]',
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[role="menu"]',
@@ -313,6 +314,7 @@ function isArrowInteractiveElement(el: ShortcutElementLike | null): boolean {
 
 function isInsideOverlay(el: ShortcutElementLike | null): boolean {
   if (!el) return false;
+  if (el.tagName?.toUpperCase() === 'DIALOG' && el.hasAttribute?.('open')) return true;
   const role = el.getAttribute?.('role')?.toLowerCase();
   if (role === 'dialog' || role === 'alertdialog' || role === 'menu' || role === 'listbox') return true;
   const slot = el.getAttribute?.('data-slot');
@@ -364,6 +366,30 @@ function isWithinShortcutScope(
   return Boolean(targetEl && !isBodyOrRoot(targetEl, doc) && scopeElement.contains?.(targetEl));
 }
 
+function mapShortcutKey(
+  event: ShortcutKeyEventLike,
+  hasChapters: boolean,
+): MiniPlayerShortcutAction | null {
+  const key = event.key;
+  if (key === '[') return { type: 'stepRate', direction: 'down' };
+  if (key === ']') return { type: 'stepRate', direction: 'up' };
+
+  if (event.shiftKey) return null;
+
+  if (key === ' ') return { type: 'togglePlay' };
+  if (key === 'ArrowLeft') return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
+  if (key === 'ArrowRight') return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
+
+  const lower = key.toLowerCase();
+  if (lower === 'j') return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
+  if (lower === 'l') return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
+  if (lower === 'p') return hasChapters ? { type: 'stepChapter', direction: 'prev' } : null;
+  if (lower === 'n') return hasChapters ? { type: 'stepChapter', direction: 'next' } : null;
+  if (lower === 'f') return { type: 'toggleFollow' };
+
+  return null;
+}
+
 /**
  * Resolves a WCAG 2.1.4-scoped mini-player keyboard shortcut action, or `null` when suppressed.
  * Strictly requires focus/target inside `scopeElement` and suppresses inside form controls,
@@ -376,6 +402,9 @@ export function resolveMiniPlayerShortcut(
   if (event.defaultPrevented || event.repeat || isImeComposing(event)) return null;
   if (event.metaKey || event.ctrlKey || event.altKey) return null;
 
+  const candidate = mapShortcutKey(event, context.hasChapters);
+  if (!candidate) return null;
+
   const targetEl = asElementLike(event.target);
   const activeEl = asElementLike(context.activeElement ?? context.document?.activeElement);
 
@@ -386,41 +415,17 @@ export function resolveMiniPlayerShortcut(
   if (isInsideOverlay(targetEl) || isInsideOverlay(activeEl)) return null;
   if (hasOpenOverlay(context.document)) return null;
 
-  const key = event.key;
-  if (key === '[') return { type: 'stepRate', direction: 'down' };
-  if (key === ']') return { type: 'stepRate', direction: 'up' };
-
-  if (event.shiftKey) return null;
-
-  if (key === ' ') {
+  if (event.key === ' ') {
     if (isSpaceInteractiveElement(targetEl) || isSpaceInteractiveElement(activeEl)) {
       return null;
     }
-    return { type: 'togglePlay' };
-  }
-
-  if (key === 'ArrowLeft') {
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     if (isArrowInteractiveElement(targetEl) || isArrowInteractiveElement(activeEl)) {
       return null;
     }
-    return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
   }
 
-  if (key === 'ArrowRight') {
-    if (isArrowInteractiveElement(targetEl) || isArrowInteractiveElement(activeEl)) {
-      return null;
-    }
-    return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
-  }
-
-  const lower = key.toLowerCase();
-  if (lower === 'j') return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
-  if (lower === 'l') return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
-  if (lower === 'p') return context.hasChapters ? { type: 'stepChapter', direction: 'prev' } : null;
-  if (lower === 'n') return context.hasChapters ? { type: 'stepChapter', direction: 'next' } : null;
-  if (lower === 'f') return { type: 'toggleFollow' };
-
-  return null;
+  return candidate;
 }
 
 /** Clamps a target seek timestamp safely to `[0, duration]` when duration is known and positive. */
@@ -626,10 +631,14 @@ export function MeetingMiniPlayer({
     onSeekSeconds(next);
   };
 
-  const stepChapter = (direction: 'prev' | 'next') => {
+  const stepChapter = (direction: 'prev' | 'next', retainFocusAtBoundary = false) => {
     const target = resolveChapterStepTarget(playableChapters, getBaseSeconds(), direction);
     if (!target) return;
-    onSeekSeconds(clampSeekSeconds(target.startSeconds, hasDuration ? durationSeconds : undefined));
+    const clampedTarget = clampSeekSeconds(target.startSeconds, hasDuration ? durationSeconds : undefined);
+    onSeekSeconds(clampedTarget);
+    if (retainFocusAtBoundary && resolveChapterStepTarget(playableChapters, clampedTarget, direction) === null) {
+      sectionRef.current?.focus({ preventScroll: true });
+    }
   };
 
   const stepRate = (direction: 'down' | 'up') => {
@@ -667,15 +676,21 @@ export function MeetingMiniPlayer({
     const onKeyDown = (event: KeyboardEvent) => {
       const scopeElement = (shortcutScopeRef?.current ?? sectionRef.current) as ShortcutElementLike | null;
       const doc = document as unknown as ShortcutDocumentLike;
-      if (
-        event.key === 'Escape' &&
-        shortcutHandlersRef.current.shortcutsOpen &&
-        !isImeComposing(event) &&
-        isWithinShortcutScope(scopeElement, asElementLike(event.target), asElementLike(document.activeElement), doc)
-      ) {
-        event.preventDefault();
-        shortcutHandlersRef.current.closeShortcuts();
-        return;
+      if (event.key === 'Escape' && shortcutHandlersRef.current.shortcutsOpen && !event.defaultPrevented && !isImeComposing(event)) {
+        const targetEl = asElementLike(event.target);
+        const activeEl = asElementLike(document.activeElement);
+        if (
+          isWithinShortcutScope(scopeElement, targetEl, activeEl, doc) &&
+          !isEditableElement(targetEl) &&
+          !isEditableElement(activeEl) &&
+          !isInsideOverlay(targetEl) &&
+          !isInsideOverlay(activeEl) &&
+          !hasOpenOverlay(doc)
+        ) {
+          event.preventDefault();
+          shortcutHandlersRef.current.closeShortcuts();
+          return;
+        }
       }
 
       const action = resolveMiniPlayerShortcut(event, {
@@ -916,8 +931,7 @@ export function MeetingMiniPlayer({
                 aria-label={
                   prevChapter ? t('prevChapterWithTitle', { title: prevChapter.title }) : t('prevChapterDisabled')
                 }
-                title={prevChapter ? t('prevChapterWithTitle', { title: prevChapter.title }) : t('prevChapterDisabled')}
-                onClick={() => stepChapter('prev')}
+                onClick={() => stepChapter('prev', true)}
                 data-testid="mini-player-prev-chapter"
               >
                 <PrevChapterIcon className="size-3.5" />
@@ -932,8 +946,7 @@ export function MeetingMiniPlayer({
                 aria-label={
                   nextChapter ? t('nextChapterWithTitle', { title: nextChapter.title }) : t('nextChapterDisabled')
                 }
-                title={nextChapter ? t('nextChapterWithTitle', { title: nextChapter.title }) : t('nextChapterDisabled')}
-                onClick={() => stepChapter('next')}
+                onClick={() => stepChapter('next', true)}
                 data-testid="mini-player-next-chapter"
               >
                 <NextChapterIcon className="size-3.5" />
@@ -956,7 +969,6 @@ export function MeetingMiniPlayer({
             <span className="shrink-0 font-medium text-foreground/80">{t('nowPlayingLabel')}</span>
             <span
               className="min-w-0 truncate text-foreground"
-              title={activeChapter.title}
               data-testid="mini-player-active-chapter-title"
             >
               {activeChapter.title}
@@ -1001,7 +1013,6 @@ export function MeetingMiniPlayer({
                     style={{ '--marker-percent': `${marker.percent}%` } as CSSProperties}
                     aria-label={markerLabel}
                     aria-current={isMarkerActive ? 'step' : undefined}
-                    title={`${markerTime} · ${marker.title}`}
                     data-testid="mini-player-chapter-marker"
                     data-chapter-id={marker.id}
                     data-active={isMarkerActive ? 'true' : undefined}

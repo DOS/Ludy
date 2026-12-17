@@ -15400,8 +15400,6 @@ export const en = {
         followTranscriptOff: 'Transcript auto-follow is off',
         durationUnknown: '--:--',
         nowPlayingLabel: 'Now playing:',
-        prevChapter: 'Previous chapter',
-        nextChapter: 'Next chapter',
         prevChapterWithTitle: 'Previous chapter: {title}',
         nextChapterWithTitle: 'Next chapter: {title}',
         prevChapterDisabled: 'No previous chapter',

@@ -15421,8 +15421,6 @@ export const vi = {
         followTranscriptOff: 'Đã tắt tự cuộn theo lời nói',
         durationUnknown: '--:--',
         nowPlayingLabel: 'Đang phát:',
-        prevChapter: 'Chương trước',
-        nextChapter: 'Chương tiếp theo',
         prevChapterWithTitle: 'Chương trước: {title}',
         nextChapterWithTitle: 'Chương tiếp theo: {title}',
         prevChapterDisabled: 'Không có chương trước',

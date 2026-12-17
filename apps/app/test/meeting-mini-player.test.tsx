@@ -2,7 +2,7 @@
 // Meeting Detail sticky mini-player (#9649): chapter scrub markers, active chapter readout,
 // Prev/Next chapter stepping, and WCAG 2.1.4-scoped playback keyboard shortcuts.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, createRef, useState, type ReactNode } from 'react';
+import { act, useRef, useState, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapters, MeetingDetail, Transcript } from '@ludy/kernel-contract';
@@ -447,9 +447,9 @@ describe('MeetingMiniPlayer mounted chapter markers, readout, stepping, and shor
     const seekCalls: number[] = [];
 
     function Harness({ chapters }: { chapters?: readonly MiniPlayerChapter[] }) {
-      const scopeRef = createRef<HTMLDivElement>();
-      const audioRef = createRef<HTMLAudioElement>();
-      const videoRef = createRef<HTMLVideoElement>();
+      const scopeRef = useRef<HTMLDivElement | null>(null);
+      const audioRef = useRef<HTMLAudioElement | null>(null);
+      const videoRef = useRef<HTMLVideoElement | null>(null);
       const [currentTime, setCurrentTime] = useState<number | null>(null);
       const [isPlaying, setIsPlaying] = useState(false);
       const [autoFollow, setAutoFollow] = useState(true);
@@ -678,8 +678,8 @@ describe('MeetingMiniPlayer mounted chapter markers, readout, stepping, and shor
     const seekCalls: number[] = [];
 
     function ZeroChapterHarness() {
-      const audioRef = createRef<HTMLAudioElement>();
-      const videoRef = createRef<HTMLVideoElement>();
+      const audioRef = useRef<HTMLAudioElement | null>(null);
+      const videoRef = useRef<HTMLVideoElement | null>(null);
       return (
         <div>
           <audio ref={audioRef} data-testid="test-audio" src="blob:audio" />
