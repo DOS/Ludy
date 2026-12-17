@@ -23,7 +23,7 @@ function parseStoredCollapsed(value: string | null): boolean {
   return value === '1' || value === 'true';
 }
 
-function readAppRailCollapsed(): boolean {
+export function readAppRailCollapsed(): boolean {
   if (storageWriteFailed) return memoryCollapsed;
   const store = localStorageOrNull();
   if (!store) return memoryCollapsed;
@@ -41,7 +41,7 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)): void {
+export function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)): void {
   const resolved = typeof next === 'function' ? next(readAppRailCollapsed()) : next;
   memoryCollapsed = resolved;
   const store = localStorageOrNull();

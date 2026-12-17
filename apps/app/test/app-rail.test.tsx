@@ -3,14 +3,14 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRail } from '../src/components/app-rail.tsx';
 import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
-import type { ReactNode } from 'react';
+import type { ReactNode, AriaAttributes } from 'react';
 
 vi.mock('use-intl', () => ({
   useTranslations: () => (key: string) => key,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, onClick }: { children: ReactNode, to: string, className?: string, 'aria-current'?: React.AriaAttributes['aria-current'], 'aria-label'?: string, onClick?: (e: any) => void }) => (
+  Link: ({ children, to, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, onClick }: { children: ReactNode, to: string, className?: string, 'aria-current'?: AriaAttributes['aria-current'], 'aria-label'?: string, onClick?: (e: any) => void }) => (
     <a href={to} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} onClick={onClick} data-testid="link">
       {children}
     </a>
