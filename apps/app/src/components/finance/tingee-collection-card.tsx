@@ -32,6 +32,7 @@ export interface TingeeCollectionCardProps {
 
 export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCardProps) {
   const t = useTranslations('tingeeCollection.settings');
+  const tc = useTranslations('tingeeCollection');
   const canManage = role === 'owner' || role === 'admin';
   const [mode, setMode] = useState<PaymentCollectionProviderKey>(tingeeOffered ? 'tingee' : 'sandbox');
   const [clientId, setClientId] = useState('');
@@ -104,7 +105,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
 
   const orgId = org.data?.orgId ?? '';
   const origin = typeof window === 'undefined' ? '' : serverOrigin();
-  const webhookEndpoint = orgId ? collectionWebhookUrl(origin, mode, orgId) : '';
+  const webhookEndpoint = canManage && orgId ? collectionWebhookUrl(origin, 'tingee', orgId) : '';
 
   const runSandboxProbe = async () => {
     setSandboxProbeMessage(null);
@@ -330,11 +331,16 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
         </form>
       )}
 
-      {webhookEndpoint && (
+      {canManage && webhookEndpoint && (
         <div className="mt-4 space-y-2 border-t border-border pt-3" data-testid="tingee-webhook-section">
           <p className="text-xs font-medium text-foreground">{t('webhookTitle')}</p>
           <p className="text-xs text-subtle-foreground">{t('webhookHint')}</p>
-          <CopyField label={t('webhookCopyLabel')} value={webhookEndpoint} />
+          <CopyField
+            label={t('webhookCopyLabel')}
+            value={webhookEndpoint}
+            copyLabel={tc('copy')}
+            copiedLabel={tc('copied')}
+          />
         </div>
       )}
 
