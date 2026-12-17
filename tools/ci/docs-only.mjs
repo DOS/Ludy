@@ -3,12 +3,15 @@
 // test or job reads skips the heavy jobs (typecheck, unit and database shards, images, Playwright). `Docs check`, `Secret scan`
 // and protected.yml still run on it, and the two required gate jobs pass on `docs_only=true` alone.
 //
-// Fail closed: a push, a pull request whose checkout is not the merge commit GitHub made, a failed or empty diff, or any one
-// path that is not docs gives `docs_only=false`, so the full matrix runs. It never fails the job itself: an error means
-// "run everything", not "red".
+// Fail closed: a push, a pull request from dev, main or release (its head is a commit a deploy checks), a checkout that is not
+// the merge commit GitHub made, a failed or empty diff, or any one path that is not docs gives `docs_only=false`, so the full
+// matrix runs. It never fails the job itself: an error means "run everything", not "red".
 //
-// Usage (in the `changes` job of ci.yml and e2e.yml, on a checkout with fetch-depth 2):
-//   node tools/ci/docs-only.mjs    writes docs_only=true|false to $GITHUB_OUTPUT (or prints it without one)
+// The workflows run the base branch's copy of this file (git show HEAD^1:tools/ci/docs-only.mjs), never the PR's, so a PR
+// cannot widen the fast path for itself; a base without it runs the full matrix.
+//
+// Usage (in the `changes` job of ci.yml and e2e.yml, on a checkout of the merge commit with fetch-depth 2):
+//   node <copy of docs-only.mjs>    writes docs_only=true|false to $GITHUB_OUTPUT (or prints it without one)
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +19,10 @@ import { fileURLToPath } from 'node:url';
 // Markdown that code, a test or a CI job reads, so a change to it can turn a check red: these never take the fast path.
 // tools/test/docs-only.test.ts finds the Markdown paths the code reads and fails when one of them is missing here.
 export const READ_BY_CODE = [
+  // Agent policy and authority: read by sessions at run time and the security review, so never "just docs"
+  // (docs/product-owner-config.md says so in its header). protected.yml still runs on them; the full matrix does too.
+  /^(?:AGENTS|CLAUDE|CLA)\.md$/,
+  /^docs\/product-owner-config\.md$/,
   /^DESIGN\.md$/, // tools/test/design-tokens.test.ts checks every token rule against its text
   /^docs\/generated\//, // generated files, checked against their generator (apps/kernel/test/agent-autonomy.test.ts)
   /^docs\/adr\//, // the migration lint's contract header names an ADR file of this directory (tools/ci/migration-lint.mjs)
@@ -49,7 +56,8 @@ const LITERAL = /'([^'\n]*)'|"([^"\n]*)"|`([^`\n]*)`/g;
 // The repository paths (a Markdown file, or a prefix of the files read: a directory or a name's start) that source code reads (for tools/test/docs-only.test.ts): on a line
 // that resolves from the checkout, the string literals joined with `/` (join(ROOT, 'docs', 'adr') and `${ROOT}docs/adr` alike),
 // cut from the first `docs/`; and a root `NAME.md` passed straight to a `read(...)` helper. A heuristic, so READ_BY_CODE also
-// lists each file a reviewer found by hand; the test only makes sure a new read of this shape cannot be missed.
+// lists each file a reviewer found by hand. decide() also applies the scan at run time, so a new Markdown file under a path the
+// code reads takes the full matrix even before READ_BY_CODE names it.
 export function markdownReadsByCode(root) {
   const files = git(['ls-files', '-z', '--', 'apps', 'modules', 'packages', 'tools', 'e2e', 'test'], root)
     .split('\0')
@@ -75,6 +83,9 @@ export function markdownReadsByCode(root) {
   return hits;
 }
 
+// A protected branch as a pull request's head: its commits are the ones deploy.yml checks the required gates on.
+const PROTECTED_HEADS = new Set(['dev', 'main', 'release']);
+
 // The paths a pull request changes: its merge commit against the first parent (the base it merges into). --no-renames lists
 // both sides of a rename, so moving a source file into docs/ is not docs-only.
 export function changedPaths() {
@@ -83,15 +94,23 @@ export function changedPaths() {
   return git(['diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD']).split('\0').filter((p) => p !== '');
 }
 
-export function decide(eventName, list = changedPaths) {
+// `reads` is a function giving the path prefixes the checkout's code reads (markdownReadsByCode): a file under one is not docs,
+// whether or not READ_BY_CODE lists it yet.
+export function decide(eventName, headRef, list = changedPaths, reads = () => markdownReadsByCode(process.cwd()).keys()) {
   if (eventName !== 'pull_request') return { docsOnly: false, reason: `event ${eventName || '<none>'} always runs the full matrix` };
+  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef)) {
+    return { docsOnly: false, reason: 'a pull request from a protected branch (or with no head branch) always runs the full matrix' };
+  }
   let paths;
+  let prefixes;
   try {
     paths = list();
+    prefixes = [...reads()];
   } catch (error) {
     return { docsOnly: false, reason: `could not list the changed files (${error instanceof Error ? error.message.split('\n')[0] : 'unknown error'})` };
   }
-  const other = paths.filter((p) => !isDocPath(p)).length;
+  const read = (p) => prefixes.some((prefix) => p === prefix || p.startsWith(prefix));
+  const other = paths.filter((p) => !isDocPath(p) || read(p)).length;
   if (paths.length === 0) return { docsOnly: false, reason: 'no changed files found' };
   if (other > 0) return { docsOnly: false, reason: `${other} of ${paths.length} changed file(s) are not docs` };
   return { docsOnly: true, reason: `all ${paths.length} changed file(s) are docs` };
@@ -100,7 +119,7 @@ export function decide(eventName, list = changedPaths) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   let result;
   try {
-    result = decide(process.env.GITHUB_EVENT_NAME ?? '');
+    result = decide(process.env.GITHUB_EVENT_NAME ?? '', process.env.HEAD_REF ?? '');
   } catch {
     result = { docsOnly: false, reason: 'unexpected error' };
   }

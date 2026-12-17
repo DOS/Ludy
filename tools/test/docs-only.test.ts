@@ -26,7 +26,7 @@ function jobIds(workflow: string): string[] {
 
 describe('which paths are docs (#9454)', () => {
   it('takes Markdown at the root and under docs/', () => {
-    for (const path of ['README.md', 'CHANGELOG.md', 'AGENTS.md', 'docs/product-owner-config.md', 'docs/plan/vy.md', 'docs/runbooks/deploy.md']) {
+    for (const path of ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'docs/plan/vy.md', 'docs/runbooks/deploy.md']) {
       expect(isDocPath(path), path).toBe(true);
     }
   });
@@ -55,8 +55,12 @@ describe('which paths are docs (#9454)', () => {
     }
   });
 
-  it('refuses the Markdown a check reads', () => {
+  it('refuses the Markdown a check reads, and agent policy', () => {
     for (const path of [
+      'AGENTS.md',
+      'CLAUDE.md',
+      'CLA.md',
+      'docs/product-owner-config.md',
       'DESIGN.md',
       'docs/generated/agent-autonomy.md',
       'docs/adr/0028-identity.md',
@@ -89,23 +93,35 @@ describe('which paths are docs (#9454)', () => {
 
 describe('the decision fails closed (#9454)', () => {
   const docs = () => ['docs/plan/vy.md'];
+  const none = () => [];
 
   it('runs the full matrix on a push or any event but a pull request', () => {
-    for (const event of ['push', 'workflow_dispatch', 'merge_group', '']) expect(decide(event, docs).docsOnly, event).toBe(false);
+    for (const event of ['push', 'workflow_dispatch', 'merge_group', '']) expect(decide(event, 'docs/x', docs, none).docsOnly, event).toBe(false);
   });
 
-  it('runs the full matrix when the changed files cannot be listed or there are none', () => {
-    expect(decide('pull_request', () => { throw new Error('HEAD is not a two-parent merge commit (1 parents)'); }).docsOnly).toBe(false);
-    expect(decide('pull_request', () => []).docsOnly).toBe(false);
+  it('runs the full matrix for a pull request from dev, main or release, or with no head branch', () => {
+    // A protected branch's head is a commit deploy.yml checks the required gates on: a fast run must never stand in for the full one.
+    for (const head of ['dev', 'main', 'release', '', undefined]) expect(decide('pull_request', head, docs, none).docsOnly, String(head)).toBe(false);
+  });
+
+  it('runs the full matrix when the changed files or the code reads cannot be listed, or there are no changed files', () => {
+    expect(decide('pull_request', 'docs/x', () => { throw new Error('HEAD is not a two-parent merge commit (1 parents)'); }, none).docsOnly).toBe(false);
+    expect(decide('pull_request', 'docs/x', docs, () => { throw new Error('git ls-files failed'); }).docsOnly).toBe(false);
+    expect(decide('pull_request', 'docs/x', () => [], none).docsOnly).toBe(false);
   });
 
   it('runs the full matrix when one file is not docs', () => {
-    const result = decide('pull_request', () => ['docs/plan/vy.md', 'tools/ci/docs-only.mjs']);
+    const result = decide('pull_request', 'docs/x', () => ['docs/plan/vy.md', 'tools/ci/docs-only.mjs'], none);
+    expect(result).toEqual({ docsOnly: false, reason: '1 of 2 changed file(s) are not docs' });
+  });
+
+  it('runs the full matrix for Markdown under a path the code reads, even one READ_BY_CODE does not name yet', () => {
+    const result = decide('pull_request', 'docs/x', () => ['docs/plan/vy.md', 'docs/assets/readme/README.md'], () => ['docs/assets/readme']);
     expect(result).toEqual({ docsOnly: false, reason: '1 of 2 changed file(s) are not docs' });
   });
 
   it('takes the fast path for a pull request of docs only, and never puts a path in its reason', () => {
-    const result = decide('pull_request', () => ['docs/plan/vy.md', 'README.md']);
+    const result = decide('pull_request', 'docs/x', () => ['docs/plan/vy.md', 'README.md'], none);
     expect(result).toEqual({ docsOnly: true, reason: 'all 2 changed file(s) are docs' });
   });
 });
@@ -117,11 +133,16 @@ describe('the workflows (#9454)', () => {
   ] as const) {
     const workflow = read(file);
 
-    it(`${file}: the changes job reads the merge commit and its base, from the PR's checkout, without credentials`, () => {
+    it(`${file}: the changes job runs the base branch's classifier on the merge commit, without credentials`, () => {
       const job = jobBlock(workflow, 'changes');
       expect(job).toContain('fetch-depth: 2');
       expect(job).toContain('persist-credentials: false');
-      expect(job).toContain('run: node tools/ci/docs-only.mjs');
+      // Never the PR's own copy (it could widen the fast path for itself), and without a base copy the full matrix runs.
+      expect(job).toContain("git show 'HEAD^1:tools/ci/docs-only.mjs' > \"$RUNNER_TEMP/docs-only.mjs\"");
+      expect(job).toContain('node "$RUNNER_TEMP/docs-only.mjs"');
+      expect(job).not.toMatch(/node tools\/ci\/docs-only\.mjs/);
+      expect(job).toContain('echo "docs_only=false" >> "$GITHUB_OUTPUT"');
+      expect(job).toContain('HEAD_REF: ${{ github.head_ref }}');
       expect(job).toContain('docs_only: ${{ steps.docs.outputs.docs_only }}');
       expect(job).not.toMatch(/\n {4}if:/);
     });

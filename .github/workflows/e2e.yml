@@ -15,8 +15,8 @@ concurrency:
 
 jobs:
   # The docs-only fast path (#9454): a pull request that changes only Markdown no check reads (tools/ci/docs-only.mjs) skips every
-  # heavy job below, and the required gate job passes on that. A push, a failed or empty diff, or one path that is not docs runs the
-  # full matrix (fail closed); a failure of this job itself fails the gate, never skips it into green.
+  # heavy job below, and the required gate job passes on that. A push, a PR from dev, main or release, a failed or empty diff, or one
+  # path that is not docs runs the full matrix (fail closed); a failure of this job itself fails the gate, never skips it into green.
   changes:
     name: Docs-only change
     runs-on: ubuntu-latest
@@ -34,9 +34,22 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Docs-only change
+      # The base branch's classifier (HEAD^1 is the base side of the merge commit), never the PR's own, as protected.yml does for
+      # its path detection: a PR cannot widen the fast path for itself. No copy on the base yet: the full matrix runs.
+      - name: Docs-only change (classifier from base)
         id: docs
-        run: node tools/ci/docs-only.mjs
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null; then
+            git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/docs-only.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/docs-only.mjs"
+          else
+            echo "docs_only=false: not a pull request, or the base has no tools/ci/docs-only.mjs yet"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
   # ten shards now (four until #3756, five until #9387: five shards ran about 22 minutes of wall time with the suite past 3900 s of planned
