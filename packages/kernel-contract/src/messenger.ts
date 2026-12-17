@@ -186,6 +186,12 @@ export const zMessengerVyReplyRecordInput = z.strictObject({
 });
 export type MessengerVyReplyRecordInput = z.infer<typeof zMessengerVyReplyRecordInput>;
 
+export const zMessengerVyReplyStatusInput = z.strictObject({
+  channelId: zId,
+  triggerMessageId: zId,
+});
+export type MessengerVyReplyStatusInput = z.infer<typeof zMessengerVyReplyStatusInput>;
+
 // Views
 
 export const zMessengerChannelView = z.object({

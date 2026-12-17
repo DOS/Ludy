@@ -299,12 +299,6 @@ export const EXPORT_TABLES = {
   'analytics.saved_view': { from: 'ludy_analytics.saved_view', omit: [] },
   'analytics.query_usage_daily': { from: 'ludy_analytics.query_usage_daily', omit: [] },
   'analytics.anomaly_alert': { from: 'ludy_analytics.anomaly_alert', omit: [] },
-  // Messenger Phase 2A (#9580, Refs #9274): channels, memberships, messages, reactions, and read cursors.
-  'messenger.channel': { from: 'ludy_messenger.channel', omit: [] },
-  'messenger.channel_member': { from: 'ludy_messenger.channel_member', omit: [] },
-  'messenger.message': { from: 'ludy_messenger.message', omit: [] },
-  'messenger.message_reaction': { from: 'ludy_messenger.message_reaction', omit: [] },
-  'messenger.read_cursor': { from: 'ludy_messenger.read_cursor', omit: [] },
   // Notes (#1671, #3559, #3561, #3562, ADR-0037 §6): the shared notes, attachments, shared notebooks, shared templates and links, which the system context's row
   // policies let the snapshot read, without their folded search words; private items stay out,
   // and private_count / private_notebook_count / private_template_count record how many each author had (counts only).

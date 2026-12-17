@@ -36163,6 +36163,7 @@ export const en = {
         list: 'List messages in a Messenger channel',
         send: 'Send a message in Messenger',
         vy_reply: 'Record an AI coworker reply in Messenger',
+        vy_reply_status: 'Check AI coworker reply status in Messenger',
         edit: 'Edit a Messenger message',
         delete: 'Delete a Messenger message',
       },

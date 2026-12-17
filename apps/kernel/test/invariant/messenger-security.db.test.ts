@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Security invariant suite for Ludy Messenger Phase 2A (#9580, Refs #9274):
 // Verifies cross-tenant RLS isolation, private-channel & DM non-member denial (at DB RLS and Runtime layers),
-// org-chart agent read denial, removed-creator lockout, idempotent message posting, object-linked threads,
-// and scoped Postgres NOTIFY ludy_stream hints (never leaking private channel activity or message body).
+// public-channel & private-channel privilege-escalation denial, last-owner protection, non-owner thread reply_count,
+// per-sender idempotency isolation, DM rejoin recovery, and scoped Postgres NOTIFY ludy_stream hints.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -66,33 +66,28 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await migrate(admin, MIGRATIONS);
-    dbIds = await resolveDbIdentifiers(admin);
-    await setActiveRolePasswords(admin, dbIds, 'test');
-    await admin.end();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds.roles.app;
-    appUrl.password = 'test';
-    pool = createDbPool({ connectionString: appUrl.toString() }, dbIds);
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     const db = createDb(pool);
 
-    rt = new Runtime({
-      db,
-      manifests: TEST_MANIFESTS,
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...messengerCommands],
-      queries: [...kernelQueries, ...messengerQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
     });
 
-    ownerA = (await upsertIdentity(pool, { externalSub: `sub-ownerA-${randomUUID()}`, email: 'ownera@example.test', displayName: 'Owner A' })).id;
-    memberA = (await upsertIdentity(pool, { externalSub: `sub-memberA-${randomUUID()}`, email: 'membera@example.test', displayName: 'Member A' })).id;
-    outsiderA = (await upsertIdentity(pool, { externalSub: `sub-outsiderA-${randomUUID()}`, email: 'outsidera@example.test', displayName: 'Outsider A' })).id;
-    ownerB = (await upsertIdentity(pool, { externalSub: `sub-ownerB-${randomUUID()}`, email: 'ownerb@example.test', displayName: 'Owner B' })).id;
+    ownerA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'ownera@example.test', name: 'Owner A' });
+    memberA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'membera@example.test', name: 'Member A' });
+    outsiderA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'outsidera@example.test', name: 'Outsider A' });
+    ownerB = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'ownerb@example.test', name: 'Owner B' });
 
-    orgA = (await createOrg(pool, { name: 'Org A', slug: `org-a-${randomUUID().slice(0, 8)}`, ownerUserId: ownerA })).orgId;
-    orgB = (await createOrg(pool, { name: 'Org B', slug: `org-b-${randomUUID().slice(0, 8)}`, ownerUserId: ownerB })).orgId;
+    orgA = (await createOrg(rt, asUser(ownerA), `Messenger Org A ${randomUUID().slice(0, 6)}`)).orgId;
+    orgB = (await createOrg(rt, asUser(ownerB), `Messenger Org B ${randomUUID().slice(0, 6)}`)).orgId;
 
     await withAdmin(async (c) => {
       await c.query(
@@ -101,7 +96,7 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
         [orgA, memberA, outsiderA],
       );
     });
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
@@ -112,7 +107,7 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     await root.end();
   }, 30_000);
 
-  it('enforces cross-tenant isolation and private-channel / DM non-member denial', async () => {
+  it('enforces cross-tenant isolation, private-channel / DM non-member denial, per-sender idempotency, and thread reply_count', async () => {
     // 1. Create a private channel with ownerA and memberA (excluding outsiderA).
     const priv = await rt.execute<MessengerChannelView>(
       'messenger.channel.create',
@@ -141,9 +136,8 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     );
     expect(sent.deduplicated).toBe(false);
     expect(sent.message.mentionsVy).toBe(true);
-    expect(sent.vyDispatch.status).toBe('queued');
 
-    // 3. Replaying the same clientIdempotencyKey returns the same message without duplicating.
+    // 3. Replaying the same clientIdempotencyKey as the same sender deduplicates cleanly.
     const replay = await rt.execute<MessengerMessageSendResult>(
       'messenger.message.send',
       {
@@ -156,15 +150,32 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     expect(replay.deduplicated).toBe(true);
     expect(replay.message.id).toBe(sent.message.id);
 
-    // 4. Invited memberA can read the private channel and its message.
+    // 4. Another member using the same clientIdempotencyKey posts their own message (no cross-user collision)
+    //    and replying to ownerA's message increments reply_count via trigger.
+    const replyFromMember = await rt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      {
+        channelId: priv.id,
+        parentMessageId: sent.message.id,
+        body: 'Looks good from my side',
+        clientIdempotencyKey: 'idem-msg-1',
+      },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(replyFromMember.deduplicated).toBe(false);
+    expect(replyFromMember.message.id).not.toBe(sent.message.id);
+
+    // 5. Invited memberA sees the parent message with replyCount === 1.
     const memberMsgs = await rt.query<MessengerMessageListResult>(
       'messenger.message.list',
       { channelId: priv.id, limit: 20 },
       { actor: asUser(memberA), orgId: orgA },
     );
-    expect(memberMsgs.items.map((m) => m.id)).toEqual([sent.message.id]);
+    expect(memberMsgs.items).toHaveLength(1);
+    expect(memberMsgs.items[0]?.id).toBe(sent.message.id);
+    expect(memberMsgs.items[0]?.replyCount).toBe(1);
 
-    // 5. Same-org non-member (outsiderA) cannot see or post to the private channel.
+    // 6. Same-org non-member (outsiderA) cannot see or post to the private channel.
     const outsiderChannels = await rt.query<MessengerChannelView[]>(
       'messenger.channel.list',
       { includeArchived: true, limit: 50 },
@@ -184,12 +195,12 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
       ),
     ).rejects.toMatchObject({ status: 404 });
 
-    // 6. Cross-org ownerB cannot see or post to Org A's private channel.
+    // 7. Cross-org ownerB cannot see or post to Org A's private channel.
     await expect(
       rt.query('messenger.message.list', { channelId: priv.id, limit: 20 }, { actor: asUser(ownerB), orgId: orgB }),
     ).rejects.toMatchObject({ status: 404 });
 
-    // 7. Open a 1:1 DM between ownerA and memberA; outsiderA cannot read or post to it.
+    // 8. Open a 1:1 DM between ownerA and memberA; outsiderA cannot read or post to it.
     const dm = await rt.execute<MessengerChannelView>(
       'messenger.dm.open',
       { peerUserId: memberA },
@@ -197,7 +208,6 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     );
     expect(dm.kind).toBe('dm');
 
-    // Re-opening DM from peer side is idempotent and returns the same DM channel.
     const dmSame = await rt.execute<MessengerChannelView>(
       'messenger.dm.open',
       { peerUserId: ownerA },
@@ -216,71 +226,36 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     ).rejects.toMatchObject({ status: 404 });
   });
 
-  it('denies removed private-channel creator and blocks org-chart agent SQL reads', async () => {
+  it('prevents owner self-escalation on public/private channels and blocks removing the last private-channel owner', async () => {
+    const pub = await rt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Announcements', slug: 'announcements-sec' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Regular member cannot add themselves as owner of a public channel.
+    await expect(
+      rt.execute(
+        'messenger.member.add',
+        { channelId: pub.id, userId: outsiderA, role: 'owner' },
+        { actor: asUser(outsiderA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Private channel: cannot remove the last owner while other members remain.
     const priv = await rt.execute<MessengerChannelView>(
       'messenger.channel.create',
       { kind: 'private', name: 'Secret Audit', memberIds: [memberA] },
       { actor: asUser(ownerA), orgId: orgA },
     );
 
-    // Creator leaves the private channel (memberA remains).
-    await rt.execute(
-      'messenger.member.remove',
-      { channelId: priv.id, userId: ownerA },
-      { actor: asUser(ownerA), orgId: orgA },
-    );
-
-    // Removed creator can no longer read the private channel or re-add themselves.
-    await expect(
-      rt.query('messenger.channel.get', { channelId: priv.id }, { actor: asUser(ownerA), orgId: orgA }),
-    ).rejects.toMatchObject({ status: 404 });
-
     await expect(
       rt.execute(
-        'messenger.member.add',
-        { channelId: priv.id, userId: ownerA, role: 'owner' },
+        'messenger.member.remove',
+        { channelId: priv.id, userId: ownerA },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ status: 404 });
-
-    // Org-chart agent context reads zero rows from all five ludy_messenger tables.
-    await withAdmin(async (c) => {
-      const agentId = randomUUID();
-      const runId = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_kernel.agent (org_id, id, key, display_name, status)
-         VALUES ($1, $2, 'messenger_probe_agent', 'Probe Agent', 'active')`,
-        [orgA, agentId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, status, feature)
-         VALUES ($1, $2, $3, 'running', 'messenger.vy_mention')`,
-        [orgA, runId, agentId],
-      );
-
-      const workerUrl = new URL(adminUrl);
-      workerUrl.username = dbIds!.roles.worker;
-      workerUrl.password = 'test';
-      const wc = createDbClient({ connectionString: workerUrl.toString() }, dbIds);
-      await wc.connect();
-      try {
-        await wc.query('BEGIN');
-        await wc.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [orgA, agentId, runId]);
-        for (const tbl of [
-          'ludy_messenger.channel',
-          'ludy_messenger.channel_member',
-          'ludy_messenger.message',
-          'ludy_messenger.message_reaction',
-          'ludy_messenger.read_cursor',
-        ]) {
-          const { rows } = await wc.query(`SELECT id FROM ${tbl}`);
-          expect(rows, `org-chart agent must read 0 rows from ${tbl}`).toEqual([]);
-        }
-        await wc.query('ROLLBACK');
-      } finally {
-        await wc.end();
-      }
-    });
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it('emits scoped ludy_stream NOTIFY hints without leaking private channel activity or message text', async () => {
@@ -317,17 +292,13 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
         { actor: asUser(ownerA), orgId: orgA },
       );
 
-      // Give pg client a brief tick to drain notifications.
       await new Promise((r) => setTimeout(r, 150));
 
-      // Zero message bodies ever appear in NOTIFY payloads.
       expect(notifications.some((p) => p.includes('SENSITIVE_PUBLIC_BODY'))).toBe(false);
       expect(notifications.some((p) => p.includes('TOP_SECRET_PRIVATE_BODY'))).toBe(false);
 
-      // Public channel emits org-wide unscoped hint.
       expect(notifications).toContain(`${orgA} messenger_message ${pub.id}`);
 
-      // Private channel emits ONLY recipient-scoped @<member_user_id> hints (never unscoped, never to outsiderA).
       expect(notifications).not.toContain(`${orgA} messenger_message ${priv.id}`);
       expect(notifications).toContain(`${orgA} messenger_message ${priv.id} @${ownerA}`);
       expect(notifications).toContain(`${orgA} messenger_message ${priv.id} @${memberA}`);

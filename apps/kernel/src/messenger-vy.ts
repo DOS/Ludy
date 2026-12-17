@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // API-side @Vy mention dispatcher for Ludy Messenger Phase 2A (#9580, Refs #9274).
 // Strictly enforces DESIGN.md 1.1: Vy (gm) is the ONLY conversational AI assistant.
-// Every model call runs strictly outside DB transactions through @ludy/agent's metered('messenger.vy_mention')
-// inside the active withAiScope, and degrades cleanly when AI is off, kill-switched, or over budget.
-import {
-  AiBudgetExhaustedError,
-  metered,
-  type ModelPort,
-} from '@ludy/agent';
+// Every model call runs strictly outside DB transactions via ModelPort with feature 'messenger.vy_mention'
+// (metered once inside @ludy/agent's generateMessengerVyReplyText within the active withAiScope),
+// checks vy.use + kill switch + replay dedupe, and degrades cleanly when AI is off or over budget.
+import { AiBudgetExhaustedError } from '@ludy/agent';
+import type { ModelPort } from '@ludy/agent/member-vy';
 import type {
   MessengerMessageView,
   MessengerVyDispatchView,
@@ -43,6 +41,26 @@ export async function dispatchMessengerVyMention(
     return { status: 'disabled', replyMessageId: null, note: 'AI is disabled for this deployment' };
   }
 
+  // Enforce per-member vy.use permission AND deduplicate idempotency replays before calling the model.
+  try {
+    const status = await opts.runtime.query<{ allowed: boolean; existingReplyId: string | null }>(
+      'messenger.message.vy_reply_status',
+      { channelId: opts.channelId, triggerMessageId: opts.triggerMessageId },
+      { actor: opts.actor, orgId: opts.orgId },
+    );
+    if (!status.allowed) {
+      return { status: 'not_allowed', replyMessageId: null, note: 'Vy access is not enabled for this member' };
+    }
+    if (status.existingReplyId) {
+      return { status: 'replied', replyMessageId: status.existingReplyId, note: null };
+    }
+  } catch (error: unknown) {
+    if (error instanceof DomainError && error.code === 'VY_NOT_ALLOWED') {
+      return { status: 'not_allowed', replyMessageId: null, note: 'Vy access is not enabled for this member' };
+    }
+    return { status: 'failed', replyMessageId: null, note: 'Unable to verify Vy access' };
+  }
+
   try {
     const ks = await opts.runtime.query<{ stopped: boolean }>(
       'kernel.coworker.kill_switch.check',
@@ -52,11 +70,7 @@ export async function dispatchMessengerVyMention(
     if (ks.stopped) {
       return { status: 'kill_switched', replyMessageId: null, note: 'Vy is currently paused by the kill switch' };
     }
-  } catch (error: unknown) {
-    if (error instanceof DomainError && error.code === 'VY_NOT_ALLOWED') {
-      return { status: 'not_allowed', replyMessageId: null, note: 'Vy access is not enabled for this member' };
-    }
-    // Fail closed if kill-switch check itself cannot run.
+  } catch {
     return { status: 'failed', replyMessageId: null, note: 'Unable to verify Vy availability' };
   }
 
@@ -66,17 +80,16 @@ export async function dispatchMessengerVyMention(
   }
 
   const prompt = extractVyPrompt(opts.body);
-  const model = opts.model;
 
   try {
-    const answer = await metered('messenger.vy_mention', () =>
-      model.generate(
-        { orgId: opts.orgId, userId: opts.actor.userId },
-        {
-          system: VY_MESSENGER_SYSTEM_PROMPT,
-          user: prompt,
-        },
-      ),
+    // Metered once inside @ludy/agent's generateMessengerVyReplyText under feature 'messenger.vy_mention'.
+    const answer = await opts.model.generate(
+      { orgId: opts.orgId, memberUserId: opts.actor.userId },
+      {
+        system: VY_MESSENGER_SYSTEM_PROMPT,
+        user: prompt,
+        feature: 'messenger.vy_mention',
+      },
     );
     const replyText = answer.text.trim();
     if (replyText.length === 0) {

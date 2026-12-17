@@ -36187,6 +36187,7 @@ export const vi = {
         list: 'Xem danh sách tin nhắn trong kênh',
         send: 'Gửi tin nhắn trong Tin nhắn',
         vy_reply: 'Ghi nhận phản hồi của trợ lý AI trong Tin nhắn',
+        vy_reply_status: 'Kiểm tra trạng thái phản hồi của trợ lý AI trong Tin nhắn',
         edit: 'Chỉnh sửa tin nhắn',
         delete: 'Xóa tin nhắn',
       },

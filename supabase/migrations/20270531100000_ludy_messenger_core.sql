@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Phase 2A Ludy Messenger core schema (#9580, Refs #9274; docs/plan/ludy-messenger-and-rail.md sections 4 and 6):
 -- Creates ludy_messenger schema, core tenant tables (channel, channel_member, message, message_reaction, read_cursor),
--- strict tenant + private-channel/DM membership RLS policies, covering indexes, immutable-column guards,
--- and bounded scoped ludy_stream NOTIFY triggers for SSE realtime delivery.
+-- strict tenant + private-channel/DM membership RLS policies, covering indexes, immutable-column & role guards,
+-- atomic message-stats sync trigger, and scoped ludy_stream NOTIFY triggers for SSE realtime delivery.
 
 SET LOCAL lock_timeout = '2s';
 
@@ -128,22 +128,28 @@ CREATE TABLE IF NOT EXISTS ludy_messenger.message (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS message_idempotency_uq
-  ON ludy_messenger.message (org_id, channel_id, client_idempotency_key)
+  ON ludy_messenger.message (
+    org_id,
+    channel_id,
+    sender_kind,
+    COALESCE(author_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    client_idempotency_key
+  )
   WHERE client_idempotency_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS message_channel_timeline_idx
-  ON ludy_messenger.message (org_id, channel_id, created_at DESC, id DESC)
+  ON ludy_messenger.message (org_id, channel_id, id DESC)
   WHERE parent_message_id IS NULL;
 
 CREATE INDEX IF NOT EXISTS message_channel_all_idx
   ON ludy_messenger.message (org_id, channel_id, created_at ASC, id ASC);
 
 CREATE INDEX IF NOT EXISTS message_parent_idx
-  ON ludy_messenger.message (org_id, parent_message_id, created_at ASC, id ASC)
+  ON ludy_messenger.message (org_id, parent_message_id, id ASC)
   WHERE parent_message_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS message_object_idx
-  ON ludy_messenger.message (org_id, object_type, object_id, created_at DESC, id DESC)
+  ON ludy_messenger.message (org_id, object_type, object_id, id DESC)
   WHERE object_type IS NOT NULL AND object_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS message_approval_idx
@@ -206,12 +212,25 @@ CREATE INDEX IF NOT EXISTS read_cursor_user_idx
   ON ludy_messenger.read_cursor (org_id, user_id, channel_id);
 
 -- ---------------------------------------------------------------------------
--- 6. SECURITY DEFINER RLS helpers (non-recursive membership checks)
+-- 6. SECURITY DEFINER RLS helpers (non-recursive; strictly caller-bound via ctx_user_id())
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_messenger.caller_org_role() RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT tm.role
+    FROM ludy_kernel.tenant_member tm
+   WHERE tm.org_id = ludy_kernel.ctx_org_id()
+     AND tm.user_id = ludy_kernel.ctx_user_id()
+   LIMIT 1;
+$$;
+REVOKE ALL ON FUNCTION ludy_messenger.caller_org_role() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_messenger.caller_org_role() TO ludy_tenant;
 CREATE OR REPLACE FUNCTION ludy_messenger.is_channel_member(
   p_org_id uuid,
-  p_channel_id uuid,
-  p_user_id uuid
+  p_channel_id uuid
 ) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -220,23 +239,22 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT p_org_id IS NOT NULL
     AND p_channel_id IS NOT NULL
-    AND p_user_id IS NOT NULL
     AND p_org_id = ludy_kernel.ctx_org_id()
+    AND ludy_kernel.ctx_user_id() IS NOT NULL
     AND EXISTS (
       SELECT 1
         FROM ludy_messenger.channel_member m
        WHERE m.org_id = p_org_id
          AND m.channel_id = p_channel_id
-         AND m.user_id = p_user_id
+         AND m.user_id = ludy_kernel.ctx_user_id()
     );
 $$;
-REVOKE ALL ON FUNCTION ludy_messenger.is_channel_member(uuid, uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ludy_messenger.is_channel_member(uuid, uuid, uuid) TO ludy_tenant;
+REVOKE ALL ON FUNCTION ludy_messenger.is_channel_member(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_messenger.is_channel_member(uuid, uuid) TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_messenger.is_channel_owner(
   p_org_id uuid,
-  p_channel_id uuid,
-  p_user_id uuid
+  p_channel_id uuid
 ) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -245,20 +263,22 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT p_org_id IS NOT NULL
     AND p_channel_id IS NOT NULL
-    AND p_user_id IS NOT NULL
     AND p_org_id = ludy_kernel.ctx_org_id()
+    AND ludy_kernel.ctx_user_id() IS NOT NULL
     AND EXISTS (
       SELECT 1
         FROM ludy_messenger.channel_member m
        WHERE m.org_id = p_org_id
          AND m.channel_id = p_channel_id
-         AND m.user_id = p_user_id
+         AND m.user_id = ludy_kernel.ctx_user_id()
          AND m.role = 'owner'
     );
 $$;
-REVOKE ALL ON FUNCTION ludy_messenger.is_channel_owner(uuid, uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ludy_messenger.is_channel_owner(uuid, uuid, uuid) TO ludy_tenant;
+REVOKE ALL ON FUNCTION ludy_messenger.is_channel_owner(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_messenger.is_channel_owner(uuid, uuid) TO ludy_tenant;
 
+-- Strictly scoped to the inserting transaction (created_at >= transaction_timestamp()) so a removed
+-- creator can never regain access to an empty private channel in a later transaction.
 CREATE OR REPLACE FUNCTION ludy_messenger.can_bootstrap_channel_creator(
   p_org_id uuid,
   p_channel_id uuid
@@ -278,6 +298,7 @@ AS $$
        WHERE c.org_id = p_org_id
          AND c.id = p_channel_id
          AND c.created_by = ludy_kernel.ctx_user_id()
+         AND c.created_at >= pg_catalog.transaction_timestamp()
          AND NOT EXISTS (
            SELECT 1
              FROM ludy_messenger.channel_member m
@@ -345,22 +366,81 @@ AS $$
       OR (
         ludy_kernel.ctx_actor_type() = 'user'
         AND ludy_kernel.ctx_user_id() IS NOT NULL
-        AND (
-          ludy_messenger.can_bootstrap_channel_creator(p_org_id, p_channel_id)
-          OR ludy_messenger.is_channel_owner(p_org_id, p_channel_id, ludy_kernel.ctx_user_id())
-          OR EXISTS (
-            SELECT 1
-              FROM ludy_messenger.channel c
-             WHERE c.org_id = p_org_id
-               AND c.id = p_channel_id
-               AND c.kind = 'public'
-          )
+        AND EXISTS (
+          SELECT 1
+            FROM ludy_messenger.channel c
+           WHERE c.org_id = p_org_id
+             AND c.id = p_channel_id
+             AND (
+               ludy_messenger.can_bootstrap_channel_creator(p_org_id, p_channel_id)
+               OR (c.kind = 'public' AND ludy_messenger.caller_org_role() IN ('owner', 'admin', 'member'))
+               OR (c.kind = 'private' AND ludy_messenger.is_channel_owner(p_org_id, p_channel_id))
+               OR (
+                 c.kind = 'dm'
+                 AND c.created_by = ludy_kernel.ctx_user_id()
+                 AND c.created_at >= pg_catalog.transaction_timestamp()
+               )
+             )
         )
       )
     );
 $$;
 REVOKE ALL ON FUNCTION ludy_messenger.can_manage_channel_members(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_messenger.can_manage_channel_members(uuid, uuid) TO ludy_tenant;
+
+-- Safely re-attaches missing memberships for an existing 1:1 DM when a removed org member rejoins.
+CREATE OR REPLACE FUNCTION ludy_messenger.reopen_dm_channel(
+  p_peer_user_id uuid
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_self uuid := ludy_kernel.ctx_user_id();
+  v_dm_key text;
+  v_channel_id uuid;
+BEGIN
+  IF v_org IS NULL OR v_self IS NULL OR p_peer_user_id IS NULL OR p_peer_user_id = v_self THEN
+    RETURN NULL;
+  END IF;
+  IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant_member tm
+     WHERE tm.org_id = v_org AND tm.user_id = p_peer_user_id
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  v_dm_key := CASE
+    WHEN v_self::text < p_peer_user_id::text
+      THEN 'dm:' || v_self::text || ':' || p_peer_user_id::text
+    ELSE 'dm:' || p_peer_user_id::text || ':' || v_self::text
+  END;
+
+  SELECT c.id INTO v_channel_id
+    FROM ludy_messenger.channel c
+   WHERE c.org_id = v_org
+     AND c.kind = 'dm'
+     AND c.dm_key = v_dm_key;
+
+  IF v_channel_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  INSERT INTO ludy_messenger.channel_member (org_id, channel_id, user_id, role, added_by)
+  VALUES
+    (v_org, v_channel_id, v_self, 'owner', v_self),
+    (v_org, v_channel_id, p_peer_user_id, 'owner', v_self)
+  ON CONFLICT (org_id, channel_id, user_id) DO NOTHING;
+
+  RETURN v_channel_id;
+END $$;
+REVOKE ALL ON FUNCTION ludy_messenger.reopen_dm_channel(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ludy_messenger.reopen_dm_channel(uuid) TO ludy_tenant;
 
 -- ---------------------------------------------------------------------------
 -- 7. Tenant RLS + strict visibility/membership policies + grants
@@ -398,7 +478,7 @@ CREATE POLICY messenger_channel_visibility ON ludy_messenger.channel
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR kind = 'public'
-    OR ludy_messenger.is_channel_member(org_id, id, (SELECT ludy_kernel.ctx_user_id()))
+    OR ludy_messenger.is_channel_member(org_id, id)
     OR ludy_messenger.can_bootstrap_channel_creator(org_id, id)
   );
 
@@ -409,6 +489,7 @@ CREATE POLICY messenger_channel_write_guard ON ludy_messenger.channel
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (SELECT ludy_messenger.caller_org_role()) IN ('owner', 'admin', 'member')
       AND (kind = 'public' OR created_by = (SELECT ludy_kernel.ctx_user_id()))
     )
   );
@@ -418,13 +499,13 @@ CREATE POLICY messenger_channel_update_guard ON ludy_messenger.channel
   AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR kind = 'public'
-    OR ludy_messenger.is_channel_member(org_id, id, (SELECT ludy_kernel.ctx_user_id()))
+    OR (kind = 'public' AND (SELECT ludy_messenger.caller_org_role()) IN ('owner', 'admin'))
+    OR ludy_messenger.is_channel_owner(org_id, id)
   )
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR kind = 'public'
-    OR ludy_messenger.is_channel_member(org_id, id, (SELECT ludy_kernel.ctx_user_id()))
+    OR (kind = 'public' AND (SELECT ludy_messenger.caller_org_role()) IN ('owner', 'admin'))
+    OR ludy_messenger.is_channel_owner(org_id, id)
   );
 
 DROP POLICY IF EXISTS messenger_channel_delete_guard ON ludy_messenger.channel;
@@ -432,8 +513,8 @@ CREATE POLICY messenger_channel_delete_guard ON ludy_messenger.channel
   AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
-    OR kind = 'public'
-    OR ludy_messenger.is_channel_owner(org_id, id, (SELECT ludy_kernel.ctx_user_id()))
+    OR (kind = 'public' AND (SELECT ludy_messenger.caller_org_role()) IN ('owner', 'admin'))
+    OR ludy_messenger.is_channel_owner(org_id, id)
   );
 
 -- channel_member
@@ -478,12 +559,12 @@ CREATE POLICY messenger_channel_member_update_guard ON ludy_messenger.channel_me
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (user_id = (SELECT ludy_kernel.ctx_user_id()) AND ludy_messenger.can_access_channel(org_id, channel_id))
-    OR ludy_messenger.can_manage_channel_members(org_id, channel_id)
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   )
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (user_id = (SELECT ludy_kernel.ctx_user_id()) AND ludy_messenger.can_access_channel(org_id, channel_id))
-    OR ludy_messenger.can_manage_channel_members(org_id, channel_id)
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   );
 
 DROP POLICY IF EXISTS messenger_channel_member_delete_guard ON ludy_messenger.channel_member;
@@ -492,7 +573,7 @@ CREATE POLICY messenger_channel_member_delete_guard ON ludy_messenger.channel_me
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (user_id = (SELECT ludy_kernel.ctx_user_id()) AND ludy_messenger.can_access_channel(org_id, channel_id))
-    OR ludy_messenger.can_manage_channel_members(org_id, channel_id)
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   );
 
 -- message
@@ -527,18 +608,32 @@ CREATE POLICY messenger_message_visibility ON ludy_messenger.message
   USING (ludy_messenger.can_access_channel(org_id, channel_id))
   WITH CHECK (ludy_messenger.can_access_channel(org_id, channel_id));
 
+DROP POLICY IF EXISTS messenger_message_insert_guard ON ludy_messenger.message;
+CREATE POLICY messenger_message_insert_guard ON ludy_messenger.message
+  AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND (
+        (sender_kind = 'user' AND author_user_id = (SELECT ludy_kernel.ctx_user_id()))
+        OR (sender_kind = 'vy' AND author_user_id IS NULL AND (SELECT ludy_kernel.ctx_vy_use()))
+      )
+    )
+  );
+
 DROP POLICY IF EXISTS messenger_message_mutate_guard ON ludy_messenger.message;
 CREATE POLICY messenger_message_mutate_guard ON ludy_messenger.message
   AS RESTRICTIVE FOR UPDATE TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR author_user_id = (SELECT ludy_kernel.ctx_user_id())
-    OR ludy_messenger.is_channel_owner(org_id, channel_id, (SELECT ludy_kernel.ctx_user_id()))
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   )
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR author_user_id = (SELECT ludy_kernel.ctx_user_id())
-    OR ludy_messenger.is_channel_owner(org_id, channel_id, (SELECT ludy_kernel.ctx_user_id()))
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   );
 
 DROP POLICY IF EXISTS messenger_message_delete_guard ON ludy_messenger.message;
@@ -547,7 +642,7 @@ CREATE POLICY messenger_message_delete_guard ON ludy_messenger.message
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR author_user_id = (SELECT ludy_kernel.ctx_user_id())
-    OR ludy_messenger.is_channel_owner(org_id, channel_id, (SELECT ludy_kernel.ctx_user_id()))
+    OR ludy_messenger.is_channel_owner(org_id, channel_id)
   );
 
 -- message_reaction (NO_UPDATE: SELECT, INSERT, DELETE only)
@@ -649,7 +744,7 @@ CREATE POLICY messenger_read_cursor_owner_scope ON ludy_messenger.read_cursor
   );
 
 -- ---------------------------------------------------------------------------
--- 8. Immutable-column guards
+-- 8. Immutable-column guards, role-escalation guard, and atomic message stats
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_messenger.channel_immutable_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -663,6 +758,7 @@ BEGIN
   IF NEW.org_id IS DISTINCT FROM OLD.org_id
      OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.dm_key IS DISTINCT FROM OLD.dm_key
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
      OR (NEW.created_by IS DISTINCT FROM OLD.created_by AND NEW.created_by IS NOT NULL) THEN
     RAISE EXCEPTION 'MESSENGER_CHANNEL_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
@@ -676,6 +772,75 @@ DROP TRIGGER IF EXISTS channel_immutable_guard ON ludy_messenger.channel;
 CREATE TRIGGER channel_immutable_guard
   BEFORE UPDATE ON ludy_messenger.channel
   FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_immutable_guard();
+
+CREATE OR REPLACE FUNCTION ludy_messenger.channel_member_role_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_kind text;
+  v_dm_key text;
+  v_is_admin boolean := ludy_messenger.caller_org_role() IN ('owner', 'admin');
+BEGIN
+  IF ludy_kernel.ctx_org_id() IS NULL OR ludy_kernel.ctx_actor_type() = 'system' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT c.kind, c.dm_key INTO v_kind, v_dm_key
+    FROM ludy_messenger.channel c
+   WHERE c.org_id = NEW.org_id
+     AND c.id = NEW.channel_id;
+
+  IF TG_OP = 'INSERT' THEN
+    IF v_kind = 'dm' AND v_dm_key IS NOT NULL THEN
+      IF pg_catalog.strpos(v_dm_key, NEW.user_id::text) = 0 THEN
+        RAISE EXCEPTION 'MESSENGER_DM_MEMBERSHIP_FIXED' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+    IF NEW.role = 'owner' THEN
+      IF NOT (
+        ludy_messenger.can_bootstrap_channel_creator(NEW.org_id, NEW.channel_id)
+        OR ludy_messenger.is_channel_owner(NEW.org_id, NEW.channel_id)
+        OR (v_kind = 'public' AND v_is_admin)
+        OR (v_kind = 'dm' AND pg_catalog.strpos(COALESCE(v_dm_key, ''), NEW.user_id::text) > 0)
+      ) THEN
+        RAISE EXCEPTION 'MESSENGER_OWNER_GRANT_FORBIDDEN' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- UPDATE: immutable key columns + role-change guard (prevents self-promotion to owner).
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     OR NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.channel_id IS DISTINCT FROM OLD.channel_id
+     OR NEW.user_id IS DISTINCT FROM OLD.user_id
+     OR NEW.joined_at IS DISTINCT FROM OLD.joined_at THEN
+    RAISE EXCEPTION 'MESSENGER_CHANNEL_MEMBER_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.role IS DISTINCT FROM OLD.role THEN
+    IF NOT (
+      ludy_messenger.is_channel_owner(NEW.org_id, NEW.channel_id)
+      OR (v_kind = 'public' AND v_is_admin)
+    ) THEN
+      RAISE EXCEPTION 'MESSENGER_ROLE_ESCALATION_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_messenger.channel_member_role_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS channel_member_role_guard ON ludy_messenger.channel_member;
+CREATE TRIGGER channel_member_role_guard
+  BEFORE INSERT OR UPDATE ON ludy_messenger.channel_member
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_member_role_guard();
 
 CREATE OR REPLACE FUNCTION ludy_messenger.message_immutable_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -692,7 +857,8 @@ BEGIN
      OR NEW.parent_message_id IS DISTINCT FROM OLD.parent_message_id
      OR NEW.sender_kind IS DISTINCT FROM OLD.sender_kind
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
-     OR (NEW.author_user_id IS DISTINCT FROM OLD.author_user_id AND NEW.author_user_id IS NOT NULL) THEN
+     OR (NEW.author_user_id IS DISTINCT FROM OLD.author_user_id AND NEW.author_user_id IS NOT NULL)
+     OR (NEW.approval_id IS DISTINCT FROM OLD.approval_id AND NEW.approval_id IS NOT NULL) THEN
     RAISE EXCEPTION 'MESSENGER_MESSAGE_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
@@ -704,6 +870,38 @@ DROP TRIGGER IF EXISTS message_immutable_guard ON ludy_messenger.message;
 CREATE TRIGGER message_immutable_guard
   BEFORE UPDATE ON ludy_messenger.message
   FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_immutable_guard();
+
+-- Atomically updates channel message_count/last_message_at and parent reply_count on every message insert
+-- regardless of whether the sender owns the channel or parent message.
+CREATE OR REPLACE FUNCTION ludy_messenger.message_stats_sync() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE ludy_messenger.channel
+     SET last_message_at = GREATEST(last_message_at, NEW.created_at),
+         message_count = message_count + 1,
+         updated_at = GREATEST(updated_at, NEW.created_at)
+   WHERE org_id = NEW.org_id
+     AND id = NEW.channel_id;
+
+  IF NEW.parent_message_id IS NOT NULL THEN
+    UPDATE ludy_messenger.message
+       SET reply_count = reply_count + 1
+     WHERE org_id = NEW.org_id
+       AND id = NEW.parent_message_id;
+  END IF;
+
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_messenger.message_stats_sync()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS message_stats_sync ON ludy_messenger.message;
+CREATE TRIGGER message_stats_sync
+  AFTER INSERT ON ludy_messenger.message
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_stats_sync();
 
 -- ---------------------------------------------------------------------------
 -- 9. Scoped realtime SSE invalidation hints via Postgres NOTIFY ludy_stream
@@ -745,7 +943,6 @@ BEGIN
        WHERE m.org_id = p_org_id
          AND m.channel_id = p_channel_id
        ORDER BY m.joined_at ASC, m.id ASC
-       LIMIT 200
     LOOP
       PERFORM pg_catalog.pg_notify(
         'ludy_stream',

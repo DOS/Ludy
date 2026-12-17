@@ -124,7 +124,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "kernel.notification.desktop_feed filters meeting-scoped desktop notifications (meetings.summary_ready, meetings.tracker_alert) only when ctx.installed('meetings') and !offApps.has('meetings') via ludy_meetings.meeting and ludy_meetings.is_meeting_reader in the member's own context, checking text_retention_date so revoked readers, demoted members, or deleted/expired meetings are not surfaced (#4886); and kernel.notification.dispatch handles projects.comms.message.posted only when ctx.installed('projects') to check private project visibility and muted read cursors via ludy_projects.project, ludy_projects.project_member, and ludy_projects.project_comms_read (#7717)",
   },
   'packages/kernel/src/offboarding.ts': {
-    modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'messenger', 'notes', 'projects', 'sign', 'social'],
+    modules: ['ads', 'analytics', 'crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the org export lists every table of every schema (its manifest needs a part per table): a module left out exports its old rows or none, and its data stays, as ADR-0031 says; hr is read only by the owner-run people export (#2676)',
   },
   'packages/kernel/src/parties.ts': {

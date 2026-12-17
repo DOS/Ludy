@@ -25,6 +25,7 @@ import { messengerManifest } from './manifest.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const UNREAD_COUNT_CAP = 100;
 
 interface ChannelRow {
   id: string;
@@ -123,6 +124,13 @@ function buildDmKey(userA: string, userB: string): string {
   return `dm:${first}:${second}`;
 }
 
+function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; constraint?: unknown };
+  if (e.code !== '23505') return false;
+  return constraint === undefined || e.constraint === constraint;
+}
+
 export const messengerChannelList = defineQuery({
   name: 'messenger.channel.list',
   input: zMessengerChannelListInput,
@@ -133,7 +141,7 @@ export const messengerChannelList = defineQuery({
     }
     const userId = ctx.actor.userId;
 
-    let q = ctx.db
+    let q = ctx.trx
       .selectFrom('ludy_messenger.channel')
       .select(CHANNEL_COLUMNS)
       .where('org_id', '=', ctx.orgId);
@@ -158,14 +166,14 @@ export const messengerChannelList = defineQuery({
     const channelIds = rows.map((r) => r.id);
 
     const [memberships, unreadRows] = await Promise.all([
-      ctx.db
+      ctx.trx
         .selectFrom('ludy_messenger.channel_member')
         .select(['channel_id', 'role'])
         .where('org_id', '=', ctx.orgId)
         .where('user_id', '=', userId)
         .where('channel_id', 'in', channelIds)
         .execute(),
-      ctx.db
+      ctx.trx
         .selectFrom('ludy_messenger.message as m')
         .leftJoin('ludy_messenger.read_cursor as rc', (join) =>
           join
@@ -175,7 +183,7 @@ export const messengerChannelList = defineQuery({
         )
         .select([
           'm.channel_id',
-          sql<number>`count(*)::int`.as('unread_count'),
+          sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('unread_count'),
         ])
         .where('m.org_id', '=', ctx.orgId)
         .where('m.channel_id', 'in', channelIds)
@@ -215,7 +223,7 @@ export const messengerChannelGet = defineQuery({
     }
     const userId = ctx.actor.userId;
 
-    const row = (await ctx.db
+    const row = (await ctx.trx
       .selectFrom('ludy_messenger.channel')
       .select(CHANNEL_COLUMNS)
       .where('org_id', '=', ctx.orgId)
@@ -227,14 +235,14 @@ export const messengerChannelGet = defineQuery({
     }
 
     const [membership, cursor] = await Promise.all([
-      ctx.db
+      ctx.trx
         .selectFrom('ludy_messenger.channel_member')
         .select(['role'])
         .where('org_id', '=', ctx.orgId)
         .where('channel_id', '=', row.id)
         .where('user_id', '=', userId)
         .executeTakeFirst(),
-      ctx.db
+      ctx.trx
         .selectFrom('ludy_messenger.read_cursor')
         .select(['last_read_at'])
         .where('org_id', '=', ctx.orgId)
@@ -243,9 +251,9 @@ export const messengerChannelGet = defineQuery({
         .executeTakeFirst(),
     ]);
 
-    let unreadQ = ctx.db
+    let unreadQ = ctx.trx
       .selectFrom('ludy_messenger.message')
-      .select(sql<number>`count(*)::int`.as('n'))
+      .select(sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('n'))
       .where('org_id', '=', ctx.orgId)
       .where('channel_id', '=', row.id)
       .where('deleted_at', 'is', null);
@@ -293,19 +301,6 @@ export const messengerChannelCreate = defineCommand({
     const creatorId = ctx.actor.userId;
     const channelId = randomUUID();
 
-    if (input.slug) {
-      const existing = await ctx.trx
-        .selectFrom('ludy_messenger.channel')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('slug', '=', input.slug)
-        .where('archived_at', 'is', null)
-        .executeTakeFirst();
-      if (existing) {
-        throw new DomainError('CONFLICT', 409, 'Channel slug is already in use');
-      }
-    }
-
     const extraMemberIds = [...new Set((input.memberIds ?? []).filter((id) => id !== creatorId))];
     if (extraMemberIds.length > 0) {
       const validMembers = await ctx.trx
@@ -319,23 +314,29 @@ export const messengerChannelCreate = defineCommand({
       }
     }
 
-    const row = (await ctx.trx
-      .insertInto('ludy_messenger.channel')
-      .values({
-        org_id: ctx.orgId,
-        id: channelId,
-        kind: input.kind,
-        slug: input.slug ?? null,
-        name: input.name,
-        description: input.description ?? '',
-        object_type: input.objectType ?? null,
-        object_id: input.objectId ?? null,
-        created_by: creatorId,
-      })
-      .returning(CHANNEL_COLUMNS)
-      .executeTakeFirstOrThrow()) as ChannelRow;
+    // Insert without RETURNING first so private-channel SELECT RLS is evaluated only after creator membership exists.
+    try {
+      await ctx.trx
+        .insertInto('ludy_messenger.channel')
+        .values({
+          org_id: ctx.orgId,
+          id: channelId,
+          kind: input.kind,
+          slug: input.slug ?? null,
+          name: input.name,
+          description: input.description ?? '',
+          object_type: input.objectType ?? null,
+          object_id: input.objectId ?? null,
+          created_by: creatorId,
+        })
+        .execute();
+    } catch (error: unknown) {
+      if (isUniqueViolation(error, 'channel_slug_active_uq')) {
+        throw new DomainError('CONFLICT', 409, 'Channel slug is already in use');
+      }
+      throw error;
+    }
 
-    // Insert creator first as owner (satisfies bootstrap policy before any other member exists).
     await ctx.trx
       .insertInto('ludy_messenger.channel_member')
       .values({
@@ -361,6 +362,13 @@ export const messengerChannelCreate = defineCommand({
         )
         .execute();
     }
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_messenger.channel')
+      .select(CHANNEL_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', channelId)
+      .executeTakeFirstOrThrow()) as ChannelRow;
 
     ctx.audit({
       channelId,
@@ -416,7 +424,7 @@ export const messengerChannelUpdate = defineCommand({
       .executeTakeFirst();
 
     const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
-    if (membership?.role !== 'owner' && !isOrgAdmin) {
+    if (membership?.role !== 'owner' && !(existing.kind === 'public' && isOrgAdmin)) {
       throw new DomainError('FORBIDDEN', 403, 'Only channel owners or org admins can update this channel');
     }
 
@@ -478,7 +486,7 @@ export const messengerChannelArchive = defineCommand({
       .executeTakeFirst();
 
     const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
-    if (membership?.role !== 'owner' && !isOrgAdmin) {
+    if (membership?.role !== 'owner' && !(existing.kind === 'public' && isOrgAdmin)) {
       throw new DomainError('FORBIDDEN', 403, 'Only channel owners or org admins can archive this channel');
     }
 
@@ -539,41 +547,62 @@ export const messengerDmOpen = defineCommand({
       throw new DomainError('NOT_FOUND', 404, 'Peer user is not a member of this organization');
     }
 
-    const dmKey = buildDmKey(selfId, input.peerUserId);
-    const existing = (await ctx.trx
-      .selectFrom('ludy_messenger.channel')
-      .select(CHANNEL_COLUMNS)
-      .where('org_id', '=', ctx.orgId)
-      .where('dm_key', '=', dmKey)
-      .executeTakeFirst()) as ChannelRow | undefined;
+    // Re-attach memberships cleanly if a DM already exists (including after a member leaves and rejoins the org).
+    const reopened = await sql<{ id: string | null }>`
+      SELECT ludy_messenger.reopen_dm_channel(${input.peerUserId}::uuid) AS id
+    `.execute(ctx.trx);
+    const existingId = reopened.rows[0]?.id ?? null;
 
-    if (existing) {
-      return toChannelView(existing, { role: 'owner' }, 0);
-    }
-
-    const channelId = randomUUID();
-    const inserted = (await ctx.trx
-      .insertInto('ludy_messenger.channel')
-      .values({
-        org_id: ctx.orgId,
-        id: channelId,
-        kind: 'dm',
-        name: 'Direct Message',
-        dm_key: dmKey,
-        created_by: selfId,
-      })
-      .onConflict((oc) => oc.columns(['org_id', 'dm_key']).where('dm_key', 'is not', null).doNothing())
-      .returning(CHANNEL_COLUMNS)
-      .executeTakeFirst()) as ChannelRow | undefined;
-
-    if (!inserted) {
-      const raced = (await ctx.trx
+    if (existingId) {
+      const existing = (await ctx.trx
         .selectFrom('ludy_messenger.channel')
         .select(CHANNEL_COLUMNS)
         .where('org_id', '=', ctx.orgId)
-        .where('dm_key', '=', dmKey)
+        .where('id', '=', existingId)
         .executeTakeFirstOrThrow()) as ChannelRow;
-      return toChannelView(raced, { role: 'owner' }, 0);
+      const membership = await ctx.trx
+        .selectFrom('ludy_messenger.channel_member')
+        .select(['role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_id', '=', existingId)
+        .where('user_id', '=', selfId)
+        .executeTakeFirst();
+      return toChannelView(existing, membership ? { role: membership.role } : undefined, 0);
+    }
+
+    const dmKey = buildDmKey(selfId, input.peerUserId);
+    const channelId = randomUUID();
+    let created = false;
+    try {
+      await ctx.trx
+        .insertInto('ludy_messenger.channel')
+        .values({
+          org_id: ctx.orgId,
+          id: channelId,
+          kind: 'dm',
+          name: 'Direct Message',
+          dm_key: dmKey,
+          created_by: selfId,
+        })
+        .execute();
+      created = true;
+    } catch (error: unknown) {
+      if (!isUniqueViolation(error, 'channel_dm_key_uq')) throw error;
+    }
+
+    if (!created) {
+      const raced = await sql<{ id: string | null }>`
+        SELECT ludy_messenger.reopen_dm_channel(${input.peerUserId}::uuid) AS id
+      `.execute(ctx.trx);
+      const racedId = raced.rows[0]?.id;
+      if (!racedId) throw new DomainError('CONFLICT', 409, 'Direct message could not be opened');
+      const row = (await ctx.trx
+        .selectFrom('ludy_messenger.channel')
+        .select(CHANNEL_COLUMNS)
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', racedId)
+        .executeTakeFirstOrThrow()) as ChannelRow;
+      return toChannelView(row, { role: 'owner' }, 0);
     }
 
     await ctx.trx
@@ -598,8 +627,15 @@ export const messengerDmOpen = defineCommand({
       })
       .execute();
 
+    const row = (await ctx.trx
+      .selectFrom('ludy_messenger.channel')
+      .select(CHANNEL_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', channelId)
+      .executeTakeFirstOrThrow()) as ChannelRow;
+
     ctx.audit({ channelId, kind: 'dm', peerUserId: input.peerUserId });
-    return toChannelView(inserted, { role: 'owner' }, 0);
+    return toChannelView(row, { role: 'owner' }, 0);
   },
 });
 
@@ -612,7 +648,7 @@ export const messengerMemberList = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Messenger channel members require a signed-in user');
     }
 
-    const channel = await ctx.db
+    const channel = await ctx.trx
       .selectFrom('ludy_messenger.channel')
       .select('id')
       .where('org_id', '=', ctx.orgId)
@@ -622,7 +658,7 @@ export const messengerMemberList = defineQuery({
       throw new DomainError('NOT_FOUND', 404, 'Channel not found');
     }
 
-    const rows = (await ctx.db
+    const rows = (await ctx.trx
       .selectFrom('ludy_messenger.channel_member')
       .select(MEMBER_COLUMNS)
       .where('org_id', '=', ctx.orgId)
@@ -669,17 +705,21 @@ export const messengerMemberAdd = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Cannot add members to a direct message');
     }
 
-    if (channel.kind === 'private') {
-      const callerMembership = await ctx.trx
-        .selectFrom('ludy_messenger.channel_member')
-        .select(['role'])
-        .where('org_id', '=', ctx.orgId)
-        .where('channel_id', '=', channel.id)
-        .where('user_id', '=', actorId)
-        .executeTakeFirst();
-      if (callerMembership?.role !== 'owner') {
-        throw new DomainError('FORBIDDEN', 403, 'Only private channel owners can add members');
-      }
+    const callerMembership = await ctx.trx
+      .selectFrom('ludy_messenger.channel_member')
+      .select(['role'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_id', '=', channel.id)
+      .where('user_id', '=', actorId)
+      .executeTakeFirst();
+    const isChannelOwner = callerMembership?.role === 'owner';
+    const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+
+    if (channel.kind === 'private' && !isChannelOwner) {
+      throw new DomainError('FORBIDDEN', 403, 'Only private channel owners can add members');
+    }
+    if (input.role === 'owner' && !isChannelOwner && !(channel.kind === 'public' && isOrgAdmin)) {
+      throw new DomainError('FORBIDDEN', 403, 'Only channel owners or org admins can grant owner role');
     }
 
     const target = await ctx.trx
@@ -761,6 +801,43 @@ export const messengerMemberRemove = defineCommand({
       const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
       if (callerMembership?.role !== 'owner' && !(channel.kind === 'public' && isOrgAdmin)) {
         throw new DomainError('FORBIDDEN', 403, 'Only channel owners can remove other members');
+      }
+    }
+
+    // Prevent leaving a private channel with zero owners while other members remain.
+    if (channel.kind === 'private') {
+      const targetRow = await ctx.trx
+        .selectFrom('ludy_messenger.channel_member')
+        .select(['role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_id', '=', channel.id)
+        .where('user_id', '=', input.userId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (targetRow?.role === 'owner') {
+        const owners = await ctx.trx
+          .selectFrom('ludy_messenger.channel_member')
+          .select(['user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('channel_id', '=', channel.id)
+          .where('role', '=', 'owner')
+          .forUpdate()
+          .execute();
+        if (owners.length <= 1) {
+          const total = await ctx.trx
+            .selectFrom('ludy_messenger.channel_member')
+            .select(sql<number>`count(*)::int`.as('n'))
+            .where('org_id', '=', ctx.orgId)
+            .where('channel_id', '=', channel.id)
+            .executeTakeFirst();
+          if ((total?.n ?? 0) > 1) {
+            throw new DomainError(
+              'CONFLICT',
+              409,
+              'Transfer channel ownership before removing the last owner of a private channel',
+            );
+          }
+        }
       }
     }
 

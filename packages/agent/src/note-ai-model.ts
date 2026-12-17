@@ -22,6 +22,23 @@ export function generateNoteSummaryText(
   );
 }
 
+export function generateMessengerVyReplyText(
+  config: AiConfig,
+  prompt: Readonly<{ system: string; user: string }>,
+  abortSignal: AbortSignal,
+): Promise<{ text: string; usage: { inputTokens?: number | undefined; outputTokens?: number | undefined } }> {
+  return metered('messenger.vy_mention', () =>
+    generateText({
+      model: chatModel(config),
+      system: prompt.system,
+      prompt: prompt.user,
+      maxOutputTokens: 1200,
+      maxRetries: 0,
+      abortSignal,
+    }),
+  );
+}
+
 export function generateTodoSuggestText(
   config: AiConfig,
   prompt: Readonly<{ system: string; user: string }>,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ludy Messenger Phase 2A (#9580, Refs #9274): message posting (with idempotency, object-linked threads,
+// Ludy Messenger Phase 2A (#9580, Refs #9274): message posting (with per-sender idempotency, object-linked threads,
 // inline Approval Card hydration, and @Vy mention detection), edits, soft deletes, reactions, and read cursors.
 import { sql } from 'kysely';
 import type { MemberRole, ProposalStatus } from '@ludy/db';
@@ -12,6 +12,7 @@ import {
   zMessengerReactionToggleInput,
   zMessengerReadMarkInput,
   zMessengerVyReplyRecordInput,
+  zMessengerVyReplyStatusInput,
   type MessengerApprovalCardView,
   type MessengerMessageListResult,
   type MessengerMessageSenderKind,
@@ -28,6 +29,7 @@ import { detectVyMention } from './vy-mention.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MAX_REACTIONS_PER_USER_PER_MESSAGE = 20;
 
 interface MessageRow {
   id: string;
@@ -72,6 +74,10 @@ function parseMentions(raw: unknown): string[] {
   return raw.filter((v): v is string => typeof v === 'string');
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === '23505');
+}
+
 function toMessageView(
   row: MessageRow,
   reactions: MessengerReactionSummary[],
@@ -109,7 +115,7 @@ export const messengerMessageList = defineQuery({
     }
     const userId = ctx.actor.userId;
 
-    const channel = await ctx.db
+    const channel = await ctx.trx
       .selectFrom('ludy_messenger.channel')
       .select('id')
       .where('org_id', '=', ctx.orgId)
@@ -119,7 +125,7 @@ export const messengerMessageList = defineQuery({
       throw new DomainError('NOT_FOUND', 404, 'Channel not found');
     }
 
-    let q = ctx.db
+    let q = ctx.trx
       .selectFrom('ludy_messenger.message')
       .select(MESSAGE_COLUMNS)
       .where('org_id', '=', ctx.orgId)
@@ -165,14 +171,20 @@ export const messengerMessageList = defineQuery({
     const approvalIds = [...new Set(pageRows.map((r) => r.approval_id).filter((id): id is string => id !== null))];
 
     const [reactionRows, proposalRows] = await Promise.all([
-      ctx.db
+      ctx.trx
         .selectFrom('ludy_messenger.message_reaction')
-        .select(['message_id', 'emoji', 'user_id'])
+        .select([
+          'message_id',
+          'emoji',
+          sql<number>`count(*)::int`.as('count'),
+          sql<boolean>`bool_or(user_id = ${userId}::uuid)`.as('reacted_by_me'),
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('message_id', 'in', messageIds)
+        .groupBy(['message_id', 'emoji'])
         .execute(),
       approvalIds.length > 0
-        ? ctx.db
+        ? ctx.trx
             .selectFrom('ludy_kernel.proposal')
             .select(['id', 'kind', 'title', 'status', 'revision'])
             .where('org_id', '=', ctx.orgId)
@@ -181,17 +193,18 @@ export const messengerMessageList = defineQuery({
         : Promise.resolve([]),
     ]);
 
-    const reactionsByMessage = new Map<string, Map<string, { count: number; reactedByMe: boolean }>>();
+    const reactionsByMessage = new Map<string, MessengerReactionSummary[]>();
     for (const r of reactionRows) {
-      let byEmoji = reactionsByMessage.get(r.message_id);
-      if (!byEmoji) {
-        byEmoji = new Map();
-        reactionsByMessage.set(r.message_id, byEmoji);
+      let list = reactionsByMessage.get(r.message_id);
+      if (!list) {
+        list = [];
+        reactionsByMessage.set(r.message_id, list);
       }
-      const prev = byEmoji.get(r.emoji) ?? { count: 0, reactedByMe: false };
-      prev.count += 1;
-      if (r.user_id === userId) prev.reactedByMe = true;
-      byEmoji.set(r.emoji, prev);
+      list.push({
+        emoji: r.emoji,
+        count: r.count,
+        reactedByMe: r.reacted_by_me,
+      });
     }
 
     const approvalById = new Map<string, MessengerApprovalCardView>();
@@ -206,19 +219,42 @@ export const messengerMessageList = defineQuery({
     }
 
     const items = pageRows.map((row) => {
-      const emojiMap = reactionsByMessage.get(row.id);
-      const reactions: MessengerReactionSummary[] = emojiMap
-        ? [...emojiMap.entries()].map(([emoji, stats]) => ({
-            emoji,
-            count: stats.count,
-            reactedByMe: stats.reactedByMe,
-          }))
-        : [];
+      const reactions = reactionsByMessage.get(row.id) ?? [];
       const approvalCard = row.approval_id ? (approvalById.get(row.approval_id) ?? null) : null;
       return toMessageView(row, reactions, approvalCard);
     });
 
     return { items, nextCursor, hasMore };
+  },
+});
+
+export interface MessengerVyReplyStatusView {
+  allowed: boolean;
+  existingReplyId: string | null;
+}
+
+export const messengerMessageVyReplyStatus = defineQuery({
+  name: 'messenger.message.vy_reply_status',
+  input: zMessengerVyReplyStatusInput,
+  access: PARTICIPANTS,
+  handler: async (ctx, input): Promise<MessengerVyReplyStatusView> => {
+    if (ctx.actor.type !== 'user') {
+      return { allowed: false, existingReplyId: null };
+    }
+    const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
+    const allowed = vyCheck.rows[0]?.allowed === true;
+    if (!allowed) {
+      return { allowed: false, existingReplyId: null };
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_messenger.message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_id', '=', input.channelId)
+      .where('sender_kind', '=', 'vy')
+      .where('client_idempotency_key', '=', `vy-reply:${input.triggerMessageId}`)
+      .executeTakeFirst();
+    return { allowed: true, existingReplyId: existing?.id ?? null };
   },
 });
 
@@ -229,11 +265,6 @@ export const messengerMessageSend = defineCommand({
   sideEffect: 'internal',
   access: PARTICIPANTS,
   writes: [
-    tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel', [
-      'last_message_at',
-      'message_count',
-      'updated_at',
-    ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel_member', [
       'channel_id',
       'user_id',
@@ -252,7 +283,6 @@ export const messengerMessageSend = defineCommand({
       'object_id',
       'approval_id',
       'client_idempotency_key',
-      'reply_count',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerMessageSendResult> => {
@@ -274,22 +304,27 @@ export const messengerMessageSend = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Cannot post messages to an archived channel');
     }
 
-    // Optimistic UI client idempotency dedupe before any side effects.
-    if (input.clientIdempotencyKey) {
-      const existing = (await ctx.trx
+    // Per-sender optimistic UI client idempotency dedupe.
+    const findExistingByKey = async () => {
+      if (!input.clientIdempotencyKey) return undefined;
+      return (await ctx.trx
         .selectFrom('ludy_messenger.message')
         .select(MESSAGE_COLUMNS)
         .where('org_id', '=', ctx.orgId)
         .where('channel_id', '=', channel.id)
+        .where('sender_kind', '=', 'user')
+        .where('author_user_id', '=', userId)
         .where('client_idempotency_key', '=', input.clientIdempotencyKey)
         .executeTakeFirst()) as MessageRow | undefined;
-      if (existing) {
-        return {
-          message: toMessageView(existing, [], null),
-          deduplicated: true,
-          vyDispatch: { status: 'none', replyMessageId: null, note: null },
-        };
-      }
+    };
+
+    const existing = await findExistingByKey();
+    if (existing) {
+      return {
+        message: toMessageView(existing, [], null),
+        deduplicated: true,
+        vyDispatch: { status: 'none', replyMessageId: null, note: null },
+      };
     }
 
     if (input.parentMessageId) {
@@ -342,46 +377,50 @@ export const messengerMessageSend = defineCommand({
     const mentionsVy = detectVyMention(input.body);
     const mentions = [...new Set(input.mentions ?? [])];
 
-    const row = (await ctx.trx
-      .insertInto('ludy_messenger.message')
-      .values({
-        org_id: ctx.orgId,
-        channel_id: channel.id,
-        parent_message_id: input.parentMessageId ?? null,
-        sender_kind: 'user',
-        author_user_id: userId,
-        body: input.body,
-        mentions: JSON.stringify(mentions),
-        mentions_vy: mentionsVy,
-        object_type: input.objectType ?? null,
-        object_id: input.objectId ?? null,
-        approval_id: input.approvalId ?? null,
-        client_idempotency_key: input.clientIdempotencyKey ?? null,
-      })
-      .returning(MESSAGE_COLUMNS)
-      .executeTakeFirstOrThrow()) as MessageRow;
-
-    const now = new Date();
-    await ctx.trx
-      .updateTable('ludy_messenger.channel')
-      .set({
-        last_message_at: now,
-        message_count: sql`message_count + 1`,
-        updated_at: now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', channel.id)
-      .execute();
-
-    if (input.parentMessageId) {
-      await ctx.trx
-        .updateTable('ludy_messenger.message')
-        .set({
-          reply_count: sql`reply_count + 1`,
+    let row: MessageRow;
+    try {
+      row = (await ctx.trx
+        .insertInto('ludy_messenger.message')
+        .values({
+          org_id: ctx.orgId,
+          channel_id: channel.id,
+          parent_message_id: input.parentMessageId ?? null,
+          sender_kind: 'user',
+          author_user_id: userId,
+          body: input.body,
+          mentions: JSON.stringify(mentions),
+          mentions_vy: mentionsVy,
+          object_type: input.objectType ?? null,
+          object_id: input.objectId ?? null,
+          approval_id: input.approvalId ?? null,
+          client_idempotency_key: input.clientIdempotencyKey ?? null,
         })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.parentMessageId)
-        .execute();
+        .returning(MESSAGE_COLUMNS)
+        .executeTakeFirstOrThrow()) as MessageRow;
+    } catch (error: unknown) {
+      if (input.clientIdempotencyKey && isUniqueViolation(error)) {
+        const raced = await findExistingByKey();
+        if (raced) {
+          return {
+            message: toMessageView(raced, [], approvalCard),
+            deduplicated: true,
+            vyDispatch: { status: 'none', replyMessageId: null, note: null },
+          };
+        }
+      }
+      throw error;
+    }
+
+    let vyStatus: 'none' | 'queued' | 'not_allowed' = 'none';
+    let vyNote: string | null = null;
+    if (mentionsVy) {
+      const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
+      if (vyCheck.rows[0]?.allowed === true) {
+        vyStatus = 'queued';
+      } else {
+        vyStatus = 'not_allowed';
+        vyNote = 'Vy access is not enabled for this member';
+      }
     }
 
     ctx.audit({
@@ -398,9 +437,9 @@ export const messengerMessageSend = defineCommand({
       message: toMessageView(row, [], approvalCard),
       deduplicated: false,
       vyDispatch: {
-        status: mentionsVy ? 'queued' : 'none',
+        status: vyStatus,
         replyMessageId: null,
-        note: null,
+        note: vyNote,
       },
     };
   },
@@ -413,11 +452,6 @@ export const messengerMessageVyReply = defineCommand({
   sideEffect: 'internal',
   access: PARTICIPANTS,
   writes: [
-    tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel', [
-      'last_message_at',
-      'message_count',
-      'updated_at',
-    ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'channel_id',
       'parent_message_id',
@@ -427,12 +461,16 @@ export const messengerMessageVyReply = defineCommand({
       'mentions',
       'mentions_vy',
       'client_idempotency_key',
-      'reply_count',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerMessageView> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Vy replies must run in an authorized user context');
+    }
+
+    const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
+    if (vyCheck.rows[0]?.allowed !== true) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Vy access is not enabled for this member');
     }
 
     const channel = await ctx.trx
@@ -448,17 +486,21 @@ export const messengerMessageVyReply = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Cannot post replies to an archived channel');
     }
 
-    if (input.clientIdempotencyKey) {
-      const existing = (await ctx.trx
+    const findExisting = async () => {
+      if (!input.clientIdempotencyKey) return undefined;
+      return (await ctx.trx
         .selectFrom('ludy_messenger.message')
         .select(MESSAGE_COLUMNS)
         .where('org_id', '=', ctx.orgId)
         .where('channel_id', '=', channel.id)
+        .where('sender_kind', '=', 'vy')
         .where('client_idempotency_key', '=', input.clientIdempotencyKey)
         .executeTakeFirst()) as MessageRow | undefined;
-      if (existing) {
-        return toMessageView(existing, [], null);
-      }
+    };
+
+    const existing = await findExisting();
+    if (existing) {
+      return toMessageView(existing, [], null);
     }
 
     if (input.parentMessageId) {
@@ -473,43 +515,29 @@ export const messengerMessageVyReply = defineCommand({
       }
     }
 
-    const row = (await ctx.trx
-      .insertInto('ludy_messenger.message')
-      .values({
-        org_id: ctx.orgId,
-        channel_id: channel.id,
-        parent_message_id: input.parentMessageId ?? null,
-        sender_kind: 'vy',
-        author_user_id: null,
-        body: input.body,
-        mentions: JSON.stringify([]),
-        mentions_vy: false,
-        client_idempotency_key: input.clientIdempotencyKey ?? null,
-      })
-      .returning(MESSAGE_COLUMNS)
-      .executeTakeFirstOrThrow()) as MessageRow;
-
-    const now = new Date();
-    await ctx.trx
-      .updateTable('ludy_messenger.channel')
-      .set({
-        last_message_at: now,
-        message_count: sql`message_count + 1`,
-        updated_at: now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', channel.id)
-      .execute();
-
-    if (input.parentMessageId) {
-      await ctx.trx
-        .updateTable('ludy_messenger.message')
-        .set({
-          reply_count: sql`reply_count + 1`,
+    let row: MessageRow;
+    try {
+      row = (await ctx.trx
+        .insertInto('ludy_messenger.message')
+        .values({
+          org_id: ctx.orgId,
+          channel_id: channel.id,
+          parent_message_id: input.parentMessageId ?? null,
+          sender_kind: 'vy',
+          author_user_id: null,
+          body: input.body,
+          mentions: JSON.stringify([]),
+          mentions_vy: false,
+          client_idempotency_key: input.clientIdempotencyKey ?? null,
         })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.parentMessageId)
-        .execute();
+        .returning(MESSAGE_COLUMNS)
+        .executeTakeFirstOrThrow()) as MessageRow;
+    } catch (error: unknown) {
+      if (input.clientIdempotencyKey && isUniqueViolation(error)) {
+        const raced = await findExisting();
+        if (raced) return toMessageView(raced, [], null);
+      }
+      throw error;
     }
 
     ctx.audit({ channelId: channel.id, messageId: row.id, senderKind: 'vy' });
@@ -565,8 +593,13 @@ export const messengerMessageEdit = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
+      .where('deleted_at', 'is', null)
       .returning(MESSAGE_COLUMNS)
-      .executeTakeFirstOrThrow()) as MessageRow;
+      .executeTakeFirst()) as MessageRow | undefined;
+
+    if (!updated) {
+      throw new DomainError('CONFLICT', 409, 'Deleted messages cannot be edited');
+    }
 
     ctx.audit({ channelId: updated.channel_id, messageId: updated.id });
     return toMessageView(updated, [], null);
@@ -681,6 +714,17 @@ export const messengerReactionToggle = defineCommand({
       return { messageId: message.id, emoji: input.emoji, added: false };
     }
 
+    const countRow = await ctx.trx
+      .selectFrom('ludy_messenger.message_reaction')
+      .select(sql<number>`count(*)::int`.as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', message.id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
+    if ((countRow?.n ?? 0) >= MAX_REACTIONS_PER_USER_PER_MESSAGE) {
+      throw new DomainError('VALIDATION_ERROR', 422, 'Maximum reactions per message reached');
+    }
+
     await ctx.trx
       .insertInto('ludy_messenger.message_reaction')
       .values({
@@ -700,7 +744,7 @@ export const messengerReactionToggle = defineCommand({
 export const messengerReadMark = defineCommand({
   name: 'messenger.read.mark',
   input: zMessengerReadMarkInput,
-  risk: 'R0',
+  risk: 'R1',
   sideEffect: 'internal',
   access: ALL,
   writes: [
@@ -729,26 +773,29 @@ export const messengerReadMark = defineCommand({
     }
 
     let readMessageId: string | null = input.lastReadMessageId ?? null;
+    let readAt: Date = new Date();
     if (readMessageId !== null) {
       const msg = await ctx.trx
         .selectFrom('ludy_messenger.message')
-        .select(['id', 'channel_id'])
+        .select(['id', 'channel_id', 'created_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', readMessageId)
         .executeTakeFirst();
       if (!msg || msg.channel_id !== channel.id) {
         throw new DomainError('NOT_FOUND', 404, 'Read cursor message not found in this channel');
       }
+      readAt = msg.created_at;
     } else {
       const latest = await ctx.trx
         .selectFrom('ludy_messenger.message')
-        .select('id')
+        .select(['id', 'created_at'])
         .where('org_id', '=', ctx.orgId)
         .where('channel_id', '=', channel.id)
         .orderBy('id', 'desc')
         .limit(1)
         .executeTakeFirst();
       readMessageId = latest?.id ?? null;
+      if (latest) readAt = latest.created_at;
     }
 
     const now = new Date();
@@ -759,13 +806,13 @@ export const messengerReadMark = defineCommand({
         channel_id: channel.id,
         user_id: userId,
         last_read_message_id: readMessageId,
-        last_read_at: now,
+        last_read_at: readAt,
         updated_at: now,
       })
       .onConflict((oc) =>
         oc.columns(['org_id', 'channel_id', 'user_id']).doUpdateSet({
-          last_read_message_id: readMessageId,
-          last_read_at: now,
+          last_read_message_id: sql`CASE WHEN ${readAt}::timestamptz >= ludy_messenger.read_cursor.last_read_at THEN ${readMessageId}::uuid ELSE ludy_messenger.read_cursor.last_read_message_id END`,
+          last_read_at: sql`GREATEST(ludy_messenger.read_cursor.last_read_at, ${readAt}::timestamptz)`,
           updated_at: now,
         }),
       )
@@ -790,4 +837,4 @@ export const messageCommands = [
   messengerReadMark,
 ];
 
-export const messageQueries = [messengerMessageList];
+export const messageQueries = [messengerMessageList, messengerMessageVyReplyStatus];
