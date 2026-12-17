@@ -361,4 +361,41 @@ suite('finance document request', () => {
     );
     expect(reqB.id).toBeDefined();
   });
+
+  it('batches autoCloseDocumentRequestsForBankLines across multiple requests (completing only fully resolved ones)', async () => {
+    const { orgId, ownerId, legalEntityId } = await setupOrg('batch-close');
+    const [line1, line2, line3] = await seedBankLines(orgId, legalEntityId, 3);
+
+    const reqFull = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      { legalEntityId, bankLineIds: [line1!], recipientName: 'Full Close', channel: 'zalo_copy' },
+      { actor: asUser(ownerId), orgId },
+    );
+    const reqPartial = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      { legalEntityId, bankLineIds: [line2!, line3!], recipientName: 'Partial Close', channel: 'zalo_copy' },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    const adminDb = createDb(adminPool);
+    try {
+      await adminDb.transaction().execute(async (trx) => {
+        await autoCloseDocumentRequestsForBankLines(trx, orgId, [line1!, line2!]);
+      });
+    } finally {
+      await adminPool.end();
+    }
+
+    const statuses = await admin(async (c) => {
+      const r = await c.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_finance.document_request WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, [reqFull.id, reqPartial.id]],
+      );
+      return new Map(r.rows.map((row) => [row.id, row.status]));
+    });
+
+    expect(statuses.get(reqFull.id)).toBe('completed');
+    expect(statuses.get(reqPartial.id)).toBe('draft');
+  });
 });
