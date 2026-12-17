@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Extensible 3-pill Owner/HR Operations Command Center shell ('pulse', plus reserved slots for
-// S36-2 'payroll-close' and S36-3 'recruiting'), strictly gated to owner/admin (issue #9663).
+// Extensible 3-pill Owner/HR Operations Command Center shell ('pulse', 'payroll-close', 'recruiting'),
+// strictly gated to owner/admin (issues #9663, #9665).
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
@@ -11,6 +11,7 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
+import { HrRecruitingSection } from './HrRecruitingSection.tsx';
 import { canOpenHrOpsSubTab, type HrOpsPill } from './ops-pulse-model.ts';
 
 export interface HrOpsSectionRenderProps {
@@ -39,6 +40,7 @@ export const HR_OPS_PILL_META: ReadonlyArray<{ id: HrOpsPill; labelKey: MessageK
 
 const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
   pulse: (sectionProps) => <HrOpsPulseSection {...sectionProps} />,
+  recruiting: (sectionProps) => <HrRecruitingSection {...sectionProps} />,
 };
 
 export interface HrOpsCommandViewProps {

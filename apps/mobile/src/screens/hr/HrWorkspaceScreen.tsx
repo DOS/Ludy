@@ -48,6 +48,7 @@ import {
 } from './ops-pulse-model.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
+import { hrRecruitingScopeKey } from './recruiting-model.ts';
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
@@ -190,6 +191,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -352,6 +354,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
+      !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
@@ -365,6 +368,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
+      !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
@@ -378,6 +382,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   }, [
     profile,
     profileErrorReason,
+    profileQuery.isPending,
     isViewer,
     isReadOnly,
     isTeamProbePending,
@@ -390,6 +395,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   ]);
 
   useEffect(() => {
+    if (!canOpenHrOps) {
+      qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+    }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
         setSubTab('attendance');
@@ -399,7 +409,16 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         setSubTab('people-docs');
       }
     }
-  }, [subTab, canOpenHrOps, canOpenAttendance, canOpenTeam, canOpenPeopleDocs]);
+  }, [
+    qc,
+    serverUrl,
+    orgSlug,
+    subTab,
+    canOpenHrOps,
+    canOpenAttendance,
+    canOpenTeam,
+    canOpenPeopleDocs,
+  ]);
 
   const handleNavigateFromOps = useCallback(
     (tab: 'team') => {
