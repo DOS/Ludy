@@ -156,6 +156,8 @@ export const EXPORT_TABLES = {
   // representative's name is kept_legal and belongs to the owner's copy). Sync cursors and the e-invoice idempotency key are machinery and stay out.
   'finance.bank_line': { from: 'ludy_finance.bank_line', omit: [] },
   'finance.bank_line_voucher_link': { from: 'ludy_finance.bank_line_voucher_link', omit: [] },
+  'finance.document_request': { from: 'ludy_finance.document_request', omit: [] },
+  'finance.document_request_item': { from: 'ludy_finance.document_request_item', omit: [] },
   'finance.bank_feed_account': { from: 'ludy_finance.bank_feed_account', omit: ['cursor'] },
   'finance.bank_feed_listed_account': { from: 'ludy_finance.bank_feed_listed_account', omit: [] },
   'finance.bank_account_number': { from: 'ludy_finance.bank_account_number', omit: [] },

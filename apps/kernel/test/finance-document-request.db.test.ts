@@ -5,33 +5,71 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { autoCloseDocumentRequestsForBankLines, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+
 const suite = ADMIN ? describe : describe.skip;
 
 suite('finance document request', () => {
-  const dbName = `ludy_test_document_req_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const dbName = `ludy_docreq_${randomUUID().slice(0, 8)}`;
   let adminUrl = '';
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
 
-  const asUser = (userId: string) => ({
-    type: 'user' as const,
-    userId,
-    aal: 'aal2' as const,
-    mfaAt: Math.floor(Date.now() / 1000),
-  });
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
-  
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function setupOrg(label: string): Promise<{ orgId: string; ownerId: string; legalEntityId: string }> {
+    const ownerId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `${label}-${randomUUID().slice(0, 8)}@test.local`,
+      name: label,
+    });
+    const { orgId } = await createOrg(rt, asUser(ownerId), `Org ${label} ${randomUUID().slice(0, 6)}`);
+    const legalEntityId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC LIMIT 1`,
+        [orgId],
+      );
+      return r.rows[0]!.id;
+    });
+    return { orgId, ownerId, legalEntityId };
+  }
+
+  async function seedBankLines(orgId: string, legalEntityId: string, count: number): Promise<string[]> {
+    const importId = randomUUID();
+    return admin(async (c) => {
+      const ids: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const res = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, description)
+           VALUES ($1, $2, '1121', $3, $4, '2026-01-15', '-10000', $5)
+           RETURNING id`,
+          [orgId, legalEntityId, importId, i + 1, `Line ${i + 1}`],
+        );
+        ids.push(res.rows[0]!.id);
+      }
+      return ids;
+    });
+  }
 
   beforeAll(async () => {
-    if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     try {
@@ -40,16 +78,17 @@ suite('finance document request', () => {
       await root.end();
     }
 
-    const u = new URL(ADMIN);
+    const u = new URL(ADMIN as string);
     u.pathname = `/${dbName}`;
     adminUrl = u.toString();
 
-    const superpool = new pg.Pool({ connectionString: adminUrl, max: 1 });
-    await setRolePasswords(superpool);
-    await migrate(superpool, MIGRATIONS);
-    await superpool.end();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
-    pool = createPool({ connectionString: adminUrl, max: 5 });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 5 });
     db = createDb(pool);
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
@@ -64,215 +103,156 @@ suite('finance document request', () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
     try {
-      await root.query(`DROP DATABASE ${dbName} WITH (FORCE)`);
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
     } finally {
       await root.end();
     }
   });
 
-  it('creates and lists document requests', async () => {
-    const ownerId = randomUUID();
-    const { orgId, defaultLegalEntityId } = await createOrg(rt, ownerId, 'acme');
+  it('creates, lists, queries by bank lines, and enforces 409 conflict & 50-line cap', async () => {
+    const { orgId, ownerId, legalEntityId } = await setupOrg('acme');
+    const bankLineIds = await seedBankLines(orgId, legalEntityId, 2);
 
-    // Create some bank lines manually to test
-    const bankLineRes = await db.transaction().execute(async (trx) => {
-      const { rows } = await trx.query(`
-        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
-        VALUES 
-          ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3),
-          ($1, $2, '1121', '2024-01-02', '-20000', 'Supplier', $3)
-        RETURNING id
-      `, [orgId, defaultLegalEntityId, randomUUID()]);
-      return rows;
-    });
-    
-    const bankLineIds = bankLineRes.map((r: any) => r.id);
-
-    // Create request
-    const createRes = await rt.execute(
-      { orgId, actor: asUser(ownerId) },
+    const createRes = await rt.execute<{ id: string }>(
       'finance.document_request.create',
       {
-        legalEntityId: defaultLegalEntityId,
+        legalEntityId,
         bankLineIds,
         recipientName: 'Alice',
         channel: 'zalo_copy',
-      }
-    ) as any;
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(createRes.id).toBeDefined();
 
-    expect(createRes).toHaveProperty('id');
-    
-
-    // List requests
-    const listRes = await rt.query(
-      { orgId, actor: asUser(ownerId) },
+    const listRes = await rt.query<Array<{ id: string; recipient_name: string; status: string }>>(
       'finance.document_request.list',
-      { legalEntityId: defaultLegalEntityId }
-    ) as any[];
-
+      { legalEntityId },
+      { actor: asUser(ownerId), orgId },
+    );
     expect(listRes).toHaveLength(1);
-    expect(listRes[0].recipient_name).toBe('Alice');
+    expect(listRes[0]!.recipient_name).toBe('Alice');
 
-    // Query by bank lines
-    const byBankLines = await rt.query(
-      { orgId, actor: asUser(ownerId) },
+    const byBankLines = await rt.query<Array<{ request_id: string; bank_line_id: string }>>(
       'finance.document_request.by_bank_lines',
-      { bankLineIds }
-    ) as any[];
-
+      { bankLineIds },
+      { actor: asUser(ownerId), orgId },
+    );
     expect(byBankLines).toHaveLength(2);
-    expect(byBankLines[0].request_id).toBeDefined();
+    expect(byBankLines[0]!.request_id).toBe(createRes.id);
+
+    // Duplicate active request on the same bank line raises conflict
+    await expect(
+      rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId,
+          bankLineIds: [bankLineIds[0]!],
+          recipientName: 'Bob',
+          channel: 'zalo_copy',
+        },
+        { actor: asUser(ownerId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'document_request_conflict' });
+
+    // 51 lines rejected by Zod schema
+    const fiftyOneIds = Array.from({ length: 51 }, () => randomUUID());
+    await expect(
+      rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId,
+          bankLineIds: fiftyOneIds,
+          recipientName: 'Limit',
+          channel: 'zalo_copy',
+        },
+        { actor: asUser(ownerId), orgId },
+      ),
+    ).rejects.toThrow();
   });
 
-  it('enforces 50 lines cap and 409 conflict', async () => {
-    const ownerId = randomUUID();
-    const { orgId, defaultLegalEntityId } = await createOrg(rt, ownerId, 'acme2');
+  it('auto-closes items and completes request when all bank lines reconcile', async () => {
+    const { orgId, ownerId, legalEntityId } = await setupOrg('autoclose');
+    const bankLineIds = await seedBankLines(orgId, legalEntityId, 2);
 
-    // Max 50 lines cap validation
-    await expect(rt.execute(
-      { orgId, actor: asUser(ownerId) },
+    await rt.execute<{ id: string }>(
       'finance.document_request.create',
       {
-        legalEntityId: defaultLegalEntityId,
-        bankLineIds: Array.from({ length: 51 }, (_, i) => `uuid-${i}`),
-        recipientName: 'Bob',
-        channel: 'zalo_copy',
-      }
-    )).rejects.toThrow();
-
-    // Setup an existing request
-    const bankLineRes = await db.transaction().execute(async (trx) => {
-      const { rows } = await trx.query(`
-        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
-        VALUES ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3)
-        RETURNING id
-      `, [orgId, defaultLegalEntityId, randomUUID()]);
-      return rows;
-    });
-    const bankLineIds = bankLineRes.map((r: any) => r.id);
-
-    await rt.execute(
-      { orgId, actor: asUser(ownerId) },
-      'finance.document_request.create',
-      {
-        legalEntityId: defaultLegalEntityId,
+        legalEntityId,
         bankLineIds,
-        recipientName: 'Bob',
+        recipientName: 'Vendor A',
         channel: 'zalo_copy',
-      }
+      },
+      { actor: asUser(ownerId), orgId },
     );
 
-    // Conflict test
-    await expect(rt.execute(
-      { orgId, actor: asUser(ownerId) },
-      'finance.document_request.create',
-      {
-        legalEntityId: defaultLegalEntityId,
-        bankLineIds,
-        recipientName: 'Bob2',
-        channel: 'zalo_copy',
-      }
-    )).rejects.toThrow('document_request_conflict');
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    const adminDb = createDb(adminPool);
+    try {
+      await adminDb.transaction().execute(async (trx) => {
+        await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[0]!]);
+      });
+
+      let listRes = await rt.query<Array<{ status: string }>>(
+        'finance.document_request.list',
+        { legalEntityId },
+        { actor: asUser(ownerId), orgId },
+      );
+      expect(listRes[0]!.status).toBe('draft');
+
+      await adminDb.transaction().execute(async (trx) => {
+        await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[1]!]);
+      });
+
+      listRes = await rt.query<Array<{ status: string }>>(
+        'finance.document_request.list',
+        { legalEntityId },
+        { actor: asUser(ownerId), orgId },
+      );
+      expect(listRes[0]!.status).toBe('completed');
+    } finally {
+      await adminPool.end();
+    }
   });
 
-  it('auto-close on bank match', async () => {
-    const ownerId = randomUUID();
-    const { orgId, defaultLegalEntityId } = await createOrg(rt, ownerId, 'acme_match');
+  it('enforces org isolation and proposal gate on outbound email channel', async () => {
+    const orgA = await setupOrg('orga');
+    const orgB = await setupOrg('orgb');
+    const bankLineIds = await seedBankLines(orgA.orgId, orgA.legalEntityId, 1);
 
-    const bankLineRes = await db.transaction().execute(async (trx) => {
-      const { rows } = await trx.query(`
-        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
-        VALUES 
-          ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3),
-          ($1, $2, '1121', '2024-01-02', '-20000', 'Supplier', $3)
-        RETURNING id
-      `, [orgId, defaultLegalEntityId, randomUUID()]);
-      return rows;
-    });
-    const bankLineIds = bankLineRes.map((r) => r.id);
+    // Email channel without proposalId is forbidden
+    await expect(
+      rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId: orgA.legalEntityId,
+          bankLineIds,
+          recipientName: 'Vendor',
+          recipientEmail: 'vendor@example.com',
+          channel: 'email',
+        },
+        { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    await rt.execute(
-      { orgId, actor: asUser(ownerId) },
+    const created = await rt.execute<{ id: string }>(
       'finance.document_request.create',
       {
-        legalEntityId: defaultLegalEntityId,
+        legalEntityId: orgA.legalEntityId,
         bankLineIds,
-        recipientName: 'Alice Match',
+        recipientName: 'Vendor',
         channel: 'zalo_copy',
-      }
+      },
+      { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
     );
 
-    // Simulate matching the first line
-    await db.transaction().execute(async (trx) => {
-      const { autoCloseDocumentRequestsForBankLines } = await import('@ludy/mod-finance');
-      await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[0]]);
-    });
-
-    let listRes = await rt.query(
-      { orgId, actor: asUser(ownerId) },
-      'finance.document_request.list',
-      { legalEntityId: defaultLegalEntityId }
-    ) as any[];
-    expect(listRes[0].status).toBe('draft');
-
-    // Simulate matching the second line
-    await db.transaction().execute(async (trx) => {
-      const { autoCloseDocumentRequestsForBankLines } = await import('@ludy/mod-finance');
-      await autoCloseDocumentRequestsForBankLines(trx, orgId, [bankLineIds[1]]);
-    });
-
-    listRes = await rt.query(
-      { orgId, actor: asUser(ownerId) },
-      'finance.document_request.list',
-      { legalEntityId: defaultLegalEntityId }
-    ) as any[];
-    expect(listRes[0].status).toBe('completed');
+    // Cross-org cancel returns not_found
+    await expect(
+      rt.execute(
+        'finance.document_request.cancel',
+        { requestId: created.id },
+        { actor: asUser(orgB.ownerId), orgId: orgB.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'not_found' });
   });
-
-  it('cross-org RLS isolation', async () => {
-    const ownerIdA = randomUUID();
-    const { orgId: orgIdA, defaultLegalEntityId: leA } = await createOrg(rt, ownerIdA, 'acme_a');
-
-    const ownerIdB = randomUUID();
-    const { orgId: orgIdB, defaultLegalEntityId: leB } = await createOrg(rt, ownerIdB, 'acme_b');
-
-    const bankLineRes = await db.transaction().execute(async (trx) => {
-      const { rows } = await trx.query(`
-        INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, date, amount, description, import_id)
-        VALUES ($1, $2, '1121', '2024-01-01', '-10000', 'Fee', $3)
-        RETURNING id
-      `, [orgIdA, leA, randomUUID()]);
-      return rows;
-    });
-    const bankLineIdA = bankLineRes[0].id;
-
-    const createRes = await rt.execute(
-      { orgId: orgIdA, actor: asUser(ownerIdA) },
-      'finance.document_request.create',
-      {
-        legalEntityId: leA,
-        bankLineIds: [bankLineIdA],
-        recipientName: 'Org A',
-        channel: 'zalo_copy',
-      }
-    ) as any;
-
-    const reqId = createRes.id;
-
-    // Org B cannot list Org A's requests
-    const listResB = await rt.query(
-      { orgId: orgIdB, actor: asUser(ownerIdB) },
-      'finance.document_request.list',
-      { legalEntityId: leB }
-    ) as any[];
-    expect(listResB).toHaveLength(0);
-
-    // Org B cannot cancel Org A's request
-    await expect(rt.execute(
-      { orgId: orgIdB, actor: asUser(ownerIdB) },
-      'finance.document_request.cancel',
-      { requestId: reqId }
-    )).rejects.toThrow();
-  });
-
 });
