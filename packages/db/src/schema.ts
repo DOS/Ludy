@@ -1475,6 +1475,18 @@ export type CrmDealNextStepTable = Refine<
     closed_reason: (typeof DEAL_NEXT_STEP_CLOSE_REASONS)[number] | null;
   }
 >;
+// Manual meetings, calls, and deal/contact activity notes (#9550).
+export const CRM_ACTIVITY_KINDS = ['meeting', 'call', 'note'] as const;
+export const CRM_ACTIVITY_CHANNELS = ['in_person', 'phone', 'video', 'zalo', 'other'] as const;
+export const CRM_ACTIVITY_OUTCOMES = ['completed', 'no_show', 'rescheduled', 'follow_up_needed'] as const;
+export type CrmActivityLogTable = Refine<
+  G.CrmActivityLogTable,
+  {
+    kind: (typeof CRM_ACTIVITY_KINDS)[number];
+    channel: (typeof CRM_ACTIVITY_CHANNELS)[number] | null;
+    outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -3756,6 +3768,7 @@ type Refined = Tables<{
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;

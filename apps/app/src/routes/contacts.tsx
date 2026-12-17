@@ -29,6 +29,7 @@ import { ContactDeals } from '../components/contact-deals.tsx';
 import { ContactHygieneBadges, HygieneRiskBanner, indexHygieneBatch, isCrmAiEnabled, readPartyHygieneResult } from '../components/crm-hygiene-badge.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
+import { DealActivityTimeline } from '../components/deal-activity-timeline.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
@@ -252,6 +253,13 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
             </TabsContent>
 
             <TabsContent value="notes" keepMounted className="space-y-4 pt-3">
+              <DealActivityTimeline
+                key={`party-activity-${contact.id}`}
+                mode="party"
+                partyId={contact.id}
+                partyName={contact.name}
+                canEdit={canEdit}
+              />
               {notesInstalled() && <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: contact.id }} headingId={`notes-${contact.id}`} label={tn('panel.toggleOf', { name: contact.name })} />}
               <ContactTimeline partyId={contact.id} />
             </TabsContent>

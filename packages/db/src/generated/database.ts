@@ -40,6 +40,7 @@ export interface LudyAnalyticsSchema {
 }
 
 export interface LudyCrmSchema {
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
@@ -964,6 +965,29 @@ export interface AnalyticsSavedViewTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.activity_log */
+export interface CrmActivityLogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  kind: string;
+  channel: string | null;
+  deal_id: string | null;
+  party_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  occurred_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  duration_min: number | null;
+  attendees: ColumnType<unknown, string | undefined, string>;
+  outcome: string | null;
+  summary: Generated<string>;
+  next_step_text: string | null;
+  next_step_due_on: string | null;
+  linked_task_id: string | null;
+  created_by_user_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_feed */
