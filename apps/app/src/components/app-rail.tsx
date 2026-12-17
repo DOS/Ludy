@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useLocation } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
@@ -33,6 +33,7 @@ export function AppRail({
 }: AppRailProps) {
   const t = useTranslations('nav');
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (s) => s.pathname });
   const [collapsed, setCollapsed] = useAppRailCollapsed();
 
   const handleAppClick = (home: string, e: import("react").MouseEvent) => {
@@ -113,7 +114,8 @@ export function AppRail({
         )}
 
         {TOP_ITEMS.map((item) => {
-          const isSelected = currentAppId === null && item.to === (`/$slug` as typeof item.to); // currentAppId is null on home
+          const resolvedPath = item.to.replace('/$slug', `/${slug}`);
+          const isSelected = currentAppId === null && (pathname === resolvedPath || (item.to.endsWith('/overview') && pathname === `/${slug}`));
           return (
             <Tooltip key={item.to}>
               <TooltipTrigger render={

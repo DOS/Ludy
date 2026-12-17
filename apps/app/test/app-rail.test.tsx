@@ -9,6 +9,7 @@ vi.mock('use-intl', () => ({
   useTranslations: () => (key: string) => key,
 }));
 
+let mockPathname = '/acme';
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, onClick }: { children: ReactNode, to: string, className?: string, 'aria-current'?: AriaAttributes['aria-current'], 'aria-label'?: string, onClick?: (e: any) => void }) => (
     <a href={to} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} onClick={onClick} data-testid="link">
@@ -16,6 +17,7 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ pathname: mockPathname }),
 }));
 
 vi.mock('@ludy/ui/components/tooltip', () => ({
@@ -156,8 +158,9 @@ describe('AppRail', () => {
     expect(html).not.toContain('w-[240px]');
   });
   
-  it('Overview is exclusively active when currentAppId is null', () => {
+  it('Overview is exclusively active when currentAppId is null on home', () => {
     mockCollapsed = false;
+    mockPathname = '/acme';
     const html = renderToStaticMarkup(
       <AppRail
         slug="acme"
@@ -175,5 +178,26 @@ describe('AppRail', () => {
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
     expect(activeCount).toBe(1);
     expect(html).toContain('aria-current="page" aria-label="overview"');
+  });
+
+  it('Overview is not active when currentAppId is null but on Settings', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/settings';
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(0);
   });
 });
