@@ -87,6 +87,32 @@ describe('Wave 3 role gating matrix', () => {
         'org1',
       ]);
     }
+    if (hrFileExists('recruiting-model.ts')) {
+      const recMod = (await import(
+        /* @vite-ignore */ pathToFileURL(join(HR_DIR, 'recruiting-model.ts')).href
+      )) as Record<string, unknown>;
+      const recGate = recMod.canAccessHrRecruiting as
+        | ((role: 'owner' | 'admin' | 'member' | 'viewer') => boolean)
+        | undefined;
+      expect(typeof recGate).toBe('function');
+      if (typeof recGate === 'function') {
+        expect(recGate('owner')).toBe(true);
+        expect(recGate('admin')).toBe(true);
+        expect(recGate('member')).toBe(false);
+        expect(recGate('viewer')).toBe(false);
+      }
+      const recScope = recMod.hrRecruitingScopeKey as
+        | ((serverUrl: string, orgSlug: string) => readonly string[])
+        | undefined;
+      if (typeof recScope === 'function') {
+        expect(recScope('https://a.vn', 'org1')).toEqual([
+          'hr',
+          'recruiting',
+          'https://a.vn',
+          'org1',
+        ]);
+      }
+    }
     const workspaceSrc = readHrFile('HrWorkspaceScreen.tsx');
     expect(workspaceSrc).toContain("'hr-ops'");
   });
@@ -131,7 +157,7 @@ describe('Wave 3 cache purge & clearChildHrQueries registration', () => {
       expect(clearBody).toContain('purgePayrollCloseQueries');
     }
     if (hrFileExists('recruiting-model.ts')) {
-      expect(clearBody).toContain('recruiting');
+      expect(clearBody).toMatch(/recruiting|hrRecruitingScopeKey/i);
     }
   });
 
