@@ -11364,6 +11364,9 @@ export function createRpcHandler(
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
         goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
       },
+      okr: {
+        linkedProjects: os.projects.okr.linkedProjects.handler(projectsQuery('projects.okr.linked_projects')),
+      },
       goal: {
         list: os.projects.goal.list.handler(projectsQuery('projects.goal.list')),
         create: os.projects.goal.create.handler(projectsCommand('projects.goal.create')),

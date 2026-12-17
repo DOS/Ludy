@@ -34,6 +34,7 @@ import {
   loadOrgMetaFields,
   loadProjectMetaFieldValuesMap,
 } from './meta-fields.ts';
+import { loadHrAlignmentResolver } from './okr-bridge.ts';
 import {
   READERS,
   canManageProject,
@@ -145,6 +146,8 @@ async function loadPortfolioOverviewData(
         'p.start_on',
         'p.target_on',
         'p.health_status',
+        'p.hr_okr_objective_id',
+        'p.hr_okr_key_result_id',
         'p.billing_mode',
         'p.budget_amount',
         'p.budget_currency',
@@ -176,6 +179,10 @@ async function loadPortfolioOverviewData(
       q = q.where(sql<boolean>`p.name ILIKE ${pattern} ESCAPE '!'`);
     }
 
+    if (input.hrOkrObjectiveId !== undefined) {
+      q = q.where('p.hr_okr_objective_id', '=', input.hrOkrObjectiveId);
+    }
+
     const rows = await q
       .orderBy(sql`p.target_on ASC NULLS LAST`)
       .orderBy('p.updated_at', 'desc')
@@ -203,7 +210,7 @@ async function loadPortfolioOverviewData(
 
     const projectIds = page.map((r) => r.id);
 
-    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject] = await Promise.all([
+    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject, resolveHrAlignment] = await Promise.all([
       // Batched task counts & derived task schedule bounds under caller le_scope RLS.
       sql<{
         project_id: string;
@@ -314,6 +321,7 @@ async function loadPortfolioOverviewData(
         ORDER BY overdue_task_count DESC, active_task_count DESC, pos.holder_user_id ASC
         LIMIT ${WORKLOAD_SUMMARY_LIMIT}`.execute(ctx.trx),
       loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, projectIds),
+      loadHrAlignmentResolver(ctx, page),
     ]);
 
     const workloadUserIds = workloadRes.rows.map((r) => r.user_id);
@@ -392,6 +400,9 @@ async function loadPortfolioOverviewData(
         derivedStartOn,
         derivedTargetOn,
         healthStatus,
+        hrOkrObjectiveId: r.hr_okr_objective_id,
+        hrOkrKeyResultId: r.hr_okr_key_result_id,
+        hrAlignment: resolveHrAlignment(r),
         totalTasks,
         completedTasks,
         inProgressTasks,

@@ -8119,6 +8119,8 @@ export interface ProjectsProjectTable {
   default_hourly_cost_rate: string | null;
   cost_alert_tier: Generated<string>;
   margin_negative_alerted: Generated<boolean>;
+  hr_okr_objective_id: string | null;
+  hr_okr_key_result_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */
