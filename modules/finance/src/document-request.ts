@@ -64,7 +64,7 @@ export const documentRequestCreate = defineCommand({
       legal_entity_id: payload.legalEntityId,
       request_id: requestId,
       bank_line_id: bankLineId,
-      status: 'pending',
+      status: 'pending' as const,
     }));
 
     if (itemsToInsert.length > 0) {
