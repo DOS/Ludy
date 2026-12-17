@@ -46,7 +46,7 @@ suite('eSign Slice 96 Contact Info presets & Sender Pre-Fill on PostgreSQL 17 (#
   let ownerA = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asSystem = (jobName: string) => ({ type: 'system' as const, jobName });
+  const asSystem = (component: string) => ({ type: 'system' as const, component });
 
   async function ingestPdf(actorUserId: string, orgId: string, tag: string) {
     const bytes = Uint8Array.from(
@@ -163,8 +163,9 @@ suite('eSign Slice 96 Contact Info presets & Sender Pre-Fill on PostgreSQL 17 (#
 
     // 1. Reject prefillValue on non-text fields (signature, checkbox, date).
     for (const badType of ['signature', 'checkbox', 'date'] as const) {
-      await expect(
-        runtime.execute(
+      let rejected: unknown = null;
+      try {
+        await runtime.execute(
           'sign.field.set',
           {
             envelopeId: created.envelopeId,
@@ -184,8 +185,13 @@ suite('eSign Slice 96 Contact Info presets & Sender Pre-Fill on PostgreSQL 17 (#
             ],
           },
           { actor: asUser(ownerA), orgId: orgA },
-        ),
-      ).rejects.toThrow(/prefillValue/i);
+        );
+      } catch (err) {
+        rejected = err;
+      }
+      expect(rejected).toBeTruthy();
+      expect((rejected as { status?: number }).status).toBe(422);
+      expect(JSON.stringify((rejected as { details?: unknown }).details ?? '')).toMatch(/prefillValue/i);
     }
 
     // 2. Persist explicit prefillValue on text contact preset fields (with field_guard compliance).
