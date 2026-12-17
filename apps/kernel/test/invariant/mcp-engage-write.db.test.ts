@@ -34,7 +34,11 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 // Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only).
 // #9313 (Step 0): ludy_crm.dy_action_bundle allows INSERT-only staging of pending tainted action bundles under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
-const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.dy_action_bundle'];
+// #9548 (Step 0): ludy_crm.enrichment_external_proposal allows INSERT-only staging of pending tainted external enrichment proposals under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
+const ENGAGE_TABLES_PENDING: readonly string[] = [
+  'ludy_crm.dy_action_bundle',
+  'ludy_crm.enrichment_external_proposal',
+];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -234,7 +238,9 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers: readonly string[] = [];
+      const pendingCallers: readonly string[] = [
+        'ludy_crm.enrichment_external_proposal_guard()',
+      ];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
         'ludy_email.chat_opt_out_suppress(uuid,uuid)',
