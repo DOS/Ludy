@@ -333,7 +333,7 @@ jobs:
   # these two files) must hold there too, with temporary objects available. The one test that asserts the login roles have no
   # temporary schema is the owned database's property and is the one left out.
   # TEMPORARY (#9386 slice 6, removed before merge): runs this branch's own vitest.invariant.config.ts end to end, which
-  # protected.yml cannot do before merge (it runs the base copy), and checks the four shards cover every file once.
+  # protected.yml cannot do before merge (it runs the base copy); each shard lists its files for a manual coverage check.
   invariant-config-smoke:
     name: Invariant config smoke (temporary, shard ${{ matrix.shard }} of 4)
     runs-on: ubuntu-latest
