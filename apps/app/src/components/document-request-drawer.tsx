@@ -57,13 +57,23 @@ export function DocumentRequestDrawer({
     },
   });
 
-  const handleCopyZalo = async () => {
-    let text = `Yêu cầu bổ sung chứng từ:\n\n`;
-    if (note) text += `${note}\n\n`;
-    text += `Các giao dịch cần bổ sung:\n`;
-    for (const l of bankLines) {
-      text += `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}\n`;
+  const formatMessage = (maxLines?: number) => {
+    const shown = maxLines !== undefined ? bankLines.slice(0, maxLines) : bankLines;
+    const parts: string[] = [t('document_request_message_header')];
+    if (note) parts.push(note);
+    const linesText = [
+      t('document_request_message_lines_heading'),
+      ...shown.map((l) => `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}`),
+    ];
+    if (maxLines !== undefined && bankLines.length > maxLines) {
+      linesText.push(t('document_request_message_more', { count: String(bankLines.length - maxLines) }));
     }
+    parts.push(linesText.join('\n'));
+    return parts.join('\n\n');
+  };
+
+  const handleCopyZalo = async () => {
+    const text = `${formatMessage()}\n`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -114,7 +124,7 @@ export function DocumentRequestDrawer({
                 </Button>
               </div>
               <div className="text-sm whitespace-pre-wrap opacity-80">
-                {`Yêu cầu bổ sung chứng từ:\n\n${note ? note + '\n\n' : ''}Các giao dịch cần bổ sung:\n${bankLines.slice(0, 3).map(l => `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}`).join('\n')}${bankLines.length > 3 ? `\n... và ${bankLines.length - 3} dòng khác` : ''}`}
+                {formatMessage(3)}
               </div>
             </div>
           )}
