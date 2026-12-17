@@ -17,6 +17,9 @@ import {
   type CrmDossierAttachResearchOutput,
   type CrmDossierListOutput,
   type CrmMcpDossierGetOutput,
+  type Deal,
+  type PersonalDataErasure,
+  type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
@@ -269,19 +272,19 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     expect(applied3.skippedVerifiedFields).toEqual([]);
 
     // When a company already has a different locked MST (unverified), apply_to_company skips tax_code cleanly and still applies website without rolling back.
-    const otherCompany = await rt.execute<{ id: string }>(
+    const otherCompany = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'organization', name: 'Cong ty Co MST San', taxCode: '0300588569' }, // mst-guard: allow synthetic checksum-valid enterprise MST for locked-MST apply test
       { actor: asUser(owner), orgId },
     );
     const otherDossier = await rt.execute<{ id: string }>(
       'crm.dossier.create',
-      sampleCreateInput(otherCompany.id),
+      sampleCreateInput(otherCompany.partyId),
       { actor: asUser(owner), orgId },
     );
     const partialApplied = await rt.execute<CrmDossierApplyToCompanyOutput>(
       'crm.dossier.apply_to_company',
-      { dossierId: otherDossier.id, partyId: otherCompany.id, fields: ['tax_code', 'website'], confirmOverwriteVerified: true },
+      { dossierId: otherDossier.id, partyId: otherCompany.partyId, fields: ['tax_code', 'website'], confirmOverwriteVerified: true },
       { actor: asUser(owner), orgId },
     );
     expect(partialApplied.appliedFields).toEqual(['website']);
@@ -291,12 +294,12 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     await expect(
       rt.execute(
         'crm.dossier.apply_to_company',
-        { dossierId: created.id, partyId: otherCompany.id, fields: ['website'], confirmOverwriteVerified: false },
+        { dossierId: created.id, partyId: otherCompany.partyId, fields: ['website'], confirmOverwriteVerified: false },
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ code: 'DOSSIER_TARGET_MISMATCH' });
 
-    const person = await rt.execute<{ id: string }>(
+    const person = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Nguyen Van Khach' },
       { actor: asUser(owner), orgId },
@@ -304,7 +307,7 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     await expect(
       rt.execute(
         'crm.dossier.apply_to_company',
-        { dossierId: created.id, partyId: person.id, fields: ['website'], confirmOverwriteVerified: false },
+        { dossierId: created.id, partyId: person.partyId, fields: ['website'], confirmOverwriteVerified: false },
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ code: 'DOSSIER_TARGET_NOT_COMPANY' });
@@ -438,5 +441,144 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
         { actor: asMcp(orgA.owner, engageGrantA, ['ludy.read', 'ludy.engage.write']), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'DOSSIER_SOURCE_URL_INVALID', status: 422 });
+  });
+
+  it('finds and erases partner dossiers reached through person-linked deals under kernel.personal_data.* (#9552)', async () => {
+    const { orgId, owner, viewer, partyId: companyId } = await seedOrg();
+    const personWithCompanyEmail = `pdpl-co-${randomUUID().slice(0, 6)}@dossier.test`;
+    const personSoloPhone = '0912345678';
+
+    const personWithCompany = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Tran Dai Dien', companyId, email: personWithCompanyEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const personSolo = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Le Ca Nhan', phone: personSoloPhone },
+      { actor: asUser(owner), orgId },
+    );
+
+    const dealWithCompanyPerson = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: personWithCompany.partyId, title: 'Hop dong doi tac co cong ty', amount: '15000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    const dealWithSoloPerson = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: personSolo.partyId, title: 'Hop dong doi tac ca nhan', amount: '9000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+
+    const baseInput = sampleCreateInput(companyId);
+    const { partyId: _ignoredPartyId, ...dealOnlyFields } = baseInput;
+
+    // Upload via person-linked deals: creation rewrites party_id to companyId (or null) while retaining deal_id.
+    const companyDealDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: dealWithCompanyPerson.id, sourceFilename: 'deal-person-company-deck.pdf' },
+      { actor: asUser(owner), orgId },
+    );
+    const soloDealDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: dealWithSoloPerson.id, sourceFilename: 'deal-person-solo-deck.pdf' },
+      { actor: asUser(owner), orgId },
+    );
+    // Control dossier attached directly to the company (not to either person's deal) must remain intact.
+    const companyOnlyDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...baseInput, sourceFilename: 'company-only-deck.pdf' },
+      { actor: asUser(owner), orgId },
+    );
+
+    const storedCompanyDeal = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: companyDealDossier.id },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(storedCompanyDeal.partyId).toBe(companyId);
+    expect(storedCompanyDeal.dealId).toBe(dealWithCompanyPerson.id);
+
+    const storedSoloDeal = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: soloDealDossier.id },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(storedSoloDeal.partyId).toBeNull();
+    expect(storedSoloDeal.dealId).toBe(dealWithSoloPerson.id);
+
+    // Finder discovers both deal-linked dossiers by the person's email/phone without matching the company-only dossier.
+    const foundByEmail = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: personWithCompanyEmail },
+      { actor: asUser(owner), orgId },
+    );
+    expect(foundByEmail.matches.some((m) => m.column === 'ludy_crm.company_dossier.source_filename' && m.rowId === companyDealDossier.id)).toBe(true);
+    expect(foundByEmail.matches.some((m) => m.rowId === companyOnlyDossier.id)).toBe(false);
+
+    const foundByPhone = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: personSoloPhone },
+      { actor: asUser(owner), orgId },
+    );
+    expect(foundByPhone.matches.some((m) => m.column === 'ludy_crm.company_dossier.source_filename' && m.rowId === soloDealDossier.id)).toBe(true);
+    expect(foundByPhone.matches.some((m) => m.rowId === companyOnlyDossier.id)).toBe(false);
+
+    // Erasure clears both deal-linked dossiers even though neither probe text appears in the deck.
+    const erasedEmail = await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: personWithCompanyEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasedEmail.erased.some((e) => e.column === 'ludy_crm.company_dossier.source_filename' && e.rows >= 1)).toBe(true);
+
+    const erasedPhone = await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: personSoloPhone },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasedPhone.erased.some((e) => e.column === 'ludy_crm.company_dossier.source_filename' && e.rows >= 1)).toBe(true);
+
+    // Viewers can no longer read the erased filename or extracted payloads, while the company-only dossier stays intact.
+    const afterCompanyDeal = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: companyDealDossier.id },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(afterCompanyDeal.sourceFilename).toBe('[đã xóa]');
+    expect(afterCompanyDeal.deckClaims.claims).toEqual([]);
+    expect(afterCompanyDeal.publicVerified.mst).toBeNull();
+    expect(afterCompanyDeal.unverifiedAndQuestions.gaps).toEqual([]);
+
+    const afterSoloDeal = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: soloDealDossier.id },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(afterSoloDeal.sourceFilename).toBe('[đã xóa]');
+    expect(afterSoloDeal.deckClaims.claims).toEqual([]);
+
+    const afterCompanyOnly = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: companyOnlyDossier.id },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(afterCompanyOnly.sourceFilename).toBe('company-only-deck.pdf');
+    expect(afterCompanyOnly.deckClaims.claims).toHaveLength(1);
+
+    // Finder no longer reports either erased dossier.
+    const refoundEmail = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: personWithCompanyEmail },
+      { actor: asUser(owner), orgId },
+    );
+    expect(refoundEmail.matches.some((m) => m.column.startsWith('ludy_crm.company_dossier.'))).toBe(false);
+
+    const refoundPhone = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: personSoloPhone },
+      { actor: asUser(owner), orgId },
+    );
+    expect(refoundPhone.matches.some((m) => m.column.startsWith('ludy_crm.company_dossier.'))).toBe(false);
   });
 });

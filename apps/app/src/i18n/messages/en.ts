@@ -15814,7 +15814,7 @@ export const en = {
       col2McpTaintedBadge: 'External · AI attached',
       col2McpEmpty: 'No external MCP public research attached yet.',
       requestResearchBtn: 'Request deep research (MCP)',
-      requestResearchDone: 'Queued zero-PII public research request for connected MCP coworkers.',
+      requestResearchDone: 'Recorded zero-PII public research request for connected MCP coworkers.',
       col3Title: '3. Unverified & Questions',
       col3GapsTitle: 'Unverified gaps',
       col3QuestionsTitle: 'Suggested meeting questions',

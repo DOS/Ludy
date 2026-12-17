@@ -3798,10 +3798,14 @@ async function findPersonalData(
   const seenDossierIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.company_dossier.') && m.rowId !== null).map((m) => m.rowId!));
   const dossierEntry = PERSONAL_DATA_COLUMNS['ludy_crm.company_dossier.source_filename'];
   const linkedDossiers = await sql<{ id: string; row: Record<string, unknown> }>`
-    SELECT d.id,
+    SELECT DISTINCT ON (d.created_at, d.id)
+           d.id,
            pg_catalog.to_jsonb(d) AS row
       FROM ludy_crm.company_dossier d
-      JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+      LEFT JOIN ludy_crm.deal dl ON dl.org_id = d.org_id AND dl.id = d.deal_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = d.org_id
+       AND (p.id = d.party_id OR p.id = dl.party_id)
      WHERE d.org_id = ${orgId}::uuid
        AND p.kind = 'person'
        AND ${partySignalFilter}
@@ -4784,7 +4788,7 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.activity_log.summary', erasedLinkedActivities.filter((r) => r.summary).length);
       add('ludy_crm.activity_log.next_step_text', erasedLinkedActivities.filter((r) => r.next_step_text).length);
 
-      // Partner dossiers linked to an erased person party (#9552): clear filename and extracted JSON blobs while keeping audit row intact.
+      // Partner dossiers linked to an erased person party directly or via a person-linked deal (#9552): clear filename and extracted JSON blobs while keeping audit row intact.
       const { rows: erasedLinkedDossiers } = await sql<{
         source_filename: boolean;
         deck_claims: boolean;
@@ -4801,12 +4805,25 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = d.org_id
            AND o.id = d.id
            AND d.org_id = ${ctx.orgId}::uuid
-           AND d.party_id IN (
-             SELECT lp.id
-               FROM ludy_kernel.party lp
-              WHERE lp.org_id = d.org_id
-                AND lp.id = ANY(${linkedPartyIds}::uuid[])
-                AND lp.kind = 'person'
+           AND (
+             d.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = d.org_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_crm.deal dl
+                 JOIN ludy_kernel.party lp
+                   ON lp.org_id = dl.org_id
+                  AND lp.id = dl.party_id
+                WHERE dl.org_id = d.org_id
+                  AND dl.id = d.deal_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
            )
            AND (
              d.source_filename <> ${ERASED_TEXT_MARK}
