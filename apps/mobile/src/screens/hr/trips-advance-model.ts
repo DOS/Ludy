@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure TS models, pure-TS chunked RFC 4648 base64 encoder (Hermes-safe, no Node Buffer),
+// Pure TS models, pure-TS chunked RFC 4648 base64 encoder (Hermes-safe, zero Node binary globals),
 // 5 MiB + magic-byte receipt validation, decimal-string money validation, biometric salary-advance gate,
 // Art. 101 cap guards, and Ly deterministic fallback resolvers (issue #9619).
 
@@ -33,7 +33,6 @@ export type HrSelfTripExpenseListResult = Awaited<
   ReturnType<LudyClient['hr']['self']['businessTripExpenses']['list']>
 >;
 export type HrTripExpenseView = HrSelfTripExpenseListResult['items'][number];
-export type HrApprovedTripOption = HrSelfTripExpenseListResult['approvedTrips'][number];
 export type HrTripExpenseCategory = HrTripExpenseView['category'];
 export type HrTripExpenseStatus = HrTripExpenseView['status'];
 export type HrReceiptAttachmentMeta = NonNullable<HrTripExpenseView['receipt']>;
@@ -68,8 +67,6 @@ export type HrAdvanceActionResult = Awaited<
   ReturnType<LudyClient['hr']['self']['salaryAdvance']['cancel']>
 >;
 
-export const HR_TRIPS_QUERY_PREFIX = ['hr', 'trips'] as const;
-export const HR_TRIP_EXPENSES_QUERY_PREFIX = ['hr', 'trip-expenses'] as const;
 export const HR_SALARY_ADVANCE_QUERY_PREFIX = ['hr', 'salary-advance'] as const;
 
 export const HR_RECEIPT_OCR_MAX_BYTES = 5 * 1024 * 1024;
@@ -284,8 +281,8 @@ export function createSalaryAdvanceGate(deps: {
 }
 
 /**
- * Pure-TS chunked RFC 4648 base64 encoder with zero Node Buffer dependency (Hermes-safe).
- * Processes bytes in 3-byte aligned chunks to avoid call-stack overflow on large buffers up to 5 MiB.
+ * Pure-TS chunked RFC 4648 base64 encoder with zero Node global dependencies (Hermes-safe).
+ * Processes bytes in 3-byte aligned chunks to avoid call-stack overflow on large byte arrays up to 5 MiB.
  */
 export function encodeBytesToBase64Chunked(
   bytes: Uint8Array,
@@ -367,12 +364,15 @@ export function isValidYearMonth(raw: string | null | undefined): boolean {
 }
 
 /**
- * Normalizes a non-negative VND/decimal string without JS floating-point math.
- * Supports plain digits ("1500000", "1500000.50") and Vietnamese thousands grouping ("1.500.000", "1,500,000").
+ * Normalizes a non-negative VND/decimal string strictly according to the active locale without JS floating-point math.
+ * In `vi`, `.` is strictly thousands grouping (`1.500.000`, `1.500`) and `,` is decimal (`1.500,50`).
+ * In `en`, `,` is strictly thousands grouping (`1,500,000`, `1,500`) and `.` is decimal (`1,500.50`).
+ * Ambiguous inputs such as `1.50` in `vi` or `1,50` in `en` are rejected to prevent 1000x parsing mistakes.
  */
 export function normalizeNonNegativeMoneyInput(
   raw: string | null | undefined,
   allowEmptyAsZero = false,
+  locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false } {
   if (raw === null || raw === undefined) {
     return allowEmptyAsZero ? { ok: true, value: '0' } : { ok: false };
@@ -385,61 +385,42 @@ export function normalizeNonNegativeMoneyInput(
     return { ok: false };
   }
 
-  let canonical: string;
-  const dotCount = (stripped.match(/\./g) ?? []).length;
-  const commaCount = (stripped.match(/,/g) ?? []).length;
-
-  if (dotCount === 0 && commaCount === 0) {
-    canonical = stripped;
-  } else if (dotCount > 0 && commaCount === 0) {
-    const parts = stripped.split('.');
-    const head = parts[0] ?? '';
-    const last = parts[parts.length - 1] ?? '';
-    const validGroupHead = head.length >= 1 && head.length <= 3 && !/^0+$/.test(head);
-    if (dotCount > 1) {
-      if (!validGroupHead || !parts.slice(1).every((part) => part.length === 3)) return { ok: false };
-      canonical = parts.join('');
-    } else if (last.length === 3 && validGroupHead) {
-      canonical = parts.join('');
-    } else if (last.length >= 1 && last.length <= 2) {
-      canonical = `${head || '0'}.${last}`;
-    } else {
-      return { ok: false };
-    }
-  } else if (commaCount > 0 && dotCount === 0) {
-    const parts = stripped.split(',');
-    const head = parts[0] ?? '';
-    const last = parts[parts.length - 1] ?? '';
-    const validGroupHead = head.length >= 1 && head.length <= 3 && !/^0+$/.test(head);
-    if (commaCount > 1) {
-      if (!validGroupHead || !parts.slice(1).every((part) => part.length === 3)) return { ok: false };
-      canonical = parts.join('');
-    } else if (last.length === 3 && validGroupHead) {
-      canonical = parts.join('');
-    } else if (last.length >= 1 && last.length <= 2) {
-      canonical = `${head || '0'}.${last}`;
-    } else {
-      return { ok: false };
-    }
-  } else {
-    const lastDot = stripped.lastIndexOf('.');
-    const lastComma = stripped.lastIndexOf(',');
-    const decimalSep = lastDot > lastComma ? '.' : ',';
-    const groupSep = decimalSep === '.' ? ',' : '.';
-    const [intSegment, fracSegment, extra] = stripped.split(decimalSep);
-    if (!intSegment || !fracSegment || extra !== undefined || fracSegment.length < 1 || fracSegment.length > 2) {
-      return { ok: false };
-    }
-    const groups = intSegment.split(groupSep);
-    if (groups.length < 2 || !groups.slice(1).every((g) => g.length === 3)) {
-      return { ok: false };
-    }
-    canonical = `${groups.join('')}.${fracSegment}`;
+  const groupSep = locale === 'vi' ? '.' : ',';
+  const decimalSep = locale === 'vi' ? ',' : '.';
+  const decParts = stripped.split(decimalSep);
+  if (decParts.length > 2) {
+    return { ok: false };
   }
 
-  const [intPart = '0', fracPart = ''] = canonical.split('.');
-  const normalizedInt = intPart.replace(/^0+(?=\d)/, '') || '0';
-  const normalizedFrac = fracPart.replace(/0+$/, '');
+  const intSegment = decParts[0] ?? '';
+  const fracSegment = decParts.length === 2 ? (decParts[1] ?? '') : '';
+  if (!intSegment) {
+    return { ok: false };
+  }
+  if (decParts.length === 2) {
+    if (fracSegment.length < 1 || fracSegment.length > 2 || !/^\d+$/.test(fracSegment)) {
+      return { ok: false };
+    }
+  }
+
+  let plainInt: string;
+  if (intSegment.includes(groupSep)) {
+    const groups = intSegment.split(groupSep);
+    const head = groups[0] ?? '';
+    const validHead = head.length >= 1 && head.length <= 3 && !/^0+$/.test(head);
+    if (!validHead || !groups.slice(1).every((part) => part.length === 3 && /^\d{3}$/.test(part))) {
+      return { ok: false };
+    }
+    plainInt = groups.join('');
+  } else {
+    if (!/^\d+$/.test(intSegment)) {
+      return { ok: false };
+    }
+    plainInt = intSegment;
+  }
+
+  const normalizedInt = plainInt.replace(/^0+(?=\d)/, '') || '0';
+  const normalizedFrac = fracSegment.replace(/0+$/, '');
   const finalValue = normalizedFrac ? `${normalizedInt}.${normalizedFrac}` : normalizedInt;
 
   if (!NUMERIC_14_2_RE.test(finalValue)) {
@@ -450,11 +431,17 @@ export function normalizeNonNegativeMoneyInput(
 
 export function normalizePositiveMoneyInput(
   raw: string | null | undefined,
+  locale: Locale = 'vi',
 ): { ok: true; value: string } | { ok: false } {
-  const parsed = normalizeNonNegativeMoneyInput(raw, false);
+  const parsed = normalizeNonNegativeMoneyInput(raw, false, locale);
   if (!parsed.ok) return parsed;
   if (!isPositiveMoney(parsed.value)) return { ok: false };
   return parsed;
+}
+
+export function formatCanonicalAmountForInput(raw: string, locale: Locale): string {
+  const trimmed = raw.trim();
+  return locale === 'vi' ? trimmed.replace('.', ',') : trimmed;
 }
 
 function cleanTextNoNul(raw: string | null | undefined): string {
@@ -486,6 +473,7 @@ export function buildSelfTripsListInput(input?: {
 
 export function buildSelfTripSubmitInput(
   draft: BusinessTripDraft,
+  locale: Locale = 'vi',
 ):
   | { ok: true; payload: Parameters<LudyClient['hr']['self']['businessTrips']['submit']>[0] }
   | {
@@ -517,7 +505,7 @@ export function buildSelfTripSubmitInput(
   if (endOn < startOn) {
     return { ok: false, reason: 'end-before-start' };
   }
-  const allowance = normalizeNonNegativeMoneyInput(draft.estimatedAllowance, true);
+  const allowance = normalizeNonNegativeMoneyInput(draft.estimatedAllowance, true, locale);
   if (!allowance.ok) {
     return { ok: false, reason: 'invalid-amount' };
   }
@@ -574,6 +562,7 @@ export function buildTripExpenseDuplicateCheckInput(params: {
   amount: string;
   invoiceNumber?: string | null;
   receiptSha256?: string | null;
+  locale?: Locale;
 }):
   | {
       ok: true;
@@ -584,7 +573,7 @@ export function buildTripExpenseDuplicateCheckInput(params: {
   if (!isValidCalendarDate(expenseOn)) {
     return { ok: false, reason: 'invalid-expense-date' };
   }
-  const amount = normalizePositiveMoneyInput(params.amount);
+  const amount = normalizePositiveMoneyInput(params.amount, params.locale);
   if (!amount.ok) {
     return { ok: false, reason: 'invalid-amount' };
   }
@@ -603,6 +592,7 @@ export function buildTripExpenseDuplicateCheckInput(params: {
 
 export function buildSelfTripExpenseSubmitInput(
   draft: TripExpenseDraft,
+  locale: Locale = 'vi',
 ):
   | { ok: true; payload: Parameters<LudyClient['hr']['self']['businessTripExpenses']['submit']>[0] }
   | { ok: false; reason: 'trip-required' | 'invalid-expense-date' | 'invalid-amount' } {
@@ -614,7 +604,7 @@ export function buildSelfTripExpenseSubmitInput(
   if (!isValidCalendarDate(expenseOn)) {
     return { ok: false, reason: 'invalid-expense-date' };
   }
-  const amount = normalizePositiveMoneyInput(draft.amount);
+  const amount = normalizePositiveMoneyInput(draft.amount, locale);
   if (!amount.ok) {
     return { ok: false, reason: 'invalid-amount' };
   }
@@ -692,6 +682,7 @@ export function buildSelfAdvancePreviewInput(params: {
   amount?: string | null;
   installmentMonths?: number;
   advanceReasonKind?: HrSalaryAdvanceReasonKind;
+  locale?: Locale;
 }):
   | { ok: true; payload: Parameters<LudyClient['hr']['self']['salaryAdvance']['preview']>[0] }
   | { ok: false; reason: 'invalid-month' | 'invalid-amount' | 'invalid-installments' } {
@@ -699,7 +690,7 @@ export function buildSelfAdvancePreviewInput(params: {
   if (!isValidYearMonth(month)) {
     return { ok: false, reason: 'invalid-month' };
   }
-  const amount = normalizeNonNegativeMoneyInput(params.amount, true);
+  const amount = normalizeNonNegativeMoneyInput(params.amount, true, params.locale);
   if (!amount.ok) {
     return { ok: false, reason: 'invalid-amount' };
   }
@@ -731,7 +722,7 @@ export function buildSelfAdvanceSummaryInput(params: {
 }):
   | { ok: true; payload: Parameters<LudyClient['hr']['self']['salaryAdvance']['summary']>[0] }
   | { ok: false; reason: 'invalid-month' | 'invalid-amount' | 'invalid-installments' } {
-  const built = buildSelfAdvancePreviewInput(params);
+  const built = buildSelfAdvancePreviewInput({ ...params, locale: params.lang });
   if (!built.ok) return built;
   return {
     ok: true,
@@ -744,7 +735,7 @@ export function buildSelfAdvanceSummaryInput(params: {
 
 export function buildSelfAdvanceSubmitInput(
   draft: SalaryAdvanceDraft,
-  options?: { allowCapOverrideNote?: boolean },
+  options?: { allowCapOverrideNote?: boolean; locale?: Locale },
 ):
   | { ok: true; payload: Parameters<LudyClient['hr']['self']['salaryAdvance']['submit']>[0] }
   | {
@@ -760,7 +751,7 @@ export function buildSelfAdvanceSubmitInput(
   if (!isValidYearMonth(month)) {
     return { ok: false, reason: 'invalid-month' };
   }
-  const amount = normalizePositiveMoneyInput(draft.amount);
+  const amount = normalizePositiveMoneyInput(draft.amount, options?.locale);
   if (!amount.ok) {
     return { ok: false, reason: 'invalid-amount' };
   }
@@ -818,6 +809,7 @@ export function evaluateSalaryAdvanceSubmitGuard(params: {
   preview: HrSelfAdvancePreviewResult | null;
   previewSyncPending: boolean;
   draft: SalaryAdvanceDraft;
+  locale?: Locale;
 }): {
   canSubmit: boolean;
   showCapOverrideNote: boolean;
@@ -825,14 +817,17 @@ export function evaluateSalaryAdvanceSubmitGuard(params: {
   payrollRunLocked: boolean;
   hasLockedInstallments: boolean;
 } {
-  const { gateUnlocked, isReadOnly, employeeEnded, preview, previewSyncPending, draft } = params;
+  const { gateUnlocked, isReadOnly, employeeEnded, preview, previewSyncPending, draft, locale } = params;
   const blockedByCap = Boolean(preview?.blockedByCap);
   const payrollRunLocked = Boolean(preview?.payrollRunLocked);
   const hasLockedInstallments = Boolean(preview && preview.lockedInstallmentMonths.length > 0);
   const showCapOverrideNote = Boolean(
     preview && preview.exceedsStatutoryCap && preview.capMode === 'warn' && !preview.blockedByCap,
   );
-  const built = buildSelfAdvanceSubmitInput(draft, { allowCapOverrideNote: showCapOverrideNote });
+  const built = buildSelfAdvanceSubmitInput(draft, {
+    allowCapOverrideNote: showCapOverrideNote,
+    locale,
+  });
   const canSubmit =
     gateUnlocked &&
     !isReadOnly &&
@@ -876,8 +871,9 @@ export function buildExpenseDuplicateTupleKey(params: {
   amount: string;
   invoiceNumber?: string | null;
   receiptSha256?: string | null;
+  locale?: Locale;
 }): string {
-  const parsedAmount = normalizePositiveMoneyInput(params.amount);
+  const parsedAmount = normalizePositiveMoneyInput(params.amount, params.locale);
   const normalizedAmount = parsedAmount.ok ? parsedAmount.value : params.amount.trim();
   return [
     params.expenseOn.trim(),

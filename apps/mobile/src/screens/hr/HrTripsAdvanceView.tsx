@@ -68,6 +68,7 @@ import {
   buildExpenseDuplicateTupleKey,
   createSalaryAdvanceGate,
   evaluateSalaryAdvanceSubmitGuard,
+  formatCanonicalAmountForInput,
   HR_ADVANCE_CAP_OVERRIDE_MAX,
   HR_ADVANCE_INSTALLMENT_MAX,
   HR_ADVANCE_INSTALLMENT_MIN,
@@ -548,8 +549,8 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
   // Biometric-gated queries for Salary Advance (gcTime: 0, memory-only!)
   const normalizedPreviewAmount = useMemo(
-    () => normalizeNonNegativeMoneyInput(advanceAmount, true),
-    [advanceAmount],
+    () => normalizeNonNegativeMoneyInput(advanceAmount, true, locale),
+    [advanceAmount, locale],
   );
   const previewAmountStr = normalizedPreviewAmount.ok ? normalizedPreviewAmount.value : '0';
   const [debouncedPreviewAmount, setDebouncedPreviewAmount] = useState(previewAmountStr);
@@ -612,6 +613,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         amount: debouncedPreviewAmount,
         installmentMonths: advanceInstallments,
         advanceReasonKind,
+        locale: 'en',
       });
       if (signal.aborted || !isAdvanceGateUnlockedForScope(expectedScope)) {
         throw new Error('stale-session');
@@ -643,8 +645,9 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         amount: expenseAmount,
         invoiceNumber: expenseInvoice,
         receiptSha256: receiptMeta?.sha256 ?? null,
+        locale,
       }),
-    [expenseOn, expenseAmount, expenseInvoice, receiptMeta],
+    [expenseOn, expenseAmount, expenseInvoice, receiptMeta, locale],
   );
 
   const activeDupCheck =
@@ -683,6 +686,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         previewSyncPending:
           advanceAmountDebouncing || advancePreviewQuery.isFetching || advancePreviewQuery.isPending,
         draft: advanceDraft,
+        locale,
       }),
     [
       advanceGateUnlocked,
@@ -693,6 +697,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       advancePreviewQuery.isFetching,
       advancePreviewQuery.isPending,
       advanceDraft,
+      locale,
     ],
   );
 
@@ -779,13 +784,17 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     setTripError(null);
     setTripSuccess(null);
     try {
-      const outcome = await submitHrSelfBusinessTrip(baseDeps, {
-        destination: tripDestination,
-        purpose: tripPurpose,
-        startOn: tripStartOn,
-        endOn: tripEndOn,
-        estimatedAllowance: tripAllowance,
-      });
+      const outcome = await submitHrSelfBusinessTrip(
+        baseDeps,
+        {
+          destination: tripDestination,
+          purpose: tripPurpose,
+          startOn: tripStartOn,
+          endOn: tripEndOn,
+          estimatedAllowance: tripAllowance,
+        },
+        locale,
+      );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!outcome.ok) {
         handleActionFailure(outcome, setTripError);
@@ -884,7 +893,9 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         if (data.draft.vendorName) setExpenseVendor(data.draft.vendorName);
         if (data.draft.invoiceNumber) setExpenseInvoice(data.draft.invoiceNumber);
         if (data.draft.expenseOn) setExpenseOn(data.draft.expenseOn);
-        if (data.draft.amount) setExpenseAmount(data.draft.amount);
+        if (data.draft.amount) {
+          setExpenseAmount(formatCanonicalAmountForInput(data.draft.amount, locale));
+        }
         if (data.draft.description) setExpenseDescription(data.draft.description);
       } else {
         setOcrSuggested(false);
@@ -917,6 +928,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         amount: expenseAmount,
         invoiceNumber: expenseInvoice,
         receiptSha256: receiptMeta?.sha256 ?? null,
+        locale,
       });
       if (!mountedRef.current || scopeRef.current !== callScope) return null;
       if (!outcome.ok) {
@@ -946,6 +958,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
           amount: expenseAmount,
           invoiceNumber: expenseInvoice,
           receiptSha256: receiptMeta?.sha256 ?? null,
+          locale,
         });
         if (!mountedRef.current || scopeRef.current !== callScope) return;
         if (!checked.ok) {
@@ -961,18 +974,22 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         return;
       }
 
-      const outcome = await submitHrSelfTripExpense(baseDeps, {
-        tripRequestId: effectiveTripId,
-        category: expenseCategory,
-        expenseOn,
-        amount: expenseAmount,
-        vendorName: expenseVendor,
-        invoiceNumber: expenseInvoice,
-        description: expenseDescription,
-        receipt: receiptMeta,
-        ocrSuggested,
-        saveAsDraft,
-      });
+      const outcome = await submitHrSelfTripExpense(
+        baseDeps,
+        {
+          tripRequestId: effectiveTripId,
+          category: expenseCategory,
+          expenseOn,
+          amount: expenseAmount,
+          vendorName: expenseVendor,
+          invoiceNumber: expenseInvoice,
+          description: expenseDescription,
+          receipt: receiptMeta,
+          ocrSuggested,
+          saveAsDraft,
+        },
+        locale,
+      );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!outcome.ok) {
         handleActionFailure(outcome, setExpenseError);
@@ -1071,7 +1088,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     try {
       const outcome = await summarizeHrSelfSalaryAdvance(buildAdvanceDeps(callScope), {
         month: advanceMonth,
-        amount: previewAmountStr,
+        amount: formatCanonicalAmountForInput(previewAmountStr, locale),
         installmentMonths: advanceInstallments,
         advanceReasonKind,
         lang: locale,
@@ -1111,7 +1128,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       const outcome = await submitHrSelfSalaryAdvance(
         buildAdvanceDeps(callScope),
         advanceDraft,
-        { allowCapOverrideNote: advanceGuard.showCapOverrideNote },
+        { allowCapOverrideNote: advanceGuard.showCapOverrideNote, locale },
       );
       if (advanceEpochRef.current !== callEpoch || !isAdvanceGateUnlockedForScope(callScope)) {
         return;
@@ -1483,12 +1500,12 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                     : t('hr.tripsAdvance.expenses.captureCameraBtn')
                 }
                 busy={ocrScanning}
-                disabled={isReadOnly || employeeEnded}
+                disabled={isReadOnly || employeeEnded || expenseBusy !== null}
                 onPress={() => void handleScanReceipt('camera')}
               />
               <SecondaryButton
                 label={t('hr.tripsAdvance.expenses.pickLibraryBtn')}
-                disabled={ocrScanning || isReadOnly || employeeEnded}
+                disabled={ocrScanning || isReadOnly || employeeEnded || expenseBusy !== null}
                 onPress={() => void handleScanReceipt('library')}
               />
             </View>
@@ -1532,6 +1549,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 ) : null}
                 <SecondaryButton
                   label={t('hr.tripsAdvance.expenses.clearAttachmentBtn')}
+                  disabled={expenseBusy !== null}
                   onPress={handleClearReceiptAttachment}
                 />
               </Banner>
@@ -1564,6 +1582,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                         end: formatDateShort(tr.endOn, locale),
                       })}
                       selected={effectiveTripId === tr.id}
+                      disabled={expenseBusy !== null}
                       onPress={() => setSelectedTripId(tr.id)}
                     />
                   ))}
@@ -1581,6 +1600,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                     key={cat}
                     label={t(tripExpenseCategoryMessageKey(cat))}
                     selected={expenseCategory === cat}
+                    disabled={expenseBusy !== null}
                     onPress={() => setExpenseCategory(cat)}
                   />
                 ))}
@@ -1594,6 +1614,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={expenseOn}
                 onChangeText={setExpenseOn}
+                editable={expenseBusy === null}
                 placeholder="YYYY-MM-DD"
                 placeholderTextColor={palette.muted}
                 accessibilityLabel={t('hr.tripsAdvance.expenses.expenseOnLabel')}
@@ -1608,6 +1629,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={expenseAmount}
                 onChangeText={setExpenseAmount}
+                editable={expenseBusy === null}
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.expenses.amountPlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1623,6 +1645,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={expenseVendor}
                 onChangeText={setExpenseVendor}
+                editable={expenseBusy === null}
                 maxLength={HR_EXPENSE_VENDOR_MAX}
                 placeholder={t('hr.tripsAdvance.expenses.vendorPlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1638,6 +1661,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={expenseInvoice}
                 onChangeText={setExpenseInvoice}
+                editable={expenseBusy === null}
                 maxLength={HR_EXPENSE_INVOICE_MAX}
                 placeholder={t('hr.tripsAdvance.expenses.invoicePlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1653,6 +1677,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={expenseDescription}
                 onChangeText={setExpenseDescription}
+                editable={expenseBusy === null}
                 multiline
                 maxLength={HR_EXPENSE_DESCRIPTION_MAX}
                 placeholder={t('hr.tripsAdvance.expenses.descriptionPlaceholder')}
@@ -1669,7 +1694,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   : t('hr.tripsAdvance.expenses.checkDuplicateBtn')
               }
               busy={dupChecking}
-              disabled={isReadOnly || employeeEnded}
+              disabled={isReadOnly || employeeEnded || expenseBusy !== null}
               onPress={() => void handleCheckDuplicate()}
             />
 
@@ -1689,6 +1714,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   <CheckboxRow
                     label={t('hr.tripsAdvance.expenses.duplicateAckLabel')}
                     checked={dupAcknowledged}
+                    disabled={expenseBusy !== null}
                     onToggle={() => setDupAcknowledged((prev) => !prev)}
                   />
                 </Banner>

@@ -666,20 +666,27 @@ describe('Biometric salary-advance gate, QueryClient purge, Art. 101 cap, and Ly
 });
 
 describe('Decimal-string money parsing, RPC wrappers, and error mapping', () => {
-  it('parses decimal-string VND amounts accurately without float precision issues', () => {
-    expect(normalizeNonNegativeMoneyInput('', true)).toEqual({ ok: true, value: '0' });
-    expect(normalizeNonNegativeMoneyInput('0', false)).toEqual({ ok: true, value: '0' });
-    expect(normalizePositiveMoneyInput('0')).toEqual({ ok: false });
-    expect(normalizePositiveMoneyInput('1.500.000')).toEqual({ ok: true, value: '1500000' });
-    expect(normalizePositiveMoneyInput('2,500,000.50')).toEqual({ ok: true, value: '2500000.5' });
-    expect(normalizePositiveMoneyInput('999999999999.99')).toEqual({
+  it('parses decimal-string VND amounts strictly by locale without float precision or 1000x ambiguity', () => {
+    expect(normalizeNonNegativeMoneyInput('', true, 'vi')).toEqual({ ok: true, value: '0' });
+    expect(normalizeNonNegativeMoneyInput('0', false, 'vi')).toEqual({ ok: true, value: '0' });
+    expect(normalizePositiveMoneyInput('0', 'vi')).toEqual({ ok: false });
+    // Vietnamese locale: '.' is strictly thousands grouping, ',' is strictly decimal
+    expect(normalizePositiveMoneyInput('1.500.000', 'vi')).toEqual({ ok: true, value: '1500000' });
+    expect(normalizePositiveMoneyInput('1.500', 'vi')).toEqual({ ok: true, value: '1500' });
+    expect(normalizePositiveMoneyInput('1.500,50', 'vi')).toEqual({ ok: true, value: '1500.5' });
+    expect(normalizePositiveMoneyInput('1.50', 'vi')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('1500.000.000', 'vi')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('00.500', 'vi')).toEqual({ ok: false });
+    // English locale: ',' is strictly thousands grouping, '.' is strictly decimal
+    expect(normalizePositiveMoneyInput('2,500,000.50', 'en')).toEqual({ ok: true, value: '2500000.5' });
+    expect(normalizePositiveMoneyInput('999999999999.99', 'en')).toEqual({
       ok: true,
       value: '999999999999.99',
     });
-    expect(normalizePositiveMoneyInput('1000000000000')).toEqual({ ok: false });
-    expect(normalizePositiveMoneyInput('-1000')).toEqual({ ok: false });
-    expect(normalizePositiveMoneyInput('1500.000.000')).toEqual({ ok: false });
-    expect(normalizePositiveMoneyInput('00.500')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('1,50', 'en')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('1.500', 'en')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('1000000000000', 'en')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('-1000', 'vi')).toEqual({ ok: false });
   });
 
   it('wraps trips, duplicate check, draft submit, cancel, and error codes cleanly', async () => {
@@ -773,6 +780,7 @@ describe('Security hygiene, i18n parity, and @ludy/kernel-contract Zod sync', ()
     ];
     const codeOf = (text: string): string =>
       text
+        .replace(/\/\*[\s\S]*?\*\//g, '')
         .split('\n')
         .filter((line) => !line.trim().startsWith('//'))
         .join('\n');

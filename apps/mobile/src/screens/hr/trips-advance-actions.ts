@@ -118,9 +118,10 @@ export async function loadHrSelfBusinessTrips(
 export async function submitHrSelfBusinessTrip(
   deps: HrTripsActionDeps,
   draft: BusinessTripDraft,
+  locale?: Locale,
 ): Promise<HrTripsAdvanceOutcome<HrSelfTripSubmitResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  const built = buildSelfTripSubmitInput(draft);
+  const built = buildSelfTripSubmitInput(draft, locale);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }
@@ -167,7 +168,7 @@ export async function pickReceiptForHrOcr(
 
 /**
  * Memory-only receipt OCR bridge: verifies safe local URI, enforces strict 5 MiB cap and PDF/PNG/JPEG/WebP magic bytes,
- * encodes via pure-TS chunked RFC 4648 base64 (Hermes-safe, no Node Buffer), zeroes raw bytes in `finally`,
+ * encodes via pure-TS chunked RFC 4648 base64 (Hermes-safe, zero Node globals), zeroes raw bytes in `finally`,
  * and never persists raw bytes or base64 locally.
  */
 export async function runHrReceiptOcrAutofill(
@@ -260,6 +261,7 @@ export async function checkHrTripExpenseDuplicate(
     amount: string;
     invoiceNumber?: string | null;
     receiptSha256?: string | null;
+    locale?: Locale;
   },
 ): Promise<HrTripsAdvanceOutcome<HrSelfTripExpenseDuplicateCheckResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
@@ -278,9 +280,10 @@ export async function checkHrTripExpenseDuplicate(
 export async function submitHrSelfTripExpense(
   deps: HrTripsActionDeps,
   draft: TripExpenseDraft,
+  locale?: Locale,
 ): Promise<HrTripsAdvanceOutcome<HrTripExpenseActionResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
-  const built = buildSelfTripExpenseSubmitInput(draft);
+  const built = buildSelfTripExpenseSubmitInput(draft, locale);
   if (!built.ok) {
     return { ok: false, reason: built.reason };
   }
@@ -349,6 +352,7 @@ export async function previewHrSelfSalaryAdvance(
     amount?: string | null;
     installmentMonths?: number;
     advanceReasonKind?: HrSalaryAdvanceReasonKind;
+    locale?: Locale;
   },
 ): Promise<HrTripsAdvanceOutcome<HrSelfAdvancePreviewResult>> {
   const blocked = guardSalaryAdvance<HrSelfAdvancePreviewResult>(deps);
@@ -392,7 +396,7 @@ export async function summarizeHrSelfSalaryAdvance(
 export async function submitHrSelfSalaryAdvance(
   deps: HrSalaryAdvanceActionDeps,
   draft: SalaryAdvanceDraft,
-  options?: { allowCapOverrideNote?: boolean },
+  options?: { allowCapOverrideNote?: boolean; locale?: Locale },
 ): Promise<HrTripsAdvanceOutcome<HrSelfAdvanceSubmitResult>> {
   const blocked = guardSalaryAdvance<HrSelfAdvanceSubmitResult>(deps);
   if (blocked) return blocked;
