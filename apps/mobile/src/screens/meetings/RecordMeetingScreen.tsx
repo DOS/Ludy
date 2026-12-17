@@ -656,6 +656,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
   }
 
+  function resetFormAfterSave() {
+    setTitle('');
+    setPendingAgendaId(null);
+    setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
+    setSelectedProjectId(null);
+    setSelectedPartyId(null);
+    setConsentConfirmed(false);
+    setNoteDraft('');
+    setNoteError(null);
+  }
+
   async function handleStopAndSave() {
     if (busyAction) return;
     setBusyAction('stopping');
@@ -683,6 +694,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
+        setPendingAgendaId(null);
         setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
         return;
       }
@@ -711,14 +723,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      setTitle('');
-      setPendingAgendaId(null);
-      setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
-      setSelectedProjectId(null);
-      setSelectedPartyId(null);
-      setConsentConfirmed(false);
-      setNoteDraft('');
-      setNoteError(null);
+      resetFormAfterSave();
       setFeedback({
         tone: 'info',
         text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
@@ -737,6 +742,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       if (enqueued.ok) {
         heldStore.clear();
         setConfirmingDiscard(false);
+        resetFormAfterSave();
         setFeedback({
           tone: 'info',
           text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
@@ -759,9 +765,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setConfirmingDiscard(true);
       return;
     }
+    const discardedAgendaId = heldRecording.meta.agendaId ?? null;
     const uri = heldRecording.asset.uri;
     heldStore.clear();
     setConfirmingDiscard(false);
+    if (discardedAgendaId && pendingAgendaIdRef.current === discardedAgendaId) {
+      setPendingAgendaId(null);
+    }
     if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
   }
 

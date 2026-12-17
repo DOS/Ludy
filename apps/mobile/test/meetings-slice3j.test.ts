@@ -1252,6 +1252,7 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
 
     // RecordMeetingScreen: prefill uses resolveRecordPrefillDraft, consumedPrefillRef guard, hides unlink when active, and propagates agendaId cleanly.
     expect(recordSource).toContain('resolveRecordPrefillDraft');
+    expect(recordSource).toContain('resetFormAfterSave');
     expect(recordSource).toContain('titleRef.current');
     expect(recordSource).toContain('pendingAgendaIdRef.current');
     expect(recordSource).toContain('consumedPrefillRef');
