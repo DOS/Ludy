@@ -52,7 +52,6 @@ import {
   type DyBundleStatus,
   type DyBundleView,
   type DyReplyDraftItem,
-  type RepStyleHint,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
@@ -1544,14 +1543,13 @@ export const dyBundleApprove = defineCommand({
       ? 'applied'
       : 'partially_applied';
 
-    let styleSignal: RepStyleHint[] = [];
     if (
       requested.includes('reply_draft') &&
       storedItems.replyDraft !== null &&
       effectiveReply !== null &&
       effectiveReply.body !== storedItems.replyDraft.body
     ) {
-      styleSignal = await recordRepStyleEditDelta(ctx, ctx.actor.userId, storedItems.replyDraft.body, effectiveReply.body);
+      await recordRepStyleEditDelta(ctx, ctx.actor.userId, storedItems.replyDraft.body, effectiveReply.body);
     }
 
     await sql`
@@ -1559,7 +1557,6 @@ export const dyBundleApprove = defineCommand({
          SET status = ${nextStatus},
              applied_items = ${requested}::text[],
              edited_before_approve = ${editedBeforeApprove},
-             style_signal = ${styleSignal}::text[],
              decided_by = ${ctx.actor.userId}::uuid,
              decided_at = ${ctx.now},
              updated_at = ${ctx.now}

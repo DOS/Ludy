@@ -7744,14 +7744,14 @@ export const personalDataErase = defineCommand({
 
       // Per-rep Dy writing style optional default sign-off (#9314): clear when mentioning an erased person's name/contact (guarded against short numbers).
       const repSignOffPred = freeTextMatch(probe, sql.ref('rsp.default_sign_off'));
-      const { rows: clearedRepSignOffs } = await sql<{ user_id: string }>`
+      const { rows: clearedRepSignOffs } = await sql<{ id: string }>`
         UPDATE ludy_crm.rep_style_profile rsp
            SET default_sign_off = NULL,
                updated_at = ${ctx.now}
          WHERE rsp.org_id = ${ctx.orgId}::uuid
            AND rsp.default_sign_off IS NOT NULL
            AND ${repSignOffPred}
-         RETURNING rsp.user_id`.execute(ctx.trx);
+         RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));

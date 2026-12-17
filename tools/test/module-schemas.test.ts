@@ -115,10 +115,6 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: "kernel.mcp.conversation_context checks ctx.installed('crm') and ctx.appEnabled('crm') before reading up to 5 open deals in ludy_crm.deal and ludy_crm.pipeline_stage for the thread's party (#9313), returning empty openDeals when CRM is absent or disabled",
   },
-  'packages/kernel/src/mcp-my-proposals.ts': {
-    modules: ['crm'],
-    why: "kernel.mcp.my_proposals checks ctx.installed('crm') and ctx.appEnabled('crm') before reading the calling grant's own MCP-staged rows in ludy_crm.dy_action_bundle (status, edited_before_approve, closed-vocabulary style_signal only, zero PII; #9314), skipping when CRM is absent or disabled",
-  },
   'packages/kernel/src/mcp-wake.ts': {
     modules: ['meetings'],
     why: "kernel.mcp.wake.minutes_targets asks the worker-only definer ludy_meetings.minutes_wake_open one boolean (#4536) when the wake job for a published minutes event runs: the meeting still exists, is still org-visible and its text period is open, so a meeting narrowed, deleted or shredded after the publish sends no id to the grants (the job runs only after meetings checked it is installed and on, apps_off)",

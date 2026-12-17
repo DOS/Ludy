@@ -5,7 +5,6 @@
 //   - Bounded edit-delta capture on crm.dy_bundle.approve when rep edits reply draft (zero customer PII stored)
 //   - External MCP ludy_rep_style_get (crm.mcp.rep_style_get): company ludy.engage.write only, tainted: true, refusals
 //   - engage.proposal_decided outbox event (kernel.proposal.decided) on MCP bundle approve, dismiss, and expire (never builtin)
-//   - ludy_my_proposals (kernel.mcp.my_proposals) surfaces MCP Dy bundles with edited boolean & closed-vocabulary styleSignal
 //   - PDPL personal_data.find / personal_data.erase on default_sign_off (with shortNumber guard) and org_purge cleanup
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -260,9 +259,8 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
     ).rejects.toThrow();
   });
 
-  it('captures closed-vocabulary non-PII style hints on edited bundle approve, emits engage.proposal_decided, and exposes feedback in ludy_my_proposals + ludy_rep_style_get', async () => {
+  it('captures closed-vocabulary non-PII style hints on edited bundle approve, emits engage.proposal_decided, and exposes updated style via ludy_rep_style_get', async () => {
     const engageGrant = await createGrant(orgA, ownerA, 'company', ['ludy.read', 'ludy.engage.write']);
-    const otherGrant = await createGrant(orgA, ownerA, 'company', ['ludy.read', 'ludy.engage.write']);
     const readOnlyGrant = await createGrant(orgA, ownerA, 'company', ['ludy.read']);
     const memberGrant = await createGrant(orgA, memberA1, 'member', ['ludy.read']);
 
@@ -322,7 +320,7 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
         edits: {
           replyDraft: {
             subject: null,
-            body: 'Cảm ơn bạn Trần Văn Khách (0912345678, bi-mat@khach.vn).\n- Báo giá gửi kèm\n- Hẹn gọi lại lúc 15h nhé?',
+            body: 'Cảm ơn bạn Trần Văn Khách (0912345678, bi-mat@example.com).\n- Báo giá gửi kèm\n- Hẹn gọi lại lúc 15h nhé?',
             conversationId: convA,
           },
         },
@@ -337,7 +335,7 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
     expect(updatedStyle.styleHints).toContain('prefer_salutation_ban');
     expect(updatedStyle.styleHints).toContain('prefer_bullet_points');
     expect(JSON.stringify(updatedStyle.styleHints)).not.toContain('0912345678');
-    expect(JSON.stringify(updatedStyle.styleHints)).not.toContain('bi-mat@khach.vn');
+    expect(JSON.stringify(updatedStyle.styleHints)).not.toContain('bi-mat@example.com');
 
     // 4. Outbox carries kernel.proposal.decided for the MCP grant with outcome='approved' (zero PII).
     const decidedEvents = await rows<{ payload: Record<string, unknown> }>(
@@ -351,31 +349,16 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       outcome: 'approved',
     });
 
-    // 5. ludy_my_proposals returns the MCP bundle with edited: true and non-PII styleSignal; isolated from otherGrant!
-    const myProps = await rt.query<{
-      proposals: Array<{
-        id: string;
-        command: string;
-        state: string;
-        edited: boolean;
-        styleSignal: string[] | null;
-      }>;
+    // 5. ludy_rep_style_get reflects the updated closed-vocabulary hints (zero customer PII).
+    const mcpUpdatedStyle = await rt.query<{
+      userId: string;
+      styleHints: string[];
       tainted: true;
-    }>('kernel.mcp.my_proposals', {}, { actor: engageGrant, orgId: orgA });
-    const found = myProps.proposals.find((p) => p.id === staged.id);
-    expect(found).toBeDefined();
-    expect(found!.command).toBe('crm.mcp.dy_bundle_stage');
-    expect(found!.state).toBe('approved');
-    expect(found!.edited).toBe(true);
-    expect(found!.styleSignal).toContain('prefer_salutation_ban');
-    expect(JSON.stringify(found)).not.toContain('0912345678');
-
-    const otherProps = await rt.query<{ proposals: Array<{ id: string }> }>(
-      'kernel.mcp.my_proposals',
-      {},
-      { actor: otherGrant, orgId: orgA },
-    );
-    expect(otherProps.proposals.find((p) => p.id === staged.id)).toBeUndefined();
+    }>('crm.mcp.rep_style_get', { userId: memberA1 }, { actor: engageGrant, orgId: orgA });
+    expect(mcpUpdatedStyle.styleHints).toContain('prefer_salutation_ban');
+    expect(mcpUpdatedStyle.styleHints).toContain('prefer_bullet_points');
+    expect(JSON.stringify(mcpUpdatedStyle)).not.toContain('0912345678');
+    expect(JSON.stringify(mcpUpdatedStyle)).not.toContain('bi-mat@example.com');
 
     // 6. Dismissing an MCP bundle emits kernel.proposal.decided with outcome='rejected'.
     const stagedDismiss = await rt.execute<{ id: string }>(

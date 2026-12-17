@@ -2605,7 +2605,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "33408b4a99772a87d59f1f8a6eec4863140e037dafff011c1f209fff0fa6691f",
-      "outputSchemaSha256": "00900e9cfffab9d5c511542cbe753e251a70c8769a1d9ca099c5aa83e95bb65e"
+      "outputSchemaSha256": "47b1227c0496ccb30a5d8bed3229824bba617ab0e734ff6ebe09ea4559057a8f"
     },
     {
       "name": "ludy_next_step_done",

@@ -1,17 +1,15 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Lightweight PDPL-safe per-rep writing style memory and bundle edit-feedback signal (#9314):
--- 1. ludy_crm.rep_style_profile: per-rep (org_id, user_id) writing style preferences
---    (salutation, length_pref, bounded default_sign_off <= 120 chars, closed-vocabulary style_hints <= 5).
+-- Lightweight PDPL-safe per-rep writing style memory (#9314):
+-- 1. ludy_crm.rep_style_profile: per-rep writing style preferences (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id),
+--    salutation, length_pref, bounded default_sign_off <= 120 chars, closed-vocabulary style_hints <= 5).
 --    apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE, own-user/owner/admin/system/mcp_company read.
--- 2. ludy_crm.dy_action_bundle.style_signal: closed-vocabulary non-PII style signal captured on human approve
---    when the rep edits a reply draft before approval (read by external runtimes via ludy_my_proposals).
--- 3. Restate ludy_crm.dy_action_bundle_guard() to enforce style_signal invariants across INSERT, expire, dismiss, approve, and PDPL scrub.
--- 4. Restate ludy_kernel.org_purge(integer) verbatim from 20270531210000 adding ludy_crm.rep_style_profile.
+-- 2. Restate ludy_kernel.org_purge(integer) verbatim from 20270531210000 adding ludy_crm.rep_style_profile.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_crm.rep_style_profile (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   user_id uuid NOT NULL,
   salutation text NOT NULL DEFAULT 'auto' CHECK (salutation IN ('anh_chi', 'ban', 'auto')),
   length_pref text NOT NULL DEFAULT 'balanced' CHECK (length_pref IN ('short', 'balanced', 'detailed')),
@@ -33,7 +31,8 @@ CREATE TABLE IF NOT EXISTS ludy_crm.rep_style_profile (
   ),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, user_id),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT rep_style_profile_user_uq UNIQUE (org_id, user_id),
   CONSTRAINT rep_style_profile_member_fk
     FOREIGN KEY (org_id, user_id) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE CASCADE
 );
@@ -82,208 +81,6 @@ CREATE POLICY rep_style_profile_delete ON ludy_crm.rep_style_profile AS RESTRICT
     ((SELECT ludy_kernel.ctx_actor_type()) = 'user' AND (user_id = (SELECT ludy_kernel.ctx_user_id()) OR ((SELECT ludy_kernel.ctx_verified()) ->> 'role') IN ('owner', 'admin')))
     OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
   );
-
--- Closed-vocabulary non-PII style signal captured on human bundle approval when reply draft was edited (#9314).
-ALTER TABLE ludy_crm.dy_action_bundle
-  ADD COLUMN IF NOT EXISTS style_signal text[] NOT NULL DEFAULT '{}'::text[];
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_constraint
-    WHERE conname = 'dy_action_bundle_style_signal_ck'
-      AND conrelid = 'ludy_crm.dy_action_bundle'::pg_catalog.regclass
-  ) THEN
-    ALTER TABLE ludy_crm.dy_action_bundle
-      ADD CONSTRAINT dy_action_bundle_style_signal_ck CHECK (
-        pg_catalog.cardinality(style_signal) <= 5
-        AND style_signal <@ ARRAY[
-          'prefer_salutation_anh_chi',
-          'prefer_salutation_ban',
-          'prefer_shorter_replies',
-          'prefer_detailed_replies',
-          'prefer_bullet_points',
-          'prefer_direct_cta',
-          'prefer_warm_closing',
-          'prefer_formal_closing',
-          'include_sign_off',
-          'omit_greeting'
-        ]::text[]
-      );
-  END IF;
-END $$;
-
-GRANT UPDATE (style_signal) ON ludy_crm.dy_action_bundle TO ludy_tenant;
-
-CREATE OR REPLACE FUNCTION ludy_crm.dy_action_bundle_guard() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_ctx jsonb := ludy_kernel.ctx_verified();
-  v_actor text;
-  v_same ludy_crm.dy_action_bundle;
-  v_clearer oid;
-  v_stack text;
-  v_lines text[];
-BEGIN
-  IF TG_OP = 'UPDATE' THEN
-    -- Allow Postgres FK ON DELETE SET NULL cascades from conversation / user cleanup even when no runtime context is set.
-    v_same := NEW;
-    IF OLD.conversation_id IS NOT NULL AND NEW.conversation_id IS NULL THEN
-      v_same.conversation_id := OLD.conversation_id;
-    END IF;
-    IF OLD.decided_by IS NOT NULL AND NEW.decided_by IS NULL THEN
-      v_same.decided_by := OLD.decided_by;
-    END IF;
-    IF pg_catalog.pg_trigger_depth() > 1 AND v_same IS NOT DISTINCT FROM OLD THEN
-      IF OLD.conversation_id IS NOT NULL AND NEW.conversation_id IS NULL THEN
-        IF NEW.source_kind = 'deal_inbound' THEN
-          NEW.items := pg_catalog.jsonb_build_object(
-            'dealNote', pg_catalog.jsonb_build_object('summary', '[đã xóa]', 'nextStep', NULL, 'dueOn', NULL),
-            'replyDraft', NULL,
-            'proposedTask', NULL
-          );
-          IF NEW.status = 'pending' THEN
-            NEW.status := 'dismissed';
-            NEW.decided_at := pg_catalog.now();
-          END IF;
-          NEW.updated_at := pg_catalog.now();
-        ELSIF pg_catalog.jsonb_typeof(NEW.items -> 'replyDraft') = 'object' THEN
-          NEW.items := pg_catalog.jsonb_set(NEW.items, ARRAY['replyDraft', 'conversationId'], 'null'::jsonb, false);
-          NEW.updated_at := pg_catalog.now();
-        END IF;
-      END IF;
-      RETURN NEW;
-    END IF;
-  END IF;
-
-  IF v_ctx IS NULL THEN
-    RETURN NEW;
-  END IF;
-  v_actor := v_ctx ->> 'actor';
-  IF TG_OP = 'INSERT' THEN
-    IF NEW.org_id IS DISTINCT FROM (v_ctx ->> 'org')::uuid THEN
-      RETURN NEW;
-    END IF;
-    IF v_actor NOT IN ('system', 'agent') THEN
-      RETURN NEW;
-    END IF;
-    IF pg_catalog.jsonb_typeof(NEW.items) <> 'object' THEN
-      RAISE EXCEPTION 'DY_BUNDLE_INVALID_ITEMS' USING ERRCODE = '22023';
-    END IF;
-    IF NEW.expires_at <= NEW.created_at
-       OR NEW.expires_at > NEW.created_at + interval '30 days' THEN
-      RAISE EXCEPTION 'DY_BUNDLE_INVALID_EXPIRY' USING ERRCODE = '22023';
-    END IF;
-    IF NEW.source_kind = 'deal_inbound' AND NEW.conversation_id IS NULL THEN
-      RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-    END IF;
-    IF NEW.coworker IS DISTINCT FROM 'sales' OR NEW.status IS DISTINCT FROM 'pending'
-       OR NEW.applied_items IS DISTINCT FROM '{}'::text[] OR NEW.edited_before_approve IS NOT FALSE
-       OR NEW.style_signal IS DISTINCT FROM '{}'::text[]
-       OR NEW.decided_by IS NOT NULL OR NEW.decided_at IS NOT NULL THEN
-      RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-    END IF;
-    IF v_actor = 'agent' THEN
-      IF NEW.origin IS DISTINCT FROM 'mcp' OR NEW.tainted IS NOT TRUE THEN
-        RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-      END IF;
-      NEW.ai_grant_id := (v_ctx ->> 'agent')::uuid;
-      IF NEW.ai_grant_id IS NULL THEN
-        RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-      END IF;
-      RETURN NEW;
-    END IF;
-    IF NEW.origin IS DISTINCT FROM 'builtin' OR NEW.tainted IS NOT TRUE THEN
-      RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-    END IF;
-    NEW.ai_grant_id := NULL;
-    RETURN NEW;
-  END IF;
-
-  IF NEW IS NOT DISTINCT FROM OLD THEN
-    RETURN NEW;
-  END IF;
-
-  IF (NEW.org_id, NEW.id, NEW.deal_id, NEW.party_id, NEW.source_kind, NEW.source_id,
-      NEW.source_occurred_at, NEW.source_version, NEW.context_message_ids, NEW.idempotency_key,
-      NEW.origin, NEW.coworker, NEW.tainted, NEW.ai_grant_id, NEW.agent_run_ref, NEW.wake_event_id,
-      NEW.expires_at, NEW.created_at)
-     IS DISTINCT FROM
-     (OLD.org_id, OLD.id, OLD.deal_id, OLD.party_id, OLD.source_kind, OLD.source_id,
-      OLD.source_occurred_at, OLD.source_version, OLD.context_message_ids, OLD.idempotency_key,
-      OLD.origin, OLD.coworker, OLD.tainted, OLD.ai_grant_id, OLD.agent_run_ref, OLD.wake_event_id,
-      OLD.expires_at, OLD.created_at) THEN
-    RAISE EXCEPTION 'DY_BUNDLE_IMMUTABLE' USING ERRCODE = '42501';
-  END IF;
-
-  IF v_actor = 'system'
-     AND OLD.status = 'pending' AND NEW.status = 'expired'
-     AND NEW.items IS NOT DISTINCT FROM OLD.items
-     AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id
-     AND NEW.decided_by IS NULL AND NEW.decided_at IS NULL
-     AND NEW.edited_before_approve IS FALSE AND NEW.applied_items = '{}'::text[]
-     AND NEW.style_signal = '{}'::text[] THEN
-    RETURN NEW;
-  END IF;
-
-  IF v_actor = 'user'
-     AND OLD.status = 'pending'
-     AND NEW.items IS NOT DISTINCT FROM OLD.items
-     AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id
-     AND NEW.decided_by = (v_ctx ->> 'user')::uuid
-     AND NEW.decided_at IS NOT NULL
-     AND (
-       (NEW.status = 'dismissed' AND NEW.applied_items = '{}'::text[] AND NEW.edited_before_approve IS FALSE AND NEW.style_signal = '{}'::text[])
-       OR (NEW.status IN ('applied', 'partially_applied')
-           AND pg_catalog.cardinality(NEW.applied_items) BETWEEN 1 AND 3
-           AND NEW.applied_items <@ ARRAY['deal_note', 'reply_draft', 'proposed_task']::text[]
-           AND (NEW.edited_before_approve IS TRUE OR NEW.style_signal = '{}'::text[]))
-     ) THEN
-    RETURN NEW;
-  END IF;
-
-  -- PDPL erasure (Pass 1 full sentinel + optional conversation unlink/dismissal; Pass 2 in-place string redaction),
-  -- inbound message removal/purge scrub, and ludy_meetings.meeting_copies_clear(uuid) (including member-recorder redact/delete):
-  IF NEW.decided_by IS NOT DISTINCT FROM OLD.decided_by
-     AND NEW.applied_items IS NOT DISTINCT FROM OLD.applied_items
-     AND NEW.edited_before_approve IS NOT DISTINCT FROM OLD.edited_before_approve
-     AND NEW.style_signal IS NOT DISTINCT FROM OLD.style_signal THEN
-    IF NEW.items = '{"dealNote":{"summary":"[đã xóa]","nextStep":null,"dueOn":null},"replyDraft":null,"proposedTask":null}'::jsonb
-       AND (NEW.conversation_id IS NULL OR NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id)
-       AND (
-         (OLD.status = 'pending' AND NEW.status = 'dismissed' AND NEW.decided_at IS NOT NULL)
-         OR (OLD.status <> 'pending' AND NEW.status IS NOT DISTINCT FROM OLD.status AND NEW.decided_at IS NOT DISTINCT FROM OLD.decided_at)
-       ) THEN
-      IF v_actor = 'system' OR (v_actor = 'user' AND (v_ctx ->> 'role') IN ('owner', 'admin')) THEN
-        RETURN NEW;
-      END IF;
-      IF v_actor = 'user'
-         AND OLD.source_kind = 'meeting_published'
-         AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id THEN
-        v_clearer := (SELECT p.proowner FROM pg_catalog.pg_proc p WHERE p.oid = 'ludy_meetings.meeting_copies_clear(uuid)'::pg_catalog.regprocedure);
-        GET DIAGNOSTICS v_stack = PG_CONTEXT;
-        v_lines := pg_catalog.string_to_array(coalesce(v_stack, ''), E'
-');
-        IF (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER) IS NOT DISTINCT FROM v_clearer
-           AND coalesce(v_lines[1], '') ~ '^PL/pgSQL function ludy_crm.dy_action_bundle_guard() line [0-9]+ at GET DIAGNOSTICS$'
-           AND coalesce(v_lines[2], '') ~ '^SQL statement "UPDATE ludy_crm.dy_action_bundle b SET .*"$'
-           AND coalesce(v_lines[3], '') ~ '^PL/pgSQL function ludy_meetings.meeting_copies_clear(uuid) line [0-9]+ at SQL statement$' THEN
-          RETURN NEW;
-        END IF;
-      END IF;
-    END IF;
-    IF (v_actor = 'system' OR (v_actor = 'user' AND (v_ctx ->> 'role') IN ('owner', 'admin')))
-       AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id
-       AND NEW.status IS NOT DISTINCT FROM OLD.status
-       AND NEW.decided_at IS NOT DISTINCT FROM OLD.decided_at
-       AND pg_catalog.jsonb_typeof(NEW.items) = 'object'
-       AND pg_catalog.strpos(NEW.items::text, '[đã xóa]') > 0 THEN
-      RETURN NEW;
-    END IF;
-  END IF;
-
-  RAISE EXCEPTION 'DY_BUNDLE_FORBIDDEN' USING ERRCODE = '42501';
-END $$;
 
 -- Restate ludy_kernel.org_purge(integer) verbatim from 20270531210000 adding ludy_crm.rep_style_profile.
 -- migration-lint: cross-module #9314 org_purge restates the full cross-module table list from 20270531210000_ludy_kernel_dy_bundle_wake_and_queues.sql to include ludy_crm.rep_style_profile

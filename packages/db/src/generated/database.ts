@@ -1207,7 +1207,6 @@ export interface CrmDyActionBundleTable {
   expires_at: ColumnType<Date, Date | string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  style_signal: Generated<string[]>;
 }
 
 /** ludy_crm.enrichment_connector */
@@ -1539,6 +1538,7 @@ export interface CrmQuoteTable {
 /** ludy_crm.rep_style_profile */
 export interface CrmRepStyleProfileTable {
   org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
   user_id: ColumnType<string, string, NotGranted>;
   salutation: Generated<string>;
   length_pref: Generated<string>;
