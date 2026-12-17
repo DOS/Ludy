@@ -1451,9 +1451,7 @@ async function main(): Promise<void> {
       homeUpcomingEvents = [];
       homeAgendaPrep = [];
       homeAgendaSessionKey = currentAgendaKey;
-      if (homeWindow && !homeWindow.isDestroyed()) {
-        void refreshHomeAgenda();
-      }
+      
     }
     syncHomeRecentMeetings();
     meetingReminderPoller.refreshConfig();
