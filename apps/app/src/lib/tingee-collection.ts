@@ -208,12 +208,17 @@ export function deriveCollectionTrackingSummary(
   let paidSum = money('0');
   for (const intent of sorted) {
     if (intent.status === 'paid') {
-      paidSum = paidSum.plus(money(intent.amount));
+      paidSum = paidSum.plus(money(intent.paidAmount ?? intent.amount));
+    } else if (intent.status === 'partial' && intent.paidAmount) {
+      paidSum = paidSum.plus(money(intent.paidAmount));
     }
   }
 
   const latestIntent = sorted[0] ?? null;
-  const activeIntent = sorted.find((i) => i.status === 'pending') ?? sorted.find((i) => i.status === 'paid') ?? latestIntent;
+  const activeIntent =
+    sorted.find((i) => i.status === 'pending' || i.status === 'partial') ??
+    sorted.find((i) => i.status === 'paid') ??
+    latestIntent;
   const normalizedExpected = normalizeCollectionAmount(expectedInvoiceTotal);
 
   if (reconciled && paidSum.gt(0)) {
@@ -227,7 +232,10 @@ export function deriveCollectionTrackingSummary(
   }
 
   if (paidSum.gt(0)) {
-    const isFull = normalizedExpected === null || paidSum.gte(money(normalizedExpected));
+    const isFull =
+      normalizedExpected === null
+        ? activeIntent?.status !== 'partial'
+        : paidSum.gte(money(normalizedExpected));
     return {
       badge: isFull ? 'paid' : 'partial',
       activeIntent,

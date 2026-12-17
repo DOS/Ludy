@@ -3145,6 +3145,8 @@ export interface FinancePaymentCollectionIntentTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  legal_entity_id: string;
+  paid_amount: Generated<string>;
 }
 
 /** ludy_finance.payment_collection_webhook_event */
@@ -3165,6 +3167,7 @@ export interface FinancePaymentCollectionWebhookEventTable {
   processing_status: Generated<string>;
   proposal_id: string | null;
   received_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  legal_entity_id: string;
 }
 
 /** ludy_finance.payment_reminder_log */
@@ -3740,6 +3743,7 @@ export interface FinanceVirtualAccountAssignmentTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  legal_entity_id: string;
 }
 
 /** ludy_hr.approval_delegation */

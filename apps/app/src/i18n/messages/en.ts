@@ -35569,6 +35569,7 @@ export const en = {
       BANK_FEED_ACCOUNT_UNKNOWN: 'This account is not one the bank feed lists; pick one from its list.',
       BANK_FEED_DISABLED: 'The test bank feed is not turned on for this server.',
       BANK_FEED_TINGEE_DISABLED: 'The Tingee bank feed is not turned on for this server; ask the server administrator to turn it on.',
+      PAYMENT_COLLECTION_PROVIDER_FORBIDDEN: 'Live Tingee payment links and virtual accounts can only be issued by the server, not submitted from the browser.',
       BANK_FEED_CREDENTIALS: 'Tingee did not accept this Client ID or Secret Token; check them in your Tingee portal.',
       BANK_FEED_CLOCK: 'This server\'s clock is too far from Tingee\'s; correct the server time and try again.',
       BANK_FEED_RATE_LIMITED: 'Tingee says too many requests; try again in a few minutes.',
