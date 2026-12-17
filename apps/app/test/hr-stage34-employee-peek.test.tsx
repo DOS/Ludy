@@ -475,6 +475,7 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
   });
 
   afterEach(async () => {
+    await flushMicrotasks();
     await domHarness.teardownScopedDom();
     if (savedLocation) {
       if (savedLocation.had) {
@@ -506,8 +507,11 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     };
 
     const body = domHarness.installScopedDom();
-    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
-    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const doc = globalThis.document as unknown as Record<string, unknown>;
+    doc.oninput = null;
+    doc.onchange = null;
+    doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+    doc.querySelector = (selector: string) => body.querySelector(selector);
 
     const origWinAdd = globalThis.addEventListener as unknown as (
       type: string,
@@ -836,7 +840,7 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     const { container } = await mountPage();
 
     await act(async () => {
-      clickNode(container.querySelectorAll('[data-testid="hr-employee-row"] [data-testid="hr-employee-dept-cell"]')[0]!);
+      clickNode(container.querySelectorAll('[data-testid="hr-employee-row"]')[0]!.querySelector('[data-testid="hr-employee-dept-cell"]')!);
     });
     await flushMicrotasks();
 
@@ -931,7 +935,14 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     const expiringEmp: HrEmployeeSummary = {
       ...EMP_1_SUMMARY,
       contractAlerts: [
-        { code: 'contract_expiring_soon', severity: 'warning', targetDate: '2026-12-30', daysRemaining: 13 },
+        {
+          code: 'contract_expiring_soon',
+          severity: 'warning',
+          targetDate: '2026-12-30',
+          daysRemaining: 13,
+          message: 'Contract expires soon',
+          cite: 'Labor Code 2019 Art. 20',
+        },
       ],
     };
     const { container } = await mountPage({ employees: [expiringEmp, EMP_2_SUMMARY] });
