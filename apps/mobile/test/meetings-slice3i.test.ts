@@ -1098,9 +1098,13 @@ describe('Mobile Meetings Slice 3i component wiring, accessibility, and i18n par
     expect(detailSource).toContain('hasActiveActionItemEdit={hasActionItemMutationLock}');
     expect(draftCardSource).toContain('hasActiveActionItemEdit');
 
-    // 3. DRAFT_STALE preserves draft on transient failure, while access revocation/switch clears all editors.
+    // 3. DRAFT_STALE preserves draft on transient failure (refetch offline must not trigger editor close),
+    // while access revocation / session read-only / switch clears all editors.
     expect(detailSource).toContain('resolveActionItemEditReload');
     expect(detailSource).toContain('shouldCloseMeetingEditors');
+    expect(detailSource).toMatch(/shouldCloseActionEditors\s*=\s*shouldCloseMeetingEditors\(\{\s*accessRevoked,\s*isReadOnly,/);
+    expect(detailSource).not.toMatch(/shouldCloseActionEditors\s*=\s*shouldCloseMeetingEditors\(\{[^}]*?isReadOnly:\s*effectiveReadOnly/);
+    expect(detailSource).toContain('isSessionReadOnly={isReadOnly}');
     expect(detailSource).toContain('actionItemAssigneeSignature');
     expect(detailSource).toContain('resolveNextSelectedSeatId');
     expect(detailSource).toContain('outcome.code !== \'ACTION_ITEM_NOT_FOUND\'');

@@ -144,6 +144,7 @@ function ActionItemCard(props: {
   role: OrgRole;
   locale: Locale;
   isReadOnly: boolean;
+  isSessionReadOnly: boolean;
   chartPositions: readonly ChartPosition[];
   readers: readonly string[];
   recorderUserId: string | null;
@@ -170,6 +171,7 @@ function ActionItemCard(props: {
     role,
     locale,
     isReadOnly,
+    isSessionReadOnly,
     chartPositions,
     readers,
     recorderUserId,
@@ -246,8 +248,9 @@ function ActionItemCard(props: {
     role,
     stage: item.stage,
     status: item.status,
-    isReadOnly,
+    isReadOnly: isSessionReadOnly,
   });
+  const canStartEdit = editable && !isReadOnly;
   const deletable = canDeleteActionItem({
     isRecorder,
     role,
@@ -275,7 +278,7 @@ function ActionItemCard(props: {
   );
 
   function handleStartEdit() {
-    if (!editable || busy || deleting || bulkLocked) return;
+    if (!canStartEdit || busy || deleting || bulkLocked) return;
     editSeqRef.current += 1;
     setEditTitle(item.title);
     setEditWho(item.who);
@@ -308,7 +311,7 @@ function ActionItemCard(props: {
   }
 
   async function handleSubmitEdit() {
-    if (savingEdit || reloadingEdit || isReadOnly || !editable || editConflict || editLockedOut) {
+    if (savingEdit || reloadingEdit || isSessionReadOnly || !editable || editConflict || editLockedOut) {
       return;
     }
     const draft: ActionItemEditDraft = {
@@ -357,7 +360,7 @@ function ActionItemCard(props: {
   }
 
   async function handleReloadLatest() {
-    if (savingEdit || reloadingEdit || isReadOnly) return;
+    if (savingEdit || reloadingEdit || isSessionReadOnly) return;
     const seq = ++editSeqRef.current;
     setReloadingEdit(true);
     try {
@@ -368,7 +371,7 @@ function ActionItemCard(props: {
         itemId: item.id,
         isRecorder,
         role,
-        isReadOnly,
+        isReadOnly: isSessionReadOnly,
       });
       if (resolved.kind === 'preserve-transient-error') {
         setEditErrorText(t('meetings.detail.actionItem.reloadError'));
@@ -482,7 +485,7 @@ function ActionItemCard(props: {
           orgMembers={orgMembers}
           busy={savingEdit}
           reloading={reloadingEdit}
-          isReadOnly={isReadOnly}
+          isReadOnly={isSessionReadOnly}
           showReload={editConflict && editable && !effectiveLockedOut}
           lockedOut={effectiveLockedOut}
           errorText={effectiveEditError}
@@ -604,9 +607,9 @@ function ActionItemCard(props: {
             )
           ) : null}
 
-          {editable || deletable ? (
+          {canStartEdit || deletable ? (
             <View style={styles.actionsRow}>
-              {editable ? (
+              {canStartEdit ? (
                 <SecondaryButton
                   label={t('meetings.detail.actionItem.editButton')}
                   accessibilityLabel={t('meetings.detail.actionItem.editA11y', { title: item.title })}
@@ -1184,13 +1187,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   const shouldCloseRename = shouldCloseMeetingEditors({
     accessRevoked,
-    isReadOnly: effectiveReadOnly,
+    isReadOnly,
     isRecorder: effectiveIsRecorder,
     role,
   });
   const shouldCloseActionEditors = shouldCloseMeetingEditors({
     accessRevoked,
-    isReadOnly: effectiveReadOnly,
+    isReadOnly,
     isRecorder: effectiveIsRecorder,
     role,
     resultsRestricted,
@@ -2529,7 +2532,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     if (renameErrorText) setRenameErrorText(null);
                   }}
                   maxLength={MEETING_TITLE_MAX + 50}
-                  editable={!renamingPending && !effectiveReadOnly}
+                  editable={!renamingPending && !isReadOnly}
                   returnKeyType="done"
                   onSubmitEditing={() => void handleSubmitRenameTitle()}
                   placeholder={t('meetings.detail.rename.placeholder')}
@@ -2556,7 +2559,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         : t('meetings.detail.rename.save')
                     }
                     busy={renamingPending}
-                    disabled={renamingPending || effectiveReadOnly || titleDraft.trim().length === 0}
+                    disabled={renamingPending || isReadOnly || titleDraft.trim().length === 0}
                     onPress={() => void handleSubmitRenameTitle()}
                   />
                   <SecondaryButton
@@ -2815,7 +2818,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 ) : null}
 
-                {canCreateItem && createItemOpen ? (
+                {!shouldCloseActionEditors && createItemOpen ? (
                   <ActionItemForm
                     mode="create"
                     title={createTitle}
@@ -2826,7 +2829,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     attendeeOptions={createAttendeeOptions}
                     orgMembers={orgMembers}
                     busy={creatingItem}
-                    isReadOnly={effectiveReadOnly}
+                    isReadOnly={isReadOnly}
                     errorText={createErrorText}
                     onChangeTitle={(val) => {
                       setCreateTitle(val);
@@ -2880,6 +2883,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       role={role}
                       locale={locale}
                       isReadOnly={effectiveReadOnly}
+                      isSessionReadOnly={isReadOnly}
                       chartPositions={chartPositions}
                       readers={meetingReaders}
                       recorderUserId={meeting?.recorderUserId ?? null}
