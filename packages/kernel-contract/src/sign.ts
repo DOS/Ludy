@@ -25,6 +25,10 @@ import {
   type SignFieldFormula,
   type SignPricingTableConfig,
 } from './sign-field-logic.ts';
+import {
+  zSignFieldValidation,
+  type SignFieldValidation,
+} from './sign-field-validation.ts';
 
 export const SIGN_PAGE_PATH = '/-/sign';
 export const SIGN_DIRECT_PAGE_PATH = '/-/sign/d';
@@ -42,6 +46,10 @@ export const SIGN_SIGNATURE_PNG_MAX_BYTES = 256 * 1024;
 export const SIGN_SIGNATURE_PNG_MAX_WIDTH = 2000;
 export const SIGN_SIGNATURE_PNG_MAX_HEIGHT = 1000;
 export const SIGN_SIGNATURE_PNG_BASE64_MAX = 360_000;
+export const SIGN_IMAGE_PNG_MAX_BYTES = 512 * 1024;
+export const SIGN_IMAGE_PNG_MAX_WIDTH = 2000;
+export const SIGN_IMAGE_PNG_MAX_HEIGHT = 2000;
+export const SIGN_IMAGE_PNG_BASE64_MAX = 700_000;
 export const SIGN_FIELD_TEXT_MAX = 2000;
 export const SIGN_FIELD_OPTIONS_MAX = 50;
 export const SIGN_FIELD_OPTION_CHARS_MAX = 200;
@@ -202,7 +210,7 @@ export const zSignFieldSubmission: z.ZodType<ZSignFieldSubmissionShape, ZSignFie
   fieldId: zId,
   valueText: z.string().max(SIGN_FIELD_TEXT_MAX).optional(),
   valueChecked: z.boolean().optional(),
-  signaturePngBase64: z.string().min(1).max(SIGN_SIGNATURE_PNG_BASE64_MAX).optional(),
+  signaturePngBase64: z.string().min(1).max(SIGN_IMAGE_PNG_BASE64_MAX).optional(),
 });
 
 export type ZSignPublicSubmitInputShape = {
@@ -283,6 +291,7 @@ export interface SignPublicField {
   options?: string[] | SignPricingTableConfig | null;
   condition?: SignFieldCondition | null;
   formula?: SignFieldFormula | null;
+  validation?: SignFieldValidation | null;
   attachment?: SignPublicFieldAttachment | null;
 }
 
@@ -975,6 +984,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export const SIGN_MEMBER_SIGNATURE_KINDS = ['signature', 'initials'] as const;
 export const SIGN_ORG_STAMP_KINDS = ['company', 'title', 'custom'] as const;
@@ -1104,6 +1114,7 @@ function validateSignFieldLogicProps(
     fieldType: (typeof SIGN_FIELD_TYPES)[number];
     condition?: SignFieldCondition | null | undefined;
     formula?: SignFieldFormula | null | undefined;
+    validation?: SignFieldValidation | null | undefined;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -1127,6 +1138,13 @@ function validateSignFieldLogicProps(
       code: 'custom',
       path: ['formula'],
       message: 'Only formula fields may define a formula',
+    });
+  }
+  if (item.validation !== undefined && item.validation !== null && item.fieldType !== 'text') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['validation'],
+      message: 'Text validation is only allowed on text fields',
     });
   }
 }
@@ -2069,6 +2087,7 @@ export const zSignEnvelopeDetail = z.strictObject({
       options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
       condition: zSignFieldCondition.nullable().optional(),
       formula: zSignFieldFormula.nullable().optional(),
+      validation: zSignFieldValidation.nullable().optional(),
       valueText: z.string().nullable(),
       valueChecked: z.boolean().nullable(),
       attachmentFileId: zId.nullable().optional(),
@@ -2646,6 +2665,7 @@ export const zSignFieldItemInput = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    validation: zSignFieldValidation.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     validateSignFieldTypeOptions(item, ctx);
@@ -2947,6 +2967,7 @@ export const zSignTemplateFieldRecord = z.strictObject({
   options: z.union([z.array(z.string()), zSignPricingTableConfig]).nullable().optional(),
   condition: zSignFieldCondition.nullable().optional(),
   formula: zSignFieldFormula.nullable().optional(),
+  validation: zSignFieldValidation.nullable().optional(),
 });
 
 export const zSignTemplateDocumentSummary = z.strictObject({
@@ -3223,6 +3244,7 @@ export const zSignTemplateFieldItemInput = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    validation: zSignFieldValidation.nullable().optional(),
   })
   .superRefine((item, ctx) => {
     if (!item.templateRoleId && !item.roleKey) {

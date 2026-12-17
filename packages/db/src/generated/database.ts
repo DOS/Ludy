@@ -8495,6 +8495,7 @@ export interface SignFieldTable {
   field_key: string | null;
   condition_json: ColumnType<unknown, string | null | undefined, string | null>;
   formula_json: ColumnType<unknown, string | null | undefined, string | null>;
+  validation_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.folder */
@@ -8731,6 +8732,7 @@ export interface SignTemplateFieldTable {
   field_key: string | null;
   condition_json: ColumnType<unknown, string | null | undefined, string | null>;
   formula_json: ColumnType<unknown, string | null | undefined, string | null>;
+  validation_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_sign.template_role */

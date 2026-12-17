@@ -104,6 +104,7 @@ export * from './today.ts';
 export * from './home-layout.ts';
 export * from './coworkers.ts';
 export * from './sign-field-logic.ts';
+export * from './sign-field-validation.ts';
 export * from './sign-approval.ts';
 export * from './sign.ts';
 export * from './projects-comms.ts';

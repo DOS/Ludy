@@ -46,6 +46,7 @@ import {
 } from '../../lib/sign-template-studio.ts';
 import { FieldLogicEditor } from './field-logic-editor.tsx';
 import { FieldOptionsAndAttachmentEditor } from './field-options-editor.tsx';
+import { FieldValidationEditor } from './field-validation-editor.tsx';
 import { PricingTableConfigEditor } from './field-placer.tsx';
 import { SignPrepareStudio } from './sign-prepare-studio.tsx';
 
@@ -588,6 +589,15 @@ export function SignTemplateStudioAdapter({
           }
         />
       ) : null}
+
+      <FieldValidationEditor
+        fieldType={selectedField.fieldType}
+        validation={selectedField.validation}
+        disabled={savingFields}
+        onChangeValidation={(nextValidation) =>
+          onPatchSelectedField(selectedField.localId, { validation: nextValidation })
+        }
+      />
 
       {!savingFields ? (
         <FieldLogicEditor

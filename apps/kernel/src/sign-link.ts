@@ -15,12 +15,17 @@ import {
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
+  SIGN_IMAGE_PNG_BASE64_MAX,
+  SIGN_IMAGE_PNG_MAX_BYTES,
+  SIGN_IMAGE_PNG_MAX_HEIGHT,
+  SIGN_IMAGE_PNG_MAX_WIDTH,
   SIGN_NUMERIC_MAX_LENGTH,
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
   parseSignPricingTableComputed,
   serializeSignPricingTableComputed,
+  validateSignTextFieldValue,
   zSignPublicCommentInput,
   zSignPublicDeclineInput,
   zSignPublicDelegateInput,
@@ -39,6 +44,7 @@ import {
   type SignFieldAnswerInput,
   type SignFieldCondition,
   type SignFieldFormula,
+  type SignFieldValidation,
   type SignPublicAttachmentUploadResult,
   type SignPublicBranding,
   type SignPublicCommentItem,
@@ -67,6 +73,7 @@ import {
   pngCrc32,
   sanitizeSignUserAgent,
   validPngColorAndDepth,
+  validatePngBase64,
   validatePngScanlines,
   validateSignaturePngBase64,
   buildAuditCertificateAnchorLines,
@@ -817,11 +824,7 @@ export async function runSignSubmit(
     );
   }
 
-  const cleanFields = parsed.data.fields.map((field) => {
-    if (field.signaturePngBase64 === undefined) return field;
-    const validated = validateSignaturePngBase64(field.signaturePngBase64);
-    return { ...field, signaturePngBase64: validated.base64 };
-  });
+  const rawFields = parsed.data.fields;
 
   interface SubmitContextField {
     id: string;
@@ -833,6 +836,7 @@ export async function runSignSubmit(
     options?: unknown;
     condition: SignFieldCondition | null;
     formula: SignFieldFormula | null;
+    validation?: SignFieldValidation | null;
     hasAttachment: boolean;
   }
 
@@ -903,11 +907,25 @@ export async function runSignSubmit(
   ):
     | {
         ok: true;
-        fieldsToSend: typeof cleanFields;
+        fieldsToSend: typeof rawFields;
         serverEval: ServerEvalPayload | null;
       }
     | { ok: false; message: string } => {
     const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
+    const cleanFields = rawFields.map((field) => {
+      if (field.signaturePngBase64 === undefined) return field;
+      const meta = ctxFieldById.get(field.fieldId);
+      const validated =
+        meta?.fieldType === 'image'
+          ? validatePngBase64(field.signaturePngBase64, {
+              maxBytes: SIGN_IMAGE_PNG_MAX_BYTES,
+              maxBase64Chars: SIGN_IMAGE_PNG_BASE64_MAX,
+              maxWidth: SIGN_IMAGE_PNG_MAX_WIDTH,
+              maxHeight: SIGN_IMAGE_PNG_MAX_HEIGHT,
+            })
+          : validateSignaturePngBase64(field.signaturePngBase64);
+      return { ...field, signaturePngBase64: validated.base64 };
+    });
     const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
 
     // Validate all submitted number fields upfront before evaluating any formulas or conditions.
@@ -984,6 +1002,19 @@ export async function runSignSubmit(
           ? { computedPricingTables: serializedPricingTables }
           : {}),
       };
+    }
+
+    // Authoritative server-side text validation on visible text fields (skipping hidden conditional fields).
+    for (const f of submitCtx.fields) {
+      if (hiddenSet.has(f.id)) continue;
+      if (f.fieldType !== 'text' || !f.validation) continue;
+      const sub = submittedById.get(f.id);
+      const effectiveText =
+        sub && sub.valueText !== undefined ? sub.valueText : (f.valueText ?? '');
+      const check = validateSignTextFieldValue(effectiveText, f.validation);
+      if (!check.ok) {
+        return { ok: false, message: `Field ${f.id}: ${check.message}` };
+      }
     }
 
     if (submitCtx.formulaDeposit) {
@@ -1118,7 +1149,7 @@ export async function runSignSubmit(
   }
 
   const executeSqlSubmit = async (
-    fieldsToSend: typeof cleanFields,
+    fieldsToSend: typeof rawFields,
     serverEval: ServerEvalPayload | null,
   ): Promise<SqlSubmitRow> =>
     runtime.orgless(async (db) => {
