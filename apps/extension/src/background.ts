@@ -25,12 +25,15 @@ import {
   type StartRequest,
   type StopReply,
 } from './messages.ts';
-import { createClient } from './api.ts';
+import { createClient, LudyError } from './api.ts';
 import { formatClock } from '@ludy/meeting-recorder';
 import { T } from './strings.ts';
 import { detectActiveMeetingTab, meetingPlatformLabel } from './meeting-detect.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
+const OFFSCREEN_REASONS = ['USER_MEDIA', 'AUDIO_PLAYBACK'];
+const OFFSCREEN_JUSTIFICATION = 'Ghi âm tab họp và micro khi người dùng bấm ghi';
+const OFFSCREEN_COLD_START_DELAYS_MS = [100, 200, 300, 400, 500] as const;
 
 // Defence in depth for the bearer token (#5854): chrome.storage.local is readable from content-script contexts by default.
 // The extension has no content scripts (manifest-policy.ts refuses them); this keeps it so even if one is added later or
@@ -50,22 +53,55 @@ async function closeOffscreen(): Promise<void> {
   await chrome.offscreen?.closeDocument?.().catch(() => undefined);
 }
 
+const errorMessageOf = (error: unknown): string =>
+  error instanceof Error
+    ? error.message
+    : typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string'
+      ? (error as { message: string }).message
+      : '';
+
 const isNoReceiverError = (error: unknown): boolean =>
-  error instanceof Error && /Receiving end does not exist|Could not establish connection/i.test(error.message);
+  /Receiving end does not exist|Could not establish connection/i.test(errorMessageOf(error));
 
 async function ensureOffscreen(): Promise<void> {
   if (typeof chrome.runtime.getContexts === 'function') {
     const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
     if (open.length > 0) return;
-    await chrome.offscreen.createDocument({ url: OFFSCREEN_PATH, reasons: ['USER_MEDIA'], justification: 'Ghi âm tab họp và micro khi người dùng bấm ghi' });
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_PATH,
+      reasons: [...OFFSCREEN_REASONS],
+      justification: OFFSCREEN_JUSTIFICATION,
+    });
     return;
   }
   const hasDoc = await chrome.runtime
     .sendMessage({ target: 'offscreen', type: 'capture-status' })
     .then((r) => Boolean(r), (err) => !isNoReceiverError(err));
   if (!hasDoc) {
-    await chrome.offscreen.createDocument({ url: OFFSCREEN_PATH, reasons: ['USER_MEDIA'], justification: 'Ghi âm tab họp và micro khi người dùng bấm ghi' });
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_PATH,
+      reasons: [...OFFSCREEN_REASONS],
+      justification: OFFSCREEN_JUSTIFICATION,
+    });
   }
+}
+
+async function sendCaptureStartToOffscreen(message: CaptureStart): Promise<StartReply> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= OFFSCREEN_COLD_START_DELAYS_MS.length; attempt += 1) {
+    try {
+      const reply = (await chrome.runtime.sendMessage(message)) as StartReply | undefined;
+      if (reply && typeof reply.ok === 'boolean') return reply;
+      return { ok: false, reason: 'setup' };
+    } catch (error) {
+      if (!isNoReceiverError(error) || attempt === OFFSCREEN_COLD_START_DELAYS_MS.length) {
+        throw error;
+      }
+      lastError = error;
+      await new Promise<void>((resolve) => setTimeout(resolve, OFFSCREEN_COLD_START_DELAYS_MS[attempt]));
+    }
+  }
+  throw lastError;
 }
 
 let badgeGeneration = 0;
@@ -264,12 +300,27 @@ async function start(request: StartRequest): Promise<StartReply> {
   if (!account || state.enabled.meetings !== true) return { ok: false, reason: 'signedOut' };
   if (!(await chrome.permissions.contains({ permissions: ['tabCapture', 'offscreen'] }))) return { ok: false, reason: 'permission' };
   const client = createClient(state.apiAddress, account.token);
-  const [{ uploads }, me] = await Promise.all([
+  let meError: unknown = null;
+  const [{ uploads }, me, offscreenReady] = await Promise.all([
     client.config({ signal: AbortSignal.timeout(START_NETWORK_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const })),
-    client.me({ signal: AbortSignal.timeout(START_NETWORK_TIMEOUT_MS) }).catch(() => null),
+    client.me({ signal: AbortSignal.timeout(START_NETWORK_TIMEOUT_MS) }).catch((error: unknown) => {
+      meError = error;
+      return null;
+    }),
+    ensureOffscreen().then(
+      () => true,
+      () => false,
+    ),
   ]);
+  if (meError instanceof LudyError && meError.status === 401) {
+    await closeOffscreen();
+    return { ok: false, reason: 'signedOut' };
+  }
   // Never start an unrecoverable recording without a verified owner tokenId (#4725).
-  if (!me?.tokenId || me.orgId !== account.orgId) return { ok: false, reason: 'setup' };
+  if (!me?.tokenId || me.orgId !== account.orgId || !offscreenReady) {
+    await closeOffscreen();
+    return { ok: false, reason: 'setup' };
+  }
   if (account.tokenId !== me.tokenId) {
     const currentState = await loadState(chrome.storage.local);
     const currentAccount = currentState.accounts[account.orgId];
@@ -280,7 +331,6 @@ async function start(request: StartRequest): Promise<StartReply> {
       }).catch(() => undefined);
     }
   }
-  await ensureOffscreen();
   const message: CaptureStart = {
     target: 'offscreen',
     type: 'capture-start',
@@ -301,7 +351,13 @@ async function start(request: StartRequest): Promise<StartReply> {
     ...(request.projectId ? { projectId: request.projectId } : {}),
     ...(request.partyId ? { partyId: request.partyId } : {}),
   };
-  const reply = (await chrome.runtime.sendMessage(message)) as StartReply;
+  let reply: StartReply;
+  try {
+    reply = await sendCaptureStartToOffscreen(message);
+  } catch {
+    await closeOffscreen();
+    return { ok: false, reason: 'setup' };
+  }
   if (!reply.ok) {
     await closeOffscreen();
     return reply;
@@ -316,8 +372,9 @@ async function start(request: StartRequest): Promise<StartReply> {
     meetingId: reply.meetingId,
     title: request.title.trim(),
     startedAt: reply.startedAt,
-    keepVideo: request.keepVideo,
+    keepVideo: reply.videoMissing ? false : request.keepVideo,
     micMissing: reply.micMissing,
+    ...(reply.videoMissing ? { videoMissing: true } : {}),
     ...scope,
   };
   await chrome.storage.local.set({
@@ -339,8 +396,18 @@ async function isOffscreenOpen(): Promise<boolean | 'unknown'> {
   }
 }
 
+let startInFlight: Promise<StartReply> | null = null;
 let stopInFlight: Promise<StopReply> | null = null;
 let pauseInFlight: Promise<PauseReply> | null = null;
+
+function startLocked(request: StartRequest): Promise<StartReply> {
+  if (startInFlight || stopInFlight) return Promise.resolve({ ok: false, reason: 'busy' });
+  const task = start(request).finally(() => {
+    if (startInFlight === task) startInFlight = null;
+  });
+  startInFlight = task;
+  return task;
+}
 
 function setPaused(wantPaused: boolean): Promise<PauseReply> {
   if (stopInFlight) return Promise.resolve({ ok: false, reason: 'idle' });
@@ -390,6 +457,7 @@ async function runPauseToggle(wantPaused: boolean): Promise<PauseReply> {
     startedAt: latest.startedAt,
     keepVideo: latest.keepVideo,
     micMissing: latest.micMissing,
+    ...(latest.videoMissing ? { videoMissing: true } : {}),
     ...(latest.orgId ? { orgId: latest.orgId } : {}),
     ...(latest.address ? { address: latest.address } : {}),
     ...(latest.tokenId ? { tokenId: latest.tokenId } : {}),
@@ -509,7 +577,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       respond({ ok: false, reason: 'invalid' } satisfies StartReply);
       return undefined;
     }
-    void start(request).then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
+    void startLocked(request).then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
     return true;
   }
   if (message.type === 'stop') {

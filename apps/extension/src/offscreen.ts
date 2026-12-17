@@ -44,8 +44,14 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
         if (running.isPaused?.()) return;
         void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
       }, 1000);
-      return { ok: true, meetingId: current.meetingId, startedAt: current.startedAt, micMissing: current.micMissing };
-    })().then(respond);
+      return {
+        ok: true,
+        meetingId: current.meetingId,
+        startedAt: current.startedAt,
+        micMissing: current.micMissing,
+        ...(current.videoMissing ? { videoMissing: true } : {}),
+      };
+    })().then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
     return true;
   }
   if (message.type === 'capture-pause') {
