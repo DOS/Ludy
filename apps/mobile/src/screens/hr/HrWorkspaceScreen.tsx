@@ -114,12 +114,14 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       });
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug;
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
       if (!stillActive) {
         throw new Error('stale-session');
       }
@@ -263,6 +265,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
           onScopeRevoked={(reason) => {
+            qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
             if (reason === 'not-linked') {
               setChildRevokedReason('not-linked');
               void profileQuery.refetch();

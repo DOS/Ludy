@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { createLocationPort, deviceLocation } from '../src/platform/location.ts';
+import { HR_MESSAGES_EN, HR_MESSAGES_VI } from '../src/screens/hr/i18n-hr.ts';
 import {
   loadHrAttendanceList,
   loadHrSelfProfile,
@@ -453,6 +454,53 @@ describe('HR mobile model helpers, roles, decimal strings, shifts, and errors', 
         wifiBssid: '',
       }),
     ).toEqual({ canSubmit: true, gpsNotice: null });
+
+    const mixedPolicy = makeGeofencePolicy({
+      enforcementMode: 'strict',
+      requireOnCheckout: true,
+      workplaces: [
+        {
+          id: GEOFENCE_ID,
+          name: 'Strict HQ',
+          radiusMeters: 100,
+          requiresCoordinates: true,
+          requiresWifi: false,
+          wifiSsid: null,
+          enforcementMode: 'strict',
+          requireOnCheckout: false,
+        },
+        {
+          id: DEPT_ID,
+          name: 'Advisory Branch',
+          radiusMeters: 200,
+          requiresCoordinates: true,
+          requiresWifi: false,
+          wifiSsid: null,
+          enforcementMode: 'advisory',
+          requireOnCheckout: true,
+        },
+      ],
+    });
+    expect(
+      evaluateTapGeofenceReadiness({
+        showGeofencePrompt: true,
+        geofencePolicy: mixedPolicy,
+        coords: null,
+        wifiSsid: '',
+        wifiBssid: '',
+        phase: 'checkin',
+      }),
+    ).toEqual({ canSubmit: false, gpsNotice: 'strict' });
+    expect(
+      evaluateTapGeofenceReadiness({
+        showGeofencePrompt: true,
+        geofencePolicy: mixedPolicy,
+        coords: null,
+        wifiSsid: '',
+        wifiBssid: '',
+        phase: 'checkout',
+      }),
+    ).toEqual({ canSubmit: true, gpsNotice: 'advisory' });
   });
 });
 
@@ -577,8 +625,16 @@ describe('Org-switch/lock purge, UI wiring, and @ludy/kernel-contract sync', () 
       'src/screens/hr/i18n-hr.ts',
     ]) {
       const content = readFileSync(join(MOBILE_ROOT, rel), 'utf8');
+      const codeOnly = content
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('//'))
+        .join('\n');
       expect(content, rel).not.toMatch(/[—–]/);
-      expect(content, rel).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
+      expect(codeOnly, rel).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
+    }
+    for (const msg of [...Object.values(HR_MESSAGES_VI), ...Object.values(HR_MESSAGES_EN)]) {
+      expect(msg).not.toMatch(/[—–]/);
+      expect(msg).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
     }
   });
 

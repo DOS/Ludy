@@ -551,13 +551,28 @@ export function evaluateTapGeofenceReadiness(options: {
   coords: OneShotCoords | null;
   wifiSsid: string;
   wifiBssid: string;
+  phase?: 'checkin' | 'checkout';
 }): { canSubmit: boolean; gpsNotice: 'advisory' | 'strict' | null } {
   if (!options.showGeofencePrompt || !options.geofencePolicy) {
     return { canSubmit: true, gpsNotice: null };
   }
+  const phase = options.phase ?? 'checkin';
+  const relevantWorkplaces =
+    phase === 'checkout'
+      ? options.geofencePolicy.workplaces.filter((w) => w.requireOnCheckout)
+      : options.geofencePolicy.workplaces;
+  const requiresCoordinates =
+    relevantWorkplaces.length > 0
+      ? relevantWorkplaces.some((w) => w.requiresCoordinates)
+      : options.geofencePolicy.requiresCoordinates;
+  const isStrict =
+    relevantWorkplaces.length > 0
+      ? relevantWorkplaces.some((w) => w.enforcementMode === 'strict')
+      : options.geofencePolicy.enforcementMode === 'strict';
+
   const hasWifi = options.wifiSsid.trim().length > 0 || options.wifiBssid.trim().length > 0;
-  if (!options.coords && options.geofencePolicy.requiresCoordinates && !hasWifi) {
-    if (options.geofencePolicy.enforcementMode === 'strict') {
+  if (!options.coords && requiresCoordinates && !hasWifi) {
+    if (isStrict) {
       return { canSubmit: false, gpsNotice: 'strict' };
     }
     return { canSubmit: true, gpsNotice: 'advisory' };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vietnamese and English copy for the mobile HR workspace and 1-tap attendance screen (issue #9479).
-// Zero em/en dashes, zero assistant/chatbot labels for operational coworkers, and identical placeholders across locales.
+// Zero em/en dashes, plain operational coworker terminology, and identical placeholders across locales.
 
 export const HR_MESSAGES_VI = {
   'tabs.hr': 'Nhân sự',

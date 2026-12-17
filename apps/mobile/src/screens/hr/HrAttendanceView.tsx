@@ -191,11 +191,26 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+
+  function isScopeActive(expectedScope: string): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      mountedRef.current &&
+      scopeRef.current === expectedScope &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (!userId || bound === null || bound === userId)
+    );
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -219,6 +234,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setActionError(null);
     setActionSuccess(null);
     setNeedsMfaStepUp(false);
+    setVerifyingMfa(false);
+    setMfaFeedback(null);
   }, [serverUrl, orgSlug, userId]);
 
   const attendanceQueryKey = useMemo(
@@ -242,12 +259,14 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug;
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
       if (!stillActive) {
         throw new Error('stale-session');
       }
@@ -259,7 +278,6 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           outcome.reason === 'not-linked' ||
           outcome.reason === 'forbidden'
         ) {
-          qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
           onScopeRevoked?.(outcome.reason);
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
@@ -299,16 +317,26 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug;
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
       if (!stillActive) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
+        if (
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-linked' ||
+          outcome.reason === 'forbidden'
+        ) {
+          onScopeRevoked?.(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
       }
       return outcome.value;
@@ -354,28 +382,39 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       return null;
     } finally {
-      if (mountedRef.current) setCapturingGps(false);
+      if (mountedRef.current && scopeRef.current === callScope) setCapturingGps(false);
     }
   }
 
   async function handleManualCaptureGps() {
     if (pending || isReadOnly) return;
     setActionError(null);
+    const callScope = scopeRef.current;
     const coords = await captureOneShotCoords();
-    if (!mountedRef.current || scopeRef.current !== currentScope) return;
+    if (!mountedRef.current || scopeRef.current !== callScope) return;
     if (coords) {
       setTapReadinessNotice(null);
-    } else if (geofencePolicy?.enforcementMode === 'strict') {
-      setTapReadinessNotice('strict');
     } else {
-      setTapReadinessNotice('advisory');
+      const readiness = evaluateTapGeofenceReadiness({
+        showGeofencePrompt: uiState.showGeofencePrompt,
+        geofencePolicy,
+        coords: null,
+        wifiSsid,
+        wifiBssid,
+        phase: uiState.canCheckOut ? 'checkout' : 'checkin',
+      });
+      setTapReadinessNotice(readiness.gpsNotice ?? 'advisory');
     }
   }
 
-  async function resolveSignalAtTap(): Promise<{ coords: OneShotCoords | null } | null> {
+  async function resolveSignalAtTap(
+    phase: 'checkin' | 'checkout',
+  ): Promise<{ coords: OneShotCoords | null } | null> {
+    const callScope = scopeRef.current;
     let coords = capturedCoords;
     if (uiState.showGeofencePrompt && geofencePolicy?.requiresCoordinates && !coords) {
       coords = await captureOneShotCoords();
+      if (!mountedRef.current || scopeRef.current !== callScope) return null;
     }
     const readiness = evaluateTapGeofenceReadiness({
       showGeofencePrompt: uiState.showGeofencePrompt,
@@ -383,6 +422,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       coords,
       wifiSsid,
       wifiBssid,
+      phase,
     });
     setTapReadinessNotice(readiness.gpsNotice);
     if (!readiness.canSubmit) return null;
@@ -396,6 +436,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     if (outcome.ok) {
       resetAfterTapSuccess();
       setNeedsMfaStepUp(false);
+      setMfaFeedback(null);
       setActionSuccess(
         kind === 'checkout' ? t('hr.attendance.success.checkedOut') : t('hr.attendance.success.checkedIn'),
       );
@@ -404,6 +445,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
 
     if (outcome.reason === 'kernel-step-up') {
       setNeedsMfaStepUp(true);
+      setMfaFeedback(null);
       setActionError(t('stepUp.kernelMfaPrompt'));
       return false;
     }
@@ -417,70 +459,36 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       return false;
     }
     setActionError(t(hrFailureMessageKey(outcome.reason, geofencePolicy?.enforcementMode)));
-    if (outcome.reason === 'already-checked-in' || outcome.reason === 'already-checked-out') {
+    if (
+      outcome.reason === 'already-checked-in' ||
+      outcome.reason === 'already-checked-out' ||
+      outcome.reason === 'not-checked-in'
+    ) {
+      void attendanceQuery.refetch();
+    } else if (outcome.reason === 'employee-ended') {
+      void qc.invalidateQueries({ queryKey: ['hr', 'profile', serverUrl, orgSlug] });
       void attendanceQuery.refetch();
     }
     return false;
   }
 
-  async function handleWebCheckIn() {
+  async function submitCheckIn(method: 'web' | 'qr') {
     if (pending || isReadOnly) return;
     setActionError(null);
     setActionSuccess(null);
     setNeedsMfaStepUp(false);
+    setMfaFeedback(null);
 
-    const signal = await resolveSignalAtTap();
-    if (!signal || !mountedRef.current || scopeRef.current !== currentScope) return;
-
-    setSubmittingKind('web');
-    try {
-      const outcome = await submitHrCheckIn(
-        {
-          client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
-        },
-        {
-          method: 'web',
-          note,
-          coords: signal.coords,
-          wifiSsid,
-          wifiBssid,
-        },
-      );
-      const cur = session.state();
-      if (
-        !mountedRef.current ||
-        scopeRef.current !== currentScope ||
-        cur.status !== 'active' ||
-        cur.serverUrl !== serverUrl ||
-        cur.orgSlug !== orgSlug
-      ) {
-        return;
-      }
-      if (handleActionOutcome(outcome, 'checkin')) {
-        await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
-      }
-    } finally {
-      if (mountedRef.current) setSubmittingKind(null);
-    }
-  }
-
-  async function handleQrCheckIn() {
-    if (pending || isReadOnly) return;
-    setActionError(null);
-    setActionSuccess(null);
-    setNeedsMfaStepUp(false);
-
-    if (!qrToken.trim()) {
+    if (method === 'qr' && !qrToken.trim()) {
       setActionError(t('hr.attendance.error.qrRequired'));
       return;
     }
 
-    const signal = await resolveSignalAtTap();
-    if (!signal || !mountedRef.current || scopeRef.current !== currentScope) return;
+    const callScope = scopeRef.current;
+    const signal = await resolveSignalAtTap('checkin');
+    if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
 
-    setSubmittingKind('qr');
+    setSubmittingKind(method);
     try {
       const outcome = await submitHrCheckIn(
         {
@@ -489,29 +497,22 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
-          method: 'qr',
-          qrToken,
+          method,
+          ...(method === 'qr' ? { qrToken } : {}),
           note,
           coords: signal.coords,
           wifiSsid,
           wifiBssid,
         },
       );
-      const cur = session.state();
-      if (
-        !mountedRef.current ||
-        scopeRef.current !== currentScope ||
-        cur.status !== 'active' ||
-        cur.serverUrl !== serverUrl ||
-        cur.orgSlug !== orgSlug
-      ) {
+      if (!isScopeActive(callScope)) {
         return;
       }
       if (handleActionOutcome(outcome, 'checkin')) {
         await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
       }
     } finally {
-      if (mountedRef.current) setSubmittingKind(null);
+      if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
   }
 
@@ -520,10 +521,12 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setActionError(null);
     setActionSuccess(null);
     setNeedsMfaStepUp(false);
+    setMfaFeedback(null);
 
+    const callScope = scopeRef.current;
     const targetWorkDate = uiState.activeOpenLog.workDate;
-    const signal = await resolveSignalAtTap();
-    if (!signal || !mountedRef.current || scopeRef.current !== currentScope) return;
+    const signal = await resolveSignalAtTap('checkout');
+    if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
 
     setSubmittingKind('checkout');
     try {
@@ -541,32 +544,27 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           wifiBssid,
         },
       );
-      const cur = session.state();
-      if (
-        !mountedRef.current ||
-        scopeRef.current !== currentScope ||
-        cur.status !== 'active' ||
-        cur.serverUrl !== serverUrl ||
-        cur.orgSlug !== orgSlug
-      ) {
+      if (!isScopeActive(callScope)) {
         return;
       }
       if (handleActionOutcome(outcome, 'checkout')) {
         await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
       }
     } finally {
-      if (mountedRef.current) setSubmittingKind(null);
+      if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
   }
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
+    const callScope = scopeRef.current;
     setVerifyingMfa(true);
+    setMfaFeedback(null);
     try {
       const mfa = await session.stepUpMfa();
-      if (!mountedRef.current || scopeRef.current !== currentScope) return;
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!mfa.ok) {
-        setActionError(
+        setMfaFeedback(
           mfa.reason === 'cancelled'
             ? t('stepUp.mfaCancelled')
             : mfa.reason === 'account-mismatch'
@@ -577,16 +575,20 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       setNeedsMfaStepUp(false);
       setActionError(null);
+      setMfaFeedback(null);
       await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+      await attendanceQuery.refetch();
     } finally {
-      if (mountedRef.current) setVerifyingMfa(false);
+      if (mountedRef.current && scopeRef.current === callScope) setVerifyingMfa(false);
     }
   }
 
   function handleRefresh() {
     if (isReadOnly) return;
     setActionError(null);
+    setActionSuccess(null);
+    setMfaFeedback(null);
     void attendanceQuery.refetch();
     void shiftsQuery.refetch();
   }
@@ -645,11 +647,14 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
             {t(hrFailureMessageKey(attendanceErrorReason ?? 'refused'))}
           </Body>
           {attendanceErrorReason === 'kernel-step-up' ? (
-            <PrimaryButton
-              label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
-              busy={verifyingMfa}
-              onPress={() => void handleVerifyMfa()}
-            />
+            <>
+              {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+              <PrimaryButton
+                label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                busy={verifyingMfa}
+                onPress={() => void handleVerifyMfa()}
+              />
+            </>
           ) : (
             <SecondaryButton label={t('home.retry')} onPress={handleRefresh} />
           )}
@@ -959,7 +964,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                       }
                       busy={submittingKind === 'web' || capturingGps}
                       disabled={pending || isReadOnly}
-                      onPress={() => void handleWebCheckIn()}
+                      onPress={() => void submitCheckIn('web')}
                     />
                   </View>
                   <SecondaryButton
@@ -1001,7 +1006,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                       }
                       busy={submittingKind === 'qr' || capturingGps}
                       disabled={pending || isReadOnly || qrToken.trim().length === 0}
-                      onPress={() => void handleQrCheckIn()}
+                      onPress={() => void submitCheckIn('qr')}
                     />
                   </View>
                 ) : null}
@@ -1019,6 +1024,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
             {actionError ? (
               <Banner tone={needsMfaStepUp ? 'warn' : 'danger'}>
                 <Body tone={needsMfaStepUp ? 'warning' : 'danger'}>{actionError}</Body>
+                {needsMfaStepUp && mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
                 {needsMfaStepUp ? (
                   <PrimaryButton
                     label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
@@ -1125,6 +1131,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
         keyExtractor={(item) => item.id}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={attendanceQuery.isFetching && !attendanceQuery.isPending}
