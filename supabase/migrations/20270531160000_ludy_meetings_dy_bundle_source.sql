@@ -300,7 +300,7 @@ BEGIN
   IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'agent' THEN
     RETURN NULL;
   END IF;
-  IF NOT pg_catalog.coalesce('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]), false) THEN
+  IF NOT COALESCE('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]), false) THEN
     RETURN NULL;
   END IF;
   IF NULLIF(v_verified ->> 'grantor', '') IS NULL THEN
