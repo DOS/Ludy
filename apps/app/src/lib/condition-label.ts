@@ -35,10 +35,14 @@ const FIELD_KEY: Record<string, string> = {
   has_tax_code: 'hasTaxCode',
   has_open_deal: 'hasOpenDeal',
   company: 'company',
+  lifecycle_stage: 'lifecycleStage',
+  target_tier: 'targetTier',
 };
 
 const KINDS = new Set(['organization', 'person']);
 const STATUSES = new Set(['open', 'won', 'lost']);
+const LIFECYCLE_STAGES = new Set(['target', 'lead', 'prospect', 'customer', 'churned']);
+const TARGET_TIERS = new Set(['a', 'b', 'c']);
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 const isDays = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
@@ -79,6 +83,8 @@ export function conditionText(_scope: ConditionScope, c: FilterCondition, x: Con
       if (typeof v === 'boolean') return chip('is', { value: x.t(v ? 'filterChips.value.yes' : 'filterChips.value.no') });
       if (typeof v === 'string' && c.field === 'kind' && KINDS.has(v)) return chip('is', { value: x.t(`filterChips.value.${v}`) });
       if (typeof v === 'string' && c.field === 'status' && STATUSES.has(v)) return chip('is', { value: x.t(`filterChips.value.${v}`) });
+      if (typeof v === 'string' && c.field === 'lifecycle_stage' && LIFECYCLE_STAGES.has(v)) return chip('is', { value: x.t(`filterChips.value.lifecycle_${v}`) });
+      if (typeof v === 'string' && c.field === 'target_tier' && TARGET_TIERS.has(v)) return chip('is', { value: x.t(`filterChips.value.tier_${v}`) });
       const n = name(v);
       return n === null ? null : chip('is', { value: n });
     }
