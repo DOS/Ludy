@@ -556,11 +556,6 @@ jobs:
           for src in DEPLOY_OAUTH_SERVER DEPLOY_OAUTH_JWKS DEPLOY_OAUTH_COOKIE_KEYS DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN; do
             if [ -n "${!src}" ]; then any_set=1; break; fi
           done
-          for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
-            case "$check_val" in
-              *$'\n'* | *$'\r'*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
-            esac
-          done
           if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
             echo 'enabled=false' >> "$GITHUB_OUTPUT"
             if ((any_set)); then
@@ -570,6 +565,11 @@ jobs:
             fi
             exit 0
           fi
+          for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
+            case "$check_val" in
+              *$'\n'* | *$'\r'*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
+            esac
+          done
           dir="$RUNNER_TEMP/mcp-oauth-settings"
           install -m 700 -d "$dir"
           file="$dir/mcp-oauth-settings.env"

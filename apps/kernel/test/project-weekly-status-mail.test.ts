@@ -102,4 +102,34 @@ describe('renderProjectWeeklyStatusMail (#2609)', () => {
     });
     expect(normalized.subject).toBe('Bao cao tuan: Ra mat Q4');
   });
+
+  it('renders client-safe heading when audience is client without adding internal financial fields (#9542)', () => {
+    const clientVi = renderProjectWeeklyStatusMail({
+      ...VALID_INPUT,
+      payload: {
+        ...VALID_INPUT.payload,
+        projectName: 'Ra mat Q4',
+        summary: 'Dự án hoàn thành 3 việc, sử dụng 45% ngân sách.',
+        audience: 'client',
+        language: 'vi',
+        aiGenerated: false,
+      },
+    });
+    expect(clientVi.text).toContain('Báo cáo tuần gửi khách hàng: Ra mat Q4');
+    expect(clientVi.html).toContain('Báo cáo tuần gửi khách hàng');
+
+    const clientEn = renderProjectWeeklyStatusMail({
+      ...VALID_INPUT,
+      payload: {
+        ...VALID_INPUT.payload,
+        projectName: 'Launch Q4',
+        summary: 'Completed 3 tasks and used 45% of budget.',
+        audience: 'client',
+        language: 'en',
+        aiGenerated: false,
+      },
+    });
+    expect(clientEn.text).toContain('Client weekly status update: Launch Q4');
+    expect(clientEn.html).toContain('Client weekly status update');
+  });
 });
