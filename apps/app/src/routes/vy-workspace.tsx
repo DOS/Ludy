@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { useState, useRef, KeyboardEvent } from 'react';
+import { useState, useRef, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { PageHeader } from '../components/ui.tsx';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -136,7 +136,7 @@ export function VyWorkspacePage() {
     <div className="flex h-full overflow-hidden bg-background">
       {/* Main chat / stream area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <PageHeader title={t('title', { gm: gmName })} />
+        <PageHeader title={(t as any)('title', { gm: gmName })} />
         
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="text-center text-sm text-muted-foreground mt-10">

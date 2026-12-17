@@ -10,7 +10,7 @@ interface VyTaskDetailDialogProps {
   task: {
     id: string;
     title: string;
-    status: 'needsInput' | 'readyForReview' | 'suggested' | 'tracking';
+    status: import('./vy-tasks-rail.tsx').TaskStatus;
     sourceRecords: { id: string; name: string; type: string }[];
     planSteps: string[];
   } | null;
@@ -25,7 +25,7 @@ export function VyTaskDetailDialog({ open, onOpenChange, task, onApprove, onStar
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl sm:max-w-3xl flex flex-col max-h-[85vh]">
+      <DialogContent className="max-w-2xl sm:max-w-3xl flex flex-col max-h-[85vh]" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{task.title}</DialogTitle>
           <DialogDescription className="sr-only">{t('title')}</DialogDescription>
