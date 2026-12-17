@@ -42,16 +42,44 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   const defaultExpenseAccount = regime === 'TT133' ? '6421' : '6418';
   const expenseAccount = source.expenseAccountCode ?? defaultExpenseAccount;
 
+  let supplierPartyId = (source as any).supplierPartyId ?? null;
+
+  if (!supplierPartyId) {
+    let searchName = '';
+    if (source.provider === 'meta_ads' || source.provider === 'metawrite_ads') searchName = 'Meta';
+    else if (source.provider === 'google_ads' || source.provider === 'googlewrite_ads') searchName = 'Google';
+    else if (source.provider === 'tiktok_ads' || source.provider === 'tiktokwrite_ads') searchName = 'TikTok';
+    else if (source.provider === 'linkedin_ads') searchName = 'LinkedIn';
+    else if (source.provider === 'x_ads' || source.provider === 'xwrite_ads') searchName = 'Twitter';
+    
+    if (searchName) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('name', 'ilike', `%${searchName}%`)
+        .limit(1)
+        .executeTakeFirst();
+      if (party) {
+        supplierPartyId = party.id;
+      }
+    }
+  }
+
+  if (!supplierPartyId) {
+    throw new DomainError('PARTY_REQUIRED', 422, 'Hạch toán vào tài khoản 331 cần chọn đối tượng (nhà cung cấp). Hãy tạo một đối tượng nhà cung cấp (ví dụ: Meta, Google, TikTok) trước khi hạch toán hóa đơn này.');
+  }
+
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debit: vndAmount, credit: '0', partyId: (source as any).supplierPartyId ?? null, memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: '331', debit: vndAmount, credit: '0', partyId: supplierPartyId, memo: `Credit memo ${source.externalInvoiceId}` },
       { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
       { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debit: '0', credit: vndAmount, partyId: (source as any).supplierPartyId ?? null, memo: `Invoice ${source.externalInvoiceId}` },
+      { account: '331', debit: '0', credit: vndAmount, partyId: supplierPartyId, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 

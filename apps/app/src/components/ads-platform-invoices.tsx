@@ -47,7 +47,7 @@ export function AdsPlatformInvoices({
     staleTime: 60_000,
   });
 
-  const invoiceIds = query.data?.map((i) => i.id) ?? [];
+  const invoiceIds = (query.data?.map((i) => i.id) ?? []).slice(0, 200);
   const statusQuery = useQuery({
     ...orpc.adInvoicePosting.postingStatus.queryOptions({
       input: { adInvoiceIds: invoiceIds },

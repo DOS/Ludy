@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react';
-import { useQueries, useQuery, useMutation } from '@tanstack/react-query';
+import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -10,7 +10,8 @@ import { toUnits } from '../lib/decimal.ts';
 import { orpc, client, errorMessage } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { monthLabel } from '../lib/period-lock.ts';
-import type { AdAccountView, AdInvoiceView, JournalVoucherRequest } from '@ludy/kernel-contract';
+import { canEnterVoucher } from '../lib/vouchers.ts';
+import type { AdAccountView, AdInvoiceView } from '@ludy/kernel-contract';
 
 export function AdInvoicePostingBadge({
   state,
@@ -34,7 +35,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   const f = useFormat();
   
   const [preparing, setPreparing] = useState(false);
-  const [prepared, setPrepared] = useState<JournalVoucherRequest | null>(null);
+  const [prepared, setPrepared] = useState<any>(null);
   const [rate, setRate] = useState<string>('');
   
   const prepareMut = useMutation(orpc.journalVoucher.prepare.mutationOptions());
@@ -45,6 +46,8 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   
   const isForeign = invoice.currency !== 'VND';
   
+  const queryClient = useQueryClient();
+
   const handlePrepare = async () => {
     let parsedRate: number | undefined;
     if (isForeign && rate.trim()) {
@@ -77,9 +80,10 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       setPreparing(true);
       await client.inbox.request({
         command: 'finance.journal_voucher.record',
-        idempotencyKey: crypto.randomUUID(),
-        input: prepared,
+        idempotencyKey: `ad-invoice-post:${invoice.id}:${rate || 'vnd'}`,
+        input: { adInvoicePosting: { adInvoiceId: invoice.id, ...(rate ? { rate: Number(rate.replace(',', '.')) } : {}) } },
       });
+      queryClient.invalidateQueries({ queryKey: orpc.adInvoicePosting.postingStatus.key() });
       toast(t('submitSuccess'), 'success');
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -131,7 +135,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       {prepared && (
         <div className="mt-3 space-y-3 border-t border-border pt-3">
           <div className="space-y-1 text-xs">
-            {prepared.lines.map((line, i) => (
+            {prepared.payload.lines.map((line: any, i: number) => (
               <div key={i} className="flex justify-between">
                 <span>{line.account}</span>
                 <span>{f.money(line.debit !== '0' ? line.debit : line.credit)}</span>
@@ -144,7 +148,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
               {t('explanation', {
                 provider: account.provider,
                 month: monthLabel(invoice.month),
-                account: prepared.lines[0]?.account || account.expenseAccountCode || '6418'
+                account: prepared.payload.lines[0]?.account || account.expenseAccountCode || '6418'
               })}
             </span>
             {mismatchBadge && (
@@ -165,9 +169,14 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
 
 export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
   const t = useTranslations('adInvoicePosting');
+  const org = useQuery(orpc.org.get.queryOptions());
+
+  const canEnter = canEnterVoucher(org.data?.role);
+  const financeOn = org.data?.installedModules?.includes('finance');
   
   const accountsQuery = useQuery({
     ...orpc.ads.accounts.queryOptions(),
+    enabled: !!financeOn && canEnter,
     retry: false,
   });
   const accounts = accountsQuery.data ?? [];
@@ -185,7 +194,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
     return q.data.map(inv => ({ invoice: inv, account }));
   });
 
-  const invoiceIds = allInvoices.map(x => x.invoice.id);
+  const invoiceIds = allInvoices.map(x => x.invoice.id).slice(0, 200);
   
   const statusQuery = useQuery({
     ...orpc.adInvoicePosting.postingStatus.queryOptions({
@@ -197,7 +206,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
 
   const statuses = statusQuery.data ?? {};
   
-  if (!statusQuery.isSuccess) return null;
+  if (!financeOn || !canEnter || !statusQuery.isSuccess) return null;
 
   const unbooked = allInvoices.filter(x => {
     const s = statuses[x.invoice.id]?.status ?? 'unposted';
