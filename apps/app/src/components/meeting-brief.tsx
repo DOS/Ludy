@@ -5,8 +5,8 @@
 // those numbered facts: code checked each sentence before it got here (it must cite facts above and write no figure they do not hold), the answer lives only in this component's state and is never stored.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { briefLines, factsKeyOf, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -15,6 +15,8 @@ import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
+import { formatBriefPrepPlainText } from '../lib/meeting-prep-copy.ts';
+import { copyPlainText, type OpenActionMemberLike } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -22,7 +24,114 @@ import { errorMessage, orpc } from '../lib/api.ts';
 
 // Reading the facts is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const COPY_RESET_MS = 2000;
+const EMPTY_MEMBERS: readonly OpenActionMemberLike[] = [];
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'BRIEF_TIMEOUT', 'BRIEF_FAILED', 'BRIEF_UNPARSABLE', 'BRIEF_TOO_LONG', 'BRIEF_NOTHING', 'BRIEF_BUSY'] as const;
+
+export interface PrepCopyButtonProps {
+  text: string;
+  label: string;
+  copiedLabel: string;
+  copiedAnnouncement: string;
+  failedAnnouncement: string;
+  resetKey?: string | undefined;
+  describedBy?: string | undefined;
+  testId: string;
+}
+
+/**
+ * 1-click clipboard copy button for pre-meeting prep notes with `role="status" aria-live="polite"`,
+ * stale-async sequence guarding across event/meeting switches, and unmount timer cleanup (#9713).
+ */
+export function PrepCopyButton({
+  text,
+  label,
+  copiedLabel,
+  copiedAnnouncement,
+  failedAnnouncement,
+  resetKey = '',
+  describedBy,
+  testId,
+}: PrepCopyButtonProps) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const mountedRef = useRef(true);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setStatus('idle');
+  }, [text, resetKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const liveText =
+    status === 'copied'
+      ? copiedAnnouncement
+      : status === 'failed'
+        ? failedAnnouncement
+        : '';
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="max-md:min-h-11"
+        disabled={text === ''}
+        aria-describedby={describedBy}
+        data-testid={testId}
+        onClick={() => {
+          const seq = ++seqRef.current;
+          void (async () => {
+            const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+            const ok = await copyPlainText(text, clipboard);
+            if (!mountedRef.current || seqRef.current !== seq) return;
+            if (timerRef.current !== null) {
+              clearTimeout(timerRef.current);
+              timerRef.current = null;
+            }
+            if (ok) {
+              setStatus('copied');
+              timerRef.current = setTimeout(() => {
+                if (!mountedRef.current || seqRef.current !== seq) return;
+                setStatus('idle');
+                timerRef.current = null;
+              }, COPY_RESET_MS);
+            } else {
+              setStatus('failed');
+            }
+          })();
+        }}
+      >
+        {status === 'copied' ? copiedLabel : label}
+      </Button>
+      <span
+        role="status"
+        aria-live="polite"
+        className={status === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
+        data-testid={`${testId}-status`}
+      >
+        {liveText}
+      </span>
+    </span>
+  );
+}
 
 // How a fixed code of a failed answer reads: the codes this screen knows, else the general words.
 export function briefFailureKey(code: string | null): (typeof KNOWN_FAILURES)[number] | 'default' {
@@ -66,8 +175,44 @@ export function MeetingBrief({ slug, emptyNote = false, ...which }: { slug: stri
 }
 
 // The facts of one brief and Vy's click under them, for a page that already read the facts (the Today view, #3955): the same numbered lists and the same button as the card above, with the same checks.
-export function BriefBody({ slug, facts, target: input, showSource = false }: { slug: string; facts: BriefFacts; target: BriefTarget; showSource?: boolean }) {
+export function BriefBody({
+  slug,
+  facts,
+  target: input,
+  showSource = false,
+  eventTitle,
+  describedBy,
+}: {
+  slug: string;
+  facts: BriefFacts;
+  target: BriefTarget;
+  showSource?: boolean;
+  eventTitle?: string | undefined;
+  describedBy?: string | undefined;
+}) {
   const t = useTranslations('meetings.brief');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  // Subscribe to cached org members without triggering an extra RPC call.
+  const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
+  const members = (orgQuery.data?.members ?? EMPTY_MEMBERS) as readonly OpenActionMemberLike[];
+  const lines = useMemo(() => briefLines(facts), [facts]);
+  const pageKey = useMemo(() => factsKeyOf(lines.map((line) => line.text)), [lines]);
+  const scopeKey = `${slug}:${input.meetingId ? `m:${input.meetingId}` : `a:${input.agendaId ?? ''}`}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const [vyState, setVyState] = useState<{ scopeKey: string; answer: BriefAnswer } | null>(null);
+  const activeVyAnswer = vyState !== null && vyState.scopeKey === scopeKey ? vyState.answer : null;
+  const prepText = useMemo(
+    () =>
+      formatBriefPrepPlainText(facts, {
+        locale,
+        members,
+        vyAnswer: activeVyAnswer,
+        eventTitle,
+      }),
+    [facts, locale, members, activeVyAnswer, eventTitle],
+  );
+
   return (
     <>
       {/* Which meeting the decisions and items come from, with a link, where the card has no header to say it (the Today view). */}
@@ -80,7 +225,30 @@ export function BriefBody({ slug, facts, target: input, showSource = false }: { 
         </p>
       )}
       <Facts slug={slug} facts={facts} />
-      <VyWords input={input} lines={briefLines(facts)} />
+      {prepText !== '' && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <PrepCopyButton
+            text={prepText}
+            label={t('copyPrep')}
+            copiedLabel={t('copiedPrep')}
+            copiedAnnouncement={t('copiedPrepStatus')}
+            failedAnnouncement={t('copyPrepFailed')}
+            resetKey={`${scopeKey}:${pageKey}`}
+            describedBy={describedBy}
+            testId="brief-copy-prep"
+          />
+        </div>
+      )}
+      <VyWords
+        key={scopeKey}
+        input={input}
+        lines={lines}
+        pageKey={pageKey}
+        onAnswerChange={(answer) => {
+          if (scopeKeyRef.current !== scopeKey) return;
+          setVyState(answer ? { scopeKey, answer } : null);
+        }}
+      />
     </>
   );
 }
@@ -382,14 +550,42 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
 }
 
 // The click: Vy's two or three sentences. Absent when AI is off (no model, the deployment's switch, no right to work with Vy), with the reason said when the member could expect it to be there.
-function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
+function VyWords({
+  input,
+  lines,
+  pageKey,
+  onAnswerChange,
+}: {
+  input: BriefTarget;
+  lines: BriefLine[];
+  pageKey: string;
+  onAnswerChange: (answer: BriefAnswer | null) => void;
+}) {
   const t = useTranslations('meetings.brief');
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.brief.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
-  const write = useMutation({ mutationFn: (): Promise<BriefAnswer> => orpc.meetings.brief.write.call(input) });
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const write = useMutation({
+    mutationFn: (): Promise<BriefAnswer> => orpc.meetings.brief.write.call(input),
+    onMutate: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+    onSuccess: (answer) => {
+      if (mountedRef.current) onAnswerChange(answer);
+    },
+    onError: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+  });
   if (!status.data || lines.length === 0) return null;
   const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole brief: no button and no message about what is not there.
@@ -413,7 +609,7 @@ function VyWords({ input, lines }: { input: BriefTarget; lines: BriefLine[] }) {
       <div aria-live="polite" className="space-y-2">
         {write.isPending && <p className="text-xs">{t('running')}</p>}
         {write.error && <ErrorText>{errorMessage(write.error)}</ErrorText>}
-        {write.data && <BriefResult answer={write.data} pageKey={factsKeyOf(lines.map((l) => l.text))} />}
+        {write.data && <BriefResult answer={write.data} pageKey={pageKey} />}
       </div>
     </div>
   );
