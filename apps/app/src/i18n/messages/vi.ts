@@ -34845,6 +34845,7 @@ export const vi = {
       DOCUMENT_REPOST: 'Hóa đơn đã ghi sổ một lần thì không ghi sổ lại được. Nếu hóa đơn sai, hãy đảo bút toán của nó và ghi hóa đơn thay thế hoặc điều chỉnh như một chứng từ mới',
       LEGAL_ENTITY_REQUIRED: 'Hãy chọn pháp nhân trước khi xem hoặc ghi sổ',
       LEGAL_ENTITY_NOT_ALLOWED: 'Bạn không có quyền với sổ sách của pháp nhân này',
+      DOCUMENT_REQUEST_BANK_LINE_INVALID: 'Một hoặc nhiều dòng sao kê không tồn tại hoặc không thuộc pháp nhân đang chọn.',
       MONTH_NOT_ENDED: 'Tháng này chưa kết thúc. Hãy chọn một tháng đã qua để so sánh chi phí',
       NOT_A_HIT: 'Bút toán này không còn trong danh sách của tháng đó nên không thể đánh dấu đã xem',
       QUARTER_NOT_ENDED: 'Quý này chưa kết thúc. Hãy chọn một quý đã qua.',
