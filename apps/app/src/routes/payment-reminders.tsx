@@ -470,37 +470,36 @@ export function DraftCard({
               >
                 {tc('invoice.triggerLabel')}
               </Button>
-              {collectionOpen && (
-                <>
-                  <InvoiceCollectionPanel
-                    inline
-                    referenceKind={draft.invoices.length === 1 ? 'invoice' : 'manual'}
-                    referenceId={draft.invoices.length === 1 ? draft.invoices[0]!.id : draft.partyId}
-                    referenceLabel={oneLine(draft.invoices.length === 1 ? draft.invoices[0]!.number : draft.name, 50)}
-                    partyId={draft.partyId}
-                    buyerName={draft.name}
-                    amount={draft.invoices.length === 1 ? draft.invoices[0]!.amountDue : draft.total}
-                    canEdit={!disabled}
-                    onAppendReminderSnippet={(snippet) => {
-                      if (!snippet || words.closing.includes(snippet)) return;
-                      const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
-                      if (nextClosing.length > PAYMENT_REMINDER_TEXT_MAX) return;
-                      onEdit({ closing: nextClosing, aiClosing: false });
-                    }}
-                  />
-                  <PartnerVirtualAccountCard
-                    partyId={draft.partyId}
-                    partyName={draft.name}
-                    canEdit={!disabled}
-                    onAppendReminderSnippet={(snippet) => {
-                      if (!snippet || words.closing.includes(snippet)) return;
-                      const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
-                      if (nextClosing.length > PAYMENT_REMINDER_TEXT_MAX) return;
-                      onEdit({ closing: nextClosing, aiClosing: false });
-                    }}
-                  />
-                </>
-              )}
+              {collectionOpen && (() => {
+                const appendCollectionSnippet = (snippet: string): boolean => {
+                  if (!snippet || words.closing.includes(snippet)) return false;
+                  const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
+                  if (nextClosing.length > PAYMENT_REMINDER_TEXT_MAX) return false;
+                  onEdit({ closing: nextClosing, aiClosing: false });
+                  return true;
+                };
+                return (
+                  <>
+                    <InvoiceCollectionPanel
+                      inline
+                      referenceKind={draft.invoices.length === 1 ? 'invoice' : 'manual'}
+                      referenceId={draft.invoices.length === 1 ? draft.invoices[0]!.id : draft.partyId}
+                      referenceLabel={oneLine(draft.invoices.length === 1 ? draft.invoices[0]!.number : draft.name, 50)}
+                      partyId={draft.partyId}
+                      buyerName={draft.name}
+                      amount={draft.invoices.length === 1 ? draft.invoices[0]!.amountDue : draft.total}
+                      canEdit={!disabled}
+                      onAppendReminderSnippet={appendCollectionSnippet}
+                    />
+                    <PartnerVirtualAccountCard
+                      partyId={draft.partyId}
+                      partyName={draft.name}
+                      canEdit={!disabled}
+                      onAppendReminderSnippet={appendCollectionSnippet}
+                    />
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>

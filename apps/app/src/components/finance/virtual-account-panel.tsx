@@ -44,7 +44,7 @@ export interface InvoiceCollectionPanelProps {
   sandboxEnabled?: boolean | undefined;
   inline?: boolean | undefined;
   preloadedIntents?: readonly PaymentCollectionIntentView[] | undefined;
-  onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
+  onAppendReminderSnippet?: ((snippet: string) => boolean) | undefined;
 }
 
 export function InvoiceCollectionPanel({
@@ -436,8 +436,9 @@ export function InvoiceCollectionPanel({
             size="sm"
             className="min-h-11"
             onClick={() => {
-              onAppendReminderSnippet(reminderSnippet);
-              setAppended(true);
+              if (onAppendReminderSnippet(reminderSnippet)) {
+                setAppended(true);
+              }
             }}
             data-testid="invoice-append-reminder-snippet"
           >
@@ -505,7 +506,7 @@ export interface PartnerVirtualAccountCardProps {
   partyName: string;
   canEdit: boolean;
   sandboxEnabled?: boolean | undefined;
-  onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
+  onAppendReminderSnippet?: ((snippet: string) => boolean) | undefined;
 }
 
 export function PartnerVirtualAccountCard({
@@ -624,8 +625,7 @@ export function PartnerVirtualAccountCard({
                 className="min-h-11"
                 onClick={() => {
                   const snippet = buildReminderCollectionSnippet({ locale, va: activeVa });
-                  if (snippet) {
-                    onAppendReminderSnippet(snippet);
+                  if (snippet && onAppendReminderSnippet(snippet)) {
                     setAppended(true);
                   }
                 }}

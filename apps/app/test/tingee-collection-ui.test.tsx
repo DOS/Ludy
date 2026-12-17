@@ -160,6 +160,7 @@ describe('tingee-collection pure helpers (#9533)', () => {
     expect(normalizeCollectionAmount('1500000.0000')).toBe('1500000');
     expect(normalizeCollectionAmount('12500.50')).toBe('12500.5');
     expect(normalizeCollectionAmount('99.99')).toBe('99.99');
+    expect(normalizeCollectionAmount('100.005')).toBeNull();
     expect(normalizeCollectionAmount('0')).toBeNull();
     expect(normalizeCollectionAmount('-100')).toBeNull();
     expect(normalizeCollectionAmount('abc')).toBeNull();
@@ -172,14 +173,24 @@ describe('tingee-collection pure helpers (#9533)', () => {
       amount: '2500000',
       bankCode: 'MB',
       now: new Date('2026-12-17T00:00:00.000Z'),
+      nonce: 'fixed-nonce',
     });
     const b = buildSandboxCollectionLinkPayload({
       referenceId: 'INV-001',
       amount: '2500000',
       bankCode: 'MB',
       now: new Date('2026-12-17T00:00:00.000Z'),
+      nonce: 'fixed-nonce',
+    });
+    const c = buildSandboxCollectionLinkPayload({
+      referenceId: 'INV-001',
+      amount: '2500000',
+      bankCode: 'MB',
+      now: new Date('2026-12-17T00:00:00.000Z'),
+      nonce: 'other-nonce',
     });
     expect(a).toEqual(b);
+    expect(a.providerIntentId).not.toBe(c.providerIntentId);
     expect(a.provider).toBe('sandbox');
     expect(a.paymentUrl.startsWith('https://sandbox.tingee.ludy.local/')).toBe(true);
     expect(a.qrData).toContain('VIETQR|MB|');
@@ -307,7 +318,10 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
               canEdit
               sandboxEnabled
               preloadedIntents={[sampleIntent({ provider: 'tingee', paymentUrl: 'https://pay.tingee.vn/pay/abcdef0123456789' })]}
-              onAppendReminderSnippet={(snippet) => appendedSnippets.push(snippet)}
+              onAppendReminderSnippet={(snippet) => {
+                appendedSnippets.push(snippet);
+                return true;
+              }}
             />
           </I18nProvider>
         </QueryClientProvider>,

@@ -14,13 +14,11 @@ import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
-import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { ConnectorProbeStatus } from '../connector-probe-status.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, useFieldErrors } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { serverOrigin } from '../../lib/api-base.ts';
-import { hookAddress } from '../../lib/bank-feeds.ts';
 import type { Role } from '../../lib/members.ts';
 import { collectionWebhookUrl } from '../../lib/tingee-collection.ts';
 
@@ -40,10 +38,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const [secretToken, setSecretToken] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [sandboxProbeMessage, setSandboxProbeMessage] = useState<string | null>(null);
-  const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
-  const [rotatedHookUrl, setRotatedHookUrl] = useState<string | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{ clientId: string; secretToken: string; displayName?: string | undefined } | null>(null);
-  const [pendingRotateConnectionId, setPendingRotateConnectionId] = useState<string | null>(null);
 
   const headingId = useId();
   const clientIdId = useId();
@@ -97,24 +92,6 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
           setPendingConnect(vars);
         } else {
           setPendingConnect(null);
-        }
-      },
-    }),
-    gcTime: 0,
-  });
-
-  const rotateHook = useMutation({
-    ...orpc.bankFeeds.hookSet.mutationOptions({
-      onSuccess: async (data) => {
-        setRotateConfirmOpen(false);
-        setPendingRotateConnectionId(null);
-        setRotatedHookUrl(hookAddress(serverOrigin(), 'bank_tingee', data.key));
-        await queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.hook.key() });
-      },
-      onError: (err, vars) => {
-        if (isStepUpError(err)) {
-          setRotateConfirmOpen(false);
-          setPendingRotateConnectionId(vars.connectionId);
         }
       },
     }),
@@ -357,44 +334,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
           <p className="text-xs font-medium text-foreground">{t('webhookTitle')}</p>
           <p className="text-xs text-subtle-foreground">{t('webhookHint')}</p>
           <CopyField label={t('webhookCopyLabel')} value={webhookEndpoint} />
-          {rotatedHookUrl && (
-            <div className="space-y-1.5 pt-1" data-testid="tingee-webhook-rotated">
-              <p className="text-xs text-positive" role="status">
-                {t('webhookRotatedNotice')}
-              </p>
-              <CopyField value={rotatedHookUrl} />
-            </div>
-          )}
-          {canManage && tingeeConnection && (
-            <div className="pt-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-11"
-                loading={rotateHook.isPending}
-                onClick={() => setRotateConfirmOpen(true)}
-                data-testid="tingee-webhook-rotate-button"
-              >
-                {t('webhookRotateButton')}
-              </Button>
-            </div>
-          )}
-          {rotateHook.error && !isStepUpError(rotateHook.error) && <ErrorText>{errorMessage(rotateHook.error)}</ErrorText>}
         </div>
-      )}
-
-      {rotateConfirmOpen && tingeeConnection && (
-        <ConfirmDialog
-          open={rotateConfirmOpen}
-          onOpenChange={setRotateConfirmOpen}
-          title={t('webhookRotateConfirmTitle')}
-          description={t('webhookRotateConfirmBody')}
-          confirm={t('webhookRotateConfirmAction')}
-          destructive
-          disabled={rotateHook.isPending}
-          onConfirm={() => rotateHook.mutate({ connectionId: tingeeConnection.id })}
-        />
       )}
 
       {pendingConnect && (
@@ -409,21 +349,6 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
             setPendingConnect(null);
             setSecretToken('');
             connect.reset();
-          }}
-        />
-      )}
-
-      {pendingRotateConnectionId && (
-        <StepUpPrompt
-          action={t('webhookRotateConfirmTitle')}
-          onVerified={() => {
-            const connectionId = pendingRotateConnectionId;
-            setPendingRotateConnectionId(null);
-            rotateHook.mutate({ connectionId });
-          }}
-          onCancel={() => {
-            setPendingRotateConnectionId(null);
-            rotateHook.reset();
           }}
         />
       )}

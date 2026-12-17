@@ -39,12 +39,19 @@ export function normalizeCollectionAmount(raw: string | null | undefined): strin
     const dec = money(raw.trim());
     if (!dec.isFinite() || !dec.gt(0)) return null;
     const rounded = dec.toDecimalPlaces(2);
-    if (!rounded.gt(0)) return null;
+    if (!dec.eq(rounded) || !rounded.gt(0)) return null;
     const plain = rounded.isInteger() ? rounded.toFixed(0) : rounded.toFixed(2).replace(/0$/, '');
     return POSITIVE_DECIMAL_PATTERN.test(plain) ? plain : null;
   } catch {
     return null;
   }
+}
+
+function randomNonce(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID().replaceAll('-', '').slice(0, 8);
+  }
+  return `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`.slice(0, 8);
 }
 
 /**
@@ -94,10 +101,12 @@ export function buildSandboxCollectionLinkPayload(params: {
   amount: string;
   bankCode: string;
   now?: Date;
+  nonce?: string;
 }): GeneratedPaymentLinkPayload {
   const now = params.now ?? new Date();
-  const slug = deterministicHex(`sandbox:${params.referenceId}:${params.amount}:${params.bankCode}`);
-  const vaDigits = deterministicDigits(`${params.bankCode}:${params.referenceId}:${params.amount}`, 10);
+  const nonce = params.nonce ?? randomNonce();
+  const slug = deterministicHex(`sandbox:${params.referenceId}:${params.amount}:${params.bankCode}:${nonce}`);
+  const vaDigits = deterministicDigits(`${params.bankCode}:${params.referenceId}:${params.amount}:${nonce}`, 10);
   const virtualAccountNumber = `9999${vaDigits}`;
   const expiresAt = new Date(now.getTime() + 24 * 3_600_000).toISOString();
   const paymentUrl = `https://sandbox.tingee.ludy.local/pay/${slug}`;
@@ -142,8 +151,10 @@ export function buildSandboxVirtualAccountPayload(params: {
   referenceId: string;
   accountName: string;
   bankCode: string;
+  nonce?: string;
 }): GeneratedVirtualAccountPayload {
-  const seed = `sandbox:${params.scopeKind}:${params.referenceId}:${params.bankCode}`;
+  const nonce = params.nonce ?? randomNonce();
+  const seed = `sandbox:${params.scopeKind}:${params.referenceId}:${params.bankCode}:${nonce}`;
   const hash = deterministicHex(seed);
   const digits = deterministicDigits(seed, 10);
   const prefix = params.scopeKind === 'partner' ? '8888' : '8899';
