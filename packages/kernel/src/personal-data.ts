@@ -24,6 +24,9 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  DY_BUNDLE_SENTINEL_ITEMS_JSON,
+  dyBundlePartyEraseAdvisoryKey,
+  isScrubbedDyBundleItems,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -97,6 +100,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
+import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 import { mailAddressHash } from './mail.ts';
 import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
@@ -203,6 +207,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.summary': { kind: 'free_text', handling: 'erase', reason: 'Summary text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.next_step_text': { kind: 'free_text', handling: 'erase', reason: 'Follow-up next step text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.dy_action_bundle.items': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Pre-staged Dy action bundle items (deal note, reply draft, proposed task), which may name a person or carry personal details: cleared on contact erasure or redacted on text match (#9313)",
+  },
   // Partner pitch deck & company profile 3-column verifiable dossiers (#9552): uploaded filename and extracted/verified/gap JSON blobs may quote a person or contact details; cleared for an erased person or on free-text match.
   'ludy_crm.company_dossier.source_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded filename of a CRM partner dossier, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.company_dossier.deck_claims': { kind: 'free_text', handling: 'erase', reason: 'Self-reported deck claims extracted from a partner pitch deck, which may quote a person; cleared for an erased person contact or on free-text match' },
@@ -3026,6 +3035,62 @@ const projectSavedViewFiltersMatch = (probe: Probe, column: RawBuilder<unknown>)
      WHERE ${freeTextMatch(probe, sql`(s.val #>> '{}')`)}
   )`;
 
+const dyBundleItemsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  (
+    (pg_catalog.jsonb_typeof(${column} -> 'dealNote' -> 'summary') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'dealNote' ->> 'summary')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'dealNote' -> 'nextStep') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'dealNote' ->> 'nextStep')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'replyDraft' -> 'subject') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'replyDraft' ->> 'subject')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'replyDraft' -> 'body') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'replyDraft' ->> 'body')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'proposedTask' -> 'title') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'proposedTask' ->> 'title')`)})
+    OR (pg_catalog.jsonb_typeof(${column} -> 'proposedTask' -> 'description') = 'string'
+      AND ${freeTextMatch(probe, sql`(${column} -> 'proposedTask' ->> 'description')`)})
+  )`;
+
+function buildDyBundleErasePredicate(
+  probe: Probe,
+  prepPartyIds: readonly string[],
+  shortNumber: boolean,
+): { active: boolean; pass1Cond: RawBuilder<boolean>; pass2Cond: RawBuilder<boolean> } {
+  const active = prepPartyIds.length > 0 || !shortNumber;
+  const partyScopeCond =
+    prepPartyIds.length > 0
+      ? sql<boolean>`(
+          dab.party_id = ANY(${prepPartyIds}::uuid[])
+          OR EXISTS (
+            SELECT 1
+              FROM ludy_crm.deal d
+             WHERE d.org_id = dab.org_id
+               AND d.id = dab.deal_id
+               AND d.party_id = ANY(${prepPartyIds}::uuid[])
+          )
+          OR (
+            dab.conversation_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+                FROM ludy_kernel.conversation c
+               WHERE c.org_id = dab.org_id
+                 AND c.id = dab.conversation_id
+                 AND c.party_id = ANY(${prepPartyIds}::uuid[])
+            )
+          )
+        )`
+      : sql<boolean>`false`;
+  const pass1Cond =
+    prepPartyIds.length > 0
+      ? sql<boolean>`(${partyScopeCond} AND (dab.status = 'pending' OR dab.conversation_id IS NOT NULL OR dab.items <> ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb))`
+      : sql<boolean>`false`;
+  const bundleItemsMatch = !shortNumber ? dyBundleItemsMatch(probe, sql.ref('dab.items')) : null;
+  const pass2Cond = bundleItemsMatch
+    ? sql<boolean>`(NOT (${partyScopeCond}) AND coalesce(${bundleItemsMatch}, false))`
+    : sql<boolean>`false`;
+  return { active, pass1Cond, pass2Cond };
+}
+
 const projectAutomationProposalPayloadRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
   (
     WITH transformed AS (
@@ -3534,9 +3599,11 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
-            ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
+          : key === 'ludy_crm.dy_action_bundle.items'
+            ? dyBundleItemsMatch(probe, ref)
+            : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
+              ? projectSavedViewFiltersMatch(probe, ref)
+              : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
               ? projectCustomFieldOptionsMatch(probe, ref)
               : key === 'ludy_projects.project_intake_form.custom_questions'
                 ? projectIntakeCustomQuestionsMatch(probe, ref)
@@ -3600,6 +3667,139 @@ async function findPersonalData(
         : sql<boolean>`false`;
     if (includePendingNoteAttachments && schema === 'ludy_notes' && table === 'attachment') {
       attachmentSpecs.push({ key, entry, schema, table, match, shared, rowExpr });
+      continue;
+    }
+    if (key === 'ludy_crm.dy_action_bundle.items') {
+      interface DyBundleSearchRow {
+        row: Record<string, unknown>;
+        cursor_at: string;
+        bundle_id: string;
+        source_kind: string;
+        source_id: string;
+        source_version: string | null;
+      }
+      const pageSize = PERSONAL_DATA_ROW_LIMIT;
+      const maxPages = 20;
+      const accepted: Array<{ row: Record<string, unknown> }> = [];
+      let cursor: { createdAt: string; id: string } | null = null;
+      for (let page = 0; page < maxPages && accepted.length <= PERSONAL_DATA_ROW_LIMIT; page += 1) {
+        const pageCursor: { createdAt: string; id: string } | null = cursor;
+        const bundlePageRes = await sql<DyBundleSearchRow>`
+          SELECT ${rowExpr} AS row,
+                 pg_catalog.to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
+                 t.id AS bundle_id,
+                 t.source_kind,
+                 t.source_id,
+                 t.source_version
+            FROM ludy_crm.dy_action_bundle AS t
+           WHERE t.org_id = ${orgId}::uuid
+             AND ${match}
+             AND (
+               t.source_kind <> 'meeting_published'
+               OR t.items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_meetings.meeting m
+                   JOIN ludy_meetings.meeting_result r
+                     ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+                  WHERE m.org_id = t.org_id
+                    AND m.id = t.source_id
+                    AND (m.text_retention_date IS NULL OR m.text_retention_date > (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date)
+               )
+             )
+             ${
+               pageCursor
+                 ? sql`AND (t.created_at, t.id) < (${pageCursor.createdAt}::timestamptz, ${pageCursor.id}::uuid)`
+                 : sql``
+             }
+           ORDER BY t.created_at DESC, t.id DESC
+           LIMIT ${pageSize}`.execute(trx);
+        const bundlePage: DyBundleSearchRow[] = bundlePageRes.rows;
+        if (bundlePage.length === 0) break;
+
+        const meetingIds = [
+          ...new Set(
+            bundlePage
+              .filter((r) => r.source_kind === 'meeting_published' && !isScrubbedDyBundleItems(r.row.items))
+              .map((r) => r.source_id.toLowerCase()),
+          ),
+        ].sort();
+        const liveVersions = new Map<string, string>();
+        if (meetingIds.length > 0) {
+          const mRows = await meetingScan(trx, async () =>
+            (
+              await sql<{
+                meeting_id: string;
+                meeting_title: string;
+                meeting_updated_at: string;
+                result_id: string;
+                result_updated_at: string;
+                action_items: unknown;
+              }>`
+                SELECT m.id AS meeting_id,
+                       m.title AS meeting_title,
+                       pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
+                       r.id AS result_id,
+                       pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+                       COALESCE((
+                         SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text COLLATE "C")
+                           FROM ludy_meetings.action_item a
+                          WHERE a.org_id = m.org_id
+                            AND a.meeting_id = m.id
+                            AND a.stage = 'published'
+                            AND a.flags = '[]'::jsonb
+                       ), '[]'::jsonb) AS action_items
+                  FROM ludy_meetings.meeting m
+                  JOIN ludy_meetings.meeting_result r
+                    ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+                 WHERE m.org_id = ${orgId}::uuid
+                   AND m.id = ANY(${meetingIds}::uuid[])
+                   AND (m.text_retention_date IS NULL OR m.text_retention_date > (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date)`.execute(trx)
+            ).rows,
+          );
+          if (mRows === null) {
+            meetingTextSkipped = true;
+          } else {
+            for (const mr of mRows) {
+              liveVersions.set(
+                mr.meeting_id.toLowerCase(),
+                computeMeetingMinutesVersion({
+                  meetingId: mr.meeting_id,
+                  meetingTitle: mr.meeting_title,
+                  meetingUpdatedAt: mr.meeting_updated_at,
+                  resultId: mr.result_id,
+                  resultUpdatedAt: mr.result_updated_at,
+                  publishedActionItems: parseMeetingActionPairs(mr.action_items),
+                }),
+              );
+            }
+          }
+        }
+
+        for (const r of bundlePage) {
+          if (r.source_kind === 'meeting_published' && !isScrubbedDyBundleItems(r.row.items)) {
+            const liveVersion = liveVersions.get(r.source_id.toLowerCase());
+            if (!liveVersion || (r.source_version !== null && liveVersion !== r.source_version)) {
+              continue;
+            }
+          }
+          accepted.push({ row: r.row });
+          if (accepted.length > PERSONAL_DATA_ROW_LIMIT) break;
+        }
+        if (bundlePage.length < pageSize) break;
+        const last = bundlePage[bundlePage.length - 1]!;
+        cursor = { createdAt: last.cursor_at, id: last.bundle_id };
+      }
+      if (accepted.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+      for (const { row } of accepted.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+        matches.push({
+          column: key,
+          handling: entry.handling,
+          reason: entry.reason,
+          rowId: typeof row.id === 'string' ? row.id : null,
+          row,
+        });
+      }
       continue;
     }
     const { rows } = await sql<{ row: Record<string, unknown>; is_unsealed: boolean }>`
@@ -4089,6 +4289,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
+  'ludy_crm.dy_action_bundle.items',
   'ludy_projects.project.name',
   'ludy_projects.project.description',
   'ludy_projects.project.template_tasks',
@@ -4336,6 +4537,11 @@ export const personalDataErase = defineCommand({
     };
     const match = (kind: PersonalDataKind, column: string) => columnMatch(kind, probe, sql.ref(column));
     const never = sql<boolean>`false`;
+
+    // Acquire the single bounded org party-erasure barrier BEFORE holding any row lock so multi-row party
+    // FOR SHARE readers (crm.dy_bundle.stage / crm.mcp.dy_bundle_stage / crm.dy_bundle.approve) and deleteThreads
+    // cannot invert against post-initial party updates (company unlink, profile redaction, extraCp backfill, pass-2 email match).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${dyBundlePartyEraseAdvisoryKey(ctx.orgId)}, 0))`.execute(ctx.trx);
 
     // Parties the value identifies, and whether the books name them.
     const partyMatch = sql<boolean>`(${match('email', 'p.email') ?? never} OR ${match('phone', 'p.phone') ?? never} OR ${match('tax_code', 'p.tax_code') ?? never})`;
@@ -5692,6 +5898,28 @@ export const personalDataErase = defineCommand({
           ).rows,
         );
     const changedMeetings = [...new Set((redaction ?? []).filter((r) => Number(r.lines) + Number(r.results) + Number(r.items) + Number(r.titles) > 0).map((r) => r.meeting_id))];
+    const dyBundlePred = buildDyBundleErasePredicate(probe, prepPartyIds, shortNumber);
+    const pendingBundleMeetings = dyBundlePred.active
+      ? (
+          await sql<{ source_id: string }>`
+            SELECT DISTINCT dab.source_id
+              FROM ludy_crm.dy_action_bundle dab
+             WHERE dab.org_id = ${ctx.orgId}::uuid
+               AND dab.source_kind = 'meeting_published'
+               AND dab.status = 'pending'
+               AND (${dyBundlePred.pass1Cond} OR ${dyBundlePred.pass2Cond})`.execute(ctx.trx)
+        ).rows.map((r) => r.source_id)
+      : [];
+    const dyBundleLockMeetings = [...new Set([...changedMeetings, ...pendingBundleMeetings])].sort();
+    for (const meetingId of dyBundleLockMeetings) {
+      // Non-blocking try-lock matching meetings.dy_bundle.visible_for_user(lockShare: true) before task/bundle passes:
+      // serializes against concurrent crm.dy_bundle.approve without blocking or inverting meeting -> task -> dy_action_bundle order.
+      const { rows: dyLock } = await sql<{ ok: boolean }>`
+        SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.dy_bundle:${ctx.orgId.toLowerCase()}:${meetingId.toLowerCase()}`}, 0)) AS ok`.execute(ctx.trx);
+      if (dyLock[0]?.ok !== true) {
+        throw new DomainError('PERSONAL_DATA_BUSY', 409, 'Một cuộc họp đang được sửa hoặc đang gửi thư cùng lúc; hãy thử lại sau ít phút');
+      }
+    }
     if (changedMeetings.length > 0) {
       const changedMeetingSql = sql`${changedMeetings}::uuid[]`;
       const meetingBriefLinesErased = await meetingScan(ctx.trx, async () =>
@@ -7656,6 +7884,94 @@ export const personalDataErase = defineCommand({
       add('ludy_hr.record_minutes.summary', recordMinuteRows.filter((r) => r.summary).length);
       add('ludy_hr.record_minutes.decisions', recordMinuteRows.filter((r) => r.decisions).length);
       add('ludy_hr.record_minutes.action_items', recordMinuteRows.filter((r) => r.action_items).length);
+    }
+
+    // Dy pre-staged action bundles (#9313): scrub AFTER ludy_meetings.personal_erase, project_triage_item,
+    // and ludy_kernel.task erasure so global lock order matches ludy_meetings.meeting_copies_clear()
+    // (meeting -> project_triage_item -> task -> dy_action_bundle) and avoids AB-BA deadlocks (40P01).
+    // Lock Pass 1 (matched contacts, regardless of shortNumber) and Pass 2 (free-text mentions when !shortNumber)
+    // together in primary-key order (ORDER BY dab.id FOR UPDATE) and run UPDATE without RETURNING so unlinking
+    // conversation_id on deal_inbound rows never trips SELECT RLS (dy_action_bundle_read).
+    if (dyBundlePred.active) {
+      const { rows: bundleLocks } = await sql<{ id: string; is_party_match: boolean }>`
+        SELECT dab.id,
+               (${dyBundlePred.pass1Cond}) AS is_party_match
+          FROM ludy_crm.dy_action_bundle dab
+         WHERE dab.org_id = ${ctx.orgId}::uuid
+           AND (${dyBundlePred.pass1Cond} OR ${dyBundlePred.pass2Cond})
+         ORDER BY dab.id
+         FOR UPDATE OF dab`.execute(ctx.trx);
+      const wipeIds = bundleLocks.filter((b) => b.is_party_match).map((b) => b.id);
+      const redactIds = bundleLocks.filter((b) => !b.is_party_match).map((b) => b.id);
+      if (wipeIds.length > 0) {
+        await sql`
+          UPDATE ludy_crm.dy_action_bundle
+             SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
+                 conversation_id = NULL,
+                 status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
+                 decided_at = CASE WHEN status = 'pending' THEN ${ctx.now} ELSE decided_at END,
+                 updated_at = ${ctx.now}
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND id = ANY(${wipeIds}::uuid[])`.execute(ctx.trx);
+      }
+      if (redactIds.length > 0) {
+        const bundleRedactStr = (expr: RawBuilder<unknown>, max: number) => {
+          const replaced = freeTextRedact(probe, sql`(${expr} #>> '{}')`, REDACTED_MARK);
+          const clipped = sql`pg_catalog.btrim(pg_catalog.left(${replaced}, ${max}::int))`;
+          return sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(${expr}) = 'string' AND ${freeTextMatch(probe, sql`(${expr} #>> '{}')`)}
+              THEN pg_catalog.to_jsonb(
+                CASE
+                  WHEN pg_catalog.strpos(${clipped}, ${REDACTED_MARK}) > 0 THEN ${clipped}
+                  ELSE ${REDACTED_MARK}
+                END
+              )
+            ELSE ${expr}
+          END`;
+        };
+        const nextDealNote = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'dealNote') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'summary', ${bundleRedactStr(sql`(dab.items -> 'dealNote' -> 'summary')`, 1000)},
+                'nextStep', ${bundleRedactStr(sql`(dab.items -> 'dealNote' -> 'nextStep')`, 300)},
+                'dueOn', dab.items -> 'dealNote' -> 'dueOn'
+              )
+            ELSE COALESCE(dab.items -> 'dealNote', 'null'::jsonb)
+          END`;
+        const nextReplyDraft = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'replyDraft') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'subject', ${bundleRedactStr(sql`(dab.items -> 'replyDraft' -> 'subject')`, 300)},
+                'body', ${bundleRedactStr(sql`(dab.items -> 'replyDraft' -> 'body')`, 4000)},
+                'conversationId', dab.items -> 'replyDraft' -> 'conversationId'
+              )
+            ELSE COALESCE(dab.items -> 'replyDraft', 'null'::jsonb)
+          END`;
+        const nextProposedTask = sql`
+          CASE
+            WHEN pg_catalog.jsonb_typeof(dab.items -> 'proposedTask') = 'object'
+              THEN pg_catalog.jsonb_build_object(
+                'title', ${bundleRedactStr(sql`(dab.items -> 'proposedTask' -> 'title')`, 300)},
+                'description', ${bundleRedactStr(sql`(dab.items -> 'proposedTask' -> 'description')`, 1000)},
+                'dueOn', dab.items -> 'proposedTask' -> 'dueOn'
+              )
+            ELSE COALESCE(dab.items -> 'proposedTask', 'null'::jsonb)
+          END`;
+        await sql`
+          UPDATE ludy_crm.dy_action_bundle dab
+             SET items = pg_catalog.jsonb_build_object(
+                   'dealNote', ${nextDealNote},
+                   'replyDraft', ${nextReplyDraft},
+                   'proposedTask', ${nextProposedTask}
+                 ),
+                 updated_at = ${ctx.now}
+           WHERE dab.org_id = ${ctx.orgId}::uuid
+             AND dab.id = ANY(${redactIds}::uuid[])`.execute(ctx.trx);
+      }
+      add('ludy_crm.dy_action_bundle.items', bundleLocks.length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);

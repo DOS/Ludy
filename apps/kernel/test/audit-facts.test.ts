@@ -144,7 +144,13 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/social/src/recurring.ts': { 'reason <- reason': 'why a recurrence was switched off, a code of the caller (a closed set)' },
   'modules/social/src/remove.ts': { 'reason <- reason = input.reason ? input.reason : null': "why a variant removal was asked, a member's free text (ludy_social.post_variant.remove_reason), in the audit log as before and not in the personal-data registry: #4109" },
   'packages/kernel/src/calendar-connections.ts': { 'reason <- input.reason': "why a calendar connection was revoked or marked, the command's own input, in the audit log as before; free text not in the personal-data registry: #4109" },
-  'packages/kernel/src/commands.ts': { 'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)" },
+  'packages/kernel/src/commands.ts': {
+    'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)",
+    // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; bulk-approve audit facts carry outcome counts and proposal metadata, never Dy action bundle items.
+    "approved <- results.filter((r) => r.outcome === ' ').length": 'count of proposals approved in the bulk batch, never Dy action bundle items',
+    "refused <- results.filter((r) => r.outcome === ' ').length": 'count of proposals refused in the bulk batch, never Dy action bundle items',
+    "items <- results.map((r, i) => { const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true; return r.outcome === ' ' ? { id: r.id, outcome: r.outcome, accept_unverified_signature } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature }; })": 'proposal ids, outcome codes, rule codes, and signature flags from bulk approval, never Dy action bundle items',
+  },
   'packages/kernel/src/numbering.ts': { 'reason <- input.reason': "the reason a document number was voided, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/ads/src/launch-run.ts': { 'reason <- reason': "why a launch step was dropped, 'stale' or 'settled'" },
   'modules/crm/src/sales-orders.ts': {
@@ -197,12 +203,25 @@ const ALLOWED: Record<string, Record<string, string>> = {
   },
   'modules/meetings/src/live-notes.ts': { 'lines <- lines = 0': 'count of live transcript lines copied in this tick' },
   'modules/meetings/src/live-run.ts': { 'lines <- pending.lines.length': 'count of pending live transcript lines queued for summary' },
-  'modules/meetings/src/results.ts': { 'lines <- lines = 0': 'count of draft transcript lines published' },
+  'modules/meetings/src/results.ts': {
+    'lines <- lines = 0': 'count of draft transcript lines published',
+    'items <- items.length': 'count of published action items, never Dy action bundle items',
+  },
   'modules/meetings/src/speaker.ts': { 'lines <- renamed.length': 'count of draft transcript lines updated when naming a speaker' },
   'modules/meetings/src/translate-run.ts': { 'lines <- batch.length': 'count of transcript lines queued in this translation batch' },
   // Not classified before ludy_kernel.party.job_title (#6495) made `jobTitle` a classified column name; neither fact carries the string value, only a boolean presence flag.
   'modules/hr/src/employees.ts': { 'hasJobTitle <- input.jobTitle !== undefined': 'whether a job title was passed when creating an employee, a boolean' },
   'modules/hr/src/recruiting.ts': { 'hasJobTitle <- jobTitle !== null': 'whether a job title was set when hiring a candidate, a boolean' },
+  // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; each fact below holds counts, key ids, or internal batch item metadata, never Dy action bundle items.
+  'packages/kernel/src/subject-key-reseal.ts': {
+    'from_key_ids <- [...new Set(input.items.map((i) => i.fromKeyId))].sort()': 'key ids replaced during envelope key resealing, never Dy action bundle items',
+    'key_ids <- [...new Set(input.items.map((i) => i.keyId))].sort()': 'new key ids written during envelope key resealing, never Dy action bundle items',
+  },
+  'modules/finance/src/stock-close.ts': { 'items <- built.worked.items.length': 'count of stock items closed in the period, never Dy action bundle items' },
+  'modules/finance/src/stock-export.ts': { 'items <- input.items': 'count of stock items exported (validated integer), never Dy action bundle items' },
+  'modules/finance/src/stock-opening.ts': { 'items <- prepared.length': 'count of opening stock items recorded, never Dy action bundle items' },
+  'modules/hr/src/contract-conversion.ts': { 'items <- [...auditEntries]': 'employee ids, employment ids, contract types, and boolean flags from contract conversion, never Dy action bundle items' },
+  'modules/meetings/src/redact.ts': { 'targetIds <- targetIds = [...new Set(input.items.map((i) => i.targetId))].sort()': 'redacted meeting target ids, never Dy action bundle items' },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).
@@ -875,8 +894,8 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
       ].join('\n');
     expect(check(loop('auditValue(PARTY, field, before[field])'))).toEqual([]);
     expect(check(loop('before[field]'))).toEqual(['previous: the value reads a field of the row before by a computed key outside auditValue(...)']);
-    // An index into something that is not a row (`input.items[i]`, a const map of names) is not a column read.
-    expect(check("const field = { tax_code: 'taxCode' } as const;\nctx.audit({ changed: changed.map((k) => field[k]), item: input.items[i] });")).toEqual([]);
+    // An index into something that is not a row (`input.entries[i]`, a const map of names) is not a column read.
+    expect(check("const field = { tax_code: 'taxCode' } as const;\nctx.audit({ changed: changed.map((k) => field[k]), item: input.entries[i] });")).toEqual([]);
     // Objects pushed or set into a built container are read as facts; a Map's key that names a column needs auditValue.
     expect(check('const facts = [];\nfacts.push({ email: value });\nctx.audit({ facts });')).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
     expect(check("const m = new Map<string, string>();\nm.set('tax_code', before.code);\nctx.audit({ m });")).toEqual(['m: m.tax_code is a classified column and its value is not auditValue(...)']);

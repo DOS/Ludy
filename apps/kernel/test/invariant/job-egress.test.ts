@@ -172,7 +172,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // The notify handler hands published-minutes wake-ups to the delivery queue; each exists only for a company grant whose receiver an owner or admin set through kernel.mcp.wake.set, which
   // declares the external effect (ADR-0051 decision 4, #3803, owner approval #3803#issuecomment-7048558859).
   [otherSendKey(`${QUEUES.notify} handler`, QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
-  // The Dy bundle evaluator (#9313, Step 0 pre-registered) hands real-time deal-inbound wake-ups to the delivery queue for active external sales grants whose receiver an owner or admin set through kernel.mcp.wake.set (R2 external).
+  // The Dy bundle evaluator (#9313, graduated from OTHER_SENDS_PENDING in Step 1) hands real-time deal-inbound wake-ups to the delivery queue for active external sales grants whose receiver an owner or admin set through kernel.mcp.wake.set (R2 external).
   [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
   // The notify handler queues browser push jobs only for PUSH_EVENTS notifications written by their R2 external notice commands (#3736, #4873).
   [otherSendKey(`${QUEUES.notify} handler`, QUEUES.kernelPush)]: { commands: ['meetings.summary.ready_notice', 'meetings.tracker.alert_notice'] },
@@ -230,9 +230,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)]: '#9313',
-};
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1.
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {

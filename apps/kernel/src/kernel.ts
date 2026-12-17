@@ -12,6 +12,7 @@ import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './m
 import {
   AdsCampaignWriter,
   ConversationWriter,
+  DyBundleWriter,
   EmailWriter,
   InboxReader,
   InvoiceExtractor,
@@ -258,6 +259,8 @@ export interface KernelAdapters {
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
+  // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
+  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) through the same endpoint; null: no draft is made and "Vy soạn" says so.
   conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
@@ -1418,6 +1421,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     today: adapters.today ?? null,
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
+    dyBundleWriter: adapters.dyBundleWriter ?? null,
     inboxReader: adapters.inboxReader ?? null,
     summaryModel: adapters.summaryModel ?? null,
     signAi: adapters.signAi ?? null,
@@ -1770,6 +1774,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             conversationWriter: resolved.conversationWriter,
             agentProvisioning: resolved.agentProvisioning,
             adsCampaignWriter: resolved.adsCampaignWriter,
+            dyBundleWriter: resolved.dyBundleWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
@@ -2003,6 +2008,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     today: aiConfig ? new TodayWriter(aiConfig) : null,
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
+    dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     inboxReader: aiConfig ? new InboxReader(aiConfig) : null,
     summaryModel: aiConfig ? summaryModelPort(aiConfig) : null,
     signAi: aiConfig ? new SignAiReader(aiConfig) : null,

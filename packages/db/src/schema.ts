@@ -1557,6 +1557,20 @@ export type CrmActivityLogTable = Refine<
     outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
   }
 >;
+// Event-driven Dy pre-staged action bundles on deal-linked meetings and inbound emails (#9313).
+export const DY_BUNDLE_STATUSES = ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] as const;
+export const DY_BUNDLE_SOURCE_KINDS = ['meeting_published', 'deal_inbound'] as const;
+export const DY_BUNDLE_ORIGINS = ['builtin', 'mcp'] as const;
+export const DY_BUNDLE_COWORKERS = ['sales'] as const;
+export type CrmDyActionBundleTable = Refine<
+  G.CrmDyActionBundleTable,
+  {
+    source_kind: (typeof DY_BUNDLE_SOURCE_KINDS)[number];
+    origin: (typeof DY_BUNDLE_ORIGINS)[number];
+    coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
+    status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
 export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
 export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
 export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
@@ -3923,6 +3937,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
   'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
   'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;

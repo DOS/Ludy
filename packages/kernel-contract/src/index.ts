@@ -86,6 +86,7 @@ export * from './crm-activity-log.ts';
 export * from './crm-attention.ts';
 export * from './crm-deals.ts';
 export * from './crm-dossier.ts';
+export * from './crm-dy-bundles.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-followup.ts';
 export * from './crm-booking-prep.ts';

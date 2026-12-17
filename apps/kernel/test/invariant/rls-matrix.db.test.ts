@@ -160,8 +160,7 @@ const PENDING_TABLES = new Set<string>([
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
   // #9552 Step 0 (#9611) -> Step 1: ludy_crm.company_dossier graduated to active RLS checks.
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
-  'ludy_crm.dy_action_bundle',
+  // #9313 Step 0 -> Step 1: ludy_crm.dy_action_bundle graduated to active RLS checks.
   // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
@@ -2268,7 +2267,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9313 (Step 1): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked).
   'ludy_crm.dy_action_bundle': {
     noInsertControl: 'only the system worker or sealed engage MCP context stages Dy action bundles; a user context is refused (crm-dy-bundles.db.test.ts tests it)',
     make: (o) => {
@@ -2292,7 +2291,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           origin: 'builtin',
           coworker: 'sales',
           status: 'pending',
-          items: JSON.stringify([{ key: 'deal_note', kind: 'deal_note', title: 'RLS test note', payload: { text: 'test' }, status: 'pending' }]),
+          items: JSON.stringify({
+            dealNote: { summary: 'RLS test note', nextStep: null, dueOn: null },
+            replyDraft: null,
+            proposedTask: null,
+          }),
           expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
         },
       };

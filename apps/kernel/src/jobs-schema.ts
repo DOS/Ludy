@@ -81,6 +81,9 @@ export const QUEUES = {
   crmDealStale: 'crm-deal-stale',
   // Created by the booking prep migration (20270426100000): the sweep every 15 minutes that prepares Dy's brief before a customer booking (#6512).
   crmBookingPrep: 'crm-booking-prep',
+  // Created by the Dy action bundle migration (#9313): zero-egress deterministic event evaluator and AI bundle generator.
+  crmDyBundleEval: 'crm-dy-bundle-eval',
+  crmDyBundleGenerate: 'crm-dy-bundle-generate',
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
@@ -288,6 +291,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmDealStale]: 'none',
   // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
   [QUEUES.crmBookingPrep]: ['provider:ai'],
+  // Zero-cost deterministic gate + wake dispatcher for Dy action bundles (#9313); never calls a model directly.
+  [QUEUES.crmDyBundleEval]: 'none',
+  // Event-driven Dy bundle generator (#9313): reads verified facts and calls DyBundleWriter (provider:ai) or deterministic fallback.
+  [QUEUES.crmDyBundleGenerate]: ['provider:ai'],
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
@@ -426,6 +433,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.adsAutoboost]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.mcpWake]: 'stately',
+  [QUEUES.crmDyBundleGenerate]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
   [QUEUES.meetingsImport]: 'stately',

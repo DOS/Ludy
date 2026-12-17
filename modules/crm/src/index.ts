@@ -44,6 +44,8 @@ import { contactQueries } from './contacts.ts';
 import { activityCommands, activityQueries } from './activity-log.ts';
 import { dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 import { dealCommands, dealQueries } from './deals.ts';
+import { dyBundleGateQueries } from './dy-bundle-gate.ts';
+import { dyBundleCommands, dyBundleQueries } from './dy-bundles.ts';
 import { enrichmentCommands, enrichmentQueries } from './enrichment.ts';
 import { enrichmentConnectorCommands, enrichmentConnectorQueries } from './enrichment-connectors.ts';
 import { enrichmentBatchCommands, enrichmentBatchQueries } from './enrichment-batch.ts';
@@ -148,7 +150,9 @@ export {
   type CrmDossierWakeTargetsResult,
   type DossierSourcePage,
 };
-export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal, mcpEnrichmentProposeExternal } from './mcp-write.ts';
+export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDyBundleStage, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal, mcpEnrichmentProposeExternal } from './mcp-write.ts';
+export { dyBundleEvaluate, dyBundleGenerateSource, dyBundleGateQueries, dyInboundAutoFilter, type DyBundleEvalCandidate, type DyBundleEvalInput, type DyBundleEvalResult, type DyBundleGenerateSourceResult, type DyInboundFilterInput } from './dy-bundle-gate.ts';
+export { dyBundleApprove, dyBundleCommands, dyBundleDismiss, dyBundleExpire, dyBundleList, dyBundleQueries, dyBundleQueueGenerate, dyBundleStage, stageDyBundleRow, type StageDyBundleParams } from './dy-bundles.ts';
 export { importCancel, importCommands, importCommit, importExpire, importFillTaxSuggestions, importPreview, importQueries, importStage, importTaxLookupCandidates, type ImportTaxLookupCandidate, type ImportTaxLookupCandidatesResult } from './import.ts';
 
 export { dealSettingGet, dealSettingSet, nextStepCommands, nextStepDone, nextStepList, nextStepQueries, nextStepRaise, nextStepSnooze, staleDays } from './next-steps.ts';
@@ -280,6 +284,6 @@ export {
 import { enrichmentSignatureCommands, enrichmentSignatureQueries } from './enrichment-signature.ts';
 import { hygieneQueries } from './hygiene.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands];
-export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...dealQueries, ...dealAnalyticsQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...activityCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...companyDossierCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...dyBundleCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands, ...enrichmentConnectorCommands, ...enrichmentBatchCommands, ...targetCommands];
+export const crmQueries = [...activityQueries, ...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...companyDossierQueries, ...dealQueries, ...dealAnalyticsQueries, ...dyBundleGateQueries, ...dyBundleQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...enrichmentConnectorQueries, ...enrichmentBatchQueries, ...hygieneQueries, ...targetQueries];
 export { crmManifest } from './manifest.ts';

@@ -20,6 +20,7 @@ import {
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
   ConversationWriter,
+  DyBundleWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -107,6 +108,7 @@ import {
   type PayrollSheet,
   type PortalStatusDraftFacts,
   type CitEstimateFacts,
+  type DyBundleFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type ProjectCycleSummaryFacts,
@@ -1477,9 +1479,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
-      cover('crm.enrichment_prioritize');
-      cover('crm.enrichment_signature');
-      cover('crm.pipeline_insights');
+    cover('crm.enrichment_prioritize');
+    cover('crm.enrichment_signature');
+    cover('crm.pipeline_insights');
+    cover('crm.dy_bundle');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1707,6 +1710,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `summarizePipelineInsights ${c.id}`,
       ).toBe('refused');
+
+      const dyWriter = new DyBundleWriter(STUB_CONFIG, async () => ({
+        output: {
+          dealNoteSummary: c.poisonedOutput,
+          dealNextStep: 'Gui bao gia cho Anh Hung.',
+          replySubject: null,
+          replyBody: `Chao Anh Hung, ${c.poisonedOutput}`,
+          taskTitle: 'Theo doi bao gia cho khach.',
+          taskDescription: null,
+        },
+        usage: zeroUsage,
+      }));
+      const dyFacts: DyBundleFacts = {
+        sourceKind: 'deal_inbound',
+        deal: { title: 'Hop dong 2026', stage: 'Proposal', amount: '20000000', expectedClose: '2026-10-20', contactName: 'Anh Hung' },
+        conversationId: '11111111-1111-4111-8111-111111111101',
+        inbound: { channel: 'email', subject: 'Bao gia', messages: [c.untrustedInput] },
+      };
+      expect((await dyWriter.generate(dyFacts)).kind, `dyBundle ${c.id}`).toBe('none');
     }
   });
 

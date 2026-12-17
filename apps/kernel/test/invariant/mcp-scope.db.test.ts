@@ -212,6 +212,9 @@ const REACHABLE = [
   'email.wake.facts:ludy.read',
   // Zalo ZNS unknown-send wake read (#8428, graduated from Step 0 #8663): ids and Vietnam settled calendar day only for engage.zns_send_unknown (zero phone numbers, names, error text, or provider IDs); company grants (owner/admin) alone; pinned in mcp-wake-crm-zns-unknown.db.test.ts.
   'crm.wake.zns_unknown:ludy.read',
+  // Composite Dy deal and conversation context reads (#9313, graduated from CRM_READS and KERNEL_READS_PENDING in Step 1): company grants of owner/admin holding `ludy.engage.write` only, `tainted: true`, control-char scrubbed (`plainLine`/`plainText`).
+  'crm.mcp.deal_context:ludy.read',
+  'kernel.mcp.conversation_context:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -285,10 +288,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
 // `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
 // `crm.mcp.quote_presets:ludy.read` (#9084): graduated into REACHABLE in Step 1 (Step 0 was #9094).
+// `crm.mcp.deal_context:ludy.read` (#9313): graduated into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  // #9313 (Step 0): composite Dy deal context read (open deal, linked contact, recent quotes/meetings/conversations, tainted) gated to company grants holding `ludy.engage.write`.
-  'crm.mcp.deal_context:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
 ];
@@ -296,11 +298,8 @@ const CRM_READS: readonly string[] = [
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// `kernel.mcp.review_links:ludy.read` (#8180) and `kernel.mcp.zalo_audience:ludy.read` (#8182) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
-// #9313 (Step 0): composite Dy conversation context read (thread, recent messages, saved replies, linked contact/deal summary, tainted) gated to company grants holding `ludy.engage.write`.
-const KERNEL_READS_PENDING: readonly string[] = [
-  'kernel.mcp.conversation_context:ludy.read',
-];
+// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), and `kernel.mcp.conversation_context:ludy.read` (#9313) graduated into REACHABLE in Step 1; the list stays, empty.
+const KERNEL_READS_PENDING: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
@@ -353,15 +352,15 @@ const ENGAGE_WRITES: readonly string[] = [
   'email.mcp.campaign_revise:ludy.engage.write',
   // Narrow R1 opt-out-only write twin (#8187, graduated from Step 0 #8512; test/invariant/mcp-email-welcome-optout.db.test.ts): records chat refusal with inbound messageId evidence and suppresses marketing email; never opts anyone in.
   'email.mcp.opt_out:ludy.engage.write',
+  // Event-driven Dy pre-staged action bundle write twin (#9313, graduated from ENGAGE_WRITES_PENDING in Step 1): inserts one pending tainted sales bundle under sealed `mcp_engage_write` with idempotency key; never executes or sends.
+  'crm.mcp.dy_bundle_stage:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), and #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`); #9313 (Step 0) pre-registers `crm.mcp.dy_bundle_stage:ludy.engage.write` before Step 1 adds the command.
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'crm.mcp.dy_bundle_stage:ludy.engage.write',
-];
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), and #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`).
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
@@ -474,7 +473,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -503,7 +502,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   let appUrl = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
-  const runtimeQueries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries, ...socialQueries];
+  const runtimeQueries = [...kernelQueries({ inboundDomain: 'in.test' }), ...crmQueries, ...financeQueries, ...meetingsQueries, ...signQueries, ...socialQueries];
   let orgA = '';
   let orgB = '';
   const users = { ownerA: '', adminA: '', memberA: '', ownerB: '' };
@@ -564,7 +563,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const db = createDb(pool);
     // No session source: a grant's standing is checked whatever the deployment's session mode.
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
       queries: runtimeQueries,
     });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
@@ -775,6 +774,153 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
       };
       expect((await refusal(runtime.query('kernel.wake.contact_shares', {}, { actor: memberActor, orgId: orgA }))).status).toBe(403);
       expect((await refusal(runtime.query('kernel.wake.contact_shares', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+    } finally {
+      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]));
+    }
+  });
+
+  it('pins crm.mcp.deal_context and kernel.mcp.conversation_context to company grants with ludy.engage.write, tainted scrubbing, and cross-org/secret isolation (#9313)', async () => {
+    const readOnlyGrant = await insertGrant(orgA, users.ownerA);
+    const engageGrant = randomUUID();
+    const memberGrant = randomUUID();
+    const partyA = randomUUID();
+    const stageA = randomUUID();
+    const dealA = randomUUID();
+    const connA = randomUUID();
+    const convA = randomUUID();
+    const bundleA = randomUUID();
+    const partyB = randomUUID();
+    const stageB = randomUUID();
+    const dealB = randomUUID();
+    const connB = randomUUID();
+    const convB = randomUUID();
+    const secretNote = 'SECRET-INTERNAL-NOTE-9313';
+    const secretDraft = 'SECRET-INTERNAL-DRAFT-9313';
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+         VALUES ($1, $2, $3, $4, 'Engage client', 'client.example.com', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '30 days', $3, 'company')`,
+        [orgA, engageGrant, users.ownerA, `client-engage-${engageGrant}`, `oauth-engage-${engageGrant}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Member read client', 'client.example.com', ARRAY['ludy.read', 'ludy.member.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+        [orgA, memberGrant, users.ownerA, `client-member-eng-${memberGrant}`, `oauth-member-eng-${memberGrant}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, source_trust)
+         VALUES ($1, $2, 'person', $3, 'alice9313@example.test', 'user'), ($4, $5, 'person', 'Org B Party', 'bob9313@example.test', 'user')`,
+        [orgA, partyA, 'Alice\r\n\u0007Control', orgB, partyB],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, $3, 'open', 1), ($4, $5, 'Stage B', 'open', 1)`,
+        [orgA, stageA, 'Thương\u0007lượng', orgB, stageB],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'facebook_page', $3, 'Page A', $4), ($5, $6, 'facebook_page', $7, 'Page B', $8)`,
+        [orgA, connA, `ext-a-${connA}`, users.ownerA, orgB, connB, `ext-b-${connB}`, users.ownerB],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, sender_unverified, subject, last_seq, last_message_at, last_inbound_at)
+         VALUES ($1, $2, $3, 'direct', $4, $5, false, $6, 1, now(), now()),
+                ($7, $8, $9, 'direct', $10, $11, false, 'Org B Subject', 1, now(), now())`,
+        [orgA, convA, connA, `th-a-${convA}`, partyA, 'Tiêu\r\n\u0007đề', orgB, convB, connB, `th-b-${convB}`, partyB],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, author_kind, body, sent_at, tainted)
+         VALUES ($1, $2, $3, $4, 'direct', 1, 'in', 'contact', $5, now(), true)`,
+        [orgA, randomUUID(), convA, connA, 'Chào shop\u0007\ncho mình hỏi giá'],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orgA, randomUUID(), convA, users.ownerA, secretNote],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_draft (org_id, id, conversation_id, channel_connection_id, kind, basis_seq, source, state, body, written_at)
+         VALUES ($1, $2, $3, $4, 'direct', 1, 'asked', 'live', $5, now())`,
+        [orgA, randomUUID(), convA, connA, secretDraft],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.saved_reply (org_id, id, title, body, keywords, use_count, created_by)
+         VALUES ($1, $2, $3, $4, ARRAY['hỏi\u0007giá']::text[], 3, $5)`,
+        [orgA, randomUUID(), 'Bảng\r\n\u0007giá', 'Giá gói\u0007năm 2026', users.ownerA],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, stage_id, sort_key, source_conversation_id, created_by)
+         VALUES ($1, $2, $3, $4, 5000000, $5, 'A', $6, $7),
+                ($8, $9, $10, 'Secret Org B Deal', 9000000, $11, 'A', $12, $13)`,
+        [orgA, dealA, partyA, 'Deal\u0007\nChào hàng', stageA, convA, users.ownerA, orgB, dealB, partyB, stageB, convB, users.ownerB],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.dy_action_bundle (
+           org_id, id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at,
+           origin, coworker, tainted, status, items, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, 'deal_inbound', $6, now(), 'builtin', 'sales', true, 'pending', $7::jsonb, now() + interval '7 days')`,
+        [orgA, bundleA, dealA, partyA, convA, randomUUID(), JSON.stringify({ dealNote: { summary: 'Note', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null })],
+      );
+    });
+
+    try {
+      const engageActor: UserActor = {
+        type: 'user',
+        userId: users.ownerA,
+        aal: 'aal1',
+        mcp: { grantId: engageGrant, clientId: `client-engage-${engageGrant}`, clientName: 'Engage client', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+      };
+      const memberActor: UserActor = {
+        type: 'user',
+        userId: users.ownerA,
+        aal: 'aal1',
+        mcp: { grantId: memberGrant, clientId: `client-member-eng-${memberGrant}`, clientName: 'Member read client', scopes: ['ludy.read', 'ludy.member.read'], kind: 'member' },
+      };
+      const memberSpoofedActor: UserActor = {
+        type: 'user',
+        userId: users.ownerA,
+        aal: 'aal1',
+        mcp: { grantId: memberGrant, clientId: `client-member-eng-${memberGrant}`, clientName: 'Member read client', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'member' },
+      };
+
+      // 403 refusals for read-only grant, member-bound grant (both valid and spoofed scopes), and browser session.
+      expect((await refusal(runtime.query('crm.mcp.deal_context', { dealId: dealA }, { actor: mcp(users.ownerA, readOnlyGrant), orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('crm.mcp.deal_context', { dealId: dealA }, { actor: memberActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('crm.mcp.deal_context', { dealId: dealA }, { actor: memberSpoofedActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('crm.mcp.deal_context', { dealId: dealA }, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.mcp.conversation_context', { conversationId: convA }, { actor: mcp(users.ownerA, readOnlyGrant), orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.mcp.conversation_context', { conversationId: convA }, { actor: memberActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.mcp.conversation_context', { conversationId: convA }, { actor: memberSpoofedActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.mcp.conversation_context', { conversationId: convA }, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+
+      // Cross-org isolation: org A company grant cannot see org B deal or conversation.
+      expect((await refusal(runtime.query('crm.mcp.deal_context', { dealId: dealB }, { actor: engageActor, orgId: orgA }))).status).toBe(404);
+      expect((await refusal(runtime.query('kernel.mcp.conversation_context', { conversationId: convB }, { actor: engageActor, orgId: orgA }))).status).toBe(404);
+
+      const dealCtx = await runtime.query<Record<string, unknown>>('crm.mcp.deal_context', { dealId: dealA }, { actor: engageActor, orgId: orgA });
+      expect(dealCtx.tainted).toBe(true);
+      expect(Array.isArray(dealCtx.publishedMeetings)).toBe(true);
+      const dealText = JSON.stringify(dealCtx);
+      expect(dealText).not.toContain('\\u0007');
+      expect(dealText).not.toContain('\\r');
+      expect(dealText).not.toContain('\\n');
+      expect(dealText).not.toContain('Org B');
+      expect((dealCtx.deal as Record<string, unknown>)?.title).toBe('Deal Chào hàng');
+      expect((dealCtx.party as Record<string, unknown>)?.name).toBe('Alice Control');
+
+      const convCtx = await runtime.query<Record<string, unknown>>('kernel.mcp.conversation_context', { conversationId: convA }, { actor: engageActor, orgId: orgA });
+      expect(convCtx.tainted).toBe(true);
+      expect(typeof convCtx.sourceSnapshotToken).toBe('string');
+      expect(String(convCtx.sourceSnapshotToken)).toMatch(/^dy_snap_v1:[0-9a-f]{64}$/);
+      const convText = JSON.stringify(convCtx);
+      expect(convText).not.toContain(secretNote);
+      expect(convText).not.toContain(secretDraft);
+      expect(convText).not.toContain('Org B');
+      expect(convText).not.toContain('\\u0007');
+      expect(convText).not.toContain('\\r');
+      expect((convCtx.openDeals as Array<Record<string, unknown>>)?.[0]?.title).toBe('Deal Chào hàng');
     } finally {
       await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]));
     }

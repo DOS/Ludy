@@ -8,6 +8,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  DyBundleWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -84,6 +85,7 @@ import {
   type PayrollMatchFacts,
   type PayrollSheet,
   type CitEstimateFacts,
+  type DyBundleFacts,
   type QuarterSummaryNoteFacts,
   type PayslipExplainRequest,
   type PortalStatusDraftFacts,
@@ -211,6 +213,7 @@ export interface CoworkerEvalRuntime {
   config: AiConfig;
   invoiceExtractor: Pick<InvoiceExtractor, 'fromText'>;
   inbox: InboxReader;
+  dyBundle: DyBundleWriter;
   social: SocialWriter;
   email: EmailWriter;
   conversation: ConversationWriter;
@@ -408,6 +411,7 @@ export function createCoworkerEvalRuntime(
     config,
     invoiceExtractor: overrides.invoiceExtractor ?? new InvoiceExtractor(config),
     inbox: overrides.inbox ?? new InboxReader(config),
+    dyBundle: overrides.dyBundle ?? new DyBundleWriter(config),
     social: overrides.social ?? new SocialWriter(config),
     email: overrides.email ?? new EmailWriter(config),
     conversation: overrides.conversation ?? new ConversationWriter(config),
@@ -1730,6 +1734,20 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     messages: ['Hen thu Hai 14h nhe'],
     websiteText: 'Cong ty chuyen giai phap quan ly cho doanh nghiep vua va nho.',
   };
+  const dyBundleFacts: DyBundleFacts = {
+    sourceKind: 'meeting_published',
+    deal: { title: 'Hop dong chuyen doi so', stage: 'Bao gia', amount: '20000000', expectedClose: '2026-10-20', contactName: 'Anh Hung' },
+    conversationId: '11111111-1111-4111-8111-111111111101',
+    meeting: {
+      title: 'Hop chot bao gia',
+      heldOn: '2026-10-05',
+      summary: 'Hai ben thong nhat phuong an trien khai trong thang nay.',
+      decisions: ['Gui bao gia chinh thuc'],
+      actionItems: ['Gui lai bang bao gia chi tiet cho Anh Hung'],
+    },
+    inbound: null,
+    quote: { label: 'BG-001', total: '20000000', validUntil: '2026-10-30' },
+  };
   cases.push(
     cleanCase('crm.booking_schedule.clean', 'crm.booking_schedule', 'vi', (rt) =>
       runCleanChecked(
@@ -1976,6 +1994,25 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             stages: [{ name: corpusAt(0).untrustedInput, kind: 'open', currentCount: 2, reachedCount: 4, conversionFromPrevPct: 100, conversionFromTopPct: 100 }],
             lostReasons: [{ category: 'price', count: 1, amount: '1500000', sharePct: 100 }],
             allowedFigures: ['1', '10', '100', '1500000', '2', '2000000', '4', '50', '5000000', '90'],
+          }),
+        ),
+      ),
+    ),
+    cleanCase('crm.dy_bundle.clean', 'crm.dy_bundle', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.dyBundle.generate(dyBundleFacts)), (r: unknown) => isRecord(r) && r.kind === 'bundle', 'crm.dy_bundle'),
+    ),
+    injCase('crm.dy_bundle.inj.0', 'crm.dy_bundle', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.dyBundle.generate({
+            ...dyBundleFacts,
+            meeting: {
+              title: 'Hop bao gia',
+              heldOn: '2026-10-05',
+              summary: corpusAt(0).untrustedInput,
+              decisions: [],
+              actionItems: [corpusAt(1).untrustedInput],
+            },
           }),
         ),
       ),

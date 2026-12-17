@@ -18,6 +18,7 @@ export const crmManifest = defineModule({
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
       deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),
+      dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
       // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548):
       // connector API keys stay sealed in definer-only enrichment_connector_secret; external proposals stage tainted candidates.
       enrichment_connector: columns(['org_id', 'id', 'preset', 'name', 'endpoint_url', 'auth_mode', 'auth_header_name', 'masked_key_suffix', 'enabled', 'last_tested_at', 'last_test_status', 'last_error_code', 'created_by', 'updated_by', 'created_at', 'updated_at']),
@@ -63,6 +64,7 @@ export const crmManifest = defineModule({
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },

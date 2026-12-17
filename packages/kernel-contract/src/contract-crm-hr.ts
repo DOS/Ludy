@@ -351,6 +351,14 @@ import {
   zDealBookingsQuery,
 } from './crm.ts';
 import {
+  zDyBundleApproveInput,
+  zDyBundleApproveOutput,
+  zDyBundleDismissInput,
+  zDyBundleDismissOutput,
+  zDyBundleListInput,
+  zDyBundleListOutput,
+} from './crm-dy-bundles.ts';
+import {
   zHrDepartmentAdd,
   zHrDepartmentEdit,
   zHrDepartmentList,
@@ -1275,6 +1283,12 @@ export const crmContract = {
     create: oc.input(zCrmActivityCreate).output(zCrmActivityItem),
     update: oc.input(zCrmActivityUpdate).output(zCrmActivityItem),
     delete: oc.input(zCrmActivityDelete).output(zCrmActivityDeleted),
+  },
+  // Event-driven Dy pre-staged action bundles (#9313): list, approve (all or selective items with edits), or dismiss.
+  dyBundles: {
+    list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
+    approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
+    dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {
