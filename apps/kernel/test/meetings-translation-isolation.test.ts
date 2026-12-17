@@ -374,6 +374,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_ad_invoice_posting.sql',
       // #9476 (Projects Wave 24 Slice 1, Refs #9475): org_purge restates the full table list adding ludy_projects.project_meta_field_value and ludy_projects.project_meta_field ahead of ludy_projects.project.
       'ludy_projects_meta_fields.sql',
+      // #9415 (Wave 4B Step 1 document requests): org_purge restates the full table list adding ludy_finance.document_request_item and ludy_finance.document_request.
+      'ludy_finance_document_request.sql',
     ]);
   });
 });

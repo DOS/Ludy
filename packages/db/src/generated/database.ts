@@ -109,6 +109,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
+  'ludy_finance.document_request': FinanceDocumentRequestTable;
+  'ludy_finance.document_request_item': FinanceDocumentRequestItemTable;
   'ludy_finance.einvoice_connection': FinanceEinvoiceConnectionTable;
   'ludy_finance.einvoice_draft': FinanceEinvoiceDraftTable;
   'ludy_finance.einvoice_draft_line': FinanceEinvoiceDraftLineTable;
@@ -2126,6 +2128,38 @@ export interface FinanceDepreciationLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   generation: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_finance.document_request_item */
+export interface FinanceDocumentRequestItemTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  request_id: string;
+  bank_line_id: string;
+  status: Generated<string>;
+  matched_document_id: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.document_request */
+export interface FinanceDocumentRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  recipient_name: string;
+  recipient_email: string | null;
+  channel: string;
+  status: Generated<string>;
+  due_date: string;
+  remind_every_days: Generated<number>;
+  next_remind_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.einvoice_connection */
