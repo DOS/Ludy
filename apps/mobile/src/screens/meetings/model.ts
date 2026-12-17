@@ -58,6 +58,21 @@ export type MeetingTranscript = Awaited<ReturnType<LudyClient['meetings']['trans
 export type MeetingTranscriptSegment = MeetingTranscript['segments'][number];
 export type MeetingTranscriptCorrectInput = Parameters<LudyClient['meetings']['transcript']['correct']>[0];
 export type MeetingTranscriptCorrected = Awaited<ReturnType<LudyClient['meetings']['transcript']['correct']>>;
+type MeetingTranscriptWordMatchesInput = Parameters<LudyClient['meetings']['transcript']['wordMatches']>[0];
+export type MeetingTranscriptWordMatches = Awaited<ReturnType<LudyClient['meetings']['transcript']['wordMatches']>>;
+export type MeetingTranscriptWordMatch = MeetingTranscriptWordMatches['matches'][number];
+type MeetingTranscriptReplaceWordInput = Parameters<LudyClient['meetings']['transcript']['replaceWord']>[0];
+export type MeetingTranscriptWordReplaced = Awaited<ReturnType<LudyClient['meetings']['transcript']['replaceWord']>>;
+export type MeetingTranscriptWordLookalikesStatus = Awaited<
+  ReturnType<LudyClient['meetings']['transcript']['wordLookalikesStatus']>
+>;
+type MeetingTranscriptWordLookalikesInput = Parameters<
+  LudyClient['meetings']['transcript']['wordLookalikes']
+>[0];
+export type MeetingTranscriptWordLookalikesAnswer = Awaited<
+  ReturnType<LudyClient['meetings']['transcript']['wordLookalikes']>
+>;
+export type MeetingTranscriptWordLookalike = MeetingTranscriptWordLookalikesAnswer['suggestions'][number];
 export type MeetingRedactionCandidates = Awaited<ReturnType<LudyClient['meetings']['transcript']['redactCandidates']>>;
 export type MeetingRedactionCandidate = MeetingRedactionCandidates['candidates'][number];
 export type MeetingRedactionSurface = MeetingRedactionCandidate['surface'];
@@ -91,6 +106,9 @@ export type DecisionRegisterInput = Parameters<LudyClient['meetings']['decisions
 export type DecisionRegister = Awaited<ReturnType<LudyClient['meetings']['decisions']['list']>>;
 export type DecisionRegisterRow = DecisionRegister['rows'][number];
 export type MeetingContextHistory = Awaited<ReturnType<LudyClient['meetings']['series']['contextHistory']>>;
+export type MeetingSeriesOpenItems = Awaited<ReturnType<LudyClient['meetings']['series']['openItems']>>;
+type MeetingSeriesSetInput = Parameters<LudyClient['meetings']['series']['set']>[0];
+export type MeetingSeriesSetResult = Awaited<ReturnType<LudyClient['meetings']['series']['set']>>;
 export type MeetingContextHistoryScope = MeetingContextHistory['scopes'][number];
 export type MeetingContextHistoryMeeting = MeetingContextHistory['meetings'][number];
 export type ContextHistoryScopeKind = MeetingContextHistoryScope['kind'];
@@ -1559,6 +1577,20 @@ export type MeetingFailureReasonKey =
   | 'redaction-duplicate-selection'
   | 'redaction-published-immutable'
   | 'redaction-too-long'
+  | 'series-self'
+  | 'series-order'
+  | 'series-conflict'
+  | 'transcript-word-invalid'
+  | 'transcript-word-unchanged'
+  | 'transcript-not-draft'
+  | 'transcript-segment-stale'
+  | 'transcript-word-not-found'
+  | 'transcript-text-too-long'
+  | 'transcript-replacement-personal-data'
+  | 'word-lookalikes-busy'
+  | 'word-lookalikes-too-long'
+  | 'word-lookalikes-timeout'
+  | 'word-lookalikes-failed'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1658,6 +1690,20 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.redaction.error.duplicateSelection'
   | 'meetings.detail.redaction.error.publishedImmutable'
   | 'meetings.detail.redaction.error.tooLong'
+  | 'meetings.detail.series.error.self'
+  | 'meetings.detail.series.error.order'
+  | 'meetings.detail.series.error.conflict'
+  | 'meetings.detail.wordReplace.error.wordInvalid'
+  | 'meetings.detail.wordReplace.error.unchanged'
+  | 'meetings.detail.wordReplace.error.notDraft'
+  | 'meetings.detail.wordReplace.error.segmentStale'
+  | 'meetings.detail.wordReplace.error.wordNotFound'
+  | 'meetings.detail.wordReplace.error.textTooLong'
+  | 'meetings.detail.wordReplace.error.personalData'
+  | 'meetings.detail.wordReplace.error.lookalikesBusy'
+  | 'meetings.detail.wordReplace.error.lookalikesTooLong'
+  | 'meetings.detail.wordReplace.error.lookalikesTimeout'
+  | 'meetings.detail.wordReplace.error.lookalikesFailed'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1836,6 +1882,34 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.redaction.error.publishedImmutable';
     case 'redaction-too-long':
       return 'meetings.detail.redaction.error.tooLong';
+    case 'series-self':
+      return 'meetings.detail.series.error.self';
+    case 'series-order':
+      return 'meetings.detail.series.error.order';
+    case 'series-conflict':
+      return 'meetings.detail.series.error.conflict';
+    case 'transcript-word-invalid':
+      return 'meetings.detail.wordReplace.error.wordInvalid';
+    case 'transcript-word-unchanged':
+      return 'meetings.detail.wordReplace.error.unchanged';
+    case 'transcript-not-draft':
+      return 'meetings.detail.wordReplace.error.notDraft';
+    case 'transcript-segment-stale':
+      return 'meetings.detail.wordReplace.error.segmentStale';
+    case 'transcript-word-not-found':
+      return 'meetings.detail.wordReplace.error.wordNotFound';
+    case 'transcript-text-too-long':
+      return 'meetings.detail.wordReplace.error.textTooLong';
+    case 'transcript-replacement-personal-data':
+      return 'meetings.detail.wordReplace.error.personalData';
+    case 'word-lookalikes-busy':
+      return 'meetings.detail.wordReplace.error.lookalikesBusy';
+    case 'word-lookalikes-too-long':
+      return 'meetings.detail.wordReplace.error.lookalikesTooLong';
+    case 'word-lookalikes-timeout':
+      return 'meetings.detail.wordReplace.error.lookalikesTimeout';
+    case 'word-lookalikes-failed':
+      return 'meetings.detail.wordReplace.error.lookalikesFailed';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1939,6 +2013,7 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'digest',
   'digest-status',
   'context-history',
+  'series-open-items',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -1957,6 +2032,8 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'chapters-status',
   'highlights',
   'context-history',
+  'series-open-items',
+  'word-lookalikes-status',
   'redact-candidates',
 ]);
 
@@ -6653,6 +6730,729 @@ export function formatWeeklyDigestForShare(input: {
   }
 
   return out.join('\n').trim() || null;
+}
+
+// --- Slice 3r: Recurring Series Follow-Through & Draft Bulk Exact-Word Replace with Vy Look-Alikes (#9709, Refs #4889) ---
+
+export const SERIES_PICKER_LIST_LIMIT = 100;
+export const TRANSCRIPT_WORD_MAX = 80;
+export const TRANSCRIPT_REPLACE_MAX = 500;
+export const TRANSCRIPT_LOOKALIKES_MAX = 5;
+export const WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX = 60_000;
+
+const SERIES_TASK_STATUS_SET: ReadonlySet<string> = new Set([
+  'todo',
+  'in_progress',
+  'waiting',
+  'in_review',
+]);
+
+const LOOKALIKE_STATUS_REASON_SET: ReadonlySet<string> = new Set([
+  'off',
+  'not_recorder',
+  'not_draft',
+  'transcribing',
+  'forbidden',
+  'paused',
+  'budget',
+  'too_long',
+]);
+
+const TRANSCRIPT_WORD_NOT_ALLOWED_RE =
+  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800<>[\]]/u;
+const TRANSCRIPT_WORD_HIDDEN_MARKS_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
+const REDACTION_BRACKET_LOOKALIKES: readonly string[] = [
+  '\uff3b',
+  '\u3010',
+  '\u3014',
+  '\u3016',
+  '\u3018',
+  '\u301a',
+  '\u2045',
+  '\u27e6',
+  '\u27ec',
+  '\u2772',
+  '\u2e22',
+  '\u2e24',
+  '\u298b',
+  '\u298d',
+  '\u298f',
+  '\ufe47',
+  '\ufe5d',
+  '\uff62',
+  '\u300c',
+  '\uff3d',
+  '\u3011',
+  '\u3015',
+  '\u3017',
+  '\u3019',
+  '\u301b',
+  '\u2046',
+  '\u27e7',
+  '\u27ed',
+  '\u2773',
+  '\u2e23',
+  '\u2e25',
+  '\u298c',
+  '\u298e',
+  '\u2990',
+  '\ufe48',
+  '\ufe5e',
+  '\uff63',
+  '\u300d',
+];
+const BRACKET_LOOKALIKE_RE = new RegExp(`[${REDACTION_BRACKET_LOOKALIKES.join('')}]`, 'u');
+
+/**
+ * Mirrors `@ludy/kernel-contract` `hasDisallowedTranscriptWordChars` so invalid bracket/control
+ * characters are rejected before calling `wordMatches`, `replaceWord`, or `wordLookalikes`.
+ */
+export function hasDisallowedTranscriptWordChars(word: string): boolean {
+  return [word, word.normalize('NFKC')].some(
+    (form) =>
+      TRANSCRIPT_WORD_NOT_ALLOWED_RE.test(form) ||
+      TRANSCRIPT_WORD_HIDDEN_MARKS_RE.test(form) ||
+      BRACKET_LOOKALIKE_RE.test(form),
+  );
+}
+
+/**
+ * Readers (non-viewers) may view carried-over series items; kernel RLS hides unread prior meetings.
+ */
+export function canViewMeetingSeries(input: { role: OrgRole }): boolean {
+  return input.role !== 'viewer';
+}
+
+/**
+ * Only the meeting's recorder (non-viewer, online, non-revoked) may link, switch, or unlink a series.
+ */
+export function canManageMeetingSeries(input: {
+  role: OrgRole;
+  isRecorder: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return (
+    input.role !== 'viewer' &&
+    input.isRecorder === true &&
+    input.isReadOnly !== true &&
+    input.accessRevoked !== true
+  );
+}
+
+/**
+ * Builds and validates a `meetings.series.set` payload against contract and self-link rules.
+ */
+export function buildSeriesSetPayload(input: {
+  meetingId: string;
+  previousMeetingId: string | null;
+}):
+  | { ok: true; payload: MeetingSeriesSetInput }
+  | { ok: false; reason: 'invalid-input' | 'series-self' } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.previousMeetingId === null) {
+    return {
+      ok: true,
+      payload: { meetingId: input.meetingId, previousMeetingId: null },
+    };
+  }
+  if (!isValidUuid(input.previousMeetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.previousMeetingId.toLowerCase() === input.meetingId.toLowerCase()) {
+    return { ok: false, reason: 'series-self' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      previousMeetingId: input.previousMeetingId,
+    },
+  };
+}
+
+function effectiveMeetingTimeMs(startedAt: string | null | undefined, createdAt?: string | null): number | null {
+  const raw =
+    typeof startedAt === 'string' && startedAt.trim().length > 0
+      ? startedAt.trim()
+      : typeof createdAt === 'string' && createdAt.trim().length > 0
+        ? createdAt.trim()
+        : '';
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Filters `meetings.list({ limit: 100 })` client-side to meetings eligible as `previousMeetingId`
+ * for `meetings.series.set`: excluding self, recorded by the same recorder, strictly earlier in
+ * effective time (`startedAt ?? createdAt`), optionally matched by Vietnamese-folded title search,
+ * and sorted newest-first.
+ */
+export function filterEligibleSeriesPreviousMeetings(input: {
+  meetings: readonly MeetingListItem[];
+  currentMeetingId: string;
+  currentStartedAt: string | null | undefined;
+  currentCreatedAt?: string | null | undefined;
+  recorderUserId: string | null | undefined;
+  searchQuery?: string;
+}): MeetingListItem[] {
+  const recorder =
+    typeof input.recorderUserId === 'string' ? input.recorderUserId.trim().toLowerCase() : '';
+  if (!recorder) return [];
+
+  const currentId = input.currentMeetingId.trim().toLowerCase();
+  const currentTime = effectiveMeetingTimeMs(input.currentStartedAt, input.currentCreatedAt);
+  const queryFolded =
+    typeof input.searchQuery === 'string' && input.searchQuery.trim().length > 0
+      ? foldSearchWord(input.searchQuery.trim())
+      : '';
+
+  const eligible: Array<{ item: MeetingListItem; timeMs: number }> = [];
+  const seen = new Set<string>();
+
+  for (const item of input.meetings) {
+    if (!item || typeof item.id !== 'string') continue;
+    const itemId = item.id.toLowerCase();
+    if (itemId === currentId || seen.has(itemId)) continue;
+    if (typeof item.recorderUserId !== 'string' || item.recorderUserId.toLowerCase() !== recorder) {
+      continue;
+    }
+    const itemTime = effectiveMeetingTimeMs(item.startedAt, item.createdAt);
+    if (itemTime === null) continue;
+    if (currentTime !== null && itemTime >= currentTime) continue;
+    if (queryFolded.length > 0 && !foldSearchWord(item.title ?? '').includes(queryFolded)) {
+      continue;
+    }
+    seen.add(itemId);
+    eligible.push({ item, timeMs: itemTime });
+  }
+
+  eligible.sort((a, b) => {
+    if (b.timeMs !== a.timeMs) return b.timeMs - a.timeMs;
+    return b.item.id.localeCompare(a.item.id);
+  });
+
+  return eligible.map((entry) => entry.item);
+}
+
+/**
+ * Formats the display due date for a carried-over series open item: prefers the linked task's
+ * live `due`, falls back to spoken `whenDate`, then plain `when` text.
+ */
+export function formatSeriesOpenItemDueLabel(
+  item: Pick<SeriesOpenItem, 'due' | 'whenDate' | 'when'>,
+  locale: Locale,
+): string {
+  if (typeof item.due === 'string' && item.due.trim().length > 0) {
+    return formatDateShort(item.due, locale);
+  }
+  if (typeof item.whenDate === 'string' && item.whenDate.trim().length > 0) {
+    return formatDateShort(item.whenDate, locale);
+  }
+  return typeof item.when === 'string' ? item.when.trim() : '';
+}
+
+/**
+ * Sanitizes an untrusted `meetings.series.openItems` response, clamping items to `SERIES_ITEMS_MAX`.
+ */
+export function sanitizeSeriesOpenItemsResponse(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingSeriesOpenItems {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && obj.meetingId.length > 0 ? obj.meetingId : fallbackMeetingId;
+  const inSeries = obj.inSeries === true;
+
+  let previous: MeetingSeriesOpenItems['previous'] = null;
+  if (obj.previous && typeof obj.previous === 'object') {
+    const p = obj.previous as Record<string, unknown>;
+    if (
+      typeof p.meetingId === 'string' &&
+      isValidUuid(p.meetingId) &&
+      typeof p.title === 'string' &&
+      typeof p.startedAt === 'string'
+    ) {
+      previous = {
+        meetingId: p.meetingId,
+        title: p.title,
+        startedAt: p.startedAt,
+      };
+    }
+  }
+
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const items: SeriesOpenItem[] = [];
+  for (const entry of rawItems) {
+    if (items.length >= SERIES_ITEMS_MAX) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.id !== 'string' || !isValidUuid(item.id)) continue;
+    if (typeof item.title !== 'string') continue;
+    const taskStatus =
+      typeof item.taskStatus === 'string' && SERIES_TASK_STATUS_SET.has(item.taskStatus)
+        ? (item.taskStatus as SeriesOpenItem['taskStatus'])
+        : null;
+    items.push({
+      id: item.id,
+      title: item.title,
+      who: typeof item.who === 'string' ? item.who : '',
+      whoUserId: typeof item.whoUserId === 'string' && isValidUuid(item.whoUserId) ? item.whoUserId : null,
+      assigneeSeat: typeof item.assigneeSeat === 'string' ? item.assigneeSeat : null,
+      ...(item.whoMoved === true ? { whoMoved: true } : {}),
+      when: typeof item.when === 'string' ? item.when : '',
+      whenDate: typeof item.whenDate === 'string' ? item.whenDate : null,
+      assigned: item.assigned === true,
+      taskStatus,
+      due: typeof item.due === 'string' ? item.due : null,
+      ...(item.taskHidden === true ? { taskHidden: true } : {}),
+    });
+  }
+
+  return {
+    meetingId,
+    inSeries,
+    previous,
+    items,
+    ...(obj.cut === true ? { cut: true } : {}),
+  };
+}
+
+/**
+ * Invalidates React Query caches affected when a meeting joins, switches, or leaves a recurring series.
+ */
+export async function invalidateMeetingQueriesAfterSeriesSet(
+  qc: Pick<QueryClient, 'invalidateQueries'>,
+  scope: { serverUrl: string; orgSlug: string; userId: string | null; meetingId: string },
+): Promise<void> {
+  const userKey = scope.userId ?? '';
+  await Promise.all([
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'series-open-items', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'prep', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'decisions', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+  ]);
+}
+
+/**
+ * Strictly gates draft bulk exact-word replace and optional Vy look-alikes:
+ * recorder-only, non-viewer, online, non-revoked, draft transcript stage, and at least one draft line.
+ */
+export function canBulkReplaceDraftTranscript(input: {
+  role: OrgRole;
+  isRecorder: boolean;
+  transcriptStage?: string | null;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+  hasDraftSegments?: boolean;
+}): boolean {
+  return (
+    input.role !== 'viewer' &&
+    input.isRecorder === true &&
+    input.isReadOnly !== true &&
+    input.accessRevoked !== true &&
+    input.transcriptStage === 'draft' &&
+    input.hasDraftSegments !== false
+  );
+}
+
+export type WordReplaceValidationError =
+  | 'from-empty'
+  | 'to-empty'
+  | 'word-too-long'
+  | 'word-invalid'
+  | 'unchanged'
+  | 'no-selection'
+  | 'invalid-meeting';
+
+function validateWordTerm(
+  raw: string,
+  emptyReason: 'from-empty' | 'to-empty',
+): { ok: true; value: string } | { ok: false; reason: WordReplaceValidationError } {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (trimmed.length === 0) {
+    return { ok: false, reason: emptyReason };
+  }
+  if (trimmed.length > TRANSCRIPT_WORD_MAX) {
+    return { ok: false, reason: 'word-too-long' };
+  }
+  if (hasDisallowedTranscriptWordChars(trimmed)) {
+    return { ok: false, reason: 'word-invalid' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/**
+ * Validates and builds the `meetings.transcript.wordMatches` input payload.
+ */
+export function buildTranscriptWordMatchesInput(input: {
+  meetingId: string;
+  rawFrom: string;
+}):
+  | { ok: true; payload: MeetingTranscriptWordMatchesInput }
+  | { ok: false; reason: WordReplaceValidationError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const from = validateWordTerm(input.rawFrom, 'from-empty');
+  if (!from.ok) return from;
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      from: from.value,
+    },
+  };
+}
+
+/**
+ * Validates and builds the `meetings.transcript.replaceWord` payload, binding every selected line
+ * to the exact `version` inspected by the recorder and bounding selections to `TRANSCRIPT_REPLACE_MAX`.
+ */
+export function buildTranscriptReplaceWordPayload(input: {
+  meetingId: string;
+  rawFrom: string;
+  rawTo: string;
+  matches: readonly MeetingTranscriptWordMatch[];
+  selectedVersions: ReadonlyMap<string, string>;
+  idempotencyKey?: string;
+}):
+  | { ok: true; payload: MeetingTranscriptReplaceWordInput; totalOccurrences: number }
+  | { ok: false; reason: WordReplaceValidationError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const from = validateWordTerm(input.rawFrom, 'from-empty');
+  if (!from.ok) return from;
+  const to = validateWordTerm(input.rawTo, 'to-empty');
+  if (!to.ok) return to;
+  if (from.value.normalize('NFC') === to.value.normalize('NFC')) {
+    return { ok: false, reason: 'unchanged' };
+  }
+
+  const segments: Array<{ segmentId: string; version: string }> = [];
+  const seen = new Set<string>();
+  let totalOccurrences = 0;
+
+  for (const match of input.matches) {
+    if (segments.length >= TRANSCRIPT_REPLACE_MAX) break;
+    if (!isValidUuid(match.segmentId) || seen.has(match.segmentId)) continue;
+    const selectedVersion = input.selectedVersions.get(match.segmentId);
+    if (selectedVersion === undefined || selectedVersion !== match.version) continue;
+    if (match.version.length === 0 || match.version.length > 40) continue;
+    seen.add(match.segmentId);
+    segments.push({ segmentId: match.segmentId, version: match.version });
+    totalOccurrences += match.occurrences;
+  }
+
+  if (segments.length === 0) {
+    return { ok: false, reason: 'no-selection' };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      from: from.value,
+      to: to.value,
+      segments,
+      ...(typeof input.idempotencyKey === 'string' && isValidUuid(input.idempotencyKey)
+        ? { idempotencyKey: input.idempotencyKey }
+        : {}),
+    },
+    totalOccurrences,
+  };
+}
+
+/**
+ * Validates and builds the `meetings.transcript.wordLookalikes` input payload.
+ */
+export function buildTranscriptWordLookalikesInput(input: {
+  meetingId: string;
+  rawFrom: string;
+  rawTo: string;
+}):
+  | { ok: true; payload: MeetingTranscriptWordLookalikesInput }
+  | { ok: false; reason: WordReplaceValidationError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const from = validateWordTerm(input.rawFrom, 'from-empty');
+  if (!from.ok) return from;
+  const to = validateWordTerm(input.rawTo, 'to-empty');
+  if (!to.ok) return to;
+  if (from.value.normalize('NFC') === to.value.normalize('NFC')) {
+    return { ok: false, reason: 'unchanged' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      from: from.value,
+      to: to.value,
+    },
+  };
+}
+
+/**
+ * Keeps only selected draft lines whose version still equals the latest previewed version,
+ * unticking any line that drifted or disappeared since the recorder inspected it.
+ */
+export function selectedMatchesAtSameVersion(
+  selected: ReadonlyMap<string, string>,
+  matches: readonly MeetingTranscriptWordMatch[],
+): Map<string, string> {
+  const byId = new Map(matches.map((m) => [m.segmentId, m.version]));
+  const next = new Map<string, string>();
+  for (const [segmentId, version] of selected) {
+    if (byId.get(segmentId) === version) {
+      next.set(segmentId, version);
+    }
+  }
+  return next;
+}
+
+/**
+ * Summarizes total and currently selected line/occurrence counts for exact-word preview rows.
+ */
+export function summarizeWordMatches(
+  matches: readonly MeetingTranscriptWordMatch[],
+  selectedVersions?: ReadonlyMap<string, string>,
+): {
+  totalLines: number;
+  totalOccurrences: number;
+  selectedLines: number;
+  selectedOccurrences: number;
+} {
+  let totalOccurrences = 0;
+  let selectedLines = 0;
+  let selectedOccurrences = 0;
+  for (const match of matches) {
+    totalOccurrences += match.occurrences;
+    if (selectedVersions && selectedVersions.get(match.segmentId) === match.version) {
+      selectedLines += 1;
+      selectedOccurrences += match.occurrences;
+    }
+  }
+  return {
+    totalLines: matches.length,
+    totalOccurrences,
+    selectedLines,
+    selectedOccurrences,
+  };
+}
+
+function sanitizeWordMatchList(raw: unknown): MeetingTranscriptWordMatch[] {
+  const rawList = Array.isArray(raw) ? raw : [];
+  const matches: MeetingTranscriptWordMatch[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawList) {
+    if (matches.length >= TRANSCRIPT_REPLACE_MAX) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.segmentId !== 'string' || !isValidUuid(item.segmentId)) continue;
+    if (seen.has(item.segmentId)) continue;
+    if (typeof item.version !== 'string' || item.version.length === 0 || item.version.length > 40) {
+      continue;
+    }
+    if (
+      typeof item.occurrences !== 'number' ||
+      !Number.isInteger(item.occurrences) ||
+      item.occurrences < 1
+    ) {
+      continue;
+    }
+    seen.add(item.segmentId);
+    matches.push({
+      segmentId: item.segmentId,
+      version: item.version,
+      occurrences: item.occurrences,
+    });
+  }
+  return matches;
+}
+
+export function sanitizeTranscriptWordMatches(raw: unknown): MeetingTranscriptWordMatches {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    matches: sanitizeWordMatchList(obj.matches),
+    capped: obj.capped === true,
+  };
+}
+
+export function sanitizeTranscriptWordLookalikesStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingTranscriptWordLookalikesStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && obj.meetingId.length > 0 ? obj.meetingId : fallbackMeetingId;
+  const available = obj.available === true;
+  const reason =
+    typeof obj.reason === 'string' && LOOKALIKE_STATUS_REASON_SET.has(obj.reason)
+      ? (obj.reason as MeetingTranscriptWordLookalikesStatus['reason'])
+      : null;
+
+  let estimate: MeetingTranscriptWordLookalikesStatus['estimate'] = null;
+  if (obj.estimate && typeof obj.estimate === 'object') {
+    const est = obj.estimate as Record<string, unknown>;
+    const inputTokens = asNonNegativeInt(est.inputTokens);
+    const outputTokens = asNonNegativeInt(est.outputTokens);
+    const cost =
+      typeof est.cost === 'string' && /^\d+(?:\.\d+)?$/.test(est.cost) ? est.cost : null;
+    estimate = { inputTokens, outputTokens, cost };
+  }
+
+  return { meetingId, available, reason, estimate };
+}
+
+export function sanitizeTranscriptWordLookalikesAnswer(
+  raw: unknown,
+): MeetingTranscriptWordLookalikesAnswer {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawState = obj.state;
+  const state: MeetingTranscriptWordLookalikesAnswer['state'] =
+    rawState === 'ready' || rawState === 'none' || rawState === 'failed' ? rawState : 'failed';
+  const errorCode =
+    typeof obj.errorCode === 'string' && obj.errorCode.trim().length > 0
+      ? obj.errorCode.trim().slice(0, 64)
+      : null;
+
+  const rawSuggestions = Array.isArray(obj.suggestions) ? obj.suggestions : [];
+  const suggestions: MeetingTranscriptWordLookalike[] = [];
+  const seenTokens = new Set<string>();
+
+  for (const entry of rawSuggestions) {
+    if (suggestions.length >= TRANSCRIPT_LOOKALIKES_MAX) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const token = typeof item.token === 'string' ? item.token.trim() : '';
+    if (
+      token.length === 0 ||
+      token.length > TRANSCRIPT_WORD_MAX ||
+      hasDisallowedTranscriptWordChars(token) ||
+      seenTokens.has(token)
+    ) {
+      continue;
+    }
+    const matches = sanitizeWordMatchList(item.matches);
+    if (matches.length === 0) continue;
+    seenTokens.add(token);
+    suggestions.push({
+      token,
+      matches,
+      capped: item.capped === true,
+    });
+  }
+
+  const normalizedState: MeetingTranscriptWordLookalikesAnswer['state'] =
+    state === 'ready' && suggestions.length === 0 ? 'none' : state;
+
+  return {
+    state: normalizedState,
+    errorCode,
+    suggestions,
+    dropped: asNonNegativeInt(obj.dropped),
+  };
+}
+
+export function lookalikeErrorCodeMessageKey(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.wordReplace.error.lookalikesBusy'
+  | 'meetings.detail.wordReplace.error.lookalikesTimeout'
+  | 'meetings.detail.wordReplace.error.lookalikesTooLong'
+  | 'meetings.detail.wordReplace.error.lookalikesFailed'
+  | 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.vy.codes.AI_STOPPED' {
+  switch (code) {
+    case 'WORD_LOOKALIKES_BUSY':
+      return 'meetings.detail.wordReplace.error.lookalikesBusy';
+    case 'WORD_LOOKALIKES_TIMEOUT':
+      return 'meetings.detail.wordReplace.error.lookalikesTimeout';
+    case 'WORD_LOOKALIKES_TOO_LONG':
+      return 'meetings.detail.wordReplace.error.lookalikesTooLong';
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.vy.codes.AI_STOPPED';
+    default:
+      return 'meetings.detail.wordReplace.error.lookalikesFailed';
+  }
+}
+
+/**
+ * Refreshes draft transcript and dependent React Query caches after `meetings.transcript.replaceWord`.
+ * Drops `redact-candidates` without firing an audited refetch; when `removeCachedMeetingData` is true
+ * (for example if the device flipped offline mid-replace), removes readable draft caches immediately
+ * so stale pre-edit draft lines never stay rendered offline.
+ */
+export async function invalidateMeetingQueriesAfterWordReplace(
+  qc: Pick<QueryClient, 'invalidateQueries' | 'removeQueries'>,
+  scope: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    removeCachedMeetingData?: boolean;
+  },
+): Promise<void> {
+  const userKey = scope.userId ?? '';
+  qc.removeQueries({
+    queryKey: ['meetings', 'redact-candidates', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  if (scope.removeCachedMeetingData) {
+    qc.removeQueries({
+      queryKey: ['meetings', 'transcript', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'transcript-search', scope.serverUrl, scope.orgSlug],
+    });
+    return;
+  }
+  await Promise.all([
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'summary-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'chapters', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-suggestions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript-search', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+  ]);
 }
 
 export { isLikelyNetworkError };

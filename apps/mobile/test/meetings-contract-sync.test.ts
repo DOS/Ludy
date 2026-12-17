@@ -31,8 +31,12 @@ import {
   buildOpenFocusAskInput,
   buildRedactionPayload,
   buildSaveSummaryPayload,
+  buildSeriesSetPayload,
   buildTranscriptCorrectPayload,
+  buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
+  buildTranscriptWordLookalikesInput,
+  buildTranscriptWordMatchesInput,
   cleanMeetingTitleText,
   cleanSpeakerDisplayName,
   DIGEST_DAYS,
@@ -43,6 +47,7 @@ import {
   digestFactsKeyOf,
   digestPageFactsKey,
   foldSpeakerName,
+  hasDisallowedTranscriptWordChars,
   ITEMS_PER_MEETING_MAX,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -72,13 +77,19 @@ import {
   RESULT_SUMMARY_MAX,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
+  SERIES_ITEMS_MAX,
+  SERIES_PICKER_LIST_LIMIT,
   SUMMARY_TEMPLATE_SECTIONS,
+  TRANSCRIPT_LOOKALIKES_MAX,
+  TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_SPEAKER_MAX,
   TRANSCRIPT_TEXT_MAX,
+  TRANSCRIPT_WORD_MAX,
   validateMeetingAskQuestion,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
   vnDateOfInstant,
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
 } from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
@@ -132,6 +143,7 @@ interface ContractExports {
   digestLines: (facts: unknown) => Array<{ date: string; meeting: string; text: string }>;
   DIRECT_UPLOAD_MAX_BYTES: number;
   factsKeyOf: (texts: readonly string[]) => string;
+  hasDisallowedTranscriptWordChars: (word: string) => boolean;
   HIGHLIGHT_SECOND_MAX: number;
   HIGHLIGHTS_PER_MEMBER_MAX: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
@@ -172,10 +184,15 @@ interface ContractExports {
   RESULT_SUMMARY_MAX: number;
   SECTION_TEXT_MAX: number;
   SECTIONS_MAX: number;
+  SERIES_ITEMS_MAX: number;
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
+  TRANSCRIPT_LOOKALIKES_MAX: number;
+  TRANSCRIPT_REPLACE_MAX: number;
   TRANSCRIPT_SPEAKER_MAX: number;
   TRANSCRIPT_TEXT_MAX: number;
+  TRANSCRIPT_WORD_MAX: number;
   vnDateOf: (iso: string) => string;
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
@@ -213,6 +230,10 @@ interface ContractExports {
   zOpenFocusAnswer: ContractSchema;
   zOpenFocusAsk: ContractSchema;
   zResultPublish: ContractSchema;
+  zSeriesOpenItems: ContractSchema;
+  zSeriesOpenItemsInput: ContractSchema;
+  zSeriesSet: ContractSchema;
+  zSeriesSetResult: ContractSchema;
   zSpeakerName: ContractSchema;
   zSpeakerSuggestionsInput: ContractSchema;
   zSummarized: ContractSchema;
@@ -224,6 +245,14 @@ interface ContractExports {
   zTranscriptRedact: ContractSchema;
   zTranscriptRedactCandidates: ContractSchema;
   zTranscriptRedacted: ContractSchema;
+  zTranscriptReplaceWordCall: ContractSchema;
+  zTranscriptWordLookalikesAnswer: ContractSchema;
+  zTranscriptWordLookalikesInput: ContractSchema;
+  zTranscriptWordLookalikesStatus: ContractSchema;
+  zTranscriptWordLookalikesStatusInput: ContractSchema;
+  zTranscriptWordMatches: ContractSchema;
+  zTranscriptWordMatchesInput: ContractSchema;
+  zTranscriptWordReplaced: ContractSchema;
 }
 
 interface RecorderExports {
@@ -1313,5 +1342,192 @@ describe('mobile meetings.create request body matches contract schema', () => {
         factsKey: expectedKey,
       }).success,
     ).toBe(true);
+  });
+
+  it('keeps Recurring Series Follow-Through and Draft Bulk Word Replace + Vy Look-Alikes synced with @ludy/kernel-contract (Slice 3r)', async () => {
+    const contract = await loadContract();
+
+    expect(SERIES_ITEMS_MAX).toBe(contract.SERIES_ITEMS_MAX);
+    expect(TRANSCRIPT_WORD_MAX).toBe(contract.TRANSCRIPT_WORD_MAX);
+    expect(TRANSCRIPT_REPLACE_MAX).toBe(contract.TRANSCRIPT_REPLACE_MAX);
+    expect(TRANSCRIPT_LOOKALIKES_MAX).toBe(contract.TRANSCRIPT_LOOKALIKES_MAX);
+    expect(WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX).toBe(contract.WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX);
+
+    // Picker relies on meetings.list({ limit: 100 }) (meetings.series.list does not exist).
+    expect(contract.zMeetingListInput.safeParse({ limit: SERIES_PICKER_LIST_LIMIT }).success).toBe(
+      true,
+    );
+
+    // Series openItems & set contracts
+    expect(contract.zSeriesOpenItemsInput.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zSeriesOpenItems.safeParse({
+        meetingId: MEETING_ID,
+        inSeries: true,
+        previous: {
+          meetingId: FILE_ID,
+          title: 'Họp giao ban tuần 49',
+          startedAt: '2026-12-10T02:00:00.000Z',
+        },
+        items: [
+          {
+            id: POSITION_ID,
+            title: 'Chốt báo giá với khách hàng',
+            who: 'Minh',
+            whoUserId: POSITION_ID,
+            assigneeSeat: 'Trưởng nhóm kinh doanh',
+            when: 'Thứ 6',
+            whenDate: null,
+            assigned: true,
+            taskStatus: 'in_progress',
+            due: '2026-12-18T10:00:00.000Z',
+          },
+        ],
+        cut: false,
+      }).success,
+    ).toBe(true);
+
+    const seriesLink = buildSeriesSetPayload({
+      meetingId: MEETING_ID,
+      previousMeetingId: FILE_ID,
+    });
+    expect(seriesLink.ok).toBe(true);
+    if (seriesLink.ok) {
+      expect(contract.zSeriesSet.safeParse(seriesLink.payload).success).toBe(true);
+    }
+
+    const seriesUnlink = buildSeriesSetPayload({
+      meetingId: MEETING_ID,
+      previousMeetingId: null,
+    });
+    expect(seriesUnlink.ok).toBe(true);
+    if (seriesUnlink.ok) {
+      expect(contract.zSeriesSet.safeParse(seriesUnlink.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zSeriesSetResult.safeParse({
+        meetingId: MEETING_ID,
+        inSeries: true,
+      }).success,
+    ).toBe(true);
+
+    // Disallowed transcript word characters parity
+    for (const sample of [
+      'Crove',
+      'Crôp',
+      'Hợp đồng',
+      '[đã ẩn: email]',
+      'Crove[1]',
+      '【Crove】',
+      'Crove\u200b',
+      'Crove\ufe0f',
+      'Crove\u034f',
+      '<script>',
+    ]) {
+      expect(hasDisallowedTranscriptWordChars(sample), sample).toBe(
+        contract.hasDisallowedTranscriptWordChars(sample),
+      );
+    }
+
+    // Draft exact-word matches & replaceWord contracts
+    const wordMatchesIn = buildTranscriptWordMatchesInput({
+      meetingId: MEETING_ID,
+      rawFrom: '  Crôp  ',
+    });
+    expect(wordMatchesIn.ok).toBe(true);
+    if (wordMatchesIn.ok) {
+      expect(contract.zTranscriptWordMatchesInput.safeParse(wordMatchesIn.payload).success).toBe(
+        true,
+      );
+    }
+
+    const sampleMatch = {
+      segmentId: FILE_ID,
+      version: '2026-12-17T08:00:00.000000Z',
+      occurrences: 2,
+    };
+    expect(
+      contract.zTranscriptWordMatches.safeParse({
+        matches: [sampleMatch],
+        capped: false,
+      }).success,
+    ).toBe(true);
+
+    const replaceBuilt = buildTranscriptReplaceWordPayload({
+      meetingId: MEETING_ID,
+      rawFrom: 'Crôp',
+      rawTo: 'Crove',
+      matches: [sampleMatch],
+      selectedVersions: new Map([[sampleMatch.segmentId, sampleMatch.version]]),
+      idempotencyKey: POSITION_ID,
+    });
+    expect(replaceBuilt.ok).toBe(true);
+    if (replaceBuilt.ok) {
+      expect(contract.zTranscriptReplaceWordCall.safeParse(replaceBuilt.payload).success).toBe(
+        true,
+      );
+    }
+
+    expect(
+      contract.zTranscriptWordReplaced.safeParse({
+        meetingId: MEETING_ID,
+        segments: 1,
+        occurrences: 2,
+      }).success,
+    ).toBe(true);
+
+    // Optional Vy look-alikes status & answer contracts
+    expect(
+      contract.zTranscriptWordLookalikesStatusInput.safeParse({ meetingId: MEETING_ID }).success,
+    ).toBe(true);
+    expect(
+      contract.zTranscriptWordLookalikesStatus.safeParse({
+        meetingId: MEETING_ID,
+        available: true,
+        reason: null,
+        estimate: { inputTokens: 1200, outputTokens: 200, cost: '15.25' },
+      }).success,
+    ).toBe(true);
+
+    const lookalikesIn = buildTranscriptWordLookalikesInput({
+      meetingId: MEETING_ID,
+      rawFrom: 'Crôp',
+      rawTo: 'Crove',
+    });
+    expect(lookalikesIn.ok).toBe(true);
+    if (lookalikesIn.ok) {
+      expect(
+        contract.zTranscriptWordLookalikesInput.safeParse(lookalikesIn.payload).success,
+      ).toBe(true);
+    }
+
+    expect(
+      contract.zTranscriptWordLookalikesAnswer.safeParse({
+        state: 'ready',
+        errorCode: null,
+        suggestions: [
+          {
+            token: 'Crốp',
+            matches: [sampleMatch],
+            capped: false,
+          },
+        ],
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+
+    // Lock contract source to guarantee meetings.series.list does not exist
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const seriesBlock = contractSource.slice(
+      contractSource.indexOf('series: {'),
+      contractSource.indexOf('transcript: {'),
+    );
+    expect(seriesBlock).toContain('openItems:');
+    expect(seriesBlock).toContain('set:');
+    expect(seriesBlock).not.toMatch(/\blist\s*:/);
   });
 });

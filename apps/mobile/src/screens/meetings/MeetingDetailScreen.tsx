@@ -62,6 +62,7 @@ import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
+import { DraftWordReplaceModal } from './DraftWordReplaceModal.tsx';
 import {
   canMarkTranscriptLine,
   covers,
@@ -79,6 +80,7 @@ import { MeetingRedactionModal } from './MeetingRedactionModal.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
+import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
@@ -102,6 +104,7 @@ import {
   buildTranscriptContentSignature,
   buildTranscriptSharePayload,
   buildTranscriptWindow,
+  canBulkReplaceDraftTranscript,
   canCorrectDraftTranscriptSegment,
   canCreateActionItem,
   canDeleteActionItem,
@@ -779,6 +782,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     tone: 'info' | 'danger';
     text: string;
   } | null>(null);
+  const [wordReplaceModalOpen, setWordReplaceModalOpen] = useState(false);
+  const [wordReplaceFeedback, setWordReplaceFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
   const [redactionModalOpen, setRedactionModalOpen] = useState(false);
   const [lastRedactedSummary, setLastRedactedSummary] =
     useState<MeetingTranscriptRedacted | null>(null);
@@ -898,6 +906,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setSpeakerFeedback(null);
     setEditingSegment(null);
     setLineEditFeedback(null);
+    setWordReplaceModalOpen(false);
+    setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setLastRedactedSummary(null);
     setRenameSuccessNotice(null);
@@ -1406,6 +1416,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly: effectiveReadOnly,
     accessRevoked,
   });
+  const hasDraftTranscriptSegments = useMemo(
+    () => transcriptSegments.some((seg) => seg.stage === 'draft'),
+    [transcriptSegments],
+  );
+  const canBulkReplaceDraftWords = canBulkReplaceDraftTranscript({
+    role,
+    isRecorder: effectiveIsRecorder,
+    transcriptStage: transcript?.stage,
+    isReadOnly: effectiveReadOnly,
+    accessRevoked,
+    hasDraftSegments: hasDraftTranscriptSegments,
+  });
   const canReviewRedaction = canReviewMeetingRedaction({
     role,
     isRecorder: effectiveIsRecorder,
@@ -1427,6 +1449,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setEditingSegment(null);
     }
   }, [canEditDraftLines]);
+
+  useEffect(() => {
+    if (!canBulkReplaceDraftWords) {
+      setWordReplaceModalOpen(false);
+    }
+  }, [canBulkReplaceDraftWords]);
 
   useEffect(() => {
     if (!canReviewRedaction) {
@@ -2451,6 +2479,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
   }
 
+  function handleTranscriptWordReplaced(result: { segments: number; occurrences: number }) {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    setCachedDetail(null);
+    setEditingSegment(null);
+    setWordReplaceFeedback({
+      tone: 'info',
+      text: t('meetings.detail.wordReplace.bannerSuccess', {
+        occurrences: String(result.occurrences),
+        segments: String(result.segments),
+      }),
+    });
+  }
+
   const cachedDraftChapters = redactionModalOpen
     ? qc.getQueryData<MeetingChapters>([
         'meetings',
@@ -2489,6 +2534,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCachedDetail(null);
     setLastRedactedSummary(result);
     setEditingSegment(null);
+    setWordReplaceModalOpen(false);
     setRenameTargetLabel(null);
   }
 
@@ -2522,6 +2568,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
+      setWordReplaceModalOpen(false);
+      setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
@@ -2544,6 +2592,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
+      setWordReplaceModalOpen(false);
+      setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
@@ -2565,6 +2615,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
+      setWordReplaceModalOpen(false);
+      setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
@@ -2621,6 +2673,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
+      setWordReplaceModalOpen(false);
+      setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
@@ -4025,6 +4079,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ) : null}
 
           {role !== 'viewer' ? (
+            <SeriesFollowThroughCard
+              key={`series-follow:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              startedAt={meeting.startedAt}
+              createdAt={meeting.createdAt}
+              recorderUserId={meeting.recorderUserId}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              isRecorder={effectiveIsRecorder}
+              orgMembers={orgMembers}
+              isReadOnly={effectiveReadOnly}
+              accessRevoked={accessRevoked}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              onOpenMeeting={onOpenMeeting}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' ? (
             <MeetingContextHistoryCard
               key={`context-history:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
               meetingId={meetingId}
@@ -4209,6 +4286,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
                 {canRenameDraftSpeakers ? (
                   <Body tone="muted">{t('meetings.detail.speaker.tapHint')}</Body>
+                ) : null}
+
+                {canBulkReplaceDraftWords ? (
+                  <View style={{ alignSelf: 'flex-start' }}>
+                    <SecondaryButton
+                      label={t('meetings.detail.wordReplace.openButton')}
+                      accessibilityLabel={t('meetings.detail.wordReplace.openButtonA11y')}
+                      onPress={() => {
+                        setWordReplaceFeedback(null);
+                        setWordReplaceModalOpen(true);
+                      }}
+                    />
+                  </View>
                 ) : null}
 
                 <View style={{ gap: 8 }}>
@@ -4448,6 +4538,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   <Banner tone={lineEditFeedback.tone}>
                     <Body tone={lineEditFeedback.tone === 'danger' ? 'danger' : 'normal'}>
                       {lineEditFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {wordReplaceFeedback ? (
+                  <Banner tone={wordReplaceFeedback.tone}>
+                    <Body tone={wordReplaceFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                      {wordReplaceFeedback.text}
                     </Body>
                   </Banner>
                 ) : null}
@@ -4884,6 +4982,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         onClose={() => setEditingSegment(null)}
         onCorrected={handleTranscriptSegmentCorrected}
         onSegmentGone={handleTranscriptSegmentGone}
+        onScopeRevoked={handleScopeRevokedFromDraft}
+        onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
+
+      <DraftWordReplaceModal
+        key={`word-replace:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+        visible={wordReplaceModalOpen && canBulkReplaceDraftWords && !accessRevoked}
+        meetingId={meetingId}
+        segments={transcriptSegments}
+        transcriptStage={transcript?.stage}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isRecorder={effectiveIsRecorder}
+        aiEnabled={aiEnabled}
+        isReadOnly={effectiveReadOnly}
+        accessRevoked={accessRevoked}
+        onClose={() => setWordReplaceModalOpen(false)}
+        onReplaced={handleTranscriptWordReplaced}
         onScopeRevoked={handleScopeRevokedFromDraft}
         onMeetingNotFound={handleMeetingNotFoundFromDraft}
       />
