@@ -28,7 +28,7 @@ export type DocumentRequestRemindInput = z.infer<typeof zDocumentRequestRemindIn
 
 export const zDocumentRequestListInput = z.object({
   legalEntityId: zId,
-  status: z.string().optional(),
+  status: z.enum(['draft', 'sent', 'partially_received', 'completed', 'cancelled']).optional(),
 });
 export type DocumentRequestListInput = z.infer<typeof zDocumentRequestListInput>;
 

@@ -36478,6 +36478,7 @@ export const vi = {
         list: 'Danh sách yêu cầu',
         by_bank_lines: 'Yêu cầu theo dòng sao kê',
       },
+      books_health: { summary: "Xem sức khỏe sổ sách" },
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
       },
@@ -47523,6 +47524,17 @@ export const vi = {
     },
     retry: 'Thử lại',
     loading: 'Đang tải số liệu phân tích...',
+  },
+  booksHealth: {
+    title: "Sức khỏe sổ sách",
+    error: "Không thể lấy thông tin sức khỏe sổ sách.",
+    items: {
+      unmatched_bank_lines: "Khớp sổ phụ ngân hàng",
+      missing_purchase_invoices: "Hóa đơn mua vào",
+      pending_proposals: "Duyệt đề xuất",
+      tax_risk_blockers: "Rủi ro thuế",
+      month_close_readiness: "Khóa sổ",
+    }
   },
 } as const;
 

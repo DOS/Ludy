@@ -36474,6 +36474,7 @@ export const en = {
         list: 'Document requests',
         by_bank_lines: 'Requests by bank lines',
       },
+      books_health: { summary: "View books health" },
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
@@ -47519,6 +47520,17 @@ export const en = {
     },
     retry: 'Retry',
     loading: 'Loading analytics...',
+  },
+  booksHealth: {
+    title: "Books Health",
+    error: "Failed to load books health.",
+    items: {
+      unmatched_bank_lines: "Bank Match",
+      missing_purchase_invoices: "Purchase Invoices",
+      pending_proposals: "Pending Proposals",
+      tax_risk_blockers: "Tax Risks",
+      month_close_readiness: "Month Close",
+    }
   },
 } as const satisfies CatalogShape<Messages>;
 
