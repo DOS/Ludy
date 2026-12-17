@@ -23,6 +23,7 @@ export interface MessengerThreadPanelProps {
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
   canApprove: boolean;
+  canSend: boolean;
   canUseVy: boolean;
   permissionsLoaded: boolean;
   aiStatus: AiAvailabilityStatus;
@@ -44,6 +45,7 @@ export function MessengerThreadPanel({
   currentUserId,
   memberNames,
   canApprove,
+  canSend,
   canUseVy,
   permissionsLoaded,
   aiStatus,
@@ -158,6 +160,7 @@ export function MessengerThreadPanel({
             currentUserId={currentUserId}
             memberNames={memberNames}
             canApprove={canApprove}
+            canReact={canSend}
             hideThreadButton
             onToggleReaction={onToggleReaction}
             onEditMessage={onEditMessage}
@@ -183,6 +186,7 @@ export function MessengerThreadPanel({
                 currentUserId={currentUserId}
                 memberNames={memberNames}
                 canApprove={canApprove}
+                canReact={canSend}
                 hideThreadButton
                 onToggleReaction={onToggleReaction}
                 onEditMessage={onEditMessage}
@@ -201,6 +205,7 @@ export function MessengerThreadPanel({
         canUseVy={canUseVy}
         permissionsLoaded={permissionsLoaded}
         aiStatus={aiStatus}
+        disabled={!canSend}
         sending={sendReply.isPending}
         testIdPrefix="messenger-thread-composer"
         onSend={(body) => {

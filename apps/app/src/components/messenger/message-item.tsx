@@ -24,6 +24,7 @@ export interface MessengerMessageItemProps {
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
   canApprove: boolean;
+  canReact?: boolean;
   hideThreadButton?: boolean;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onOpenThread?: (message: MessengerMessageView) => void;
@@ -39,6 +40,7 @@ export function MessengerMessageItem({
   currentUserId,
   memberNames,
   canApprove,
+  canReact = true,
   hideThreadButton = false,
   onToggleReaction,
   onOpenThread,
@@ -123,16 +125,18 @@ export function MessengerMessageItem({
 
         {!optimistic && !isDeleted ? (
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setShowPicker((prev) => !prev)}
-              aria-label={t('addReaction')}
-              aria-expanded={showPicker}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7 md:min-w-7"
-              data-testid={`messenger-react-trigger-${message.id}`}
-            >
-              ☺
-            </button>
+            {canReact ? (
+              <button
+                type="button"
+                onClick={() => setShowPicker((prev) => !prev)}
+                aria-label={t('addReaction')}
+                aria-expanded={showPicker}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7 md:min-w-7"
+                data-testid={`messenger-react-trigger-${message.id}`}
+              >
+                ☺
+              </button>
+            ) : null}
             {!hideThreadButton && onOpenThread ? (
               <button
                 type="button"
@@ -226,7 +230,7 @@ export function MessengerMessageItem({
         />
       ) : null}
 
-      {showPicker && !optimistic && !isDeleted ? (
+      {showPicker && canReact && !optimistic && !isDeleted ? (
         <div
           className="mt-2 flex flex-wrap items-center gap-1"
           role="group"
@@ -256,8 +260,10 @@ export function MessengerMessageItem({
             <button
               key={reaction.emoji}
               type="button"
-              disabled={optimistic}
-              onClick={() => onToggleReaction(message.id, reaction.emoji)}
+              disabled={optimistic || !canReact}
+              onClick={() => {
+                if (canReact) onToggleReaction(message.id, reaction.emoji);
+              }}
               aria-pressed={reaction.reactedByMe}
               aria-label={t('reactWith', { emoji: reaction.emoji })}
               className={cn(

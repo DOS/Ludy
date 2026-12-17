@@ -29,6 +29,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildOptimisticMessage,
   groupMessagesByDate,
+  isOptimisticMessageId,
   objectRecordPath,
 } from '../lib/messenger.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
@@ -177,13 +178,13 @@ export function MessengerPage() {
   const lastMarkedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeChannel || activeChannel.unreadCount <= 0) return;
-    const latestMessage = messages[0]?.id ?? activeChannel.lastMessageAt;
-    const markKey = `${activeChannel.id}:${latestMessage}`;
+    const latestReal = messages.find((m) => !isOptimisticMessageId(m.id));
+    const markKey = `${activeChannel.id}:${latestReal?.id ?? activeChannel.lastMessageAt}`;
     if (lastMarkedRef.current === markKey || readMark.isPending) return;
     lastMarkedRef.current = markKey;
     readMark.mutate({
       channelId: activeChannel.id,
-      ...(messages[0]?.id ? { lastReadMessageId: messages[0].id } : {}),
+      ...(latestReal ? { lastReadMessageId: latestReal.id } : {}),
     });
   }, [activeChannel, messages, readMark]);
 
@@ -244,40 +245,34 @@ export function MessengerPage() {
     }),
   );
 
+  const invalidateActiveMessages = async () => {
+    if (messageListOptions) {
+      await queryClient.invalidateQueries({ queryKey: messageListOptions.queryKey });
+    }
+    if (activeChannel && activeThreadId) {
+      await queryClient.invalidateQueries({
+        queryKey: orpc.messenger.messageList.queryOptions({
+          input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
+        }).queryKey,
+      });
+    }
+  };
+
   const toggleReaction = useMutation(
     orpc.messenger.reactionToggle.mutationOptions({
-      onSettled: async () => {
-        if (messageListOptions) {
-          await queryClient.invalidateQueries({ queryKey: messageListOptions.queryKey });
-        }
-        if (activeChannel && activeThreadId) {
-          await queryClient.invalidateQueries({
-            queryKey: orpc.messenger.messageList.queryOptions({
-              input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
-            }).queryKey,
-          });
-        }
-      },
+      onSettled: invalidateActiveMessages,
     }),
   );
 
   const editMessage = useMutation(
     orpc.messenger.messageEdit.mutationOptions({
-      onSettled: async () => {
-        if (messageListOptions) {
-          await queryClient.invalidateQueries({ queryKey: messageListOptions.queryKey });
-        }
-      },
+      onSettled: invalidateActiveMessages,
     }),
   );
 
   const deleteMessage = useMutation(
     orpc.messenger.messageDelete.mutationOptions({
-      onSettled: async () => {
-        if (messageListOptions) {
-          await queryClient.invalidateQueries({ queryKey: messageListOptions.queryKey });
-        }
-      },
+      onSettled: invalidateActiveMessages,
     }),
   );
 
@@ -308,8 +303,11 @@ export function MessengerPage() {
     setMobilePane('chat');
   };
 
-  const canCreateChannel = role !== 'viewer';
-  const canSend = role !== 'viewer' && activeChannel !== null && activeChannel.archivedAt === null;
+  const canParticipate = permissionsLoaded && role !== 'viewer';
+  const canCreateChannel = canParticipate;
+  const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
+  const effectiveMobilePane: MobilePane =
+    mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
 
   return (
     <div
@@ -334,7 +332,7 @@ export function MessengerPage() {
         <div
           className={cn(
             'min-h-0 w-full shrink-0 lg:block lg:w-72',
-            mobilePane === 'channels' ? 'block' : 'hidden',
+            effectiveMobilePane === 'channels' ? 'block' : 'hidden',
           )}
         >
           <MessengerChannelSidebar
@@ -353,7 +351,7 @@ export function MessengerPage() {
           aria-label={activeChannel ? activeChannel.name : t('title')}
           className={cn(
             'min-h-0 min-w-0 flex-1 flex-col',
-            mobilePane === 'chat' ? 'flex' : 'hidden lg:flex',
+            effectiveMobilePane === 'chat' ? 'flex' : 'hidden lg:flex',
           )}
           data-testid="messenger-chat-pane"
         >
@@ -454,6 +452,7 @@ export function MessengerPage() {
                             currentUserId={currentUserId}
                             memberNames={memberNames}
                             canApprove={canApproveFinance}
+                            canReact={canSend}
                             onToggleReaction={(messageId, emoji) =>
                               toggleReaction.mutate({ messageId, emoji })
                             }
@@ -525,7 +524,7 @@ export function MessengerPage() {
           <div
             className={cn(
               'min-h-0 w-full shrink-0 lg:block lg:w-80 xl:w-96',
-              mobilePane === 'thread' ? 'block' : 'hidden',
+              effectiveMobilePane === 'thread' ? 'block' : 'hidden',
             )}
           >
             <MessengerThreadPanel
@@ -537,6 +536,7 @@ export function MessengerPage() {
               currentUserId={currentUserId}
               memberNames={memberNames}
               canApprove={canApproveFinance}
+              canSend={canSend}
               canUseVy={canUseVy}
               permissionsLoaded={permissionsLoaded}
               aiStatus={aiAvailability.status}

@@ -136,17 +136,19 @@ export function MessengerChannelSidebar({
             >
               {t('dmsHeading')}
             </h2>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onOpenStartDm}
-              className="min-h-11 min-w-11 px-2 text-xs motion-reduce:transition-none md:min-h-7 md:min-w-7"
-              aria-label={t('startDm')}
-              data-testid="messenger-start-dm-btn"
-            >
-              +
-            </Button>
+            {canCreateChannel ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onOpenStartDm}
+                className="min-h-11 min-w-11 px-2 text-xs motion-reduce:transition-none md:min-h-7 md:min-w-7"
+                aria-label={t('startDm')}
+                data-testid="messenger-start-dm-btn"
+              >
+                +
+              </Button>
+            ) : null}
           </div>
           {dms.length === 0 ? (
             <p className="px-2 py-1.5 text-xs text-muted-foreground">{t('emptyDms')}</p>
