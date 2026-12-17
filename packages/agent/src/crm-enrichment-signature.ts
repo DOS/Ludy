@@ -307,6 +307,35 @@ export function prepareSignatureSnippetText(rawText: string, sourceKind: Enrichm
   return codePoints.slice(0, ENRICHMENT_SIGNATURE_SNIPPET_CHARS).join('').trim();
 }
 
+function redactExcludedEmailsFromText(
+  text: string,
+  excludedEmailSet: ReadonlySet<string>,
+  excludedDomainSet: ReadonlySet<string>,
+  excludedLocalTokens: readonly string[],
+): string {
+  if (excludedEmailSet.size === 0 && excludedDomainSet.size === 0 && excludedLocalTokens.length === 0) {
+    return text;
+  }
+  return text.replace(
+    /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/g,
+    (matched) => {
+      const normalized = matched.trim().toLowerCase();
+      const atIdx = normalized.lastIndexOf('@');
+      if (atIdx <= 0) return matched;
+      const local = normalized.slice(0, atIdx);
+      const domain = normalized.slice(atIdx + 1);
+      if (
+        excludedEmailSet.has(normalized) ||
+        excludedDomainSet.has(domain) ||
+        excludedLocalTokens.some((tok) => local === tok || local.startsWith(`${tok}+`))
+      ) {
+        return '[redacted-email]';
+      }
+      return matched;
+    },
+  );
+}
+
 export function prepareEnrichmentSignatureInput(
   input: EnrichmentSignatureExtractInput,
 ): PreparedEnrichmentSignatureInput {
@@ -314,7 +343,7 @@ export function prepareEnrichmentSignatureInput(
     .map((d) => plainLine(d, 253).toLowerCase().replace(/^www\./, ''))
     .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
     .slice(0, 20);
-  // Preserve full suppressed/excluded email set for deterministic output verification (never sent in LLM prompt).
+  // Preserve full suppressed/excluded email set for deterministic output verification and pre-prompt redaction.
   const excludedEmails = [
     ...new Set(
       (input.excludedEmails ?? [])
@@ -327,14 +356,18 @@ export function prepareEnrichmentSignatureInput(
     .filter(Boolean)
     .slice(0, 20);
 
+  const excludedEmailSet = new Set(excludedEmails);
+  const excludedDomainSet = new Set(excludedDomains);
+
   const parties: PreparedSignatureParty[] = [];
   for (const party of input.parties) {
     if (parties.length >= ENRICHMENT_SIGNATURE_PARTIES_MAX) break;
     const snippets: PreparedSignatureSnippet[] = [];
     for (const snip of party.snippets) {
       if (snippets.length >= ENRICHMENT_SIGNATURE_SNIPPETS_PER_PARTY_MAX) break;
-      const text = prepareSignatureSnippetText(snip.text, snip.sourceKind);
-      if (!text) continue;
+      const preparedText = prepareSignatureSnippetText(snip.text, snip.sourceKind);
+      if (!preparedText) continue;
+      const text = redactExcludedEmailsFromText(preparedText, excludedEmailSet, excludedDomainSet, excludedLocalTokens);
       snippets.push({
         id: snip.id,
         sourceKind: snip.sourceKind,
@@ -345,7 +378,7 @@ export function prepareEnrichmentSignatureInput(
     if (snippets.length === 0) continue;
     const verifiedDomains = (party.verifiedDomains ?? [])
       .map((d) => plainLine(d, 253).toLowerCase().replace(/^www\./, ''))
-      .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
+      .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) && !excludedDomainSet.has(d))
       .slice(0, 10);
     parties.push({
       partyId: party.partyId,

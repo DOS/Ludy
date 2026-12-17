@@ -1341,7 +1341,32 @@ export function buildPartySignatureAiSnippets(params: {
   messages: readonly SignatureMessageInput[];
   quotes: readonly SignatureQuoteInput[];
   bookings: readonly SignatureBookingInput[];
+  excludedEmails?: readonly string[];
+  excludedDomains?: readonly string[];
+  excludedLocalTokens?: readonly string[];
 }): SignatureAiSnippetSource[] {
+  const excludedEmailSet = new Set((params.excludedEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+  const excludedDomainSet = new Set((params.excludedDomains ?? []).map((d) => d.trim().toLowerCase()).filter(Boolean));
+  const excludedLocalTokens = (params.excludedLocalTokens ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  const redactExcluded = (text: string): string => {
+    if (excludedEmailSet.size === 0 && excludedDomainSet.size === 0 && excludedLocalTokens.length === 0) return text;
+    return text.replace(SOURCE_EMAIL_RE, (matched) => {
+      const normalized = matched.trim().toLowerCase();
+      const atIdx = normalized.lastIndexOf('@');
+      if (atIdx <= 0) return matched;
+      const local = normalized.slice(0, atIdx);
+      const domain = normalized.slice(atIdx + 1);
+      if (
+        excludedEmailSet.has(normalized) ||
+        excludedDomainSet.has(domain) ||
+        excludedLocalTokens.some((tok) => local === tok || local.startsWith(`${tok}+`))
+      ) {
+        return '[redacted-email]';
+      }
+      return matched;
+    });
+  };
+
   const snippets: SignatureAiSnippetSource[] = [];
 
   for (const msg of params.messages) {
@@ -1349,7 +1374,7 @@ export function buildPartySignatureAiSnippets(params: {
     if (msg.conversationKind !== 'email' && msg.conversationKind !== 'direct') continue;
     const stripped = stripEmailQuotedTail(stripSignatureHtml(msg.body));
     if (!stripped) continue;
-    const text = boundSnippetText(stripped, 'tail');
+    const text = boundSnippetText(redactExcluded(stripped), 'tail');
     if (!text) continue;
     snippets.push({
       id: msg.id,
@@ -1374,7 +1399,7 @@ export function buildPartySignatureAiSnippets(params: {
       id: q.id,
       sourceKind: 'quote',
       label: q.number ? `BG ${q.number}` : 'Báo giá',
-      text: boundSnippetText(lines.join('\n'), 'head'),
+      text: boundSnippetText(redactExcluded(lines.join('\n')), 'head'),
     });
   }
 
@@ -1392,7 +1417,7 @@ export function buildPartySignatureAiSnippets(params: {
       id: b.id,
       sourceKind: 'booking',
       label: cleanOneLine(b.title, 60) || 'Lịch hẹn',
-      text: boundSnippetText(lines.join('\n'), 'head'),
+      text: boundSnippetText(redactExcluded(lines.join('\n')), 'head'),
     });
   }
 
@@ -1868,7 +1893,14 @@ export const enrichmentSignatureAiSource = defineQuery({
         missing.website;
       if (!hasAnyRemainingMissing) continue;
 
-      const snippets = buildPartySignatureAiSnippets({ messages: msgs, quotes, bookings });
+      const snippets = buildPartySignatureAiSnippets({
+        messages: msgs,
+        quotes,
+        bookings,
+        excludedEmails: allExcludedEmails,
+        excludedDomains,
+        excludedLocalTokens,
+      });
       if (snippets.length === 0) continue;
 
       const verifiedDomains: string[] = [];

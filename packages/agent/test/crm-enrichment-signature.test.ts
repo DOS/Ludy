@@ -293,6 +293,62 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     expect(requests[0]?.tools).toBeUndefined();
   });
 
+  it('redacts suppressed and excluded emails before constructing or sending the LLM prompt', async () => {
+    const { baseURL, requests } = await startFakeModelServer(
+      JSON.stringify({
+        items: [
+          {
+            partyId: PARTY_A,
+            email: null,
+            phone: null,
+            companyName: null,
+            jobTitle: 'Trưởng phòng Kỹ thuật',
+            taxCode: null,
+            address: null,
+            website: null,
+          },
+        ],
+      }),
+    );
+
+    const reader = new InboxReader({ baseURL, apiKey: 'test-key', model: 'test-model', maxRetries: 0 });
+    const res = await reader.extractEnrichmentSignature({
+      parties: [
+        {
+          partyId: PARTY_A,
+          partyKind: 'person',
+          missing: {
+            email: false,
+            phone: false,
+            company: false,
+            jobTitle: true,
+            taxCode: false,
+            address: false,
+            website: false,
+          },
+          snippets: [
+            {
+              id: 'm-redact',
+              sourceKind: 'email_signature',
+              label: 'Sig',
+              text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+            },
+          ],
+        },
+      ],
+      excludedEmails: ['suppressed@hoamai.test'],
+      excludedDomains: ['ourorg.test'],
+    });
+
+    expect(res.kind).toBe('extracted');
+    expect(requests).toHaveLength(1);
+    const wire = JSON.stringify(requests[0]);
+    expect(wire).not.toContain('suppressed@hoamai.test');
+    expect(wire).not.toContain('our@ourorg.test');
+    expect(wire).toContain('public@hoamai.test');
+    expect(wire).toContain('[redacted-email]');
+  });
+
   it('returns extracted with zero model call when no active party has snippets', async () => {
     const { baseURL, requests } = await startFakeModelServer('{"items":[]}');
     const reader = new InboxReader({ baseURL, apiKey: 'test-key', model: 'test-model', maxRetries: 0 });
