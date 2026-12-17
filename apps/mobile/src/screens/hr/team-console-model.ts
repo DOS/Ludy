@@ -526,13 +526,14 @@ export function buildDeterministicCoverageSummary(
   const summary =
     data.kpis.pendingCount === 0 &&
     data.kpis.highRiskDaysCount === 0 &&
+    data.kpis.watchDaysCount === 0 &&
     data.kpis.otCapWatchCount === 0
       ? vi
         ? `Tính từ ${data.asOfDate}: không có đơn chờ duyệt cấp 1, độ phủ 14 ngày ổn định và chưa có nhân sự chạm ngưỡng 80% trần OT năm.`
         : `As of ${data.asOfDate}: no pending L1 requests, 14-day team coverage is normal, and no members are at or above 80% of the annual OT cap.`
       : vi
-        ? `Tính từ ${data.asOfDate} (${deptCount} bộ phận): có ${data.kpis.pendingCount} đơn chờ duyệt cấp 1 (${batch.cleanCount} đơn đủ điều kiện duyệt nhanh, ${batch.overlapCount} đơn trùng rủi ro độ phủ), ${data.kpis.highRiskDaysCount} ngày rủi ro cao trong 14 ngày tới và ${data.kpis.otCapWatchCount} nhân sự đạt từ 80% trần OT năm.`
-        : `As of ${data.asOfDate} (${deptCount} department(s)): ${data.kpis.pendingCount} pending L1 request(s) (${batch.cleanCount} clean batch-eligible, ${batch.overlapCount} flagged for coverage overlap), ${data.kpis.highRiskDaysCount} high-risk day(s) in the next 14 days, and ${data.kpis.otCapWatchCount} member(s) at >= 80% of the annual OT cap.`;
+        ? `Tính từ ${data.asOfDate} (${deptCount} bộ phận): có ${data.kpis.pendingCount} đơn chờ duyệt cấp 1 (${batch.cleanCount} đơn đủ điều kiện duyệt nhanh, ${batch.overlapCount} đơn trùng rủi ro độ phủ), ${data.kpis.highRiskDaysCount} ngày rủi ro cao, ${data.kpis.watchDaysCount} ngày cần chú ý trong 14 ngày tới và ${data.kpis.otCapWatchCount} nhân sự đạt từ 80% trần OT năm.`
+        : `As of ${data.asOfDate} (${deptCount} department(s)): ${data.kpis.pendingCount} pending L1 request(s) (${batch.cleanCount} clean batch-eligible, ${batch.overlapCount} flagged for coverage overlap), ${data.kpis.highRiskDaysCount} high-risk day(s), ${data.kpis.watchDaysCount} watch day(s) in the next 14 days, and ${data.kpis.otCapWatchCount} member(s) at >= 80% of the annual OT cap.`;
 
   const highlights: string[] = [];
   if (data.kpis.pendingCount > 0) {
@@ -581,9 +582,13 @@ export function buildDeterministicCoverageSummary(
 
   if (highlights.length === 0) {
     highlights.push(
-      vi
-        ? 'Tất cả 14 ngày tới đều đạt mức độ phủ bình thường.'
-        : 'All 14 upcoming days are at normal staffing coverage.',
+      data.kpis.highRiskDaysCount > 0 || data.kpis.watchDaysCount > 0
+        ? vi
+          ? `Độ phủ 14 ngày có ${data.kpis.highRiskDaysCount} ngày rủi ro cao và ${data.kpis.watchDaysCount} ngày cần chú ý.`
+          : `14-day coverage includes ${data.kpis.highRiskDaysCount} high-risk day(s) and ${data.kpis.watchDaysCount} watch day(s).`
+        : vi
+          ? 'Tất cả 14 ngày tới đều đạt mức độ phủ bình thường.'
+          : 'All 14 upcoming days are at normal staffing coverage.',
     );
   }
 
