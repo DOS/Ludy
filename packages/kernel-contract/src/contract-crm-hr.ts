@@ -27,6 +27,8 @@ import {
   zCrmEnrichmentDyHintOutput,
   zCrmEnrichmentPreviewInput,
   zCrmEnrichmentPreviewOutput,
+  zCrmEnrichmentSignatureInput,
+  zCrmEnrichmentSignatureOutput,
   zCrmEnrichmentWebsiteProbeInput,
   zCrmEnrichmentWebsiteProbeOutput,
   zCrmHygieneBatchInput,
@@ -1150,6 +1152,7 @@ export const crmContract = {
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
+    signatureRefine: oc.input(zCrmEnrichmentSignatureInput).output(zCrmEnrichmentSignatureOutput),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every

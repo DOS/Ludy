@@ -166,6 +166,10 @@ export const AI_FEATURES = {
   'crm.contact_profile_extract': 'crm',
   // Dy's optional CRM data enrichment prioritization draft (#8943): reads strictly non-PII aggregate coverage counts; returns a tainted hint only and never writes.
   'crm.enrichment_prioritize': 'crm',
+  // Dy's optional CRM contact-field extraction from inbound email signatures, quotes, and booking notes (#9547):
+  // reads bounded HTML/quote-stripped snippets fenced per ADR-0018, verifies every field verbatim against that party's snippets,
+  // returns tainted proposals only, and refuses whole on taint, hallucination, or unsafe values.
+  'crm.enrichment_signature': 'crm',
   // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
   'crm.pipeline_insights': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.

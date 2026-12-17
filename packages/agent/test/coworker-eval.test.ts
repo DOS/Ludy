@@ -394,6 +394,23 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    enrichmentSignature: async () => ({
+      output: {
+        items: [
+          {
+            partyId: '00000000-0000-4000-8000-000000000001',
+            email: null,
+            phone: '0912345678',
+            companyName: 'Cong ty Hoa Mai',
+            jobTitle: 'Truong phong Kinh doanh',
+            taxCode: '0312345670',
+            address: null,
+            website: 'https://hoamai.test',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     pipelineInsights: async () => ({
       output: {
         summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
