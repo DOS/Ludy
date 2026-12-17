@@ -767,18 +767,24 @@ function buildAllowedSummaryInput(facts: ProjectWeeklyStatusFacts): {
   };
 }
 
-const MARGIN_MENTION_RE = /(?<![\p{L}\p{N}])(?:margin|profit|biên(?:\s+lợi\s+nhuận)?|lợi\s+nhuận)(?![\p{L}\p{N}])/iu;
-const NEGATIVE_MARGIN_CUE_RE = /(?<![\p{L}\p{N}])(?:loss|losses|negative|deficit|overrun|over\s+budget|lỗ|âm|thâm\s+hụt|vượt\s+chi)(?![\p{L}\p{N}])/iu;
+const MARGIN_MENTION_RE = /(?<![\p{L}\p{N}])(?:margin|profit|profitable|surplus|biên(?:\s+lợi\s+nhuận)?|lợi\s+nhuận|lãi)(?![\p{L}\p{N}])/iu;
+const NEGATIVE_MARGIN_CUE_RE = /(?<![\p{L}\p{N}])(?:loss|losses|negative|deficit|lỗ|âm|thâm\s+hụt)(?![\p{L}\p{N}])/iu;
+const POSITIVE_MARGIN_WORD_RE = /(?<![\p{L}\p{N}])(?:profit|profitable|surplus|lãi|dương)(?![\p{L}\p{N}])/iu;
 
-function hasFlippedNegativeMarginSign(facts: ProjectWeeklyStatusFacts, joined: string): boolean {
+function hasFlippedNegativeMarginSign(facts: ProjectWeeklyStatusFacts, sentences: readonly string[]): boolean {
   const audience: ProjectWeeklyStatusAudienceFact = facts.audience ?? 'executive';
   const safeBudget = sanitizeWeeklyStatusBudgetHealth(audience, facts.budgetHealth);
   if (!safeBudget || audience !== 'executive' || safeBudget.hasCostData === false) return false;
   const amountNeg = safeBudget.grossMarginAmount ? parseSignedDecimal(safeBudget.grossMarginAmount)?.negative === true : false;
   const pctNeg = safeBudget.grossMarginPct ? parseSignedDecimal(safeBudget.grossMarginPct)?.negative === true : false;
   if (!amountNeg && !pctNeg) return false;
-  // If the project has negative margin and the summary mentions margin/profit, it MUST explicitly include loss/negative wording.
-  return MARGIN_MENTION_RE.test(joined) && !NEGATIVE_MARGIN_CUE_RE.test(joined);
+  // Check each sentence individually so a budget phrase in another sentence cannot mask a sign-flipped margin claim.
+  for (const sentence of sentences) {
+    if (!MARGIN_MENTION_RE.test(sentence)) continue;
+    if (!NEGATIVE_MARGIN_CUE_RE.test(sentence)) return true;
+    if (POSITIVE_MARGIN_WORD_RE.test(sentence)) return true;
+  }
+  return false;
 }
 
 /** Validates Vy's output: refuses invisible chars, markdown formatting, links outside input, wrong sentence count, sign-flipped negative margin, or any invented number. */
@@ -787,7 +793,7 @@ export function checkProjectWeeklyStatus(
   output: ProjectWeeklyStatusModelOutput | null | undefined,
 ): ProjectWeeklyStatusResult {
   const checked = checkProjectSummaryOutput(output, () => buildAllowedSummaryInput(facts));
-  if (checked.kind === 'summary' && hasFlippedNegativeMarginSign(facts, checked.sentences.join(' '))) {
+  if (checked.kind === 'summary' && hasFlippedNegativeMarginSign(facts, checked.sentences)) {
     return { kind: 'none', code: 'AI_OUTPUT_UNSAFE' };
   }
   return checked;

@@ -740,7 +740,8 @@ describe('projects.weekly_status agent checks (#2597)', () => {
     });
     expect(execRawMinus).toMatchObject({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
 
-    // Sign-flipped negative margin (reporting loss as positive profit without loss/negative wording) is refused deterministically.
+    // Sign-flipped negative margin (reporting loss as positive profit without loss/negative wording) is refused deterministically,
+    // even if another sentence says "over budget" or mixes positive profit wording with a negative cue.
     const execFlipped = checkProjectWeeklyStatus(execFacts, {
       sentences: [
         'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc và còn 1 việc quá hạn.',
@@ -749,6 +750,30 @@ describe('projects.weekly_status agent checks (#2597)', () => {
       ],
     });
     expect(execFlipped).toEqual({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
+
+    const execCrossSentenceOverBudget = checkProjectWeeklyStatus(
+      { ...execFacts, language: 'en' },
+      {
+        sentences: [
+          'Completed 2 tasks this week with 1 overdue item.',
+          'The project is over budget at 45% utilization.',
+          'Gross margin is a profit of 2,000,000 VND.',
+        ],
+      },
+    );
+    expect(execCrossSentenceOverBudget).toEqual({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
+
+    const execEnLossOk = checkProjectWeeklyStatus(
+      { ...execFacts, language: 'en' },
+      {
+        sentences: [
+          'Completed 2 tasks this week with 1 overdue item.',
+          'Aligned goal reached 72.5% progress.',
+          'Actual cost reached 12,000,000 VND with a gross margin loss of 2,000,000 VND (negative 20%).',
+        ],
+      },
+    );
+    expect(execEnLossOk.kind).toBe('summary');
 
     // Unpriced budgeted project (hasCostData: false) never reports fabricated 0 VND cost or 100% margin.
     const unpricedFacts = sampleFacts({
