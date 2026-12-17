@@ -4921,7 +4921,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await enqueueSignInspect(boss, row.org_id, String(row.payload.envelopeId));
               }
               if (sign && row.type === 'sign.envelope.prep_pages_queued') {
-                await runtime.execute('sign.envelope.prep_pages', row.payload, {
+                await deps.runtime.execute('sign.envelope.prep_pages', row.payload, {
                   actor: { type: 'system', component: 'sign.worker' },
                   orgId: row.org_id,
                 });
