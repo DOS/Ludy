@@ -47838,6 +47838,27 @@ export const vi = {
       pending_proposals: "Cần duyệt các đề xuất đang chờ.",
     }
   },
+  vyWorkspace: {
+    title: 'Không gian làm việc Vy',
+    tasksRail: {
+      title: 'Công việc & Hoạt động',
+      filters: {
+        all: 'Tất cả',
+        needsInput: 'Cần ý kiến',
+        readyForReview: 'Chờ duyệt',
+        suggested: 'Gợi ý',
+        tracking: 'Đang theo dõi',
+      },
+      empty: 'Không có hoạt động nào.',
+    },
+    taskDetail: {
+      title: 'Chi tiết công việc',
+      sourceRecords: 'Dữ liệu gốc',
+      plan: 'Kế hoạch thực hiện',
+      startTask: 'Bắt đầu',
+      approve: 'Duyệt',
+    },
+  },
 } as const;
 
 export type Messages = typeof vi;
