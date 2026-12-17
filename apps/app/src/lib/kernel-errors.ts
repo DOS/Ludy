@@ -190,6 +190,13 @@ export const KERNEL_ERROR_CODES = [
   'IMPORT_NOT_STAGED',
   // Deals and the pipeline of the crm module (#2225); quotes (#2693) follow the deal codes below.
   'DEAL_NOT_FOUND',
+  // Manual CRM activity logs and unified deal timeline (#9550).
+  'ACTIVITY_NOT_FOUND',
+  'ACTIVITY_FORBIDDEN',
+  'ACTIVITY_TITLE_INVALID',
+  'ACTIVITY_DEAL_PARTY_MISMATCH',
+  'ACTIVITY_NEXT_STEP_REQUIRED',
+  'ACTIVITY_TASK_ALREADY_LINKED',
   // The follow-up draft of a next step (#3101) and contact attention items (#4993).
   'NEXT_STEP_NOT_FOUND',
   'NEXT_STEP_NOT_OPEN',
