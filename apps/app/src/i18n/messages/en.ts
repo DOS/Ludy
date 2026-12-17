@@ -48688,6 +48688,8 @@ export const en = {
     }
   },
   tingeeCollection: {
+    copy: 'Copy',
+    copied: 'Copied',
     settings: {
       title: 'Tingee Collection (Payment Link, VietQR & Virtual Accounts)',
       intro: 'Create Payment Links, dynamic VietQR, and Virtual Accounts (VA). Payments queue a receipt proposal for approval.',
@@ -48766,6 +48768,7 @@ export const en = {
       appendToReminder: 'Insert link/VA into reminder',
       appendedNotice: 'Payment link/VA details inserted into reminder closing.',
       emptyHint: 'No collection intent for this invoice yet. Choose a bank and create a Payment Link & QR or assign a VA.',
+      emptyReadOnlyHint: 'No collection intent for this invoice yet.',
     },
     partnerVa: {
       title: 'Dedicated Virtual Account (VA)',
@@ -48774,6 +48777,7 @@ export const en = {
       toggleAria: 'Open Virtual Account management for customer {name}',
       activeHeading: 'Active Virtual Account',
       noneHint: 'This customer does not have a dedicated Virtual Account yet. Assign a stable VA to reconcile repeat transfers automatically.',
+      noneReadOnlyHint: 'This customer does not have a dedicated Virtual Account yet.',
       bankLabel: 'Issuing bank',
       accountNameLabel: 'Display account name',
       assignButton: 'Assign Virtual Account',
