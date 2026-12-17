@@ -187,6 +187,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const moveToPostDeliverFocus = useRef(false);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
   };
   const attempt = useRef<KeyHolder | null>(null);
   const stock = useMutation({
