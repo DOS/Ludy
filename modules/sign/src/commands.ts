@@ -1600,6 +1600,7 @@ const zFieldItem = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    prefillValue: z.string().trim().max(500).nullable().optional(),
   })
   .superRefine((item, issueCtx) => {
     const isChoice = item.fieldType === 'dropdown' || item.fieldType === 'radio';
@@ -1635,6 +1636,13 @@ const zFieldItem = z
       }
     } else if (item.formula !== undefined && item.formula !== null) {
       issueCtx.addIssue({ code: 'custom', path: ['formula'], message: 'Only formula fields may define a formula' });
+    }
+    if (item.fieldType !== 'text' && item.prefillValue !== undefined && item.prefillValue !== null) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['prefillValue'],
+        message: 'prefillValue is only valid on text fields',
+      });
     }
     const x = toMicroNorm(item.xNorm);
     const y = toMicroNorm(item.yNorm);
@@ -1829,17 +1837,53 @@ export const fieldSet = defineCommand({
         .execute();
       for (const item of inserted) fieldIds.push(item.id);
 
-      if (existingTextDefaults.length > 0) {
+      const existingDefaultBySignerAndLabel = new Map<string, string>();
+      for (const d of existingTextDefaults) {
+        if (d.label && d.value_text) {
+          const key = `${d.signer_id}\0${d.label}`;
+          if (!existingDefaultBySignerAndLabel.has(key)) {
+            existingDefaultBySignerAndLabel.set(key, d.value_text);
+          }
+        }
+      }
+
+      const textDefaultsToApply: Array<{
+        fieldId: string;
+        signerId: string;
+        label: string | null;
+        valueText: string;
+      }> = [];
+      for (let i = 0; i < input.fields.length; i += 1) {
+        const f = input.fields[i]!;
+        const insertedRow = inserted[i];
+        if (!insertedRow || f.fieldType !== 'text') continue;
+        if (f.prefillValue !== undefined) {
+          if (f.prefillValue !== null && f.prefillValue.length > 0) {
+            textDefaultsToApply.push({
+              fieldId: insertedRow.id,
+              signerId: f.signerId,
+              label: f.label ?? null,
+              valueText: f.prefillValue,
+            });
+          }
+        } else if (f.label) {
+          const existingVal = existingDefaultBySignerAndLabel.get(`${f.signerId}\0${f.label}`);
+          if (existingVal) {
+            textDefaultsToApply.push({
+              fieldId: insertedRow.id,
+              signerId: f.signerId,
+              label: f.label,
+              valueText: existingVal,
+            });
+          }
+        }
+      }
+
+      if (textDefaultsToApply.length > 0) {
         await sql`
           SELECT ludy_sign.preserve_draft_field_text_defaults(
             ${row.id}::uuid,
-            ${JSON.stringify(
-              existingTextDefaults.map((d) => ({
-                signerId: d.signer_id,
-                label: d.label,
-                valueText: d.value_text,
-              })),
-            )}::jsonb
+            ${JSON.stringify(textDefaultsToApply)}::jsonb
           )
         `.execute(ctx.trx);
       }

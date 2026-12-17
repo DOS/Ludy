@@ -74,6 +74,13 @@ export function autoFieldKeyFromLabel(
 
 export const SIGN_CHOICE_MAX_OPTIONS = 50;
 export const SIGN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const SIGN_FIELD_PREFILL_MAX_CHARS = 500;
+
+export function normalizeFieldPrefillValue(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/\p{Cc}+/gu, ' ').trim().slice(0, SIGN_FIELD_PREFILL_MAX_CHARS);
+  return cleaned.length > 0 ? cleaned : null;
+}
 
 export const MIN_FIELD_W = 0.02;
 export const MIN_FIELD_H = 0.015;
@@ -100,6 +107,7 @@ export interface DraftFieldPlacement extends NormalizedBox {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  prefillValue?: string | null | undefined;
 }
 
 export interface SignDetectedTag extends NormalizedBox {

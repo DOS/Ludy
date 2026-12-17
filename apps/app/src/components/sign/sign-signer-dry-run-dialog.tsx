@@ -398,6 +398,16 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
     hadFocusInsideRef.current = false;
   });
 
+  const prefilledFieldIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const f of props.fields) {
+      if (f.fieldType === 'text' && f.valueText && f.valueText.trim().length > 0) {
+        ids.add(f.id);
+      }
+    }
+    return ids;
+  }, [props.fields]);
+
   const copy = getDryRunPreviewCopy(props.previewLanguage);
   const isConfidential = isDryRunConfidentialSource(props.sourceKind);
   const vyBusy = props.vyState.phase === 'loading';
@@ -496,6 +506,11 @@ export function SignSignerDryRunView(props: SignSignerDryRunViewProps) {
             {field.fieldType === 'formula' ? (
               <Badge variant="outline" className="text-xs">
                 {copy.formulaBadge}
+              </Badge>
+            ) : null}
+            {prefilledFieldIds.has(field.id) ? (
+              <Badge variant="secondary" className="text-xs" data-testid={`sign-dry-run-prefilled-${field.id}`}>
+                {copy.prefilledBadge}
               </Badge>
             ) : null}
           </div>

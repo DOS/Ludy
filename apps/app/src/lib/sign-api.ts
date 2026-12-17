@@ -1405,6 +1405,7 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      prefillValue?: string | null;
     }>,
   ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
