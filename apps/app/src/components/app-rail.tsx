@@ -100,7 +100,7 @@ export function AppRail({
                   params={{ slug }}
                   onClick={(e) => handleAppClick(item.to, e)}
                   aria-current={isSelected ? 'page' : undefined}
-                  aria-label={t(`screens.${item.label}`)}
+                  aria-label={t(item.label)}
                   className={cn(
                     "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
                     collapsed ? "md:px-1 md:items-center max-md:justify-start" : "gap-3 max-md:justify-start md:p-2",
@@ -110,11 +110,11 @@ export function AppRail({
                 >
                   <NavIcon name={menuIcon(item.label)} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", isSelected ? "text-primary" : "group-hover:text-foreground")} />
                   {!collapsed && (
-                    <span className="font-medium max-md:hidden truncate">{t(`screens.${item.label}`)}</span>
+                    <span className="font-medium max-md:hidden truncate">{t(item.label)}</span>
                   )}
                 </Link>}
               />
-              {collapsed && <TooltipContent side="right" className="max-md:hidden">{t(`screens.${item.label}`)}</TooltipContent>}
+              {collapsed && <TooltipContent side="right" className="max-md:hidden">{t(item.label)}</TooltipContent>}
             </Tooltip>
           );
         })}

@@ -430,7 +430,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     expect(journalCheck.status).toBe(200);
 
     await memberPage.goto(`/${slug}/overview`);
-    const nav = memberPage.getByRole('navigation');
+    const nav = memberPage.getByRole('navigation', { name: 'Menu chính' });
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
     await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
@@ -513,7 +513,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
       }
 
       await memberPage.goto(`/${slug}/overview`);
-      await expect(memberPage.getByRole('navigation')).toBeVisible();
+      await expect(memberPage.getByRole('navigation', { name: 'Menu chính' })).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
       await expect(palette).toBeVisible();
