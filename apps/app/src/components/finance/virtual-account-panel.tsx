@@ -4,7 +4,7 @@
 // CSS Container Queries (@container), prefers-reduced-motion, WCAG 2.2 AA contrast, and >= 44px
 // mobile touch targets. Works offline with the sandbox provider and with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState, type ToggleEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { PaymentCollectionIntentView, PaymentCollectionReferenceKindKey } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -41,6 +41,19 @@ function isSandboxConfigured(): boolean {
   }
 }
 
+export function isPaymentCollectionConfigured(): boolean {
+  try {
+    const bankFeeds = getConfig().bankFeeds;
+    return Boolean(bankFeeds?.tingee || bankFeeds?.sandbox);
+  } catch {
+    return false;
+  }
+}
+
+function hasNativePopoverSupport(): boolean {
+  return typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+}
+
 export interface InvoiceCollectionPanelProps {
   referenceId: string;
   referenceKind?: PaymentCollectionReferenceKindKey | undefined;
@@ -72,25 +85,28 @@ export function InvoiceCollectionPanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const allowSandbox = sandboxEnabled ?? isSandboxConfigured();
+  const canCreate = canEdit && allowSandbox;
+  const supportsNativePopover = hasNativePopoverSupport();
   const popoverId = useId();
   const bankSelectId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const [opened, setOpened] = useState(inline);
-  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [bankCode, setBankCode] = useState<TingeeBankCode>('MB');
   const [appended, setAppended] = useState(false);
 
   const normalizedAmount = normalizeCollectionAmount(amount);
   const displayRef = referenceLabel?.trim() || referenceId;
   const queryEnabled = inline || opened;
+  const hasPreloadedIntents = preloadedIntents !== undefined;
 
   const intents = useQuery({
     ...orpc.paymentCollection.listIntents.queryOptions({
       input: { referenceId, limit: 20 },
     }),
-    enabled: queryEnabled,
+    enabled: queryEnabled && !hasPreloadedIntents,
   });
   const vas = useQuery({
     ...orpc.paymentCollection.listVas.queryOptions({
@@ -99,7 +115,7 @@ export function InvoiceCollectionPanel({
     enabled: queryEnabled,
   });
 
-  const effectiveIntents = intents.data ?? preloadedIntents ?? [];
+  const effectiveIntents = hasPreloadedIntents ? preloadedIntents : (intents.data ?? []);
   const summary = useMemo(
     () => deriveCollectionTrackingSummary(effectiveIntents, amount),
     [effectiveIntents, amount],
@@ -188,13 +204,38 @@ export function InvoiceCollectionPanel({
     });
   };
 
+  const focusInsidePopover = () => {
+    (closeButtonRef.current ?? popoverRef.current)?.focus();
+  };
+
+  const handlePopoverToggle = (event: ToggleEvent<HTMLDivElement>) => {
+    const raw = event.nativeEvent as Event & { newState?: string };
+    const isOpen =
+      raw.newState === 'open' ||
+      (raw.newState === undefined && (popoverRef.current?.matches?.(':popover-open') ?? false));
+    setOpened(isOpen);
+    if (isOpen) {
+      focusInsidePopover();
+      return;
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active || active === document.body || popoverRef.current?.contains(active)) {
+      triggerRef.current?.focus();
+    }
+  };
+
   const togglePopover = () => {
-    setOpened(true);
     const el = popoverRef.current as (HTMLDivElement & { togglePopover?: () => void }) | null;
     if (el && typeof el.togglePopover === 'function') {
       el.togglePopover();
+      return;
+    }
+    const next = !opened;
+    setOpened(next);
+    if (next) {
+      queueMicrotask(focusInsidePopover);
     } else {
-      setFallbackOpen((prev) => !prev);
+      triggerRef.current?.focus();
     }
   };
 
@@ -202,9 +243,10 @@ export function InvoiceCollectionPanel({
     const el = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
     if (el && typeof el.hidePopover === 'function') {
       el.hidePopover();
-    } else {
-      setFallbackOpen(false);
+      triggerRef.current?.focus();
+      return;
     }
+    setOpened(false);
     triggerRef.current?.focus();
   };
 
@@ -235,6 +277,7 @@ export function InvoiceCollectionPanel({
           )}
           {!inline && (
             <Button
+              ref={closeButtonRef}
               type="button"
               variant="ghost"
               size="sm"
@@ -302,7 +345,7 @@ export function InvoiceCollectionPanel({
         </div>
       )}
 
-      {!normalizedAmount && <p className="text-xs text-subtle-foreground">{t('invoice.zeroAmountHint')}</p>}
+      {canCreate && !normalizedAmount && <p className="text-xs text-subtle-foreground">{t('invoice.zeroAmountHint')}</p>}
 
       {createIntent.error && <ErrorText>{errorMessage(createIntent.error)}</ErrorText>}
       {cancelIntent.error && <ErrorText>{errorMessage(cancelIntent.error)}</ErrorText>}
@@ -355,6 +398,8 @@ export function InvoiceCollectionPanel({
                 <CopyField
                   label={t('invoice.paymentUrlLabel')}
                   value={activeIntent.paymentUrl}
+                  copyLabel={t('copy')}
+                  copiedLabel={t('copied')}
                   inputTestId="invoice-payment-url-input"
                 />
               )}
@@ -362,6 +407,8 @@ export function InvoiceCollectionPanel({
                 <CopyField
                   label={t('invoice.vaNumberLabel')}
                   value={activeIntent.virtualAccountNumber}
+                  copyLabel={t('copy')}
+                  copiedLabel={t('copied')}
                   inputTestId="invoice-intent-va-input"
                 />
               )}
@@ -389,7 +436,7 @@ export function InvoiceCollectionPanel({
       ) : (
         !activeInvoiceVa && (
           <p className="text-xs text-subtle-foreground" data-testid="invoice-collection-empty">
-            {t('invoice.emptyHint')}
+            {canCreate ? t('invoice.emptyHint') : t('invoice.emptyReadOnlyHint')}
           </p>
         )
       )}
@@ -413,6 +460,8 @@ export function InvoiceCollectionPanel({
           <CopyField
             label={t('invoice.vaNumberLabel')}
             value={activeInvoiceVa.accountNumber}
+            copyLabel={t('copy')}
+            copiedLabel={t('copied')}
             inputTestId="invoice-va-number-input"
           />
           <p className="text-xs text-subtle-foreground">
@@ -472,6 +521,16 @@ export function InvoiceCollectionPanel({
     );
   }
 
+  if (!canCreate && effectiveIntents.length === 0) {
+    return null;
+  }
+
+  const fallbackVisibilityClass = supportsNativePopover
+    ? ''
+    : opened
+      ? 'fixed inset-x-4 top-1/2 z-50 -translate-y-1/2 block scale-100 opacity-100'
+      : 'hidden';
+
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       {summary.badge && (
@@ -486,7 +545,7 @@ export function InvoiceCollectionPanel({
         size="sm"
         className="min-h-11"
         onClick={togglePopover}
-        aria-expanded={fallbackOpen || undefined}
+        aria-expanded={opened}
         aria-controls={popoverId}
         aria-label={t('invoice.triggerAria', { reference: displayRef })}
         data-testid="invoice-collection-trigger"
@@ -497,10 +556,15 @@ export function InvoiceCollectionPanel({
         ref={popoverRef}
         id={popoverId}
         popover="auto"
+        tabIndex={-1}
+        onToggle={handlePopoverToggle}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') closePopover();
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closePopover();
+          }
         }}
-        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm motion-reduce:transition-none ${fallbackOpen ? 'block' : ''}`}
+        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm motion-reduce:transition-none ${fallbackVisibilityClass}`.trim()}
         data-testid="invoice-collection-popover"
       >
         {panelBody}
@@ -617,6 +681,8 @@ export function PartnerVirtualAccountCard({
           <CopyField
             label={t('partnerVa.numberLabel')}
             value={activeVa.accountNumber}
+            copyLabel={t('copy')}
+            copiedLabel={t('copied')}
             inputTestId="partner-va-number-input"
           />
           <p className="text-xs text-subtle-foreground">
@@ -664,7 +730,9 @@ export function PartnerVirtualAccountCard({
         </div>
       ) : (
         <div className="mt-3 space-y-3" data-testid="partner-va-empty">
-          <p className="text-xs text-subtle-foreground">{t('partnerVa.noneHint')}</p>
+          <p className="text-xs text-subtle-foreground">
+            {canEdit && allowSandbox ? t('partnerVa.noneHint') : t('partnerVa.noneReadOnlyHint')}
+          </p>
           {canEdit && allowSandbox && (
             <div className="grid grid-cols-1 gap-2 @sm/partner-va:grid-cols-2">
               <div className="space-y-1">

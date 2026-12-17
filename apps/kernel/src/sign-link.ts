@@ -24,6 +24,7 @@ import {
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
   parseSignPricingTableComputed,
+  sanitizePublicPaymentCollection,
   serializeSignPricingTableComputed,
   validateSignTextFieldValue,
   zSignPublicCommentInput,
@@ -451,6 +452,7 @@ function parsePublicInstallments(
             memoToken: e.paymentCode,
           })
         : null;
+    const paymentCollection = sanitizePublicPaymentCollection(e.paymentCollection);
     items.push({
       seq: e.seq,
       label: e.label,
@@ -463,6 +465,7 @@ function parsePublicInstallments(
       status: e.status,
       paidAt: typeof e.paidAt === 'string' ? e.paidAt : null,
       emvcoPayload,
+      ...(paymentCollection ? { paymentCollection } : {}),
     });
   }
   return items.length > 0 ? items : undefined;
@@ -2221,6 +2224,7 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     obj.dueDays <= SIGN_DEPOSIT_DUE_DAYS_MAX
       ? obj.dueDays
       : null;
+  const paymentCollection = sanitizePublicPaymentCollection(obj.paymentCollection);
   return {
     amount,
     currency: 'VND',
@@ -2237,6 +2241,7 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     signerNoticeNote: typeof obj.signerNoticeNote === 'string' ? obj.signerNoticeNote : null,
     signerProofFilename: typeof obj.signerProofFilename === 'string' ? obj.signerProofFilename : null,
     signerProofSha256: typeof obj.signerProofSha256 === 'string' ? obj.signerProofSha256 : null,
+    ...(paymentCollection ? { paymentCollection } : {}),
   };
 }
 

@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
   vas: [] as VirtualAccountAssignmentView[],
   connections: [] as Array<{ id: string; provider: string; displayName: string; status: string }>,
   mutations: [] as Array<{ path: string; input: unknown }>,
+  queries: [] as Array<{ path: string; input: unknown }>,
   probeResult: {
     ok: true,
     state: 'ok',
@@ -56,6 +57,7 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: [...path, opts.input ?? null],
             queryFn: async () => {
               const joined = path.join('.');
+              state.queries.push({ path: joined, input: opts.input ?? null });
               if (joined === 'org.get') return { orgId: ORG_ID, role: 'owner', name: 'Công ty Mẫu' };
               if (joined === 'paymentCollection.listIntents') return [...state.intents];
               if (joined === 'paymentCollection.listVas') return [...state.vas];
@@ -261,6 +263,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     state.vas = [];
     state.connections = [];
     state.mutations = [];
+    state.queries = [];
     state.connectError = null;
     setActiveLocale('vi');
   });
@@ -284,16 +287,28 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     expect(viHtml).toContain('motion-reduce:transition-none');
     expect(viHtml).toContain('@container/tingee-settings');
     expect(viHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
+    expect(viHtml).toContain(viMessages.tingeeCollection.copy);
     expect(viHtml).not.toContain('Hỏi Ly');
+
+    // Even when live Tingee is not offered (defaulting mode to sandbox), the live Tingee webhook
+    // section must still point to /tingee/webhook/ and never /sandbox/webhook/.
+    const sandboxDefaultHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered={false} />, 'vi');
+    expect(sandboxDefaultHtml).toContain(`/api/payment-collection/tingee/webhook/${ORG_ID}`);
+    expect(sandboxDefaultHtml).not.toContain(`/api/payment-collection/sandbox/webhook/${ORG_ID}`);
 
     const enHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'en');
     expect(enHtml).toContain(en.tingeeCollection.settings.title.replaceAll('&', '&amp;'));
     expect(enHtml).toContain(en.tingeeCollection.settings.probeButton);
+    expect(enHtml).toContain(en.tingeeCollection.copy);
     expect(enHtml).not.toContain('Ask Ly');
 
     const viewerHtml = renderStatic(<TingeeCollectionCard role="viewer" tingeeOffered />, 'vi');
     expect(viewerHtml).toContain(viMessages.tingeeCollection.settings.readOnlyNotice);
     expect(viewerHtml).not.toContain('data-testid="tingee-collection-form"');
+    expect(viewerHtml).not.toContain('data-testid="tingee-webhook-section"');
+
+    const memberHtml = renderStatic(<TingeeCollectionCard role="member" tingeeOffered />, 'vi');
+    expect(memberHtml).not.toContain('data-testid="tingee-webhook-section"');
   });
 
   it('renders InvoiceCollectionPanel with native Popover API, VietQR SVG, live badge, and creates sandbox link/VA on click', async () => {
@@ -434,5 +449,132 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it('syncs popover opened/aria-expanded, focus return, fallback visibility, and skips redundant listIntents when preloaded (#9670)', async () => {
+    state.intents = [];
+    state.vas = [];
+    domHarness.installScopedDom();
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <InvoiceCollectionPanel
+              referenceId="INV-2026-002"
+              referenceLabel="INV-2026-002"
+              partyId={PARTY_ID}
+              buyerName="Công ty An Khang"
+              amount="1500000"
+              canEdit
+              sandboxEnabled
+              preloadedIntents={[sampleIntent({ referenceId: 'INV-2026-002', provider: 'tingee', paymentUrl: 'https://pay.tingee.vn/pay/preloaded' })]}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const trigger = container.querySelector('[data-testid="invoice-collection-trigger"]')!;
+    const popover = container.querySelector('[data-testid="invoice-collection-popover"]')!;
+    const closeBtn = container.querySelector('[data-testid="invoice-collection-close"]')!;
+
+    // Closed initially: aria-expanded="false", fallback hidden, zero background queries.
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(popover.getAttribute('class')).toContain('hidden');
+    expect(popover.getAttribute('class')).not.toContain('opacity-100');
+    expect(state.queries).toHaveLength(0);
+
+    // Open in non-Popover fallback mode: visible with fixed + opacity-100, focus moves inside,
+    // listVas fetches once, listIntents is skipped because preloadedIntents already covers the row.
+    await act(async () => {
+      clickNode(trigger);
+      await Promise.resolve();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(popover.getAttribute('class')).not.toContain('hidden');
+    expect(popover.getAttribute('class')).toContain('fixed');
+    expect(popover.getAttribute('class')).toContain('opacity-100');
+    expect(document.activeElement).toBe(closeBtn as unknown as Element);
+    expect(state.queries.filter((q) => q.path === 'paymentCollection.listIntents')).toHaveLength(0);
+    expect(state.queries.filter((q) => q.path === 'paymentCollection.listVas')).toHaveLength(1);
+
+    // Preloaded intent remains intact and CopyField uses localized Vietnamese label.
+    expect(container.querySelector('[data-testid="invoice-active-intent"]')?.textContent).toContain(viMessages.tingeeCollection.copy);
+
+    // Escape closes popover, restores hidden class, and returns focus to trigger.
+    await act(async () => {
+      popover.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+      await Promise.resolve();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(popover.getAttribute('class')).toContain('hidden');
+    expect(document.activeElement).toBe(trigger as unknown as Element);
+
+    // Native Popover toggle event (open then light-dismiss close) keeps state and focus synced.
+    await act(async () => {
+      popover.dispatchEvent({ type: 'toggle', newState: 'open', bubbles: false, cancelable: false });
+      await Promise.resolve();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(closeBtn as unknown as Element);
+
+    await act(async () => {
+      popover.dispatchEvent({ type: 'toggle', newState: 'closed', bubbles: false, cancelable: false });
+      await Promise.resolve();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger as unknown as Element);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('hides dead triggers and sandbox-only empty instructions when allowSandbox is false (#9670)', () => {
+    // Non-inline InvoiceCollectionPanel with sandbox disabled and no intents renders nothing.
+    const deadTriggerHtml = renderStatic(
+      <InvoiceCollectionPanel
+        referenceId="INV-2026-003"
+        amount="1500000"
+        canEdit
+        sandboxEnabled={false}
+        preloadedIntents={[]}
+      />,
+      'vi',
+    );
+    expect(deadTriggerHtml).toBe('');
+
+    // Inline InvoiceCollectionPanel with sandbox disabled shows read-only empty hint without dead instructions.
+    const inlineEmptyHtml = renderStatic(
+      <InvoiceCollectionPanel
+        inline
+        referenceId="INV-2026-003"
+        amount="0"
+        canEdit
+        sandboxEnabled={false}
+        preloadedIntents={[]}
+      />,
+      'vi',
+    );
+    expect(inlineEmptyHtml).toContain(viMessages.tingeeCollection.invoice.emptyReadOnlyHint);
+    expect(inlineEmptyHtml).not.toContain(viMessages.tingeeCollection.invoice.emptyHint);
+    expect(inlineEmptyHtml).not.toContain(viMessages.tingeeCollection.invoice.zeroAmountHint);
+    expect(inlineEmptyHtml).not.toContain('data-testid="invoice-create-tingee-link"');
+
+    // PartnerVirtualAccountCard with sandbox disabled hides assign controls and dead instructions.
+    const partnerEmptyHtml = renderStatic(
+      <PartnerVirtualAccountCard partyId={PARTY_ID} partyName="Công ty An Khang" canEdit sandboxEnabled={false} />,
+      'vi',
+    );
+    expect(partnerEmptyHtml).toContain(viMessages.tingeeCollection.partnerVa.noneReadOnlyHint);
+    expect(partnerEmptyHtml).not.toContain(viMessages.tingeeCollection.partnerVa.noneHint);
+    expect(partnerEmptyHtml).not.toContain('data-testid="partner-va-assign-button"');
   });
 });
