@@ -308,6 +308,7 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
   const candidateRows = await trx
     .selectFrom('ludy_finance.document_request_item')
     .select('request_id')
+    .distinct()
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
     .where('status', 'in', ['pending', 'received'])
@@ -315,20 +316,20 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
 
   if (!candidateRows.length) return;
 
-  const candidateRequestIds = [...new Set(candidateRows.map((r) => r.request_id))].sort();
-  for (const reqId of candidateRequestIds) {
-    await trx
-      .selectFrom('ludy_finance.document_request')
-      .select('id')
-      .where('org_id', '=', orgId)
-      .where('id', '=', reqId)
-      .forUpdate()
-      .executeTakeFirst();
-  }
+  const candidateRequestIds = candidateRows.map((r) => r.request_id).sort();
+  await trx
+    .selectFrom('ludy_finance.document_request')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('id', 'in', candidateRequestIds)
+    .orderBy('id', 'asc')
+    .forUpdate()
+    .execute();
 
+  const now = new Date();
   const items = await trx
     .updateTable('ludy_finance.document_request_item')
-    .set({ status: 'matched', resolved_at: new Date(), matched_document_id: matchedDocumentId ?? null })
+    .set({ status: 'matched', resolved_at: now, matched_document_id: matchedDocumentId ?? null })
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
     .where('status', 'in', ['pending', 'received'])
@@ -337,26 +338,25 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
 
   if (!items.length) return;
 
-  const requestIds = [...new Set(items.map((r) => r.request_id))].sort();
+  const requestIds = [...new Set(items.map((r) => r.request_id))];
 
-  for (const reqId of requestIds) {
-    const activeItems = await trx
-      .selectFrom('ludy_finance.document_request_item')
-      .select('id')
-      .where('org_id', '=', orgId)
-      .where('request_id', '=', reqId)
-      .where('status', 'not in', ['matched', 'waived'])
-      .limit(1)
-      .execute();
-
-    if (activeItems.length === 0) {
-      await trx
-        .updateTable('ludy_finance.document_request')
-        .set({ status: 'completed', next_remind_at: null, updated_at: new Date() })
-        .where('org_id', '=', orgId)
-        .where('id', '=', reqId)
-        .where('status', 'in', ['draft', 'sent', 'partially_received'])
-        .execute();
-    }
-  }
+  await trx
+    .updateTable('ludy_finance.document_request as req')
+    .set({ status: 'completed', next_remind_at: null, updated_at: now })
+    .where('req.org_id', '=', orgId)
+    .where('req.id', 'in', requestIds)
+    .where('req.status', 'in', ['draft', 'sent', 'partially_received'])
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom('ludy_finance.document_request_item as item')
+            .select('item.id')
+            .whereRef('item.org_id', '=', 'req.org_id')
+            .whereRef('item.request_id', '=', 'req.id')
+            .where('item.status', 'not in', ['matched', 'waived']),
+        ),
+      ),
+    )
+    .execute();
 }

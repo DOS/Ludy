@@ -1128,6 +1128,7 @@ export function MeetingDetailPage() {
                 doneRef,
                 redactedEpoch,
               }}
+              onJump={jumpTo}
             />
             {meeting.isRecorder && (
               <MeetingNotes

@@ -77,6 +77,7 @@ function InvoiceItem({
   const spendQuery = useQuery({
     ...orpc.ads.managedSpend.queryOptions({ input: { adAccountId: account.id, month: invoice.month } }),
     enabled: !!prepared,
+    staleTime: 60_000,
   });
 
   const isForeign = invoice.currency !== 'VND';
@@ -188,7 +189,7 @@ function InvoiceItem({
 
       {!prepared && (
         <div className="flex flex-wrap items-center gap-3 mt-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0">
             <Label htmlFor={supplierSelectId} className="text-muted-foreground text-xs font-normal whitespace-nowrap">
               {t('supplierLabel')}
             </Label>
@@ -201,7 +202,7 @@ function InvoiceItem({
                 setSubmitKey(null);
                 setConfirmedSupplierPartyId(null);
               }}
-              className="w-56 h-8 pointer-coarse:min-h-11 text-xs"
+              className="w-full sm:w-56"
               data-testid={`ad-invoice-supplier-${invoice.id}`}
             >
               <NativeSelectOption value="">{t('supplierPlaceholder')}</NativeSelectOption>
@@ -214,7 +215,7 @@ function InvoiceItem({
           </div>
 
           {isForeign && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto min-w-0">
               <Label htmlFor={rateInputId} className="text-muted-foreground text-xs font-normal whitespace-nowrap">
                 {t('exchangeRate')}
               </Label>
@@ -227,7 +228,7 @@ function InvoiceItem({
                   setSubmitKey(null);
                 }}
                 placeholder="25.400"
-                className="w-32 h-8 pointer-coarse:min-h-11 text-xs"
+                className="w-full sm:w-32"
                 data-testid={`ad-invoice-rate-${invoice.id}`}
               />
             </div>
@@ -302,6 +303,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
     ...orpc.ads.accounts.queryOptions(),
     enabled: stripEnabled,
     retry: false,
+    staleTime: 60_000,
   });
   const scopedAccounts = filterAdAccountsByLegalEntity(accountsQuery.data ?? [], entity.legalEntityId).slice(
     0,
@@ -313,6 +315,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
       ...orpc.ads.invoices.queryOptions({ input: { adAccountId: acc.id } }),
       enabled: stripEnabled,
       retry: false,
+      staleTime: 60_000,
     })),
   });
 
@@ -334,6 +337,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
       }),
       enabled: stripEnabled && adInvoiceIds.length > 0,
       retry: false,
+      staleTime: 60_000,
     })),
   });
 
@@ -351,6 +355,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
     ...orpc.parties.list.queryOptions({ input: { all: true } }),
     enabled: stripEnabled && unbooked.length > 0,
     retry: false,
+    staleTime: 60_000,
   });
   const parties = partiesQuery.data ?? [];
 
