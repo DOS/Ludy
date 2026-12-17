@@ -127,6 +127,7 @@ import {
   type ProjectMetaFieldSchemaSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectOkrRiskBriefInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -2504,6 +2505,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
     cover('projects.schedule_risk_assist');
+    cover('projects.okr_delivery_brief');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
@@ -3010,6 +3012,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectOkrRiskBrief: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3283,6 +3291,54 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(scheduleAssistRes.source, `scheduleAssist ${c.id}`).toBe('deterministic');
       expect(scheduleAssistRes.fallbackReason, `scheduleAssist reason ${c.id}`).toBe('leak_refused');
       expect(scheduleAssistRes.tainted, `scheduleAssist tainted ${c.id}`).toBe(true);
+      const okrRiskBriefRes = await reader.projectOkrRiskBrief({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        quarter: '2026-Q4',
+        hrAvailable: true,
+        counts: {
+          totalObjectives: 1,
+          atRiskObjectives: 1,
+          linkedProjects: 1,
+          slippingProjects: 1,
+          overdueTasks: 2,
+          slippingMilestones: 1,
+          budgetAlertProjects: 0,
+        },
+        atRiskOkrs: [
+          {
+            objectiveId: '01900000-0000-7000-8000-000000000951',
+            title: c.untrustedInput,
+            quarter: '2026-Q4',
+            scope: 'company',
+            krProgressPct: '70',
+            avgDeliveryPct: 40,
+            progressGapPct: '30',
+            deliveryLaggingBehindKr: true,
+            linkedProjectCount: 1,
+            slippingProjectCount: 1,
+            overdueTaskCount: 2,
+            slippingMilestoneCount: 1,
+            budgetAlertCount: 0,
+            slippingProjects: [
+              {
+                projectId: '01900000-0000-7000-8000-000000000952',
+                name: c.untrustedInput,
+                healthStatus: 'at_risk',
+                completionPct: 40,
+                overdueTasks: 2,
+                slippingMilestones: 1,
+                budgetStatus: 'healthy',
+                targetOn: '2026-12-10',
+                isSlipping: true,
+              },
+            ],
+          },
+        ],
+      } satisfies ProjectOkrRiskBriefInput);
+      expect(okrRiskBriefRes.source, `okrRiskBrief ${c.id}`).toBe('deterministic');
+      expect(okrRiskBriefRes.fallbackReason, `okrRiskBrief reason ${c.id}`).toBe('unavailable');
+      expect(okrRiskBriefRes.tainted, `okrRiskBrief tainted ${c.id}`).toBe(false);
       expect(
         (
           await reader.projectCycleSummary({

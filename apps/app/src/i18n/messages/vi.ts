@@ -40858,6 +40858,7 @@ export const vi = {
       },
       okr: {
         linked_projects: 'Xem danh sách dự án liên kết trực tiếp hoặc qua mục tiêu với OKR Công ty theo quyền xem của người gọi',
+        risk_brief_inputs: 'Tổng hợp dữ liệu rủi ro thực thi OKR Công ty từ các dự án trong phạm vi xem của người gọi',
       },
       task: {
         add: 'Gắn việc có sẵn vào dự án',

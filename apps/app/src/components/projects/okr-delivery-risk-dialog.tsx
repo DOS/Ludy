@@ -313,7 +313,7 @@ function OkrDeliveryRiskDialogContent({
             )}
 
             <section className="space-y-2" aria-label={tr('summaryHeading')}>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {tr('summaryHeading')}
               </h3>
               <ul
@@ -331,7 +331,7 @@ function OkrDeliveryRiskDialogContent({
 
             {brief.atRiskOkrs.length > 0 ? (
               <section className="space-y-2" aria-label={tr('breakdownHeading')}>
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {tr('breakdownHeading')}
                 </h3>
                 <ul className="space-y-2.5" data-testid="okr-risk-brief-okr-list">

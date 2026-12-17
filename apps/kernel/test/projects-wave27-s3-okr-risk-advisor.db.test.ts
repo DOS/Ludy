@@ -111,7 +111,7 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
     const db = createDb(appPool);
     const tag = randomUUID().slice(0, 8);
     const owner = await upsertIdentity(db, { issuer: 'w27s3', subject: `owner-${tag}`, email: `owner-${tag}@w27s3.test`, name: 'Owner' });
-    const outsiderAdmin = await upsertIdentity(db, { issuer: 'w27s3', subject: `admin-${tag}`, email: `admin-${tag}@w27s3.test`, name: 'Outsider Admin' });
+    const outsiderMember = await upsertIdentity(db, { issuer: 'w27s3', subject: `outsider-${tag}`, email: `outsider-${tag}@w27s3.test`, name: 'Outsider Member' });
     const memberOwner = await upsertIdentity(db, { issuer: 'w27s3', subject: `member-${tag}`, email: `member-${tag}@w27s3.test`, name: 'Project Owner Member' });
     const viewer = await upsertIdentity(db, { issuer: 'w27s3', subject: `viewer-${tag}`, email: `viewer-${tag}@w27s3.test`, name: 'Viewer' });
     const otherOrgOwner = await upsertIdentity(db, { issuer: 'w27s3', subject: `other-${tag}`, email: `other-${tag}@w27s3.test`, name: 'Other Org Owner' });
@@ -121,8 +121,8 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
-      [orgId, outsiderAdmin, memberOwner, viewer],
+       VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+      [orgId, outsiderMember, memberOwner, viewer],
     );
 
     type TestActor = ReturnType<typeof asUser> | ReturnType<typeof asMfa>;
@@ -243,22 +243,18 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
     expect(serializedOwnerToday).not.toContain('Secret Partner Migration');
     expect(serializedOwnerToday).not.toContain('Top Secret Acquisition Workstream');
 
-    // Outsider admin (not a member of either private project): sees count=1 on sharedObjId, ZERO alert on privateOnlyObjId!
-    const adminToday = await query<TodayItem[]>(outsiderAdmin, 'projects.today', { now: nowIso });
-    const adminSharedFlag = adminToday.find((item) => item.id === `okr-slip:${sharedObjId}`);
-    expect(adminSharedFlag).toMatchObject({
+    // Non-member (not a member of either private project and owns no project): zero OKR alerts and zero private-project oracle!
+    const outsiderToday = await query<TodayItem[]>(outsiderMember, 'projects.today', { now: nowIso });
+    expect(outsiderToday.find((item) => item.id === `okr-slip:${sharedObjId}`)).toBeUndefined();
+    expect(outsiderToday.find((item) => item.id === `okr-slip:${privateOnlyObjId}`)).toBeUndefined();
+
+    // Project-owner member (not a member of either private project): sees count=1 on sharedObjId (the org project they own), ZERO alert on privateOnlyObjId!
+    const memberToday = await query<TodayItem[]>(memberOwner, 'projects.today', { now: nowIso });
+    expect(memberToday.find((item) => item.id === `okr-slip:${sharedObjId}`)).toMatchObject({
       id: `okr-slip:${sharedObjId}`,
       title: { key: 'projects.okrSlippingProjects', params: { count: 1 } },
       count: 1,
       severity: 'warn',
-    });
-    expect(adminToday.find((item) => item.id === `okr-slip:${privateOnlyObjId}`)).toBeUndefined();
-
-    // Project-owner member: sees count=1 on sharedObjId (the org project they own), zero private project leakage
-    const memberToday = await query<TodayItem[]>(memberOwner, 'projects.today', { now: nowIso });
-    expect(memberToday.find((item) => item.id === `okr-slip:${sharedObjId}`)).toMatchObject({
-      title: { key: 'projects.okrSlippingProjects', params: { count: 1 } },
-      count: 1,
     });
     expect(memberToday.find((item) => item.id === `okr-slip:${privateOnlyObjId}`)).toBeUndefined();
 
@@ -277,13 +273,13 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
     );
     expect(ownerPortfolioInputs.atRiskOkrs?.find((o) => o.objectiveId === sharedObjId)?.slippingProjectCount).toBe(2);
 
-    const adminPortfolioInputs = await query<ProjectPortfolioExecutiveBriefInputs>(
-      outsiderAdmin,
+    const outsiderPortfolioInputs = await query<ProjectPortfolioExecutiveBriefInputs>(
+      outsiderMember,
       'projects.portfolio.executive_brief_inputs',
       {},
     );
-    expect(adminPortfolioInputs.atRiskOkrs?.map((o) => o.objectiveId)).toEqual([sharedObjId]);
-    expect(adminPortfolioInputs.atRiskOkrs?.[0]?.slippingProjectCount).toBe(1);
+    expect(outsiderPortfolioInputs.atRiskOkrs?.map((o) => o.objectiveId)).toEqual([sharedObjId]);
+    expect(outsiderPortfolioInputs.atRiskOkrs?.[0]?.slippingProjectCount).toBe(1);
 
     // 3. Layer 3: projects.okr.risk_brief_inputs + prepareProjectOkrRiskBrief
     const ownerRiskInputs = await query<ProjectOkrRiskBriefInputs>(
@@ -305,19 +301,19 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
     expect(sharedOkrOwner.progressGapPct).toBe('50');
     expect(sharedOkrOwner.deliveryLaggingBehindKr).toBe(true);
 
-    // Outsider admin sees ONLY orgProjId on sharedObjId (50% delivery vs 75% KR -> gap='25'), NEVER privateOnlyObjId or private projects!
-    const adminRiskInputs = await query<ProjectOkrRiskBriefInputs>(
-      outsiderAdmin,
+    // Outsider member (not a member of either private project) sees ONLY orgProjId on sharedObjId (50% delivery vs 75% KR -> gap='25'), NEVER privateOnlyObjId or private projects!
+    const outsiderRiskInputs = await query<ProjectOkrRiskBriefInputs>(
+      outsiderMember,
       'projects.okr.risk_brief_inputs',
       { quarter: '2026-Q3' },
     );
-    expect(adminRiskInputs.atRiskOkrs.map((o) => o.objectiveId)).toEqual([sharedObjId]);
-    expect(adminRiskInputs.atRiskOkrs[0]!.slippingProjectCount).toBe(1);
-    expect(adminRiskInputs.atRiskOkrs[0]!.avgDeliveryPct).toBe(50);
-    expect(adminRiskInputs.atRiskOkrs[0]!.progressGapPct).toBe('25');
-    expect(adminRiskInputs.includesPrivateProjects).toBe(false);
-    expect(JSON.stringify(adminRiskInputs)).not.toContain('Secret Partner Migration');
-    expect(JSON.stringify(adminRiskInputs)).not.toContain('Top Secret Acquisition Workstream');
+    expect(outsiderRiskInputs.atRiskOkrs.map((o) => o.objectiveId)).toEqual([sharedObjId]);
+    expect(outsiderRiskInputs.atRiskOkrs[0]!.slippingProjectCount).toBe(1);
+    expect(outsiderRiskInputs.atRiskOkrs[0]!.avgDeliveryPct).toBe(50);
+    expect(outsiderRiskInputs.atRiskOkrs[0]!.progressGapPct).toBe('25');
+    expect(outsiderRiskInputs.includesPrivateProjects).toBe(false);
+    expect(JSON.stringify(outsiderRiskInputs)).not.toContain('Secret Partner Migration');
+    expect(JSON.stringify(outsiderRiskInputs)).not.toContain('Top Secret Acquisition Workstream');
 
     // AI-off deterministic brief
     const offRes = await prepareProjectOkrRiskBrief(

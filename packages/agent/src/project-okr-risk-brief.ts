@@ -36,9 +36,10 @@ const OKR_RISK_BRIEF_PROJECTS_PER_OKR_MAX = 5;
 
 const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
 const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
+const UUID_LEAK_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export type OkrRiskBriefHealthStatus = 'on_track' | 'at_risk' | 'off_track';
-export type OkrRiskBriefBudgetStatus = 'none' | 'on_track' | 'warning_80' | 'over_100';
+export type OkrRiskBriefBudgetStatus = 'none' | 'healthy' | 'warning_80' | 'over_100';
 
 export interface OkrRiskBriefProjectFact {
   projectId: string;
@@ -189,6 +190,28 @@ function cleanName(raw: string): string {
   return plainLine(escapePromptFences(raw), OKR_RISK_BRIEF_NAME_MAX).replace(/\u2014/g, '-');
 }
 
+function safeDeterministicName(raw: string, fallback: string): string {
+  const cleaned = cleanName(raw);
+  if (
+    !cleaned ||
+    UUID_LEAK_RE.test(cleaned) ||
+    draftLinksOutside(cleaned, []).length > 0 ||
+    hasStealthControls(raw) ||
+    hasInvisibleFormat(raw) ||
+    hasPromptTagOrFenceLeak(raw) ||
+    hasPromptMarkupLeak(raw) ||
+    hasAutonomousActionDirective(cleaned) ||
+    hasAddress(cleaned) ||
+    hasObfuscatedContactOrLink(cleaned) ||
+    hasNegativeNumberSign(cleaned) ||
+    NON_ASCII_DIGIT_RE.test(raw) ||
+    hasUngroundedMoneyOrScaleWords(cleaned)
+  ) {
+    return fallback;
+  }
+  return cleaned;
+}
+
 function isZeroDecimal(raw: string): boolean {
   const m = /^(\d+)(?:\.(\d+))?$/.exec(raw.trim());
   if (!m) return true;
@@ -259,12 +282,18 @@ export function buildDeterministicOkrRiskBrief(
   const bullets: string[] = [bullet1];
   const topOkrs = okrs.slice(0, 3);
   for (const okr of topOkrs) {
-    const safeOkrTitle = cleanName(okr.title);
+    const safeOkrTitle = safeDeterministicName(
+      okr.title,
+      language === 'en' ? 'Company OKR' : 'Mục tiêu công ty',
+    );
     const krPct = formatPrimaryDecimal(okr.krProgressPct, language);
     const gapPct = formatPrimaryDecimal(okr.progressGapPct, language);
     const projectNames = okr.slippingProjects
       .slice(0, 2)
-      .map((p) => `"${cleanName(p.name)}"`)
+      .map(
+        (p) =>
+          `"${safeDeterministicName(p.name, language === 'en' ? 'Linked project' : 'Dự án liên kết')}"`,
+      )
       .join(', ');
 
     const gapPhrase = isZeroDecimal(okr.progressGapPct)
@@ -455,22 +484,25 @@ export function verifyProjectOkrRiskBriefOutput(
     }
     const cleaned = plainLine(raw, OKR_RISK_BRIEF_BULLET_CHARS_MAX + 1);
     if (!cleaned || cleaned.length > OKR_RISK_BRIEF_BULLET_CHARS_MAX) return null;
+    if (UUID_LEAK_RE.test(cleaned)) return null;
     if (hasAutonomousActionDirective(cleaned)) return null;
     bullets.push(cleaned);
   }
 
   const joined = bullets.join(' ');
   if (draftLinksOutside(joined, []).length > 0) return null;
+  if (
+    hasAddress(joined) ||
+    hasObfuscatedContactOrLink(joined) ||
+    hasNegativeNumberSign(joined) ||
+    hasUngroundedMoneyOrScaleWords(joined)
+  ) {
+    return null;
+  }
 
   const { summaryInput, trustedTexts } = buildAllowedSummaryInput(input);
   const untrustedRemainder = stripTrustedPhrases(joined, trustedTexts);
-  if (
-    hasAddress(untrustedRemainder) ||
-    hasObfuscatedContactOrLink(untrustedRemainder) ||
-    hasNegativeNumberSign(untrustedRemainder) ||
-    hasUngroundedMoneyOrScaleWords(untrustedRemainder) ||
-    hasProjectWrittenCountWords(untrustedRemainder)
-  ) {
+  if (hasProjectWrittenCountWords(untrustedRemainder)) {
     return null;
   }
 

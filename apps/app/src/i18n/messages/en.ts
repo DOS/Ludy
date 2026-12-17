@@ -40834,6 +40834,7 @@ export const en = {
       },
       okr: {
         linked_projects: 'List caller-visible projects linked directly or via goals to Company OKRs',
+        risk_brief_inputs: 'Aggregate caller-visible Company OKR delivery risk inputs from linked projects',
       },
       task: {
         add: 'Add an existing task to a project',

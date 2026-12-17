@@ -63,7 +63,7 @@ const SAMPLE_INPUT: ProjectOkrRiskBriefInput = {
           completionPct: 45,
           overdueTasks: 2,
           slippingMilestones: 1,
-          budgetStatus: 'on_track',
+          budgetStatus: 'healthy',
           targetOn: '2026-08-01',
           isSlipping: true,
         },
@@ -186,7 +186,7 @@ describe('project-okr-risk-brief (Wave 27 Slice 3, #9638)', () => {
       {
         bullets: [
           'Trong quý 2026-Q3 có 1 trên 2 mục tiêu công ty đang chịu rủi ro từ 2 dự án chậm với 5 việc quá hạn và 2 mốc trễ hạn.',
-          'Mục tiêu Mở rộng 200 khách hàng SME miền Nam có tiến độ thực thi 40% chậm hơn tiến độ KR 65,5% khoảng 25,5 điểm phần trăm.',
+          'Mục tiêu Mở rộng 200 khách hàng SME miền Nam có tiến độ thực thi 40% chậm hơn tiến độ KR 65,5% khoảng 25,5 điểm %.',
           'Cần rà soát dự án Triển khai cổng thanh toán SME đang đạt 35% và có 3 việc quá hạn.',
         ],
       },
