@@ -264,11 +264,11 @@ suite('eSign Slice 97 draft PDF page prep on PostgreSQL 17 (#9615)', () => {
     ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_FOUND' });
   });
 
-  it('refuses dropping fields on deleted or 90/270-rotated pages without confirmation, then remaps and drops atomically when confirmed', async () => {
+  it('refuses dropping fields on deleted or rotated pages without confirmation, then remaps and drops atomically when confirmed', async () => {
     const { envelopeId } = await createThreePageDraft('remap');
     const ops = [
       { sourcePage: 3, rotateDeg: 0 as const },
-      { sourcePage: 1, rotateDeg: 180 as const },
+      { sourcePage: 1, rotateDeg: 0 as const },
     ];
 
     // Page 2 has 'Text P2'; deleting page 2 without confirmation must fail with SIGN_PREP_AFFECTS_FIELDS.
@@ -280,7 +280,7 @@ suite('eSign Slice 97 draft PDF page prep on PostgreSQL 17 (#9615)', () => {
       ),
     ).rejects.toMatchObject({ code: 'SIGN_PREP_AFFECTS_FIELDS' });
 
-    // Rotating page 1 by 90 degrees without confirmation must also fail with SIGN_PREP_AFFECTS_FIELDS.
+    // Rotating page 1 by 90 or 180 degrees without confirmation must also fail with SIGN_PREP_AFFECTS_FIELDS.
     await expect(
       runtime.query(
         'sign.envelope.prep_pages_source',
@@ -288,6 +288,21 @@ suite('eSign Slice 97 draft PDF page prep on PostgreSQL 17 (#9615)', () => {
           envelopeId,
           pages: [
             { sourcePage: 1, rotateDeg: 90 },
+            { sourcePage: 2, rotateDeg: 0 },
+            { sourcePage: 3, rotateDeg: 0 },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_PREP_AFFECTS_FIELDS' });
+
+    await expect(
+      runtime.query(
+        'sign.envelope.prep_pages_source',
+        {
+          envelopeId,
+          pages: [
+            { sourcePage: 1, rotateDeg: 180 },
             { sourcePage: 2, rotateDeg: 0 },
             { sourcePage: 3, rotateDeg: 0 },
           ],

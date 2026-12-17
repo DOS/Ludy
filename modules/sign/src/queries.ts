@@ -3410,7 +3410,7 @@ const envelopePrepPagesSource = defineQuery({
     let affectedFieldCount = 0;
     for (const field of fields) {
       const mapped = opBySourcePage.get(field.page_number);
-      if (!mapped || mapped.rotateDeg === 90 || mapped.rotateDeg === 270) {
+      if (!mapped || mapped.rotateDeg !== 0) {
         affectedFieldCount += 1;
         affectedPagesSet.add(field.page_number);
       }
@@ -3420,7 +3420,7 @@ const envelopePrepPagesSource = defineQuery({
       throw new DomainError(
         'SIGN_PREP_AFFECTS_FIELDS',
         409,
-        'Some placed fields sit on deleted or 90/270-rotated pages and require confirmation to drop',
+        'Some placed fields sit on deleted or rotated pages and require confirmation to drop',
         { affectedFieldCount, affectedPages },
       );
     }

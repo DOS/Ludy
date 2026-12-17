@@ -3779,7 +3779,7 @@ const envelopePrepPages = defineCommand({
 
     for (const field of existingFields) {
       const mapped = opBySourcePage.get(field.page_number);
-      if (!mapped || mapped.rotateDeg === 90 || mapped.rotateDeg === 270) {
+      if (!mapped || mapped.rotateDeg !== 0) {
         dropFieldIds.push(field.id);
         affectedPagesSet.add(field.page_number);
       } else if (mapped.newPage !== field.page_number) {
@@ -3792,7 +3792,7 @@ const envelopePrepPages = defineCommand({
       throw new DomainError(
         'SIGN_PREP_AFFECTS_FIELDS',
         409,
-        'Some placed fields sit on deleted or 90/270-rotated pages and require confirmation to drop',
+        'Some placed fields sit on deleted or rotated pages and require confirmation to drop',
         { affectedFieldCount: dropFieldIds.length, affectedPages },
       );
     }
@@ -3879,6 +3879,8 @@ const envelopePrepPages = defineCommand({
         .where('id', '=', row.id)
         .execute();
     } else if (targetDoc.doc_index === 1) {
+      // Note: ludy_sign.envelope_document_sync() AFTER UPDATE trigger already synced envelope.inspect_status,
+      // aggregate page_count, page_dimensions_json, and detected_tags_json across all packet documents.
       await ctx.trx
         .updateTable('ludy_sign.envelope')
         .set({

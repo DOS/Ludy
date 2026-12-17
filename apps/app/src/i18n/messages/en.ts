@@ -42126,7 +42126,7 @@ export const en = {
       thumbnailPageAria: 'Page {page}, {count} fields',
       pagePrep: {
         pendingSummary: 'Pending page edits ({count} pages). Apply to update the draft PDF.',
-        affectedFieldsWarning: 'Warning: {count} placed fields sit on deleted or 90°/270°-rotated pages and will be removed.',
+        affectedFieldsWarning: 'Warning: {count} placed fields sit on deleted or rotated pages and will be removed.',
         confirmDropCheckbox: 'Confirm removing {count} affected fields',
         applyButton: 'Apply page edits',
         cancelButton: 'Cancel',

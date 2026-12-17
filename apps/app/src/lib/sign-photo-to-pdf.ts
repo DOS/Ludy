@@ -16,6 +16,22 @@ const JPEG_ROTATE_QUALITY = 0.85;
 
 export type PhotoRotateDeg = 0 | 90 | 180 | 270;
 
+export type PhotoToPdfErrorCode =
+  | 'invalid_count'
+  | 'unsupported_format'
+  | 'encode_failed'
+  | 'rotate_failed'
+  | 'too_large';
+
+export class PhotoToPdfError extends Error {
+  readonly code: PhotoToPdfErrorCode;
+  constructor(code: PhotoToPdfErrorCode, message: string) {
+    super(message);
+    this.name = 'PhotoToPdfError';
+    this.code = code;
+  }
+}
+
 export interface PhotoToPdfItem {
   readonly file: File;
   readonly rotateDeg?: PhotoRotateDeg;
@@ -212,20 +228,25 @@ export function buildPdfFromJpegPages(pages: readonly JpegPageInput[]): Uint8Arr
 
 async function rotateJpegFile(file: File, rotateDeg: PhotoRotateDeg): Promise<File> {
   if (rotateDeg === 0) return file;
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-    return file;
+  if (
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    throw new PhotoToPdfError('rotate_failed', 'Browser canvas API unavailable for photo rotation');
   }
   let bitmap: ImageBitmap | null = null;
   let canvas: HTMLCanvasElement | null = null;
   try {
-    if (typeof createImageBitmap !== 'function') return file;
     bitmap = await createImageBitmap(file);
     const swap = rotateDeg === 90 || rotateDeg === 270;
     canvas = document.createElement('canvas');
     canvas.width = swap ? bitmap.height : bitmap.width;
     canvas.height = swap ? bitmap.width : bitmap.height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return file;
+    if (!ctx) {
+      throw new PhotoToPdfError('rotate_failed', 'Could not initialize 2D canvas context');
+    }
     ctx.fillStyle = 'white';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.translate(canvas.width / 2, canvas.height / 2);
@@ -234,10 +255,13 @@ async function rotateJpegFile(file: File, rotateDeg: PhotoRotateDeg): Promise<Fi
     const blob = await new Promise<Blob | null>((resolve) => {
       canvas?.toBlob((out) => resolve(out), 'image/jpeg', JPEG_ROTATE_QUALITY);
     });
-    if (!blob || blob.size === 0) return file;
+    if (!blob || blob.size === 0) {
+      throw new PhotoToPdfError('rotate_failed', 'Failed to encode rotated JPEG');
+    }
     return new File([blob], file.name, { type: 'image/jpeg', lastModified: Date.now() });
-  } catch {
-    return file;
+  } catch (error) {
+    if (error instanceof PhotoToPdfError) throw error;
+    throw new PhotoToPdfError('rotate_failed', 'Failed to rotate photo');
   } finally {
     if (canvas) {
       canvas.width = 0;
@@ -297,12 +321,18 @@ export async function convertPhotosToPdfFile(
   const pages: JpegPageInput[] = [];
   for (const item of items) {
     if (!isSupportedPhotoFile(item.file)) {
-      throw new Error(`Unsupported photo format: ${item.file.name}`);
+      throw new PhotoToPdfError('unsupported_format', `Unsupported photo format: ${item.file.name}`);
     }
     const normalized = normalizePhotoFileMime(item.file);
     const flattened = await prepareSignCaptureFile(normalized);
+    if (flattened.type.trim().toLowerCase() !== 'image/jpeg') {
+      throw new PhotoToPdfError('encode_failed', `Failed to flatten photo to JPEG: ${item.file.name}`);
+    }
     const oriented = await rotateJpegFile(flattened, item.rotateDeg ?? 0);
     const bytes = new Uint8Array(await oriented.arrayBuffer());
+    if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      throw new PhotoToPdfError('encode_failed', `Prepared photo is not a valid JPEG: ${item.file.name}`);
+    }
     pages.push({ bytes });
   }
   const pdfBytes = buildPdfFromJpegPages(pages);

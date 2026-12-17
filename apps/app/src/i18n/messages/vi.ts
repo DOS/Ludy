@@ -42150,7 +42150,7 @@ export const vi = {
       thumbnailPageAria: 'Trang {page}, {count} ô',
       pagePrep: {
         pendingSummary: 'Đang chỉnh sửa thứ tự/xoay ({count} trang). Bấm áp dụng để cập nhật PDF.',
-        affectedFieldsWarning: 'Cảnh báo: {count} ô ký nằm trên trang bị xóa hoặc xoay 90°/270° sẽ bị gỡ bỏ.',
+        affectedFieldsWarning: 'Cảnh báo: {count} ô ký nằm trên trang bị xóa hoặc xoay sẽ bị gỡ bỏ.',
         confirmDropCheckbox: 'Xác nhận gỡ {count} ô ký trên các trang bị ảnh hưởng',
         applyButton: 'Áp dụng chỉnh sửa trang',
         cancelButton: 'Hủy',

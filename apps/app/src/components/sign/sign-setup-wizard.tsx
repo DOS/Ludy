@@ -145,23 +145,22 @@ export function SignSetupWizardFields({
       setPhotoError(t('setupWizard.photoInvalidType'));
     }
     if (valid.length === 0) return;
-    setPhotoQueue((prev) => {
-      const remaining = Math.max(0, SIGN_PHOTO_PDF_MAX_PHOTOS - prev.length);
-      if (remaining === 0) {
-        setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
-        return prev;
-      }
-      const toAdd = valid.slice(0, remaining).map((file) => ({
-        localId: `photo-${++photoCounterRef.current}`,
-        file,
-        previewUrl: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '',
-        rotateDeg: 0 as PhotoRotateDeg,
-      }));
-      if (valid.length > remaining) {
-        setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
-      }
-      return [...prev, ...toAdd];
-    });
+    const currentLen = photoQueueRef.current.length;
+    const remaining = Math.max(0, SIGN_PHOTO_PDF_MAX_PHOTOS - currentLen);
+    if (remaining === 0) {
+      setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
+      return;
+    }
+    const toAdd = valid.slice(0, remaining).map((file) => ({
+      localId: `photo-${++photoCounterRef.current}`,
+      file,
+      previewUrl: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '',
+      rotateDeg: 0 as PhotoRotateDeg,
+    }));
+    if (valid.length > remaining) {
+      setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
+    }
+    setPhotoQueue((prev) => [...prev, ...toAdd]);
   };
 
   const handleRotatePhoto = (localId: string) => {
@@ -219,8 +218,8 @@ export function SignSetupWizardFields({
         }
       }
       setPhotoQueue([]);
-    } catch (error) {
-      setPhotoError(error instanceof Error ? error.message : t('setupWizard.photoBuildError'));
+    } catch {
+      setPhotoError(t('setupWizard.photoBuildError'));
     } finally {
       setBuildingPhotoPdf(false);
     }
