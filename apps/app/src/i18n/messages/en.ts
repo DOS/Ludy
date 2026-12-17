@@ -6145,7 +6145,7 @@ export const en = {
       profileQueueEmpty: 'No profile change requests match this filter.',
       noteLabel: 'Decision note',
       notePlaceholder: 'Decision note (optional)',
-      approve: 'Approve',
+      approve: 'Open task',
       reject: 'Reject',
       letterQueueTitle: 'Employment and income verification letter queue',
       letterQueueSubtitle: 'Employees request employment or income verification letters; HR approves, exports bilingual PDFs, and can send to Ludy Sign.',
@@ -46009,7 +46009,7 @@ export const en = {
         withdraw: 'Withdraw request',
         reopen: 'Reopen for edits',
         sendNow: 'Send now',
-        approve: 'Approve',
+        approve: 'Open task',
         requestChanges: 'Request changes',
       },
       toasts: {
@@ -47835,12 +47835,15 @@ export const en = {
     }
   },
   vyWorkspace: {
-    title: '{gm} Workspace',
+    title: '{name} Workspace',
+    activeStatus: '{name} (AI-Native Workspace) is active.',
+    today: 'Today',
     tasksRail: {
       title: 'Tasks & Activity',
       filters: {
         all: 'All',
         needsInput: 'Needs input',
+        inProgress: 'In progress',
         readyForReview: 'Ready for review',
         suggested: 'Suggested',
         tracking: 'Tracking',
@@ -47852,7 +47855,9 @@ export const en = {
       sourceRecords: 'Source Records',
       plan: 'Execution Plan',
       startTask: 'Start Task',
-      approve: 'Approve',
+      approve: 'Open task',
+      emptySource: 'No source records attached',
+      emptyPlan: 'No specific execution steps',
     },
   },
 } as const satisfies CatalogShape<Messages>;

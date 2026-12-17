@@ -47839,12 +47839,15 @@ export const vi = {
     }
   },
   vyWorkspace: {
-    title: 'Không gian làm việc {gm}',
+    title: 'Không gian làm việc {name}',
+    activeStatus: '{name} (AI-Native Workspace) đang hoạt động.',
+    today: 'Hôm nay',
     tasksRail: {
       title: 'Công việc & Hoạt động',
       filters: {
         all: 'Tất cả',
         needsInput: 'Cần ý kiến',
+        inProgress: 'Đang làm',
         readyForReview: 'Chờ duyệt',
         suggested: 'Gợi ý',
         tracking: 'Đang theo dõi',
@@ -47856,7 +47859,9 @@ export const vi = {
       sourceRecords: 'Dữ liệu gốc',
       plan: 'Kế hoạch thực hiện',
       startTask: 'Bắt đầu',
-      approve: 'Duyệt',
+      approve: 'Mở công việc',
+      emptySource: 'Không có dữ liệu gốc đính kèm',
+      emptyPlan: 'Chưa có bước thực hiện cụ thể',
     },
   },
 } as const;

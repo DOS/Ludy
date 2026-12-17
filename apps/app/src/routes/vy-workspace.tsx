@@ -1,174 +1,127 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { useState, useRef, type KeyboardEvent } from 'react';
+import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { PageHeader } from '../components/ui.tsx';
-import { Textarea } from '@ludy/ui/components/textarea';
-import { Button } from '@ludy/ui/components/button';
+import { useNavigate, useParams } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { orpc } from '../lib/api.ts';
+import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
+import { useOrgPermissions } from '../lib/permissions.ts';
 
-import { cn } from '@ludy/ui/lib/utils';
-import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
+import { CoworkerChatPanel } from '../components/coworker-chat-drawer.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 
-// Mocked initial data for Phase 1 Slice B
-const MOCK_TASKS: TaskItem[] = [
-  {
-    id: 't-1',
-    title: 'Duyệt báo giá bán hàng #SO-2026-001',
-    status: 'readyForReview',
-    timestamp: '10 phút trước',
-    sourceRecords: [
-      { id: 'r-1', name: 'SO-2026-001.pdf', type: 'Sales Order' },
-      { id: 'r-2', name: 'Báo giá chuẩn', type: 'Template' }
-    ],
-    planSteps: [
-      'Kiểm tra thông tin khách hàng và điều khoản thanh toán.',
-      'Gửi tài liệu SO-2026-001.pdf qua email.',
-      'Cập nhật trạng thái CRM thành "Đã gửi báo giá".'
-    ]
-  },
-  {
-    id: 't-2',
-    title: 'Xác nhận khoản chi 5,000,000đ từ Bank A',
-    status: 'needsInput',
-    timestamp: '1 giờ trước',
-    sourceRecords: [
-      { id: 'r-3', name: 'Giao dịch ngân hàng', type: 'Bank Statement' }
-    ],
-    planSteps: [
-      'Kiểm tra lại chứng từ liên quan khoản chi.',
-      'Tạo yêu cầu chi hộ hoặc ghi nhận chi phí.'
-    ]
-  },
-  {
-    id: 't-3',
-    title: 'Gợi ý phân bổ chi phí tháng 11',
-    status: 'suggested',
-    timestamp: 'Hôm qua',
-    sourceRecords: [
-      { id: 'r-4', name: 'Báo cáo chi phí T11', type: 'Report' }
-    ],
-    planSteps: [
-      'Phân tích ngân sách các phòng ban.',
-      'Đề xuất tỷ lệ phân bổ tự động.'
-    ]
-  },
-  {
-    id: 't-4',
-    title: 'Theo dõi tiến độ hợp đồng #CT-102',
-    status: 'tracking',
-    timestamp: '2 ngày trước',
-    sourceRecords: [
-      { id: 'r-5', name: 'Hợp đồng CT-102', type: 'Contract' }
-    ],
-    planSteps: [
-      'Gửi thông báo nhắc nhở các bên ký kết.',
-      'Ghi nhận khi có đủ chữ ký.'
-    ]
-  }
-];
+function mapTaskStatus(status: string): TaskStatus {
+  if (status === 'in_review') return 'readyForReview';
+  if (status === 'waiting') return 'tracking';
+  if (status === 'todo') return 'needsInput';
+  if (status === 'in_progress') return 'inProgress';
+  return 'all'; // Fallback
+}
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
   const coworkerNames = useCoworkerNames();
   const gmName = coworkerNames.gm;
+  const navigate = useNavigate();
+  const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const me = useQuery(orpc.me.get.queryOptions());
+  const orgId = me.data?.orgs.find((o) => o.slug === slug)?.orgId ?? '';
+  
+  const { orgDetail, canUseVy } = useOrgPermissions(Boolean(orgId));
+  const permissionsLoaded = orgDetail.isSuccess;
+  
+  const aiMeter = useQuery({ ...orpc.ai.meter.queryOptions({ input: {} }), enabled: Boolean(orgId) });
+  
   const [filter, setFilter] = useState<TaskStatus>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
-  
-  const [draftText, setDraftText] = useState('');
-  const [isSending, setIsSending] = useState(false);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  const tasksQuery = useQuery({
+    ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
+    refetchInterval: 60000,
+    enabled: Boolean(orgId),
+  });
+
+  const realTasks: TaskItem[] = (tasksQuery.data ?? []).map(task => ({
+    id: task.id,
+    title: task.title,
+    status: mapTaskStatus(task.status),
+    timestamp: task.createdAt ? f.dateTime(task.createdAt) : t('today'),
+    sourceRecords: [],
+    planSteps: task.checklist ? task.checklist.map(c => c.text) : [],
+  }));
 
   const filteredTasks = filter === 'all' 
-    ? MOCK_TASKS 
-    : MOCK_TASKS.filter(t => t.status === filter);
+    ? realTasks 
+    : realTasks.filter(t => t.status === filter);
 
-  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // IME-safe (isComposing check is often handled by React natively, but Shift+Enter vs Enter is standard)
-    if (e.key === 'Enter' && !e.shiftKey) {
-      if (e.nativeEvent.isComposing) return;
-      e.preventDefault();
-      handleSend();
-    }
-  };
-
-  const handleSend = () => {
-    if (!draftText.trim()) return;
-    setIsSending(true);
-    // Mock send
-    setTimeout(() => {
-      setDraftText('');
-      setIsSending(false);
-    }, 500);
-  };
+  // Strict cross-org state isolation
+  const [prevSlug, setPrevSlug] = useState(slug);
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setFilter('all');
+    setSelectedTask(null);
+  }
 
   const handleApprove = (id: string) => {
+    // Navigate to the real task detail flow
     if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      (document as any).startViewTransition(() => {
-        console.log('Approved task', id);
+      document.startViewTransition(() => {
         flushSync(() => {
           setSelectedTask(null);
+          void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
         });
       });
     } else {
-      console.log('Approved task', id);
       setSelectedTask(null);
+      void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
     }
   };
 
   const handleStart = (id: string) => {
     if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      (document as any).startViewTransition(() => {
-        console.log('Started task', id);
+      document.startViewTransition(() => {
         flushSync(() => {
           setSelectedTask(null);
+          void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
         });
       });
     } else {
-      console.log('Started task', id);
       setSelectedTask(null);
+      void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
     }
   };
 
   return (
-    <div className="flex h-full overflow-hidden bg-background">
+    <div className="flex flex-col lg:flex-row h-full overflow-hidden bg-background">
       {/* Main chat / stream area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <PageHeader title={(t as any)('title', { gm: gmName })} />
+        <PageHeader title={t('title', { name: gmName })} />
         
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="text-center text-sm text-muted-foreground mt-10">
-            {gmName} (AI-Native Workspace) đang hoạt động.
+        <div className="flex-1 overflow-y-auto p-4 flex flex-col">
+          <div className="text-center text-sm text-muted-foreground mt-10 mb-6">
+            {t('activeStatus', { name: gmName })}
           </div>
-          {/* Messages will render here chronologically */}
-        </div>
-
-        {/* Persistent IME-safe bottom composer */}
-        <div className="shrink-0 border-t border-border bg-card p-4">
-          <label htmlFor="vy-workspace-composer" className="sr-only">Nhập nội dung gửi {gmName}...</label>
-          <div className="flex items-end gap-2 max-w-4xl mx-auto w-full">
-            <Textarea
-              id="vy-workspace-composer"
-              ref={composerRef}
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={`Hỏi ${gmName} hoặc ra lệnh công việc...`}
-              rows={2}
-              disabled={isSending}
-              className="min-h-[3rem] resize-none flex-1 [field-sizing:content]"
-            />
-            <Button
-              type="button"
-              disabled={isSending || !draftText.trim()}
-              onClick={handleSend}
-              loading={isSending}
-              className={cn(PHONE_TARGET, "mb-1")}
-            >
-              Gửi
-            </Button>
+          
+          <div className="flex-1 max-w-4xl mx-auto w-full flex flex-col justify-end">
+            {orgId ? (
+              <CoworkerChatPanel
+                key={orgId}
+                orgId={orgId}
+                slug={slug}
+                open={true}
+                canUseVy={canUseVy}
+                permissionsLoaded={permissionsLoaded}
+                aiMeter={aiMeter.data}
+                embedded={true}
+                hideComposer={false}
+              />
+            ) : null}
           </div>
         </div>
       </div>

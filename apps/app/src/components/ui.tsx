@@ -759,5 +759,3 @@ export function PeekSheet({
   );
 }
 
-// Added for Vy components
-
