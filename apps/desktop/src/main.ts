@@ -100,7 +100,7 @@ import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsS
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
 import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
-import { ensureWorkspaceWindow, getWorkspaceWindow } from './workspace-window.ts';
+import { ensureWorkspaceWindow, setupWorkspaceHandlers, getWorkspaceWindow } from './workspace-window.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 
@@ -195,6 +195,9 @@ async function main(): Promise<void> {
       return true;
     },
   });
+  
+  setupWorkspaceHandlers(config);
+  
   for (const problem of config.problems) log(problem);
 
 
@@ -1301,12 +1304,9 @@ async function main(): Promise<void> {
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
   const isHomeSender = (ev: IpcMainInvokeEvent): boolean => {
-    const win = getWorkspaceWindow();
-    if (!win) return false;
-    // For workspace window, we validate against its allowed origin, not CAPTURE_UI_SPECS.origin
-    const allowedOrigin = config.ludyUrl;
-    if (!allowedOrigin) return false;
-    return ev.sender === win.webContents && ev.senderFrame === win.webContents.mainFrame && isExpectedUiOrigin(ev.senderFrame.url, allowedOrigin);
+    if (!config.ludyUrl) return false;
+    const allowedOrigin = new URL(config.ludyUrl).origin;
+    return isWindowMainFrameSender(ev, getWorkspaceWindow(), allowedOrigin);
   };
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
