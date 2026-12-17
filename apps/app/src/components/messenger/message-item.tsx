@@ -150,7 +150,7 @@ export function MessengerMessageItem({
                 data-testid={`messenger-thread-trigger-${message.id}`}
               >
                 {message.replyCount > 0
-                  ? t('repliesCount', { count: message.replyCount })
+                  ? t('repliesCount', { count: String(message.replyCount) })
                   : t('replyInThread')}
               </button>
             ) : null}

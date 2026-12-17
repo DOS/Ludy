@@ -19,7 +19,7 @@ import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 
 export interface MessengerOrgMember {
   readonly userId: string;
-  readonly name: string | null;
+  readonly displayName: string | null;
   readonly email: string;
   readonly role: string;
 }
@@ -61,7 +61,7 @@ export function StartDmDialog({
     if (!needle) return others;
     return others.filter(
       (m) =>
-        (m.name?.toLowerCase().includes(needle) ?? false) ||
+        (m.displayName?.toLowerCase().includes(needle) ?? false) ||
         m.email.toLowerCase().includes(needle),
     );
   }, [members, currentUserId, search]);
@@ -70,7 +70,8 @@ export function StartDmDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="messenger-start-dm-dialog">
+      <DialogContent>
+        <div data-testid="messenger-start-dm-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>
@@ -102,7 +103,7 @@ export function StartDmDialog({
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium text-foreground">
-                          {peer.name?.trim() || peer.email}
+                          {peer.displayName?.trim() || peer.email}
                         </span>
                         <span className="block truncate text-xs text-muted-foreground">{peer.email}</span>
                       </span>
@@ -126,6 +127,7 @@ export function StartDmDialog({
             {t('close')}
           </Button>
         </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );

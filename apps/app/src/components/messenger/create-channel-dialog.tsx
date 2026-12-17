@@ -37,7 +37,7 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
   const create = useMutation(
     orpc.messenger.channelCreate.mutationOptions({
       onSuccess: async (created) => {
-        toast.success(t('createdToast', { name: created.name }));
+        toast(t('createdToast', { name: created.name }), 'success');
         setName('');
         setKind('public');
         setDescription('');
@@ -67,7 +67,8 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="messenger-create-channel-dialog">
+      <DialogContent>
+        <div data-testid="messenger-create-channel-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('description')}</DialogDescription>
@@ -149,6 +150,7 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
             </Button>
           </DialogFooter>
         </form>
+        </div>
       </DialogContent>
     </Dialog>
   );

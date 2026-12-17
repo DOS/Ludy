@@ -67,7 +67,7 @@ export function MessengerChannelSidebar({
             <Badge
               variant="default"
               className="shrink-0 px-1.5 py-0 text-xs tabular-nums"
-              aria-label={t('unreadBadge', { count: channel.unreadCount })}
+              aria-label={t('unreadBadge', { count: String(channel.unreadCount) })}
               data-testid={`messenger-unread-${channel.id}`}
             >
               {channel.unreadCount > 99 ? '99+' : channel.unreadCount}
@@ -101,7 +101,7 @@ export function MessengerChannelSidebar({
           <div className="flex items-center justify-between px-1">
             <h2
               id="messenger-channels-heading"
-              className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+              className="text-xs font-semibold text-muted-foreground"
             >
               {t('channelsHeading')}
             </h2>
@@ -132,7 +132,7 @@ export function MessengerChannelSidebar({
           <div className="flex items-center justify-between px-1">
             <h2
               id="messenger-dms-heading"
-              className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+              className="text-xs font-semibold text-muted-foreground"
             >
               {t('dmsHeading')}
             </h2>
@@ -162,7 +162,7 @@ export function MessengerChannelSidebar({
             <div className="flex items-center justify-between px-1">
               <h2
                 id="messenger-objects-heading"
-                className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                className="text-xs font-semibold text-muted-foreground"
               >
                 {t('objectsHeading')}
               </h2>

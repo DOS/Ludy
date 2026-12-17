@@ -20,7 +20,7 @@ export interface MessengerApprovalCardProps {
   slug: string;
   card: MessengerApprovalCardView;
   canApprove: boolean;
-  onDecided?: (outcome: 'approved' | 'rejected', title: string) => void;
+  onDecided?: ((outcome: 'approved' | 'rejected', title: string) => void) | undefined;
 }
 
 export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: MessengerApprovalCardProps) {
@@ -51,7 +51,7 @@ export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: Mes
     orpc.inbox.approve.mutationOptions({
       onSuccess: async () => {
         setStepUpOpen(false);
-        toast.success(t('approvedToast', { title: card.title }));
+        toast(t('approvedToast', { title: card.title }), 'success');
         onDecided?.('approved', card.title);
         await invalidateRelated();
       },
@@ -68,7 +68,7 @@ export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: Mes
   const reject = useMutation(
     orpc.inbox.reject.mutationOptions({
       onSuccess: async () => {
-        toast.success(t('rejectedToast', { title: card.title }));
+        toast(t('rejectedToast', { title: card.title }), 'success');
         onDecided?.('rejected', card.title);
         await invalidateRelated();
       },
@@ -81,15 +81,14 @@ export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: Mes
   const isPending = card.status === 'pending';
   const busy = approve.isPending || reject.isPending;
   const statusVariant = PROPOSAL_STATUS_VARIANT[card.status as keyof typeof PROPOSAL_STATUS_VARIANT] ?? 'outline';
-  const statusKey = (
-    card.status === 'pending' ||
-    card.status === 'executed' ||
-    card.status === 'rejected' ||
-    card.status === 'expired' ||
-    card.status === 'cancelled'
-      ? card.status
-      : 'pending'
-  ) as 'pending' | 'executed' | 'rejected' | 'expired' | 'cancelled';
+  const statusKey: 'pending' | 'executed' | 'rejected' | 'expired' =
+    card.status === 'approved' || card.status === 'executed'
+      ? 'executed'
+      : card.status === 'rejected'
+        ? 'rejected'
+        : card.status === 'expired'
+          ? 'expired'
+          : 'pending';
 
   const triggerApprove = () => {
     const key = idempotencyKey;

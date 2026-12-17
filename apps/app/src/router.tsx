@@ -712,7 +712,7 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects'): boolean {
+function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
   } catch {

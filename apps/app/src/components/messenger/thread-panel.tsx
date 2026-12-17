@@ -97,7 +97,7 @@ export function MessengerThreadPanel({
         if (ctx?.previous !== undefined) {
           queryClient.setQueryData(threadQueryOptions.queryKey, ctx.previous);
         }
-        toast.error(tMsg('sendFailed'));
+        toast(tMsg('sendFailed'), 'error');
       },
       onSuccess: () => {
         onReplySent();

@@ -68,14 +68,14 @@ export function MessengerPage() {
   const aiAvailability = useAiAvailability('messenger');
 
   const members: readonly MessengerOrgMember[] = useMemo(
-    () => (orgDetail.data?.members ?? []) as readonly MessengerOrgMember[],
+    () => orgDetail.data?.members ?? [],
     [orgDetail.data?.members],
   );
 
   const memberNames = useMemo(() => {
     const map = new Map<string, string>();
     for (const member of members) {
-      map.set(member.userId, member.name?.trim() || member.email);
+      map.set(member.userId, member.displayName?.trim() || member.email);
     }
     return map;
   }, [members]);
@@ -165,17 +165,23 @@ export function MessengerPage() {
     [activeChannel],
   );
 
-  const messagesQuery = useInfiniteQuery({
+  const messagesQuery = useInfiniteQuery<
+    MessengerMessageListResult,
+    Error,
+    InfiniteData<MessengerMessageListResult>,
+    typeof messagesQueryKey,
+    string | undefined
+  >({
     queryKey: messagesQueryKey,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    initialPageParam: undefined,
+    queryFn: async ({ pageParam }) =>
       activeChannel
         ? client.messenger.messageList({
             channelId: activeChannel.id,
             ...(pageParam ? { beforeId: pageParam } : {}),
             limit: 50,
           })
-        : Promise.resolve({ items: [], nextCursor: null, hasMore: false }),
+        : { items: [], nextCursor: null, hasMore: false },
     getNextPageParam: (lastPage) =>
       lastPage.hasMore && lastPage.nextCursor ? lastPage.nextCursor : undefined,
     enabled: Boolean(activeChannel),
@@ -262,25 +268,25 @@ export function MessengerPage() {
         if (activeChannel && ctx?.previous !== undefined) {
           queryClient.setQueryData(messagesQueryKey, ctx.previous);
         }
-        toast.error(t('message.sendFailed'));
+        toast(t('message.sendFailed'), 'error');
       },
       onSuccess: (result) => {
         setLiveAnnouncement(t('live.messageSent'));
         const dispatch = result.vyDispatch.status;
         if (dispatch === 'queued') {
-          toast.info(t('composer.vyDispatchQueued', { name: gmName }));
+          toast(t('composer.vyDispatchQueued', { name: gmName }), 'success');
         } else if (dispatch === 'replied') {
           setLiveAnnouncement(t('composer.vyDispatchReplied', { name: gmName }));
         } else if (dispatch === 'disabled') {
-          toast.info(t('composer.vyDispatchDisabled', { name: gmName }));
+          toast(t('composer.vyDispatchDisabled', { name: gmName }));
         } else if (dispatch === 'budget_exhausted') {
-          toast.info(t('composer.vyDispatchBudget', { name: gmName }));
+          toast(t('composer.vyDispatchBudget', { name: gmName }));
         } else if (dispatch === 'kill_switched') {
-          toast.info(t('composer.vyDispatchKillSwitched'));
+          toast(t('composer.vyDispatchKillSwitched'));
         } else if (dispatch === 'not_allowed') {
-          toast.info(t('composer.vyDispatchNotAllowed', { name: gmName }));
+          toast(t('composer.vyDispatchNotAllowed', { name: gmName }), 'error');
         } else if (dispatch === 'failed') {
-          toast.error(t('composer.vyDispatchFailed', { name: gmName }));
+          toast(t('composer.vyDispatchFailed', { name: gmName }), 'error');
         }
       },
       onSettled: async () => {
@@ -307,21 +313,21 @@ export function MessengerPage() {
 
   const toggleReaction = useMutation(
     orpc.messenger.reactionToggle.mutationOptions({
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
       onSettled: invalidateActiveMessages,
     }),
   );
 
   const editMessage = useMutation(
     orpc.messenger.messageEdit.mutationOptions({
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
       onSettled: invalidateActiveMessages,
     }),
   );
 
   const deleteMessage = useMutation(
     orpc.messenger.messageDelete.mutationOptions({
-      onError: (err) => toast.error(errorMessage(err)),
+      onError: (err) => toast(errorMessage(err), 'error'),
       onSettled: invalidateActiveMessages,
     }),
   );
@@ -381,7 +387,8 @@ export function MessengerPage() {
       className="flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col overflow-hidden bg-background"
       data-testid="messenger-page"
     >
-      <ScreenTitle>{t('title')}</ScreenTitle>
+      <ScreenTitle name={t('title')} />
+      <h1 className="sr-only">{t('title')}</h1>
 
       {/* Polite live region for screen readers (WCAG 2.2 AA). */}
       <div
@@ -438,11 +445,11 @@ export function MessengerPage() {
                   </Button>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h1 className="truncate text-base font-semibold text-foreground">
+                      <h2 className="truncate text-base font-semibold text-foreground">
                         {activeChannel.kind === 'dm'
                           ? activeChannel.name
                           : `${activeChannel.kind === 'private' ? '🔒 ' : '#'}${activeChannel.name}`}
-                      </h1>
+                      </h2>
                       {activeChannel.archivedAt ? (
                         <Badge variant="outline" className="text-xs">
                           {t('channel.archivedBadge')}
@@ -594,9 +601,9 @@ export function MessengerPage() {
               >
                 {t('mobileBackToChannels')}
               </Button>
-              <h1 className="text-base font-semibold text-foreground">
+              <h2 className="text-base font-semibold text-foreground">
                 {t('channel.emptyTitle')}
-              </h1>
+              </h2>
               <p className="max-w-sm text-sm text-muted-foreground">
                 {t('channel.emptyBody', { name: gmName })}
               </p>

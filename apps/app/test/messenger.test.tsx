@@ -27,6 +27,15 @@ import { MessengerApprovalCard } from '../src/components/messenger/approval-card
 import { MessengerChannelSidebar } from '../src/components/messenger/channel-sidebar.tsx';
 import { MessengerComposer } from '../src/components/messenger/message-composer.tsx';
 
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'acme',
+}));
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string } & Record<string, unknown>) => {
     const { activeOptions: _a, activeProps: _ap, preload: _p, params: _pr, search: _s, ...anchor } = rest;
@@ -109,7 +118,7 @@ describe('messenger pure helpers (#9639)', () => {
   it('detects @Vy mentions and inserts @Vy cleanly without duplicating', () => {
     expect(detectVyMentionClient('@Vy summarize today')).toBe(true);
     expect(detectVyMentionClient('Can @vy check this?')).toBe(true);
-    expect(detectVyMentionClient('email@vy.vn')).toBe(false);
+    expect(detectVyMentionClient('email@vy.example.com')).toBe(false);
     expect(detectVyMentionClient('Hello team')).toBe(false);
 
     expect(insertVyMention('')).toBe('@Vy ');
