@@ -164,6 +164,8 @@ const PENDING_TABLES = new Set<string>([
   // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
+  // #9314 (Step 0): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE). Lands before its migration.
+  'ludy_crm.rep_style_profile',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -284,6 +286,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -2536,6 +2539,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'valid_days = valid_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #9314 (Step 0): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
+  // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.rep_style_profile': {
+    noInsertControl: 'one row per member (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id)); a rep writes their own via crm.rep_style.set (crm-rep-style.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        salutation: 'auto',
+        length_pref: 'balanced',
+      },
+    }),
+    update: { set: 'salutation = salutation' },
   },
   // The sales order of an accepted quote (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): one per quote, in the quote's issuing entity (named by issuer_entity_id, so it
   // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
