@@ -481,8 +481,8 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
 
     // 5. meeting_published bundles carrying a restricted conversation_id / replyDraft (MCP or builtin) enforce
     //    ludy_kernel.conversation RLS in list/approve/dismiss, while builtin no-reply bundles mask conversationId to null.
-    const dealMeetingReplyAcl = await o.deal(partyId, 'Deal Meeting Builtin Reply ACL', convHidden);
-    const dealMeetingConvAcl = await o.deal(partyId, 'Deal Meeting Conv Mask', convHidden);
+    const dealMeetingReplyAcl = await o.deal(partyId, 'Deal Meeting Builtin Reply ACL');
+    const dealMeetingConvAcl = await o.deal(partyId, 'Deal Meeting Conv Mask');
     const orgMeetingReplyId = randomUUID();
     const orgMeetingMaskId = randomUUID();
     await rows(
