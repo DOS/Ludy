@@ -2,7 +2,7 @@
 import { useTranslations } from 'use-intl';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Button } from '@ludy/ui/components/button';
-import { ScrollArea } from '@ludy/ui/components/scroll-area';
+
 
 interface VyTaskDetailDialogProps {
   open: boolean;
@@ -31,7 +31,7 @@ export function VyTaskDetailDialog({ open, onOpenChange, task, onApprove, onStar
           <DialogDescription className="sr-only">{t('title')}</DialogDescription>
         </DialogHeader>
 
-        <ScrollArea className="flex-1 px-1 -mx-1">
+        <div className="flex-1 px-1 -mx-1 overflow-y-auto">
           <div className="space-y-6 pb-4">
             <section className="space-y-3">
               <h3 className="text-sm font-semibold text-foreground">{t('sourceRecords')}</h3>
@@ -61,7 +61,7 @@ export function VyTaskDetailDialog({ open, onOpenChange, task, onApprove, onStar
               </ol>
             </section>
           </div>
-        </ScrollArea>
+        </div>
 
         <DialogFooter className="pt-4 border-t border-border mt-auto">
           <Button variant="outline" onClick={() => onOpenChange(false)}>

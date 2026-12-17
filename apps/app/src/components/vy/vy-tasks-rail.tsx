@@ -2,9 +2,9 @@ import { flushSync } from 'react-dom';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
 
-import { ScrollArea } from '@ludy/ui/components/scroll-area';
+
 import { Badge } from '@ludy/ui/components/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ludy/ui/components/select';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 
 export type TaskStatus = 'all' | 'needsInput' | 'readyForReview' | 'suggested' | 'tracking';
 
@@ -36,19 +36,14 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
       </div>
       
       <div className="p-4 border-b border-border">
-        <Select value={filter} onValueChange={(v) => onFilterChange(v as TaskStatus)}>
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder={t('filters.all')} />
-          </SelectTrigger>
-          <SelectContent>
-            {statuses.map(s => (
-              <SelectItem key={s} value={s}>{t(`filters.${s}`)}</SelectItem>
+        <NativeSelect value={filter} onChange={(e) => onFilterChange(e.target.value as TaskStatus)}>
+          {statuses.map(s => (
+              <NativeSelectOption key={s} value={s}>{t(`filters.${s}`)}</NativeSelectOption>
             ))}
-          </SelectContent>
-        </Select>
+        </NativeSelect>
       </div>
 
-      <ScrollArea className="flex-1">
+      <div className="flex-1 overflow-y-auto">
         {tasks.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground">
             {t('empty')}
@@ -87,7 +82,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
             ))}
           </div>
         )}
-      </ScrollArea>
+      </div>
     </div>
   );
 }

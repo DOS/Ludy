@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
-import { useCoworkerIdentity } from '../lib/coworker-identity.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useState, useRef, KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { PageHeader } from '../components/ui.tsx';
@@ -8,7 +8,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { Button } from '@ludy/ui/components/button';
 
 import { cn } from '@ludy/ui/lib/utils';
-import { PHONE_TARGET } from '@ludy/ui/lib/interaction';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
 
@@ -72,7 +72,8 @@ const MOCK_TASKS: TaskItem[] = [
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
-  const gmName = useCoworkerIdentity('gm');
+  const coworkerNames = useCoworkerNames();
+  const gmName = coworkerNames.gm;
   const [filter, setFilter] = useState<TaskStatus>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
   
