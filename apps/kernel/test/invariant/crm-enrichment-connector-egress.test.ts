@@ -67,6 +67,8 @@ describe('CRM BYO enrichment connector egress & sealing security invariants (#95
       'https://api.example.com/enrich?api_key=abc123456',
       'https://api.example.com/enrich?access_key=abc123456',
       'https://api.example.com/enrich?accessKey=abc123456',
+      'https://api.example.com/enrich?appcode=abc123456',
+      'https://api.example.com/enrich?app_code=abc123456',
       'https://api.example.com/enrich?ocp-apim-subscription-key=abc123456',
       'https://api.example.com/enrich?Ocp-Apim-Subscription-Key=abc123456',
       'https://api.example.com/enrich?x-api-key=abc123456',

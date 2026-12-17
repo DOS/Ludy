@@ -122,13 +122,22 @@ export interface ConnectorExecutionContextOutput {
   } | null;
 }
 
-function connectorRowToSummary(row: ConnectorRow): EnrichmentConnectorSummary {
+function redactConnectorEndpointOrigin(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : 'https://redacted.invalid';
+  } catch {
+    return 'https://redacted.invalid';
+  }
+}
+
+function connectorRowToSummary(row: ConnectorRow, redactEndpointUrl = false): EnrichmentConnectorSummary {
   const maskedKeySuffix = row.auth_mode === 'none' ? null : row.masked_key_suffix;
   return {
     id: row.id,
     preset: row.preset as EnrichmentConnectorPreset,
     name: row.name,
-    endpointUrl: row.endpoint_url,
+    endpointUrl: redactEndpointUrl ? redactConnectorEndpointOrigin(row.endpoint_url) : row.endpoint_url,
     authMode: row.auth_mode as EnrichmentConnectorAuthMode,
     authHeaderName: row.auth_mode === 'header' ? row.auth_header_name : null,
     maskedKeySuffix,
@@ -492,8 +501,9 @@ export const enrichmentConnectorsList = defineQuery({
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
       .execute();
+    const canViewFullUrl = ctx.role === 'owner' || ctx.role === 'admin';
     return {
-      items: rows.map((row) => connectorRowToSummary(row as ConnectorRow)),
+      items: rows.map((row) => connectorRowToSummary(row as ConnectorRow, !canViewFullUrl)),
     };
   },
 });

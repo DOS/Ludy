@@ -6,6 +6,8 @@
 //   from ludy_app or tenant roles fails, and put/drop refuse plain members or viewers inside an org;
 // - Anti-credential-redirection: crm.enrichment.connector.upsert refuses URL host/path/query changes, authMode changes, or
 //   authHeaderName changes without re-supplying a sealed apiKey, and authMode='none' drops any stored secret row;
+// - Member URL redaction: crm.enrichment.connectors.list returns only the endpoint origin to plain members so capability
+//   paths or unrecognized query parameters stay owner/admin-only;
 // - Worker reseal CAS guard: enrichment_connector_secret_reseal refuses mismatched from_key_id, stale from_sha256, or same-key rewrites.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -432,5 +434,61 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
+  });
+
+  it('redacts connector paths and query strings from non-admin members in crm.enrichment.connectors.list', async () => {
+    const owner = await person('url-redact-owner');
+    const adminUser = await person('url-redact-admin');
+    const member = await person('url-redact-member');
+    const viewer = await person('url-redact-viewer');
+    const { orgId } = await createOrg(api, asUser(owner), `RedactInv ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+        [orgId, adminUser, member, viewer],
+      ),
+    );
+
+    const connectorId = randomUUID();
+    const capabilityUrl = 'https://api.example.com/capability/cap-secret-999?format=json&custom=cap-query';
+    await api.execute(
+      'crm.enrichment.connector.upsert',
+      {
+        id: connectorId,
+        preset: 'generic_https_json',
+        name: 'Capability URL',
+        endpointUrl: capabilityUrl,
+        authMode: 'none',
+        authHeaderName: null,
+        enabled: true,
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const ownerView = await api.query<{ items: Array<{ endpointUrl: string }> }>(
+      'crm.enrichment.connectors.list',
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    const adminView = await api.query<{ items: Array<{ endpointUrl: string }> }>(
+      'crm.enrichment.connectors.list',
+      {},
+      { actor: asUser(adminUser), orgId },
+    );
+    const memberView = await api.query<{ items: Array<{ endpointUrl: string }> }>(
+      'crm.enrichment.connectors.list',
+      {},
+      { actor: asUser(member), orgId },
+    );
+
+    expect(ownerView.items[0]?.endpointUrl).toBe(capabilityUrl);
+    expect(adminView.items[0]?.endpointUrl).toBe(capabilityUrl);
+    expect(memberView.items[0]?.endpointUrl).toBe('https://api.example.com');
+    expect(JSON.stringify(memberView)).not.toContain('cap-secret-999');
+    expect(JSON.stringify(memberView)).not.toContain('cap-query');
+
+    await expect(
+      api.query('crm.enrichment.connectors.list', {}, { actor: asUser(viewer), orgId }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

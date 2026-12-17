@@ -50,9 +50,9 @@ export const CONNECTOR_TIMEOUT_MS = 8_000;
 export const CONNECTOR_MAX_BYTES = 512 * 1024;
 export const CONNECTOR_BINDING_PROVIDER = ENRICHMENT_CONNECTOR_BINDING_PROVIDER;
 const SENSITIVE_QUERY_TOKEN_RE =
-  /^(?:key|keys|apikey|accesskey|secretkey|privatekey|publickey|subscriptionkey|appkey|clientkey|consumerkey|masterkey|token|tokens|apitoken|authtoken|accesstoken|refreshtoken|idtoken|bearertoken|sessiontoken|secret|secrets|clientsecret|appsecret|pass|password|passwd|pwd|passphrase|auth|authn|authz|authorization|cred|creds|credential|credentials|bearer|oauth|jwt|pat|session|sessid|sid|cookie|cookies|subscription|sig|signature|hmac)$/i;
+  /^(?:key|keys|apikey|accesskey|secretkey|privatekey|publickey|subscriptionkey|appkey|appcode|clientkey|consumerkey|masterkey|token|tokens|apitoken|authtoken|accesstoken|refreshtoken|idtoken|bearertoken|sessiontoken|secret|secrets|clientsecret|appsecret|pass|password|passwd|pwd|passphrase|auth|authn|authz|authorization|cred|creds|credential|credentials|bearer|oauth|jwt|pat|session|sessid|sid|cookie|cookies|subscription|sig|signature|hmac)$/i;
 const SENSITIVE_QUERY_GLUED_RE =
-  /(?:apikey|accesskey|secretkey|privatekey|subscriptionkey|appkey|clientkey|authtoken|accesstoken|refreshtoken|bearertoken|apitoken|sessiontoken|clientsecret|appsecret|password|passwd|credential|authorization|signature)/i;
+  /(?:apikey|accesskey|secretkey|privatekey|subscriptionkey|appkey|appcode|clientkey|authtoken|accesstoken|refreshtoken|bearertoken|apitoken|sessiontoken|clientsecret|appsecret|password|passwd|credential|authorization|signature)/i;
 const SENSITIVE_QUERY_VALUE_RE = /^(?:bearer|basic)\s+/i;
 const TAX_TEMPLATE_RE = /(?:\{|%7b)(?:taxCode|mst)(?:\}|%7d)/i;
 const TAX_TEMPLATE_GLOBAL_RE = /(?:\{|%7b)(?:taxCode|mst)(?:\}|%7d)/gi;
