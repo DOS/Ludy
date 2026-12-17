@@ -247,14 +247,15 @@ export function computeSalesTargetProgress(params: {
   }
 
   const orgTarget = params.targets.find((t) => t.scopeKind === 'org') ?? null;
+  const orgTargetAmount = orgTarget ? formatMoney(orgTarget.targetAmount) : null;
   const orgActualStr = orgWonAmount.toFixed();
-  const orgAttainment = computeTargetAttainment(orgTarget?.targetAmount ?? null, orgActualStr);
+  const orgAttainment = computeTargetAttainment(orgTargetAmount, orgActualStr);
   const orgRow: SalesTargetAttainmentRow = {
     targetId: orgTarget?.id ?? null,
     scopeKind: 'org',
     userId: null,
     memberName: null,
-    targetAmount: orgTarget?.targetAmount ?? null,
+    targetAmount: orgTargetAmount,
     actualWonAmount: orgActualStr,
     wonCount: orgWonCount,
     openPipelineAmount: orgOpenAmount.toFixed(),
@@ -270,14 +271,15 @@ export function computeSalesTargetProgress(params: {
       const uid = target.userId!;
       const won = wonMap.get(uid) ?? { count: 0, amount: money('0') };
       const open = openMap.get(uid) ?? { count: 0, amount: money('0') };
+      const targetAmount = formatMoney(target.targetAmount);
       const actualStr = won.amount.toFixed();
-      const att = computeTargetAttainment(target.targetAmount, actualStr);
+      const att = computeTargetAttainment(targetAmount, actualStr);
       return {
         targetId: target.id,
         scopeKind: 'member' as const,
         userId: uid,
         memberName: memberNameById.get(uid) ?? null,
-        targetAmount: target.targetAmount,
+        targetAmount,
         actualWonAmount: actualStr,
         wonCount: won.count,
         openPipelineAmount: open.amount.toFixed(),
@@ -493,8 +495,11 @@ export const salesTargetProgress = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SalesTargetProgress> => {
     const periodKind: SalesTargetPeriodKind = input.periodKind ?? 'month';
-    const { periodStart, periodEnd } = resolveSalesTargetPeriod(periodKind, input.periodStart, new Date());
+    const now = new Date();
+    const { periodStart, periodEnd } = resolveSalesTargetPeriod(periodKind, input.periodStart, now);
     const { fromIso, toExclusiveIso } = salesTargetUtcWindow(periodStart, periodEnd);
+    const todayVn = vietnamToday(now);
+    const includeUndatedOpen = periodStart <= todayVn && todayVn <= periodEnd;
 
     const [targetsRes, dealsAggRes, membersRes] = await Promise.all([
       sql<SalesTargetRow>`
@@ -507,6 +512,7 @@ export const salesTargetProgress = defineQuery({
         ORDER BY t.scope_kind ASC, t.created_at ASC, t.id ASC
       `.execute(ctx.trx),
       // Single MVCC snapshot aggregating won deals and open pipeline together so a concurrent move never double-counts or drops a deal.
+      // Undated open deals (expected_close IS NULL) count only in the period containing today so past/future periods are not inflated.
       sql<{ user_id: string | null; won_count: number; won_amount: string; open_count: number; open_amount: string }>`
         SELECT d.owner_user_id AS user_id,
                pg_catalog.count(*) FILTER (
@@ -523,11 +529,11 @@ export const salesTargetProgress = defineQuery({
                ), 0)::text AS won_amount,
                pg_catalog.count(*) FILTER (
                  WHERE s.kind = 'open'
-                   AND (d.expected_close IS NULL OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
+                   AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
                )::int AS open_count,
                coalesce(pg_catalog.sum(d.amount) FILTER (
                  WHERE s.kind = 'open'
-                   AND (d.expected_close IS NULL OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
+                   AND ((${includeUndatedOpen} AND d.expected_close IS NULL) OR (d.expected_close >= ${periodStart}::date AND d.expected_close <= ${periodEnd}::date))
                ), 0)::text AS open_amount
         FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
