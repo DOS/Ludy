@@ -74,6 +74,7 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 export const zProjectAutomationTriggerEvent = z.enum(PROJECT_AUTOMATION_TRIGGER_EVENTS);
@@ -107,6 +108,7 @@ export const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationProjectLevelTriggerEvent = (typeof PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS)[number];
 export const isProjectAutomationProjectLevelTrigger = (
@@ -382,15 +384,16 @@ export function projectAutomationMeetingRuleProblem(
 }
 
 /**
- * Why a rule with a project-level trigger (goal.health_changed, cycle.started, milestone.completed)
- * may not be saved, or null (Wave 15E Slice 3, #7479). These events have no source task, so only
- * project-level actions are permitted; goal.health_changed allows only goal_health conditions, while
- * cycle.started and milestone.completed accept no task conditions.
+ * Why a rule with a project-level trigger (goal.health_changed, cycle.started, milestone.completed,
+ * budget.threshold_crossed) may not be saved, or null (Wave 15E Slice 3, #7479; Wave 25 Slice 2, #9541).
+ * These events have no source task, so only project-level actions are permitted; goal.health_changed
+ * allows only goal_health conditions, while cycle.started, milestone.completed, and
+ * budget.threshold_crossed accept no task conditions.
  */
 export function projectAutomationProjectLevelRuleProblem(
   triggerEvent: string,
   conditions: ReadonlyArray<{ field: string }>,
-  actions: ReadonlyArray<{ type: string }>,
+  actions: ReadonlyArray<{ type: string; target?: string }>,
 ): string | null {
   if (!isProjectAutomationProjectLevelTrigger(triggerEvent)) {
     const goalCond = conditions.find((c) => c.field === 'goal_health');
@@ -405,7 +408,16 @@ export function projectAutomationProjectLevelRuleProblem(
   }
   const allowed: readonly string[] = PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES;
   const badAction = actions.find((a) => !allowed.includes(a.type));
-  return badAction ? `A ${triggerEvent} rule cannot run task-only action ${badAction.type}` : null;
+  if (badAction) return `A ${triggerEvent} rule cannot run task-only action ${badAction.type}`;
+  if (triggerEvent === 'budget.threshold_crossed') {
+    const badNotify = actions.find(
+      (a) => a.type === 'notify_member' && (a.target === 'assignee' || a.target === 'creator'),
+    );
+    if (badNotify) {
+      return 'A budget.threshold_crossed notify_member action requires project_owner or specific_member';
+    }
+  }
+  return null;
 }
 
 export const zProjectAutomationRule = z.object({

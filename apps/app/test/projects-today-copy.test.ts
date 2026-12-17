@@ -19,6 +19,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.blockingTasks', params: { count: 2 } },
   { key: 'projects.budgetWarning', params: { pct: 85 } },
   { key: 'projects.budgetExceeded', params: { pct: 112 } },
+  { key: 'projects.costBudgetWarning', params: { pct: 85 } },
+  { key: 'projects.costBudgetExceeded', params: { pct: 100 } },
+  { key: 'projects.marginNegative', params: { pct: 120 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
