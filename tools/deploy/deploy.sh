@@ -4394,7 +4394,7 @@ MCP_OAUTH_LINES=()
 # Prints the names that fail, never a value. Returns 1 when anything fails.
 mcp_oauth_settings_load() {
   local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
-  declare -A MCP_OAUTH_SET=() 2>/dev/null || true; MCP_OAUTH_SET=()
+  declare -gA MCP_OAUTH_SET=()
   MCP_OAUTH_LINES=()
   if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
     err "the MCP OAuth settings file is not a readable regular file: $file"
