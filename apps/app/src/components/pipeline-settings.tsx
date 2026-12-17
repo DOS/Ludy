@@ -86,7 +86,7 @@ function StageRow({
                 inputMode="numeric"
                 aria-label={t('probabilityFor', { name: stage.name })}
                 aria-invalid={!probabilityValid || undefined}
-                                value={probability}
+                value={probability}
                 onChange={(e) => setProbability(e.target.value)}
               />
             )}
