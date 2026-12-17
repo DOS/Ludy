@@ -182,6 +182,17 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zPartyProfile,
+  zPartyProfileGetInput,
+  zPartyProfileSetInput,
+  zSalesTarget,
+  zSalesTargetDeleteInput,
+  zSalesTargetDeleted,
+  zSalesTargetProgress,
+  zSalesTargetProgressQuery,
+  zSalesTargetUpsertInput,
+} from './crm-targets.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -1154,6 +1165,9 @@ export const crmContract = {
     // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
     hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
     hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
+    // Target Accounts & Contact Lifecycle Stage profile stored in ludy_crm.party_profile (#9551 Slice 2).
+    getProfile: oc.input(zPartyProfileGetInput).output(zPartyProfile.nullable()),
+    setProfile: oc.input(zPartyProfileSetInput).output(zPartyProfile),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {
@@ -1235,6 +1249,12 @@ export const crmContract = {
   // Deterministic weekly sales summary for the AI-off CRM "Tuần rồi" block (#8181).
   salesWeek: {
     summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
+  },
+  // Monthly and quarterly org/member Sales Revenue Targets and attainment tracking (#9551 Slice 2).
+  targets: {
+    progress: oc.input(zSalesTargetProgressQuery).output(zSalesTargetProgress),
+    upsert: oc.input(zSalesTargetUpsertInput).output(zSalesTarget),
+    delete: oc.input(zSalesTargetDeleteInput).output(zSalesTargetDeleted),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
