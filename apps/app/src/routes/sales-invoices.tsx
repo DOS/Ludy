@@ -23,6 +23,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
+import { InvoiceCollectionPanel } from '../components/finance/virtual-account-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -1678,14 +1679,23 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                 {canWrite && d.state === 'draft' && d.issueCount === 0 && status.data?.sandbox && <IssueAction key={`${d.id}:${d.updatedAt}`} draft={d} canApprove={canApprove} />}
               </TableCell>
               <TableCell className="text-right">
-                {canWrite && d.state === 'draft' && (
-                  <span className="flex justify-end gap-1">
-                    <Button variant="ghost" size="sm" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
-                      {t('edit')}
-                    </Button>
-                    <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
-                  </span>
-                )}
+                <span className="flex flex-wrap items-center justify-end gap-1">
+                  <InvoiceCollectionPanel
+                    referenceId={d.issuedNumber ?? d.id}
+                    referenceLabel={d.issuedNumber ?? d.id}
+                    buyerName={d.buyerName}
+                    amount={d.total}
+                    canEdit={canWrite}
+                  />
+                  {canWrite && d.state === 'draft' && (
+                    <>
+                      <Button variant="ghost" size="sm" className="min-h-11" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
+                        {t('edit')}
+                      </Button>
+                      <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
+                    </>
+                  )}
+                </span>
               </TableCell>
             </TableRow>
           ))}

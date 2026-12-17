@@ -38,6 +38,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { InvoiceCollectionPanel, PartnerVirtualAccountCard } from '../components/finance/virtual-account-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
   CodeText,
@@ -454,6 +455,32 @@ export function DraftCard({
             </NativeSelect>
           )}
           <TransferNote draft={draft} payToId={payToId} />
+          {!sent && (
+            <div className="mt-3 space-y-3">
+              <InvoiceCollectionPanel
+                inline
+                referenceId={draft.invoices[0]?.number ?? draft.partyId}
+                referenceLabel={draft.invoices[0]?.number ?? draft.name}
+                partyId={draft.partyId}
+                buyerName={draft.name}
+                amount={draft.total}
+                canEdit={!disabled}
+                onAppendReminderSnippet={(snippet) => {
+                  const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
+                  onEdit({ closing: nextClosing.slice(0, PAYMENT_REMINDER_TEXT_MAX), aiClosing: false });
+                }}
+              />
+              <PartnerVirtualAccountCard
+                partyId={draft.partyId}
+                partyName={draft.name}
+                canEdit={!disabled}
+                onAppendReminderSnippet={(snippet) => {
+                  const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
+                  onEdit({ closing: nextClosing.slice(0, PAYMENT_REMINDER_TEXT_MAX), aiClosing: false });
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="space-y-1">

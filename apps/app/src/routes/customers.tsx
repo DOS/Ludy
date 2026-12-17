@@ -12,6 +12,7 @@ import { Input } from '@ludy/ui/components/input';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { PartnerVirtualAccountCard } from '../components/finance/virtual-account-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { EditParty, MergeParty, PartyDuplicates } from '../components/party-edit.tsx';
 import { DataTable, Empty, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -39,10 +40,12 @@ function CustomerRow({
   const t = useTranslations('customers');
   const tc = useTranslations('balanceConfirmation');
   const tn = useTranslations('notes');
+  const tva = useTranslations('tingeeCollection.partnerVa');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [editing, setEditing] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [vaOpen, setVaOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const contact = [customer.phone, customer.email].filter(Boolean).join(' · ');
   return (
@@ -61,6 +64,18 @@ function CustomerRow({
         {canEdit && (
           <TableCell className="text-right">
             <div className="flex flex-wrap justify-end gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={() => setVaOpen((o) => !o)}
+                aria-expanded={vaOpen}
+                aria-label={tva('toggleAria', { name: customer.name })}
+                data-testid={`customer-va-toggle-${customer.id}`}
+              >
+                {tva('toggleButton')}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -105,6 +120,13 @@ function CustomerRow({
                 <MergeParty party={customer} others={others} ns="customers" />
               </div>
             )}
+          </TableCell>
+        </TableRow>
+      )}
+      {vaOpen && (
+        <TableRow>
+          <TableCell colSpan={columns} className="py-3">
+            <PartnerVirtualAccountCard partyId={customer.id} partyName={customer.name} canEdit={canEdit} />
           </TableCell>
         </TableRow>
       )}
