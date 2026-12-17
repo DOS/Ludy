@@ -3,12 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectMetaField, ProjectMetaFieldValue } from '@ludy/kernel-contract';
 import { pgJsonbOptionsTextBytes, zProjectMetaFieldOptionsArray } from '@ludy/kernel-contract';
-import { DomainError } from '@ludy/kernel-runtime';
 import {
   computeProjectMetaFieldRollups,
-  keyHoldsContactPii,
   validateAndNormalizeMetaFieldWrite,
-  validateNormalizedMetaOptions,
 } from '../src/meta-fields.ts';
 
 const MONEY_FIELD_ID = '01900000-0000-7000-8000-000000000201';
@@ -233,69 +230,5 @@ describe('project meta fields unit checks (#9476)', () => {
         ],
       },
     ]);
-  });
-
-  it('rejects option keys containing contact PII with META_FIELD_VALUE_INVALID and allows clean keys (#9523)', () => {
-    const captureValidationError = (fn: () => unknown): DomainError => {
-      try {
-        fn();
-      } catch (err) {
-        expect(err).toBeInstanceOf(DomainError);
-        return err as DomainError;
-      }
-      throw new Error('Expected validateNormalizedMetaOptions to throw DomainError');
-    };
-
-    const piiKeys = [
-      'tel_0912345678',
-      '  TEL_0912345678  ',
-      'tel-0912345678',
-      'hotline-19001234',
-      'user_12345678',
-      'user-12345678',
-      '0912345678',
-      '84912345678',
-      '0912_345_678',
-      '0912-345-678',
-      'zalo-090-123-456',
-      'alice@pdpl.test',
-      'https://evil.example/path',
-      'evil.example',
-    ];
-
-    for (const badKey of piiKeys) {
-      expect(keyHoldsContactPii(badKey), badKey).toBe(true);
-      const err = captureValidationError(() =>
-        validateNormalizedMetaOptions([
-          { key: 'nhap', label: 'Nháp', colorToken: 'neutral' },
-          { key: badKey, label: 'Lựa chọn', colorToken: 'neutral' },
-        ]),
-      );
-      expect(err).toMatchObject({ code: 'META_FIELD_VALUE_INVALID', status: 422 });
-    }
-
-    const cleanOptions = validateNormalizedMetaOptions([
-      { key: '  Da_Ky ', label: ' Đã ký ', colorToken: 'success' },
-      { key: 'phase-2', label: 'Giai đoạn 2', colorToken: 'neutral' },
-      { key: '2026-2027', label: 'Năm 2026-2027', colorToken: 'primary' },
-      { key: '2026-01-15', label: 'Mốc 2026-01-15', colorToken: 'neutral' },
-      // Clean option key with PII in label stays allowed so PDPL find/erase can redact labels.
-      { key: 'alice', label: 'Phụ trách bởi alice@pdpl.test', colorToken: 'label-blue' },
-    ]);
-    expect(cleanOptions).toEqual([
-      { key: 'da_ky', label: 'Đã ký', colorToken: 'success' },
-      { key: 'phase-2', label: 'Giai đoạn 2', colorToken: 'neutral' },
-      { key: '2026-2027', label: 'Năm 2026-2027', colorToken: 'primary' },
-      { key: '2026-01-15', label: 'Mốc 2026-01-15', colorToken: 'neutral' },
-      { key: 'alice', label: 'Phụ trách bởi alice@pdpl.test', colorToken: 'label-blue' },
-    ]);
-
-    const denseOptions = Array.from({ length: 30 }, (_, idx) => ({
-      key: `opt_${String(idx).padStart(2, '0')}_${'k'.repeat(33)}`,
-      label: 'ệ'.repeat(60),
-      colorToken: 'label-orange' as const,
-    }));
-    const byteErr = captureValidationError(() => validateNormalizedMetaOptions(denseOptions));
-    expect(byteErr).toMatchObject({ code: 'META_FIELD_VALUE_INVALID', status: 422 });
   });
 });

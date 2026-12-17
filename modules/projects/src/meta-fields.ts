@@ -141,7 +141,7 @@ export function keyHoldsContactPii(key: string): boolean {
   return (
     holdsContactDetail(normalized) ||
     holdsContactDetail(normalized.replaceAll('_', ' ')) ||
-    /(?:^|[_-])(?:0|\+?84)?\d{8,}(?:$|[_-])/.test(normalized)
+    /\d{8,}/.test(normalized)
   );
 }
 

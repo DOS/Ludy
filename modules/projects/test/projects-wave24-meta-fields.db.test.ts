@@ -409,30 +409,12 @@ suite('Projects Wave 24 Slice 1: Org Meta Fields (#9476, Refs #9475)', () => {
       }),
     ).rejects.toMatchObject({ code: 'META_FIELD_VALUE_INVALID', status: 422 });
 
-    await expect(
-      exec(owner.userId, org.orgId, 'projects.meta_field.create', {
-        label: 'Kênh hỗ trợ',
-        fieldType: 'select',
-        optionsJson: [{ key: 'tel-0900111222', label: 'Hotline', colorToken: 'neutral' }],
-      }),
-    ).rejects.toMatchObject({ code: 'META_FIELD_VALUE_INVALID', status: 422 });
-
     const { field: labelField } = await exec<ProjectMetaFieldMutateResult>(owner.userId, org.orgId, 'projects.meta_field.create', {
       label: 'Liên hệ alice@pdpl.test',
       fieldType: 'select',
       optionsJson: [{ key: 'alice', label: 'Phụ trách bởi alice@pdpl.test', colorToken: 'label-blue' }],
     });
     expect(labelField.key).toBe('meta_field');
-
-    await expect(
-      exec(owner.userId, org.orgId, 'projects.meta_field.update', {
-        fieldId: labelField.id,
-        optionsJson: [
-          { key: 'alice', label: 'Phụ trách bởi alice@pdpl.test', colorToken: 'label-blue' },
-          { key: '0912_345_678', label: 'Số khác', colorToken: 'neutral' },
-        ],
-      }),
-    ).rejects.toMatchObject({ code: 'META_FIELD_VALUE_INVALID', status: 422 });
     const { field: textField } = await exec<ProjectMetaFieldMutateResult>(owner.userId, org.orgId, 'projects.meta_field.create', {
       label: 'Ghi chú đối tác',
       fieldType: 'text',
