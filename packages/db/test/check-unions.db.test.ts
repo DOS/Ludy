@@ -21,6 +21,10 @@ import {
   ANALYTICS_DATA_SOURCE_LAYERS,
   ANALYTICS_DATA_SOURCE_STATUSES,
   ANALYTICS_REFRESH_CADENCES,
+  MESSENGER_CHANNEL_KINDS,
+  MESSENGER_CHANNEL_MEMBER_ROLES,
+  MESSENGER_MESSAGE_SENDER_KINDS,
+  MESSENGER_OBJECT_TYPES,
   CONVERSATION_PARTY_LINKED_BYS,
   EXPENSE_BUDGET_CATEGORIES,
   RECURRING_EXPENSE_VOUCHER_TYPES,
@@ -177,6 +181,10 @@ import {
   CONTACT_SHARE_PENDING_PHONE_STATUSES,
   CORRECTION_KINDS,
   DOCUMENT_DIRECTIONS,
+  ENRICHMENT_RUN_STATUSES,
+  ENRICHMENT_RUN_TRIGGERS,
+  ENRICHMENT_SCHEDULE_CADENCES,
+  ENRICHMENT_STOP_REASONS,
   EXCHANGE_RATE_SOURCES,
   EXTERNAL_CALL_ERROR_KINDS,
   EXTERNAL_CALL_RETRY_SAFETIES,
@@ -545,7 +553,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -694,6 +702,11 @@ const UNIONS = unions({
   'ludy_analytics.data_source.refresh_cadence': ANALYTICS_REFRESH_CADENCES,
   'ludy_analytics.data_source.status': ANALYTICS_DATA_SOURCE_STATUSES,
   'ludy_analytics.saved_view.chart_type': ANALYTICS_CHART_TYPES,
+  'ludy_messenger.channel.kind': MESSENGER_CHANNEL_KINDS,
+  'ludy_messenger.channel.object_type': MESSENGER_OBJECT_TYPES,
+  'ludy_messenger.channel_member.role': MESSENGER_CHANNEL_MEMBER_ROLES,
+  'ludy_messenger.message.object_type': MESSENGER_OBJECT_TYPES,
+  'ludy_messenger.message.sender_kind': MESSENGER_MESSAGE_SENDER_KINDS,
   'ludy_email.audience.kind': EMAIL_AUDIENCE_KINDS,
   'ludy_email.campaign.ab_winner': EMAIL_AB_WINNERS,
   'ludy_email.campaign.ab_winner_metric': EMAIL_AB_WINNER_METRICS,
@@ -770,6 +783,10 @@ const UNIONS = unions({
   'ludy_crm.dy_action_bundle.origin': DY_BUNDLE_ORIGINS,
   'ludy_crm.dy_action_bundle.source_kind': DY_BUNDLE_SOURCE_KINDS,
   'ludy_crm.dy_action_bundle.status': DY_BUNDLE_STATUSES,
+  'ludy_crm.enrichment_run.status': ENRICHMENT_RUN_STATUSES,
+  'ludy_crm.enrichment_run.stop_reason': ENRICHMENT_STOP_REASONS,
+  'ludy_crm.enrichment_run.trigger_kind': ENRICHMENT_RUN_TRIGGERS,
+  'ludy_crm.enrichment_schedule.cadence': ENRICHMENT_SCHEDULE_CADENCES,
   'ludy_crm.event_type.assignment': EVENT_TYPE_ASSIGNMENTS,
   'ludy_crm.event_type.location_kind': EVENT_TYPE_LOCATION_KINDS,
   'ludy_crm.import_batch.on_duplicate': IMPORT_ON_DUPLICATE_CHOICES,

@@ -445,6 +445,8 @@ export const AI_FEATURES = {
   'email.rewrite': 'email',
   // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
   'email.campaign_summary': 'email',
+  // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
+  'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;
 export type AiFeature = keyof typeof AI_FEATURES;
 export const AI_FEATURE_KEYS = Object.keys(AI_FEATURES) as AiFeature[];

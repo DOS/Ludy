@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { deviceLocation, type LocationPort, type OneShotCoords } from '../../platform/location.ts';
+import type { HrAttendanceSection } from '../../push/deep-link.ts';
 import { clientFor, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -32,6 +33,8 @@ import {
   submitHrCheckIn,
   submitHrCheckOut,
 } from './attendance-actions.ts';
+import { HrAttendanceCorrectionsSection } from './HrAttendanceCorrectionsSection.tsx';
+import { HrSelfTimesheetSection } from './HrSelfTimesheetSection.tsx';
 import {
   attendanceAnomalyMessageKey,
   attendanceMethodMessageKey,
@@ -69,6 +72,9 @@ interface HrAttendanceViewProps {
   isActiveTab: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
+  initialSection?: HrAttendanceSection | null;
+  initialTimesheetPeriodId?: string | null;
+  onInitialSectionConsumed?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth' | 'not-linked' | 'forbidden') => void;
   locationPort?: LocationPort;
 }
@@ -177,6 +183,9 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     isActiveTab,
     isReadOnly,
     headerContent,
+    initialSection = null,
+    initialTimesheetPeriodId = null,
+    onInitialSectionConsumed,
     onScopeRevoked,
     locationPort = deviceLocation,
   } = props;
@@ -184,6 +193,12 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
+  const [section, setSection] = useState<HrAttendanceSection>(() =>
+    initialSection ?? (initialTimesheetPeriodId ? 'timesheet' : 'checkin'),
+  );
+  const [selectedTimesheetPeriodId, setSelectedTimesheetPeriodId] = useState<string | null>(
+    () => initialTimesheetPeriodId ?? null,
+  );
   const [month, setMonth] = useState(() => vietnamCurrentMonth());
   const [note, setNote] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
@@ -231,6 +246,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
 
   useEffect(() => {
     tapInFlightRef.current = false;
+    setSection('checkin');
+    setSelectedTimesheetPeriodId(null);
     setMonth(vietnamCurrentMonth());
     setNote('');
     setQrOpen(false);
@@ -248,6 +265,14 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setVerifyingMfa(false);
     setMfaFeedback(null);
   }, [serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    if (initialSection || initialTimesheetPeriodId) {
+      setSection(initialSection ?? 'timesheet');
+      setSelectedTimesheetPeriodId(initialTimesheetPeriodId ?? null);
+      onInitialSectionConsumed?.();
+    }
+  }, [initialSection, initialTimesheetPeriodId, onInitialSectionConsumed]);
 
   const attendanceQueryKey = useMemo(
     () => ['hr', 'attendance', serverUrl, orgSlug, userId ?? '', month] as const,
@@ -295,7 +320,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActiveTab,
+    enabled: !isReadOnly && isActiveTab && section === 'checkin',
     retry: false,
     staleTime: 15_000,
   });
@@ -352,7 +377,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActiveTab && !attendanceScopeBlocked,
+    enabled: !isReadOnly && isActiveTab && section === 'checkin' && !attendanceScopeBlocked,
     retry: false,
     staleTime: 30_000,
   });
@@ -628,9 +653,79 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     void shiftsQuery.refetch();
   }
 
+  const sectionSwitcher = (
+    <View style={{ gap: 12 }}>
+      {headerContent}
+      <View accessibilityRole="tablist" style={styles.actionsRow}>
+        <ChoiceChip
+          accessibilityRole="tab"
+          label={t('hr.attendance.section.checkin')}
+          selected={section === 'checkin'}
+          onPress={() => {
+            setSelectedTimesheetPeriodId(null);
+            setSection('checkin');
+          }}
+        />
+        <ChoiceChip
+          accessibilityRole="tab"
+          label={t('hr.attendance.section.corrections')}
+          selected={section === 'corrections'}
+          onPress={() => {
+            setSelectedTimesheetPeriodId(null);
+            setSection('corrections');
+          }}
+        />
+        <ChoiceChip
+          accessibilityRole="tab"
+          label={t('hr.attendance.section.timesheet')}
+          selected={section === 'timesheet'}
+          onPress={() => {
+            if (section !== 'timesheet') {
+              setSelectedTimesheetPeriodId(null);
+            }
+            setSection('timesheet');
+          }}
+        />
+      </View>
+    </View>
+  );
+
+  if (section === 'corrections') {
+    return (
+      <HrAttendanceCorrectionsSection
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        locale={locale}
+        employeeStatus={employeeStatus}
+        isActive={isActiveTab && section === 'corrections'}
+        isReadOnly={isReadOnly}
+        headerContent={sectionSwitcher}
+        onScopeRevoked={onScopeRevoked}
+      />
+    );
+  }
+
+  if (section === 'timesheet') {
+    return (
+      <HrSelfTimesheetSection
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        locale={locale}
+        employeeStatus={employeeStatus}
+        isActive={isActiveTab && section === 'timesheet'}
+        isReadOnly={isReadOnly}
+        headerContent={sectionSwitcher}
+        initialPeriodId={selectedTimesheetPeriodId}
+        onScopeRevoked={onScopeRevoked}
+      />
+    );
+  }
+
   const listHeader = (
     <View style={{ gap: 12, marginBottom: 4 }}>
-      {headerContent}
+      {sectionSwitcher}
 
       <View style={styles.row}>
         <View style={{ flex: 1, gap: 2 }}>

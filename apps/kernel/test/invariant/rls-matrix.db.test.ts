@@ -166,9 +166,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
   'ludy_crm.enrichment_connector_secret',
   'ludy_crm.enrichment_external_proposal',
-  // #9546 (Step 0): CRM batch company enrichment run history and recurring schedule (org_id scoped, REVOKE DELETE, worker/admin write gates). Lands before their tables.
-  'ludy_crm.enrichment_run',
-  'ludy_crm.enrichment_schedule',
+  // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, REVOKE DELETE, owner/admin/member write) and monthly/quarterly Sales Revenue Targets (owner/admin write, org/member scope). Land before their tables.
   'ludy_crm.party_profile',
   'ludy_crm.sales_target',
@@ -182,6 +180,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intents and idempotent webhook event log (org_id, apply_tenant_rls). Land before their tables.
+  'ludy_finance.payment_collection_intent',
+  'ludy_finance.payment_collection_webhook_event',
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
@@ -199,6 +200,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
   'ludy_finance.stock_period_layer',
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): per-partner and per-invoice Virtual Account (VA) assignments (org_id, apply_tenant_rls). Lands before its table.
+  'ludy_finance.virtual_account_assignment',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
@@ -217,12 +220,7 @@ const PENDING_TABLES = new Set<string>([
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): ludy_messenger core tenant tables (org_id, apply_tenant_rls, channel visibility/membership + user/system-only read RLS). Land before their tables.
-  'ludy_messenger.channel',
-  'ludy_messenger.channel_member',
-  'ludy_messenger.message',
-  'ludy_messenger.message_reaction',
-  'ludy_messenger.read_cursor',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -4243,6 +4241,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intent (dynamic QR / payment link / VA) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_intent': {
+    update: { set: 'status = status', blindSet: "status = 'pending'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        reference_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        status: 'pending',
+        description: `RLS payment intent ${tag()}`,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): idempotent inbound webhook event log (UNIQUE (org_id, provider, external_tx_id)) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_webhook_event': {
+    update: { set: 'processing_status = processing_status', blindSet: "processing_status = 'received'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        external_tx_id: `tx-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        paid_at: '2026-12-17T00:00:00.000Z',
+        signature_sha512: 'a'.repeat(128),
+        processing_status: 'received',
+      },
+    }),
+  },
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_reminder_log': {
@@ -4779,6 +4812,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, party_id: party, debit_account: '6422' },
       };
     },
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): per-partner or per-invoice Virtual Account (VA) assignment with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.virtual_account_assignment': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        scope_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        account_number: `VA-${tag()}`,
+        account_name: `RLS VA ${tag()}`,
+        bank_code: 'MB',
+        currency: 'VND',
+        status: 'active',
+        created_by: o.owner,
+      },
+    }),
   },
   // #6671 (Stage 12B, Step 0): out-of-office date-bounded operational approval delegation (owner/admin management and delegator/delegate linked-member read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
   'ludy_hr.approval_delegation': {

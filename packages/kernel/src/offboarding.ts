@@ -261,6 +261,8 @@ export const EXPORT_TABLES = {
     from: "(SELECT dab.* FROM ludy_crm.dy_action_bundle dab WHERE dab.source_kind <> 'meeting_published' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = dab.org_id AND m.id = dab.source_id))",
     omit: ['idempotency_key', 'agent_run_ref', 'wake_event_id', 'ai_grant_id', 'source_version', 'context_message_ids'],
   },
+  'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
+  'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },

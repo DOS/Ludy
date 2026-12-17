@@ -43,6 +43,7 @@ export const SIGN_SIGNATURE_PNG_MAX_WIDTH = 2000;
 export const SIGN_SIGNATURE_PNG_MAX_HEIGHT = 1000;
 export const SIGN_SIGNATURE_PNG_BASE64_MAX = 360_000;
 export const SIGN_FIELD_TEXT_MAX = 2000;
+export const SIGN_FIELD_PREFILL_MAX = 500;
 export const SIGN_FIELD_OPTIONS_MAX = 50;
 export const SIGN_FIELD_OPTION_CHARS_MAX = 200;
 export const SIGN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
@@ -2646,11 +2647,19 @@ export const zSignFieldItemInput = z
     options: zSignFieldOptionsValue.nullable().optional(),
     condition: zSignFieldCondition.nullable().optional(),
     formula: zSignFieldFormula.nullable().optional(),
+    prefillValue: z.string().trim().max(SIGN_FIELD_PREFILL_MAX).nullable().optional(),
   })
   .superRefine((item, ctx) => {
     validateSignFieldTypeOptions(item, ctx);
     validateSignFieldLogicProps(item, ctx);
     validateSignNormBounds(item, ctx);
+    if (item.fieldType !== 'text' && item.prefillValue !== undefined && item.prefillValue !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['prefillValue'],
+        message: 'prefillValue is only valid on text fields',
+      });
+    }
   });
 
 export const zSignFieldSetInput = z.strictObject({
@@ -8672,3 +8681,47 @@ export const zSignEnvelopeFieldResponsesResult: z.ZodType<
   columnsTruncated: z.boolean(),
   hasConfidentialRows: z.boolean(),
 });
+
+// Pre-send PDF page prep (rotate, delete, reorder in studio) (Slice 97, #9615).
+export const zSignEnvelopePrepPageOp = z.strictObject({
+  sourcePage: z.number().int().min(1).max(200),
+  rotateDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+});
+export type SignEnvelopePrepPageOp = z.infer<typeof zSignEnvelopePrepPageOp>;
+
+export const zSignEnvelopePrepPagesInput = z
+  .strictObject({
+    envelopeId: zId,
+    documentId: zId.nullable().optional(),
+    pages: z.array(zSignEnvelopePrepPageOp).min(1).max(200),
+    confirmDropAffectedFields: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const seen = new Set<number>();
+    for (let i = 0; i < value.pages.length; i += 1) {
+      const pageOp = value.pages[i];
+      if (!pageOp) continue;
+      if (seen.has(pageOp.sourcePage)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'sourcePage'],
+          message: `Duplicate sourcePage ${pageOp.sourcePage} is not allowed`,
+        });
+      }
+      seen.add(pageOp.sourcePage);
+    }
+  });
+export type SignEnvelopePrepPagesInput = z.infer<typeof zSignEnvelopePrepPagesInput>;
+
+export const zSignEnvelopePrepPagesResult = z.strictObject({
+  envelopeId: zId,
+  documentId: zId.nullable(),
+  fileId: zId,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  pageCount: z.number().int().min(1).max(200),
+  version: z.number().int().min(1),
+  droppedFieldCount: z.number().int().min(0),
+  remappedFieldCount: z.number().int().min(0),
+});
+export type SignEnvelopePrepPagesResult = z.infer<typeof zSignEnvelopePrepPagesResult>;

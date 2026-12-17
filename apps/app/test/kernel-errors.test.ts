@@ -112,6 +112,8 @@ const NOT_SHOWN: Record<string, string> = {
   // The operator's org-purge command (#1024) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
+  // CRM batch enrichment sweep (#9546): only system scheduled starts check whether the org schedule is due.
+  ENRICHMENT_SCHEDULE_NOT_DUE: 'crm batch enrichment sweep',
   // Auto-opening a first-stage deal from a Meta Lead Ads submission (#8175): background system command, never called by SPA screens.
   ORG_CREATOR_MISSING: 'meta lead ads deal creation',
   // The worker's bring-in of posts published outside Crove (#1054): its system commands alone raise it.

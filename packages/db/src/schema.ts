@@ -1501,6 +1501,24 @@ export type CrmDyActionBundleTable = Refine<
     status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
   }
 >;
+export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
+export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export const ENRICHMENT_SCHEDULE_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type CrmEnrichmentRunTable = Refine<
+  G.CrmEnrichmentRunTable,
+  {
+    trigger_kind: ColumnType<(typeof ENRICHMENT_RUN_TRIGGERS)[number], (typeof ENRICHMENT_RUN_TRIGGERS)[number], G.NotGranted>;
+    status: Generated<(typeof ENRICHMENT_RUN_STATUSES)[number]>;
+    stop_reason: (typeof ENRICHMENT_STOP_REASONS)[number] | null;
+  }
+>;
+export type CrmEnrichmentScheduleTable = Refine<
+  G.CrmEnrichmentScheduleTable,
+  {
+    cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -3714,10 +3732,44 @@ export type AnalyticsAnomalyAlertTable = Refine<
   }
 >;
 
+// Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
+export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
+export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
+export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
+export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
+export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+
+export type MessengerChannelTable = Refine<
+  G.MessengerChannelTable,
+  {
+    kind: MessengerChannelKind;
+    object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerChannelMemberTable = Refine<
+  G.MessengerChannelMemberTable,
+  {
+    role: Generated<MessengerChannelMemberRole>;
+  }
+>;
+export type MessengerMessageTable = Refine<
+  G.MessengerMessageTable,
+  {
+    sender_kind: Generated<MessengerMessageSenderKind>;
+    object_type: MessengerObjectType | null;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_messenger.channel': MessengerChannelTable;
+  'ludy_messenger.channel_member': MessengerChannelMemberTable;
+  'ludy_messenger.message': MessengerMessageTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
@@ -3754,6 +3806,8 @@ type Refined = Tables<{
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
+  'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
+  'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;

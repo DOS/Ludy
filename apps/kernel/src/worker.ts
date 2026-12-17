@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
@@ -89,8 +89,10 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
+import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
+import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -356,6 +358,11 @@ interface BookingZnsRemindJob {
   orgId: string;
   sendId: string;
   noticeType?: string;
+}
+
+interface CrmEnrichmentBatchJob {
+  orgId: string;
+  runId: string;
 }
 
 type OrderZnsAutoJob =
@@ -1371,6 +1378,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   // Background, agent and bulk queues, paused under back-pressure (#894, plan §4.9). Registered with background.add.
   const background = new PausableWork(boss);
+  const batchTaxLimiter = new TaxLookupLimiter();
+  const batchWebsiteProbe = createCompanyWebsiteProbeService({ perUserPerMinute: 120, perOrgPerMinute: 120 });
 
   if (finance) console.log(`[extract] up to ${extractWorkers(deps.extract)} extract job(s) at once`);
   // The AI budget meter of the worker's own model calls (#2382): an extraction counts against its org as the system.
@@ -2196,6 +2205,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (settled > 0) console.log(`[crm-order-shipment-stale] settled ${settled} stale shipments in ${orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmOrderShipmentStale, CRM_SHIPMENT_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Batch 1-click and scheduled B2B company enrichment (#9546): probes HTTPS public company websites and MST outside transactions.
+    await boss.work<CrmEnrichmentBatchJob>(QUEUES.crmEnrichmentBatchScan, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runCrmEnrichmentBatchJob(
+        { runtime: deps.runtime, defaultTaxLimiter: batchTaxLimiter, websiteProbe: batchWebsiteProbe },
+        job.data.orgId,
+        job.data.runId,
+      );
+    });
+    // Every 30 minutes, settles stale batch runs, prunes erased/expired run results, and dispatches due weekly/biweekly enrichment scans (#9546).
+    await boss.work(QUEUES.crmEnrichmentBatchSweep, { batchSize: 1 }, async () => {
+      const { staleSettled, prunedRuns, scrubbedEntries, started } = await sweepCrmEnrichmentBatches({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+      });
+      if (staleSettled > 0 || prunedRuns > 0 || scrubbedEntries > 0 || started > 0) {
+        console.log(
+          `[crm-enrichment-sweep] settled=${staleSettled} pruned=${prunedRuns} scrubbed=${scrubbedEntries} started=${started}`,
+        );
+      }
+    });
+    await boss.schedule(QUEUES.crmEnrichmentBatchSweep, CRM_ENRICHMENT_SWEEP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
@@ -2203,6 +2234,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.crmOrderShipmentTrack);
     await dropCron(QUEUES.crmZnsStale);
     await dropCron(QUEUES.crmOrderShipmentStale);
+    await dropCron(QUEUES.crmEnrichmentBatchSweep);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -4918,6 +4950,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (sign && row.type === 'sign.envelope.inspect_queued') {
                 await enqueueSignInspect(boss, row.org_id, String(row.payload.envelopeId));
               }
+              if (sign && row.type === 'sign.envelope.prep_pages_queued') {
+                await deps.runtime.execute('sign.envelope.prep_pages', row.payload, {
+                  actor: { type: 'system', component: 'sign.worker' },
+                  orgId: row.org_id,
+                  idempotencyKey: `prep_pages:${row.event_id}`,
+                });
+              }
               if (sign && row.type === 'sign.envelope.document_inspect_queued') {
                 await enqueueSignDocumentInspect(
                   boss,
@@ -5560,6 +5599,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     retryBackoff: true,
                   },
                 );
+              }
+              if (crm && row.type === 'crm.enrichment.batch_scan_requested') {
+                const runId = String(row.payload.run_id ?? row.payload.runId ?? '');
+                if (!runId) return null;
+                return boss.send(QUEUES.crmEnrichmentBatchScan, { orgId: row.org_id, runId } satisfies CrmEnrichmentBatchJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.crmEnrichmentBatchScan, runId),
+                  retryLimit: 0,
+                  expireInSeconds: 1800,
+                });
               }
               if (social && row.type === 'social.link_preview.requested') {
                 const previewId = String(row.payload.preview_id);
