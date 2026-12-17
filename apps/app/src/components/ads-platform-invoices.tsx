@@ -47,7 +47,8 @@ export function AdsPlatformInvoices({
     staleTime: 60_000,
   });
 
-  const invoiceIds = (query.data?.map((i) => i.id) ?? []).slice(0, 200);
+  const invoices = (query.data ?? []).slice(0, 200);
+  const invoiceIds = invoices.map((i) => i.id);
   const statusQuery = useQuery({
     ...orpc.adInvoicePosting.postingStatus.queryOptions({
       input: { adInvoiceIds: invoiceIds },
@@ -60,7 +61,7 @@ export function AdsPlatformInvoices({
   if (!supported) return null;
 
   const byMonth = new Map<string, AdInvoiceView[]>();
-  for (const inv of query.data ?? []) {
+  for (const inv of invoices) {
     const list = byMonth.get(inv.month) ?? [];
     list.push(inv);
     byMonth.set(inv.month, list);

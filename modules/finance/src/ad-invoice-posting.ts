@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sql } from 'kysely';
 import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
 import { type AdInvoicePostingRequest, type JournalVoucherRequest, type AdInvoicePostingSource } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
@@ -45,29 +46,31 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   let supplierPartyId = (source as any).supplierPartyId ?? null;
 
   if (!supplierPartyId) {
-    let searchName = '';
-    if (source.provider === 'meta_ads' || source.provider === 'metawrite_ads') searchName = 'Meta';
-    else if (source.provider === 'google_ads' || source.provider === 'googlewrite_ads') searchName = 'Google';
-    else if (source.provider === 'tiktok_ads' || source.provider === 'tiktokwrite_ads') searchName = 'TikTok';
-    else if (source.provider === 'linkedin_ads') searchName = 'LinkedIn';
-    else if (source.provider === 'x_ads' || source.provider === 'xwrite_ads') searchName = 'Twitter';
+    let searchNames: string[] = [];
+    if (source.provider === 'meta_ads' || source.provider === 'metawrite_ads') searchNames = ['meta', 'meta platforms', 'facebook', 'facebook ireland', 'facebook ireland ltd', 'facebook ireland limited', 'meta platforms ireland limited'];
+    else if (source.provider === 'google_ads' || source.provider === 'googlewrite_ads') searchNames = ['google', 'google asia pacific', 'google asia pacific pte. ltd.', 'google llc'];
+    else if (source.provider === 'tiktok_ads' || source.provider === 'tiktokwrite_ads') searchNames = ['tiktok', 'tiktok pte. ltd.', 'tiktok pte ltd'];
+    else if (source.provider === 'linkedin_ads') searchNames = ['linkedin', 'linkedin ireland', 'linkedin singapore'];
+    else if (source.provider === 'x_ads' || source.provider === 'xwrite_ads') searchNames = ['twitter', 'x corp', 'x corp.'];
     
-    if (searchName) {
-      const party = await ctx.trx
+    if (searchNames.length > 0) {
+      const parties = await ctx.trx
         .selectFrom('ludy_kernel.party')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('name', 'ilike', `%${searchName}%`)
-        .limit(1)
-        .executeTakeFirst();
-      if (party) {
-        supplierPartyId = party.id;
+        .where(sql<boolean>`lower(trim(name)) in (${sql.join(searchNames)})`)
+        .limit(2)
+        .execute();
+      if (parties.length === 1 && parties[0]) {
+        supplierPartyId = parties[0].id;
+      } else if (parties.length > 1) {
+        throw new DomainError('PARTY_REQUIRED', 422, 'Có nhiều hơn một đối tượng khớp với nhà cung cấp nền tảng. Vui lòng kiểm tra lại danh bạ.');
       }
     }
   }
 
   if (!supplierPartyId) {
-    throw new DomainError('PARTY_REQUIRED', 422, 'Hạch toán vào tài khoản 331 cần chọn đối tượng (nhà cung cấp). Hãy tạo một đối tượng nhà cung cấp (ví dụ: Meta, Google, TikTok) trước khi hạch toán hóa đơn này.');
+    throw new DomainError('PARTY_REQUIRED', 422, 'Hạch toán vào tài khoản 331 cần chọn đối tượng (nhà cung cấp). Hãy tạo một đối tượng nhà cung cấp (ví dụ: Meta, Google, TikTok) với tên chính xác trước khi hạch toán hóa đơn này.');
   }
 
   let lines;
@@ -121,8 +124,6 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
 
   };
 }
-
-import { sql } from 'kysely';
 
 import { defineQuery } from '@ludy/kernel-runtime';
 import { zFinanceAdInvoicePostingStatusRequest, type FinanceAdInvoicePostingStatusResult } from '@ludy/kernel-contract';

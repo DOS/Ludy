@@ -225,7 +225,7 @@ suite('general journal vouchers (#888)', () => {
     // Create a Meta party for provider 'meta_ads'
     const metaPartyId = randomUUID();
     await admin(async (c) => {
-      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, search) VALUES ($1, $2, 'organization', 'Meta Platforms', 'meta')`, [o.orgId, metaPartyId]);
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Meta Platforms')`, [o.orgId, metaPartyId]);
     });
 
     const adInvoiceId = randomUUID();

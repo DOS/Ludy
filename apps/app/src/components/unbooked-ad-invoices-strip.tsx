@@ -11,6 +11,7 @@ import { orpc, client, errorMessage } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { monthLabel } from '../lib/period-lock.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
+import { installedModules } from '../lib/org-modules.ts';
 import type { AdAccountView, AdInvoiceView } from '@ludy/kernel-contract';
 
 export function AdInvoicePostingBadge({
@@ -36,6 +37,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   
   const [preparing, setPreparing] = useState(false);
   const [prepared, setPrepared] = useState<any>(null);
+  const [confirmedRate, setConfirmedRate] = useState<number | undefined>(undefined);
   const [rate, setRate] = useState<string>('');
   
   const prepareMut = useMutation(orpc.journalVoucher.prepare.mutationOptions());
@@ -66,6 +68,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
           ...(parsedRate !== undefined ? { rate: parsedRate } : {}) 
         } 
       });
+      setConfirmedRate(parsedRate);
       setPrepared(req);
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -80,8 +83,8 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       setPreparing(true);
       await client.inbox.request({
         command: 'finance.journal_voucher.record',
-        idempotencyKey: `ad-invoice-post:${invoice.id}:${rate || 'vnd'}`,
-        input: { adInvoicePosting: { adInvoiceId: invoice.id, ...(rate ? { rate: Number(rate.replace(',', '.')) } : {}) } },
+        idempotencyKey: `ad-invoice-post:${invoice.id}:${confirmedRate ?? 'vnd'}`,
+        input: { adInvoicePosting: { adInvoiceId: invoice.id, ...(confirmedRate !== undefined ? { rate: confirmedRate } : {}) } },
       });
       queryClient.invalidateQueries({ queryKey: orpc.adInvoicePosting.postingStatus.key() });
       toast(t('submitSuccess'), 'success');
@@ -172,7 +175,7 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
   const org = useQuery(orpc.org.get.queryOptions());
 
   const canEnter = canEnterVoucher(org.data?.role);
-  const financeOn = org.data?.installedModules?.includes('finance');
+  const financeOn = installedModules().includes('finance');
   
   const accountsQuery = useQuery({
     ...orpc.ads.accounts.queryOptions(),
@@ -192,9 +195,9 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
     const account = accounts[i];
     if (!account || !q.data) return [];
     return q.data.map(inv => ({ invoice: inv, account }));
-  });
+  }).slice(0, 200);
 
-  const invoiceIds = allInvoices.map(x => x.invoice.id).slice(0, 200);
+  const invoiceIds = allInvoices.map(x => x.invoice.id);
   
   const statusQuery = useQuery({
     ...orpc.adInvoicePosting.postingStatus.queryOptions({
