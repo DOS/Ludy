@@ -164,7 +164,7 @@ jobs:
             [ "${runs_for_head:-0}" -gt 0 ] 2>/dev/null
           }
           skip_superseded() {
-            echo "::notice::$SHA is no longer the head of dev and its CI is not green ($1); skipping this release, the newer commit's run deploys"
+            echo "::notice::$SHA is no longer the head of dev and its CI is not green yet ($1); skipping this release, the newer commit's run deploys"
             echo 'skip=true' >> "$GITHUB_OUTPUT"
             echo "Skipped: superseded by a newer \`dev\` commit ($1)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -180,7 +180,12 @@ jobs:
               if [ "$status" != completed ]; then pending+=("$name"); elif [ "$conclusion" != success ]; then failed+=("$name: $conclusion"); fi
             done <<<"$REQUIRED"
             if ((${#failed[@]} > 0)); then
-              if superseded; then skip_superseded "${failed[*]}"; fi
+              # The newer head's deploy run can show up a few seconds after its push cancelled this commit's CI.
+              for _ in 1 2 3; do
+                if superseded; then skip_superseded "${failed[*]}"; fi
+                [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ] && [[ "${failed[*]}" == *cancelled* ]] || break
+                sleep 15
+              done
               printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1
             fi
             if ((${#pending[@]} == 0)); then echo 'every required check passed'; break; fi
