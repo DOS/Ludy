@@ -11,5 +11,5 @@ const APP_DISPLAY_NAME: Record<string, string> = {
 export async function openApp(page: Page, name: string): Promise<void> {
   const targetName = APP_DISPLAY_NAME[name] ?? name;
   const nav = page.getByRole('navigation', { name: 'Ứng dụng' });
-  await nav.getByRole('link', { name: targetName, exact: true }).click();
+  await nav.getByRole('link', { name: new RegExp('^' + targetName), exact: false }).click();
 }
