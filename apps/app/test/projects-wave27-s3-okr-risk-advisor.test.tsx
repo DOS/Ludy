@@ -124,6 +124,14 @@ vi.mock('@ludy/ui/components/dialog', () => ({
   DialogTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
 }));
 
+// Install scoped DOM before loading react-dom/client so React 19 registers event handlers cleanly.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { OkrDeliveryRiskDialog } = await import('../src/components/projects/okr-delivery-risk-dialog.tsx');
 const { OverviewOkrCard } = await import('../src/components/projects/overview-okr-card.tsx');
 const { HrOkrPanel, currentDefaultQuarter } = await import('../src/components/hr-okr-panel.tsx');
@@ -292,10 +300,12 @@ describe('Wave 27 Slice 3: OkrDeliveryRiskDialog, mounts, and i18n (#9638)', () 
     const deferred = createDeferred<ProjectOkrRiskBriefResult>();
     state.mutationHandlers.set('projects.okrRiskBrief', () => deferred.promise);
 
-    const harness = createScopedDomHarness();
-    const { createRoot } = await import('react-dom/client');
-    const container = harness.container as unknown as FakeDomNode;
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
     try {
       await act(async () => {
@@ -316,20 +326,20 @@ describe('Wave 27 Slice 3: OkrDeliveryRiskDialog, mounts, and i18n (#9638)', () 
       expect(container.textContent).not.toContain('Mở rộng 200 SME');
       expect(container.textContent).not.toContain('Cổng thanh toán SME');
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      harness.cleanup();
+      await domHarness.teardownScopedDom();
     }
   });
 
   it('mounts Vy OKR risk trigger cleanly in OverviewOkrCard and HrOkrPanel (manager + projects ON only)', () => {
     const goalList: ProjectGoalListResult = {
       goalsEnabled: true,
+      canToggleGoals: true,
+      canCreateGoals: true,
+      hrAvailable: true,
+      hrOkrOptions: [],
       goals: [
         {
           id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-          orgId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
           parentGoalId: null,
           title: 'Mục tiêu Q3',
           description: null,
@@ -340,23 +350,30 @@ describe('Wave 27 Slice 3: OkrDeliveryRiskDialog, mounts, and i18n (#9638)', () 
           quarter: '2026-Q3',
           targetDate: '2026-09-30',
           progressMode: 'manual',
-          manualProgressPct: 40,
+          metricType: 'percent',
+          manualProgressPct: '40',
           targetValue: null,
           currentValue: null,
           unit: null,
-          computedProgressPct: 40,
-          linkedCount: 1,
+          computedProgressPct: '40',
+          visibleDoneCount: 0,
+          visibleTotalCount: 0,
+          childGoalCount: 0,
           staleCheckin: false,
           lastCheckinAt: null,
           lastCheckinNote: null,
+          lastCheckinBy: null,
+          lastCheckinByName: null,
+          hrOkrObjectiveId: null,
+          hrOkrKeyResultId: null,
           hrAlignment: null,
           canEdit: true,
+          canReassignOwner: true,
+          links: [],
           createdAt: '2026-07-01T00:00:00.000Z',
           updatedAt: '2026-07-10T00:00:00.000Z',
         },
       ],
-      hrOkrAvailable: true,
-      hrOkrOptions: [],
     };
     state.client.setQueryData(
       ['projects', 'goal', 'list', { includeArchived: false, includeHrOptions: false }],

@@ -165,6 +165,7 @@ test('Wave 27 Slice 3: @Vy Company OKR Delivery Risk Advisor dialog, Portfolio d
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto(overviewPath);
   await page.waitForLoadState('networkidle');
+  await expect(page.getByTestId('overview-okr-vy-risk-btn')).toBeVisible();
   problems.push(...(await auditCurrentPage(page, 'mobile 360 overview', true)));
 
   const triggerBox = await page.getByTestId('overview-okr-vy-risk-btn').boundingBox();

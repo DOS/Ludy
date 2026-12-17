@@ -567,6 +567,7 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       if (
         project.status !== 'archived' &&
         project.hrAlignment?.accessible &&
+        project.hrAlignment.scope === 'company' &&
         project.hrAlignment.objectiveId !== null &&
         project.hrAlignment.objectiveTitle !== null
       ) {

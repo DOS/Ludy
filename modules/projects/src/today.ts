@@ -818,7 +818,7 @@ export const projectsToday = defineQuery({
       if (hrAvailable && objectives.length > 0) {
         const activeObjectiveIds = new Set(
           objectives
-            .filter((o) => o.status !== 'completed' && o.status !== 'archived')
+            .filter((o) => o.scope === 'company' && o.status !== 'completed' && o.status !== 'archived')
             .map((o) => o.id),
         );
         okrSlipRows = okrSlipRes.rows

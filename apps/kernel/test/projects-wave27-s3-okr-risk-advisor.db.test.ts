@@ -181,12 +181,12 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
       title: 'Overdue Integration Task',
       assigneePositionId: null,
       status: 'todo',
-      due: '2026-07-01T09:00:00+07:00',
+      due: '2025-01-10T02:00:00.000Z',
     });
     await exec(owner, 'projects.milestone.create', {
       projectId: orgProjId,
       name: 'Past Due UAT Gate',
-      targetOn: '2026-07-05',
+      targetOn: '2025-01-15',
     });
 
     // Private slipping project visible ONLY to owner (NOT outsiderAdmin, NOT memberOwner) linked to sharedObjId
@@ -202,7 +202,7 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
       title: 'Secret Overdue Task',
       assigneePositionId: null,
       status: 'todo',
-      due: '2026-07-02T09:00:00+07:00',
+      due: '2025-01-11T02:00:00.000Z',
     });
 
     // Private slipping project visible ONLY to owner linked to privateOnlyObjId

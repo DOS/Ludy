@@ -101,67 +101,55 @@ function OkrDeliveryRiskDialogContent({
   const [actionError, setActionError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
-  const baseMutationOpts = orpc.projects.okrRiskBrief.mutationOptions();
-  const baseMutationFn = baseMutationOpts.mutationFn;
-
-  const generateBrief = useMutation({
-    ...baseMutationOpts,
-    mutationFn: async (vars: {
-      input: { language: 'vi' | 'en'; quarter?: string; objectiveId?: string };
-      originOrg: string;
-      originEpoch: number;
-      seq: number;
-    }) => {
-      if (typeof baseMutationFn !== 'function') {
-        throw new Error('okrRiskBrief mutation unavailable');
-      }
-      const res = await (
-        baseMutationFn as (input: {
-          language: 'vi' | 'en';
-          quarter?: string;
-          objectiveId?: string;
-        }) => Promise<ProjectOkrRiskBriefResult>
-      )(vars.input);
-      return { res, originOrg: vars.originOrg, originEpoch: vars.originEpoch, seq: vars.seq };
-    },
-    onSuccess: ({ res, originOrg, originEpoch, seq }) => {
-      if (
-        requestSeqRef.current !== seq ||
-        (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef)) ||
-        getCacheEpoch(queryClient) !== originEpoch
-      ) {
-        return;
-      }
-      setBrief(res);
-      setActionError(null);
-      setCopyStatus(null);
-    },
-    onError: (err, vars) => {
-      if (
-        requestSeqRef.current !== vars.seq ||
-        (vars.originOrg !== '' && !isSameOrgContext(vars.originOrg, activeSlugRef)) ||
-        getCacheEpoch(queryClient) !== vars.originEpoch
-      ) {
-        return;
-      }
-      setActionError(errorMessage(err));
-    },
-  });
+  const generateBrief = useMutation(
+    orpc.projects.okrRiskBrief.mutationOptions({
+      onMutate: () => {
+        const seq = requestSeqRef.current + 1;
+        requestSeqRef.current = seq;
+        return {
+          originOrg: activeSlugRef.current,
+          originEpoch: getCacheEpoch(queryClient),
+          seq,
+        };
+      },
+      onSuccess: (res, _vars, context) => {
+        const originOrg = context?.originOrg ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const seq = context?.seq ?? requestSeqRef.current;
+        if (
+          requestSeqRef.current !== seq ||
+          (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef)) ||
+          getCacheEpoch(queryClient) !== originEpoch
+        ) {
+          return;
+        }
+        setBrief(res);
+        setActionError(null);
+        setCopyStatus(null);
+      },
+      onError: (err, _vars, context) => {
+        const originOrg = context?.originOrg ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const seq = context?.seq ?? requestSeqRef.current;
+        if (
+          requestSeqRef.current !== seq ||
+          (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef)) ||
+          getCacheEpoch(queryClient) !== originEpoch
+        ) {
+          return;
+        }
+        setActionError(errorMessage(err));
+      },
+    }),
+  );
 
   const triggerFetch = () => {
-    const seq = requestSeqRef.current + 1;
-    requestSeqRef.current = seq;
     setActionError(null);
     setCopyStatus(null);
     generateBrief.mutate({
-      input: {
-        language: locale,
-        ...(quarter ? { quarter } : {}),
-        ...(objectiveId ? { objectiveId } : {}),
-      },
-      originOrg: slug,
-      originEpoch: getCacheEpoch(queryClient),
-      seq,
+      language: locale,
+      ...(quarter ? { quarter } : {}),
+      ...(objectiveId ? { objectiveId } : {}),
     });
   };
 
@@ -185,20 +173,13 @@ function OkrDeliveryRiskDialogContent({
     }
     if (!fetchedOnMountRef.current) {
       fetchedOnMountRef.current = true;
-      const seq = requestSeqRef.current + 1;
-      requestSeqRef.current = seq;
       generateMutate({
-        input: {
-          language: locale,
-          ...(quarter ? { quarter } : {}),
-          ...(objectiveId ? { objectiveId } : {}),
-        },
-        originOrg: slug,
-        originEpoch: getCacheEpoch(queryClient),
-        seq,
+        language: locale,
+        ...(quarter ? { quarter } : {}),
+        ...(objectiveId ? { objectiveId } : {}),
       });
     }
-  }, [initialBrief, generateMutate, locale, quarter, objectiveId, slug]);
+  }, [initialBrief, generateMutate, locale, quarter, objectiveId]);
 
   const handleCopy = async () => {
     if (!brief) return;

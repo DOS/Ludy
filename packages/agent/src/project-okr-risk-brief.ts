@@ -332,7 +332,11 @@ export function projectOkrRiskBriefPrompt(input: ProjectOkrRiskBriefInput): stri
                 `${p.completionPct}% done`,
                 `${p.overdueTasks} overdue`,
                 `${p.slippingMilestones} late milestones`,
-                p.budgetStatus === 'warning_80' || p.budgetStatus === 'over_100' ? `budget ${p.budgetStatus}` : null,
+                p.budgetStatus === 'over_100'
+                  ? 'budget exceeded'
+                  : p.budgetStatus === 'warning_80'
+                    ? 'budget warning'
+                    : null,
                 p.targetOn ? `target ${p.targetOn}` : null,
               ].filter(Boolean);
               return `"${cleanName(p.name)}" (${pParts.join(', ')})`;

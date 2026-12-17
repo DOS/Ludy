@@ -514,32 +514,36 @@ export const projectsOkrRiskBriefInputs = defineQuery({
 
     const goalRowsPromise: Promise<GoalOkrProjectRow[]> = goalsEnabled
       ? sql<GoalOkrProjectRow>`
-          SELECT DISTINCT ON (p.id, g.hr_okr_objective_id)
-            p.id,
-            p.name,
-            p.status,
-            p.visibility,
-            p.health_status,
-            p.target_on,
-            p.billing_mode,
-            p.budget_amount,
-            p.budget_currency,
-            p.budget_hours,
-            p.updated_at,
-            g.hr_okr_objective_id AS goal_hr_okr_objective_id
-          FROM ludy_projects.project p
-          JOIN ludy_projects.project_goal_link gl
-            ON gl.org_id = p.org_id
-           AND gl.project_id = p.id
-          JOIN ludy_projects.project_goal g
-            ON g.org_id = gl.org_id
-           AND g.id = gl.goal_id
-          WHERE p.org_id = ${ctx.orgId}::uuid
-            AND NOT p.is_template
-            AND p.status <> 'archived'
-            AND g.status <> 'archived'
-            AND g.hr_okr_objective_id = ANY(${targetObjectiveIds}::uuid[])
-          ORDER BY p.id, g.hr_okr_objective_id, g.updated_at DESC
+          SELECT *
+          FROM (
+            SELECT DISTINCT ON (p.id, g.hr_okr_objective_id)
+              p.id,
+              p.name,
+              p.status,
+              p.visibility,
+              p.health_status,
+              p.target_on,
+              p.billing_mode,
+              p.budget_amount,
+              p.budget_currency,
+              p.budget_hours,
+              p.updated_at,
+              g.hr_okr_objective_id AS goal_hr_okr_objective_id
+            FROM ludy_projects.project p
+            JOIN ludy_projects.project_goal_link gl
+              ON gl.org_id = p.org_id
+             AND gl.project_id = p.id
+            JOIN ludy_projects.project_goal g
+              ON g.org_id = gl.org_id
+             AND g.id = gl.goal_id
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND NOT p.is_template
+              AND p.status <> 'archived'
+              AND g.status <> 'archived'
+              AND g.hr_okr_objective_id = ANY(${targetObjectiveIds}::uuid[])
+            ORDER BY p.id, g.hr_okr_objective_id, g.updated_at DESC
+          ) dedup
+          ORDER BY dedup.target_on ASC NULLS LAST, dedup.updated_at DESC, dedup.id DESC
           LIMIT ${fetchLimit}`.execute(ctx.trx).then((res) => res.rows)
       : Promise.resolve([]);
 
@@ -689,10 +693,12 @@ export const projectsOkrRiskBriefInputs = defineQuery({
       });
 
       if (isSlipping) totalSlippingProjects += 1;
-      totalOverdueTasks += overdueTasks;
-      totalSlippingMilestones += slippingMilestones;
-      if (budgetStatus === 'warning_80' || budgetStatus === 'over_100') {
-        totalBudgetAlertProjects += 1;
+      if (p.status !== 'done') {
+        totalOverdueTasks += overdueTasks;
+        totalSlippingMilestones += slippingMilestones;
+        if (budgetStatus === 'warning_80' || budgetStatus === 'over_100') {
+          totalBudgetAlertProjects += 1;
+        }
       }
 
       projectFactById.set(p.id, {
