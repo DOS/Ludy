@@ -419,7 +419,7 @@ function webGuidanceKeyForHref(href: string): MessageKey {
 
 /**
  * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
- * when available; web-only items always display read-only guidance (never external Linking.openURL).
+ * when available; web-only items always display read-only guidance without external URL launches.
  */
 export function resolveActionFeedNavigation(
   item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
