@@ -98,6 +98,51 @@ export async function scrubRemovedInboundBundles(
   return targetIds.length;
 }
 
+// Invalidates pending deal_inbound Dy action bundles whose conversation just received a newer inbound customer message (#9313).
+export async function scrubSupersededInboundBundles(
+  ctx: CommandContext,
+  targets: {
+    cutoffByConversation: ReadonlyMap<string, Date | null>;
+    excludingMessageIds?: readonly string[];
+  },
+): Promise<number> {
+  if (targets.cutoffByConversation.size === 0) return 0;
+  const entries = [...targets.cutoffByConversation.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const convIds = entries.map(([id]) => id);
+  const cutoffs = entries.map(([, cutoff]) => (cutoff ? cutoff.toISOString() : null));
+  const exclIds = [...new Set(targets.excludingMessageIds ?? [])];
+  // Serialize against concurrent builtin and MCP deal_inbound bundle staging/approval before locking rows.
+  await acquireDyBundleConvLocks(ctx, convIds);
+  const { rows: targetRows } = await sql<{ id: string }>`
+    SELECT b.id
+    FROM ludy_crm.dy_action_bundle b
+    JOIN ROWS FROM (pg_catalog.unnest(${convIds}::uuid[]), pg_catalog.unnest(${cutoffs}::timestamptz[])) AS t(conversation_id, cutoff_at)
+      ON b.conversation_id = t.conversation_id
+    WHERE b.org_id = ${ctx.orgId}::uuid
+      AND b.source_kind = 'deal_inbound'
+      AND b.status = 'pending'
+      AND (t.cutoff_at IS NULL OR b.source_occurred_at < t.cutoff_at)
+      ${
+        exclIds.length > 0
+          ? sql`AND NOT (b.source_id = ANY(${exclIds}::uuid[]))
+                AND NOT (b.context_message_ids && ${exclIds}::uuid[])`
+          : sql``
+      }
+    ORDER BY b.id
+    FOR UPDATE OF b`.execute(ctx.trx);
+  if (targetRows.length === 0) return 0;
+  const targetIds = targetRows.map((r) => r.id);
+  await sql`
+    UPDATE ludy_crm.dy_action_bundle
+    SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
+        status = 'dismissed',
+        decided_at = ${ctx.now},
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND id = ANY(${targetIds}::uuid[])`.execute(ctx.trx);
+  return targetIds.length;
+}
+
 // Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
 export async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
   const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);

@@ -350,6 +350,11 @@ async function loadConversationInbound(
       AND m.direction = 'in'
       AND m.platform_removed_at IS NULL
       AND m.hidden_at IS NULL
+      AND NOT m.from_bot
+      AND (
+        (m.kind = 'email' AND m.sender_verified IS TRUE)
+        OR (m.kind = 'direct' AND m.sender_verified IS NOT FALSE)
+      )
       AND m.body <> ''
     ORDER BY m.seq DESC
     LIMIT ${DY_GATE_MESSAGES_MAX}`.execute(ctx.trx);

@@ -8,7 +8,7 @@
 //   - crm.dy_bundle.dismiss    Human CRM editor dismisses a pending bundle.
 //   - crm.dy_bundle.queue_generate  R2 external marker queueing built-in AI bundle generation cleanly via outbox relay.
 //   - crm.dy_bundle.expire     System TTL sweep marking expired pending bundles.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -68,6 +68,7 @@ interface BundleQueryRow {
   source_id: string;
   source_occurred_at: Date;
   source_version: string | null;
+  context_message_ids?: string[] | null;
   origin: DyBundleOrigin;
   coworker: DyBundleCoworker;
   tainted: boolean;
@@ -156,6 +157,7 @@ export interface StageDyBundleParams {
   sourceKind: DyBundleSourceKind;
   sourceId: string;
   sourceOccurredAt: string;
+  hasExplicitSourceOccurredAt?: boolean;
   idempotencyKey: string | null;
   expectedSourceVersion?: string | null;
   contextMessageIds?: readonly string[];
@@ -416,6 +418,215 @@ async function lockAndVerifyDealParties(
   return { canonicalPartyId: dealParty.canonicalId };
 }
 
+interface InboundContextMessageRow {
+  id: string;
+  conversation_id: string;
+  seq: number;
+  direction: string;
+  body: string;
+  platform_removed_at: Date | null;
+  hidden_at: Date | null;
+}
+
+async function fetchInboundContextMessages(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  conversationId: string,
+  checkIds: readonly string[],
+): Promise<InboundContextMessageRow[]> {
+  if (checkIds.length === 0) return [];
+  const { rows } = await sql<InboundContextMessageRow>`
+    SELECT id, conversation_id, seq, direction, body, platform_removed_at, hidden_at
+    FROM ludy_kernel.conversation_message
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND conversation_id = ${conversationId}::uuid
+      AND id = ANY(${checkIds}::uuid[])
+    ORDER BY id`.execute(ctx.trx);
+  return rows;
+}
+
+function qualifyingInboundCustomerWhere(opts?: {
+  historyCutoffSql?: RawBuilder<unknown>;
+  allowHistorySync?: boolean;
+}): RawBuilder<unknown> {
+  const historyClause = opts?.allowHistorySync
+    ? sql`TRUE`
+    : opts?.historyCutoffSql
+      ? sql`(NOT m.is_history_sync OR m.sent_at > ${opts.historyCutoffSql})`
+      : sql`NOT m.is_history_sync`;
+  return sql`
+    m.direction = 'in'
+    AND m.platform_removed_at IS NULL
+    AND m.hidden_at IS NULL
+    AND NOT m.from_bot
+    AND ${historyClause}
+    AND (
+      (m.kind = 'email' AND m.sender_verified IS TRUE)
+      OR (m.kind = 'direct' AND m.sender_verified IS NOT FALSE)
+    )
+  `;
+}
+
+async function latestActiveVerifiedInboundSeq(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  conversationId: string,
+  sourceOccurredAt: string,
+): Promise<number> {
+  const { rows } = await sql<{ seq: number }>`
+    SELECT m.seq
+    FROM ludy_kernel.conversation_message m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.conversation_id = ${conversationId}::uuid
+      AND ${qualifyingInboundCustomerWhere({ historyCutoffSql: sql`${sourceOccurredAt}::timestamptz` })}
+    ORDER BY m.seq DESC
+    LIMIT 1`.execute(ctx.trx);
+  return rows[0]?.seq ?? 0;
+}
+
+async function verifyInboundBundleMessages(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  opts: {
+    conversationId: string;
+    sourceId: string;
+    contextIds: readonly string[];
+    origin: DyBundleOrigin;
+    expectedVersion: string | null;
+    sourceOccurredAt: string;
+    checkNewerSeq: boolean;
+    newerMessageText: string;
+    changedVersionText: string;
+  },
+): Promise<{ srcMsgs: InboundContextMessageRow[]; foundById: Map<string, InboundContextMessageRow> }> {
+  const requiredIds = new Set<string>([
+    ...(opts.origin === 'builtin' ? [opts.sourceId] : []),
+    ...opts.contextIds,
+  ]);
+  const checkIds = [...new Set([opts.sourceId, ...opts.contextIds])].sort();
+  const srcMsgs = await fetchInboundContextMessages(ctx, opts.conversationId, checkIds);
+  const foundById = new Map(srcMsgs.map((m) => [m.id, m]));
+  for (const reqId of requiredIds) {
+    if (!foundById.has(reqId)) {
+      throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn nguồn hoặc ngữ cảnh của gợi ý hành động');
+    }
+  }
+  for (const msgRow of srcMsgs) {
+    if (msgRow.direction !== 'in' || msgRow.platform_removed_at !== null || msgRow.hidden_at !== null) {
+      throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Tin nhắn nguồn hoặc ngữ cảnh đã bị xóa hoặc không còn hợp lệ');
+    }
+  }
+  if (opts.expectedVersion !== null && srcMsgs.length > 0) {
+    const versionMsgs =
+      opts.contextIds.length > 0
+        ? opts.contextIds.map((id) => foundById.get(id)).filter((m): m is InboundContextMessageRow => m !== undefined)
+        : srcMsgs;
+    if (versionMsgs.length > 0 && computeInboundSourceVersion(versionMsgs) !== opts.expectedVersion) {
+      throw new DomainError('CONTENT_CHANGED', 409, opts.changedVersionText);
+    }
+  }
+  if (opts.checkNewerSeq && srcMsgs.length > 0) {
+    const maxCoveredSeq = srcMsgs.reduce((max, r) => (r.seq > max ? r.seq : max), 0);
+    if ((await latestActiveVerifiedInboundSeq(ctx, opts.conversationId, opts.sourceOccurredAt)) > maxCoveredSeq) {
+      throw new DomainError('CONTENT_CHANGED', 409, opts.newerMessageText);
+    }
+  }
+  return { srcMsgs, foundById };
+}
+
+async function findStaleInboundBundleIds(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  pendingInboundRows: ReadonlyArray<BundleQueryRow>,
+): Promise<Set<string>> {
+  const rows = pendingInboundRows.filter((r) => r.source_kind === 'deal_inbound' && r.status === 'pending' && r.conversation_id !== null);
+  const staleIds = new Set<string>();
+  if (rows.length === 0) return staleIds;
+
+  const convIds = [...new Set(rows.map((r) => r.conversation_id!))];
+  const allCheckIds = [...new Set(rows.flatMap((r) => [r.source_id, ...(r.context_message_ids ?? [])]))];
+  const pairMap = new Map<string, { conversationId: string; occurredAt: string }>();
+  for (const r of rows) {
+    const occurredAt = isoOf(r.source_occurred_at);
+    const key = `${r.conversation_id!}:${occurredAt}`;
+    if (!pairMap.has(key)) pairMap.set(key, { conversationId: r.conversation_id!, occurredAt });
+  }
+  const pairs = [...pairMap.values()];
+  const pairConvIds = pairs.map((p) => p.conversationId);
+  const pairCutoffs = pairs.map((p) => p.occurredAt);
+
+  const [msgsRes, latestSeqRes] = await Promise.all([
+    sql<InboundContextMessageRow>`
+      SELECT id, conversation_id, seq, direction, body, platform_removed_at, hidden_at
+      FROM ludy_kernel.conversation_message
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND conversation_id = ANY(${convIds}::uuid[])
+        AND id = ANY(${allCheckIds}::uuid[])`.execute(ctx.trx),
+    sql<{ conversation_id: string; cutoff_iso: string; max_seq: number | null }>`
+      SELECT p.conversation_id,
+             to_char(p.cutoff_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS cutoff_iso,
+             latest.seq AS max_seq
+      FROM ROWS FROM (
+        pg_catalog.unnest(${pairConvIds}::uuid[]),
+        pg_catalog.unnest(${pairCutoffs}::timestamptz[])
+      ) AS p(conversation_id, cutoff_at)
+      LEFT JOIN LATERAL (
+        SELECT m.seq
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = p.conversation_id
+          AND ${qualifyingInboundCustomerWhere({ historyCutoffSql: sql`p.cutoff_at` })}
+        ORDER BY m.seq DESC
+        LIMIT 1
+      ) AS latest ON true`.execute(ctx.trx),
+  ]);
+
+  const byConvAndId = new Map<string, Map<string, InboundContextMessageRow>>();
+  for (const m of msgsRes.rows) {
+    let convMap = byConvAndId.get(m.conversation_id);
+    if (!convMap) {
+      convMap = new Map();
+      byConvAndId.set(m.conversation_id, convMap);
+    }
+    convMap.set(m.id, m);
+  }
+  const maxSeqByPair = new Map<string, number>();
+  for (const r of latestSeqRes.rows) {
+    maxSeqByPair.set(`${r.conversation_id}:${r.cutoff_iso}`, r.max_seq ?? 0);
+  }
+
+  for (const row of rows) {
+    const convId = row.conversation_id!;
+    const pairKey = `${convId}:${isoOf(row.source_occurred_at)}`;
+    const convMap = byConvAndId.get(convId);
+    const contextIds = [...new Set(row.context_message_ids ?? [])];
+    const requiredIds = row.origin === 'builtin' ? [...new Set([row.source_id, ...contextIds])] : contextIds;
+    if (requiredIds.some((id) => !convMap?.has(id))) {
+      staleIds.add(row.id);
+      continue;
+    }
+    const checkIds = [...new Set([row.source_id, ...contextIds])];
+    const matched = checkIds.map((id) => convMap?.get(id)).filter((m): m is InboundContextMessageRow => m !== undefined);
+    if (matched.some((m) => m.direction !== 'in' || m.platform_removed_at !== null || m.hidden_at !== null)) {
+      staleIds.add(row.id);
+      continue;
+    }
+    if (row.source_version !== null && matched.length > 0) {
+      const versionMsgs =
+        contextIds.length > 0
+          ? contextIds.map((id) => convMap?.get(id)).filter((m): m is InboundContextMessageRow => m !== undefined)
+          : matched;
+      if (versionMsgs.length > 0 && computeInboundSourceVersion(versionMsgs) !== row.source_version) {
+        staleIds.add(row.id);
+        continue;
+      }
+    }
+    if (matched.length > 0) {
+      const maxCoveredSeq = matched.reduce((max, r) => (r.seq > max ? r.seq : max), 0);
+      if ((maxSeqByPair.get(pairKey) ?? 0) > maxCoveredSeq) {
+        staleIds.add(row.id);
+      }
+    }
+  }
+  return staleIds;
+}
+
 async function visibleMeetingPairs(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'query' | 'installed' | 'appEnabled'>,
   checks: ReadonlyArray<{ meetingId: string; dealId: string; requireDealLink: boolean }>,
@@ -502,49 +713,63 @@ export async function stageDyBundleRow(
 
   if (params.sourceKind === 'deal_inbound' && effectiveConversationId) {
     // Hold SHARED conversation-bundle lock through INSERT/commit so concurrent event.removed / edit /
-    // partial purge either completes first (seen in fresh SELECT below) or waits in scrubRemovedInboundBundles.
+    // partial purge / new customer message either completes first (seen in fresh SELECT below) or waits in scrub helpers.
     // Plain SELECT without FOR SHARE avoids both MCP UPDATE-RLS rejection and conversation_message <-> advisory lock cycles.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, effectiveConversationId)}, 0))`.execute(ctx.trx);
     const contextIds = [...new Set(params.contextMessageIds ?? [])];
-    const requiredIds = new Set<string>([
-      ...(params.origin === 'builtin' ? [params.sourceId] : []),
-      ...contextIds,
-    ]);
-    const checkIds = [...new Set([params.sourceId, ...requiredIds])].sort();
-    const { rows: srcMsgs } = await sql<{
-      id: string;
-      direction: string;
-      body: string;
-      platform_removed_at: Date | null;
-      hidden_at: Date | null;
-    }>`
-      SELECT id, direction, body, platform_removed_at, hidden_at
-      FROM ludy_kernel.conversation_message
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND conversation_id = ${effectiveConversationId}::uuid
-        AND id = ANY(${checkIds}::uuid[])
-      ORDER BY id`.execute(ctx.trx);
-    const foundById = new Map(srcMsgs.map((m) => [m.id, m]));
-    for (const reqId of requiredIds) {
-      if (!foundById.has(reqId)) {
-        throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn nguồn hoặc ngữ cảnh của gợi ý hành động');
-      }
-    }
-    for (const msgRow of srcMsgs) {
-      if (msgRow.direction !== 'in' || msgRow.platform_removed_at !== null || msgRow.hidden_at !== null) {
-        throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Tin nhắn nguồn hoặc ngữ cảnh đã bị xóa hoặc không còn hợp lệ');
-      }
-    }
+    const { srcMsgs } = await verifyInboundBundleMessages(ctx, {
+      conversationId: effectiveConversationId,
+      sourceId: params.sourceId,
+      contextIds,
+      origin: params.origin,
+      expectedVersion: params.origin === 'builtin' ? (params.expectedSourceVersion ?? null) : null,
+      sourceOccurredAt: params.sourceOccurredAt,
+      checkNewerSeq: params.origin === 'builtin',
+      newerMessageText: 'Hội thoại vừa có tin nhắn mới từ khách hàng trước khi lưu gợi ý',
+      changedVersionText: 'Tin nhắn khách hàng đã thay đổi trước khi lưu gợi ý',
+    });
     if (params.origin === 'builtin') {
-      const freshInboundVersion = computeInboundSourceVersion(srcMsgs);
-      if (params.expectedSourceVersion && freshInboundVersion !== params.expectedSourceVersion) {
-        throw new DomainError('CONTENT_CHANGED', 409, 'Tin nhắn khách hàng đã thay đổi trước khi lưu gợi ý');
-      }
-      resolvedSourceVersion = freshInboundVersion;
-      storedContextMessageIds = [...new Set([params.sourceId, ...contextIds])];
-    } else if (srcMsgs.length > 0) {
       resolvedSourceVersion = computeInboundSourceVersion(srcMsgs);
-      storedContextMessageIds = srcMsgs.map((m) => m.id);
+      storedContextMessageIds = [...new Set([params.sourceId, ...contextIds])];
+    } else {
+      const checkIds = [...new Set([params.sourceId, ...contextIds])].sort();
+      if (params.hasExplicitSourceOccurredAt) {
+        const { rows: newerRows } = await sql<{ hit: number }>`
+          SELECT 1 AS hit
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND m.conversation_id = ${effectiveConversationId}::uuid
+            AND ${qualifyingInboundCustomerWhere({ historyCutoffSql: sql`${params.sourceOccurredAt}::timestamptz` })}
+            AND (CASE WHEN m.kind = 'email' THEN m.received_at ELSE m.sent_at END) > ${params.sourceOccurredAt}::timestamptz
+            ${checkIds.length > 0 ? sql`AND NOT (m.id = ANY(${checkIds}::uuid[]))` : sql``}
+          LIMIT 1`.execute(ctx.trx);
+        if (newerRows[0]) {
+          throw new DomainError('CONTENT_CHANGED', 409, 'Hội thoại vừa có tin nhắn mới từ khách hàng trước khi lưu gợi ý');
+        }
+      }
+      const { rows: latestMsgs } = await sql<{ id: string; body: string }>`
+        SELECT m.id, m.body
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ${effectiveConversationId}::uuid
+          AND ${qualifyingInboundCustomerWhere({ allowHistorySync: true })}
+        ORDER BY m.seq DESC
+        LIMIT 20`.execute(ctx.trx);
+      const snapshotById = new Map<string, { id: string; body: string }>();
+      if (latestMsgs[0]) {
+        snapshotById.set(latestMsgs[0].id, { id: latestMsgs[0].id, body: latestMsgs[0].body });
+      }
+      for (const m of srcMsgs) {
+        if (snapshotById.size < 20) snapshotById.set(m.id, { id: m.id, body: m.body });
+      }
+      for (const m of latestMsgs) {
+        if (snapshotById.size < 20) snapshotById.set(m.id, { id: m.id, body: m.body });
+      }
+      const snapshotMsgs = [...snapshotById.values()];
+      if (snapshotMsgs.length > 0) {
+        resolvedSourceVersion = computeInboundSourceVersion(snapshotMsgs);
+        storedContextMessageIds = snapshotMsgs.map((m) => m.id);
+      }
     }
   }
 
@@ -870,6 +1095,7 @@ export const dyBundleList = defineQuery({
                b.source_id,
                b.source_occurred_at,
                b.source_version,
+               b.context_message_ids,
                b.origin,
                b.coworker,
                b.tainted,
@@ -913,7 +1139,13 @@ export const dyBundleList = defineQuery({
       const meetingChecks = rows
         .filter((r: BundleQueryRow) => r.source_kind === 'meeting_published')
         .map((r: BundleQueryRow) => ({ meetingId: r.source_id, dealId: r.deal_id, requireDealLink: r.origin !== 'mcp' }));
-      const { visibleKeys, versionsByKey } = await visibleMeetingPairs(ctx, meetingChecks);
+      const [{ visibleKeys, versionsByKey }, staleInboundIds] = await Promise.all([
+        visibleMeetingPairs(ctx, meetingChecks),
+        findStaleInboundBundleIds(
+          ctx,
+          rows.filter((r: BundleQueryRow) => r.source_kind === 'deal_inbound' && r.status === 'pending'),
+        ),
+      ]);
 
       for (const row of rows) {
         if (row.source_kind === 'meeting_published') {
@@ -922,6 +1154,8 @@ export const dyBundleList = defineQuery({
           if (row.status === 'pending' && row.source_version !== null && versionsByKey.get(pairKey) !== row.source_version) {
             continue;
           }
+        } else if (staleInboundIds.has(row.id)) {
+          continue;
         }
         visibleRows.push(row);
         if (visibleRows.length >= input.limit) break;
@@ -945,7 +1179,9 @@ interface BundleApproveRow {
   conversation_id: string | null;
   source_kind: DyBundleSourceKind;
   source_id: string;
+  source_occurred_at: Date;
   source_version: string | null;
+  context_message_ids: string[];
   origin: DyBundleOrigin;
   status: DyBundleStatus;
   items: unknown;
@@ -1015,7 +1251,7 @@ export const dyBundleApprove = defineCommand({
     // Unlocked pre-read to fail fast and discover target FK IDs before locking in canonical order:
     // deal -> conversation -> party (FOR SHARE) -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
     const preRowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_version, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
     const preRow = preRowRes.rows[0];
@@ -1072,23 +1308,17 @@ export const dyBundleApprove = defineCommand({
     });
     if (preRow.source_kind === 'deal_inbound' && preRow.conversation_id) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, preRow.conversation_id)}, 0))`.execute(ctx.trx);
-      const srcMsg = await sql<{
-        platform_removed_at: Date | null;
-        hidden_at: Date | null;
-      }>`
-        SELECT platform_removed_at, hidden_at
-        FROM ludy_kernel.conversation_message
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND conversation_id = ${preRow.conversation_id}::uuid
-          AND id = ${preRow.source_id}::uuid
-        LIMIT 1`.execute(ctx.trx);
-      const msgRow = srcMsg.rows[0];
-      if (preRow.origin === 'builtin' && !msgRow) {
-        throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn nguồn của gợi ý hành động');
-      }
-      if (msgRow && (msgRow.platform_removed_at !== null || msgRow.hidden_at !== null)) {
-        throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Tin nhắn nguồn đã bị xóa hoặc không còn hợp lệ');
-      }
+      await verifyInboundBundleMessages(ctx, {
+        conversationId: preRow.conversation_id,
+        sourceId: preRow.source_id,
+        contextIds: [...new Set(preRow.context_message_ids ?? [])],
+        origin: preRow.origin,
+        expectedVersion: preRow.source_version,
+        sourceOccurredAt: isoOf(preRow.source_occurred_at),
+        checkNewerSeq: true,
+        newerMessageText: 'Khách hàng vừa gửi tin nhắn mới; vui lòng dùng gợi ý mới thay cho gợi ý cũ',
+        changedVersionText: 'Tin nhắn khách hàng đã thay đổi; vui lòng dùng gợi ý mới thay cho gợi ý cũ',
+      });
     }
 
     let meetingRestricted = false;
@@ -1111,7 +1341,7 @@ export const dyBundleApprove = defineCommand({
 
     // Lock dy_action_bundle LAST so we match conversation_erase / purge / message removal / deal_delete / meeting_copies_clear order.
     const rowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_version, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);

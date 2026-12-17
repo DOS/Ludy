@@ -6,6 +6,8 @@
 -- 3. Restate ludy_kernel.mcp_write_row_ok whole from 20270525050000 adding INSERT-only pending tainted
 --    ludy_crm.dy_action_bundle staging under mcp_engage_write.
 -- 4. Restate ludy_kernel.org_purge whole from 20270526190000 adding ludy_crm.dy_action_bundle before ludy_crm.deal.
+-- 5. Add insert-only from_bot and is_history_sync flags on ludy_kernel.conversation_message so deterministic Dy bundle
+--    freshness checks ignore Meta/page bot echoes and historical backfill messages accurately.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -790,3 +792,11 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
+
+-- ---------------------------------------------------------------------------
+-- 5. Conversation message provenance flags (from_bot, is_history_sync)
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE ludy_kernel.conversation_message
+  ADD COLUMN IF NOT EXISTS from_bot boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_history_sync boolean NOT NULL DEFAULT false;

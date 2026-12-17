@@ -227,6 +227,7 @@ export async function runDyBundleEval(
 
   let queued = 0;
   let staged = 0;
+  let skippedStale = 0;
   for (const c of evalResult.candidates) {
     if (evalResult.aiAllowed && deps.hasAiWriter) {
       const queuedRes = await deps.runtime.execute<{ queued: boolean }>(
@@ -248,27 +249,40 @@ export async function runDyBundleEval(
       // Zero LLM calls when AI is off, over budget, or no writer configured: deterministic template fallback.
       const fallback = buildFallbackDyBundle(c.facts);
       const candidateVersion = c.sourceVersion ?? expectedSourceVersion;
-      const stagedRes = await deps.runtime.execute<{ created: boolean }>(
-        'crm.dy_bundle.stage',
-        {
-          dealId: c.dealId,
-          partyId: c.partyId,
-          conversationId: c.conversationId,
-          sourceKind: c.sourceKind,
-          sourceId: c.sourceId,
-          sourceOccurredAt: c.sourceOccurredAt,
-          idempotencyKey: c.bundleKey,
-          ...(candidateVersion ? { expectedSourceVersion: candidateVersion } : {}),
-          ...(c.contextMessageIds.length > 0 ? { contextMessageIds: c.contextMessageIds } : {}),
-          items: fallback,
-        },
-        ctx,
-      );
-      if (stagedRes.created) staged += 1;
+      try {
+        const stagedRes = await deps.runtime.execute<{ created: boolean }>(
+          'crm.dy_bundle.stage',
+          {
+            dealId: c.dealId,
+            partyId: c.partyId,
+            conversationId: c.conversationId,
+            sourceKind: c.sourceKind,
+            sourceId: c.sourceId,
+            sourceOccurredAt: c.sourceOccurredAt,
+            idempotencyKey: c.bundleKey,
+            ...(candidateVersion ? { expectedSourceVersion: candidateVersion } : {}),
+            ...(c.contextMessageIds.length > 0 ? { contextMessageIds: c.contextMessageIds } : {}),
+            items: fallback,
+          },
+          ctx,
+        );
+        if (stagedRes.created) staged += 1;
+      } catch (error) {
+        if (error instanceof DomainError && STALE_SOURCE_CODES.has(error.code)) {
+          skippedStale += 1;
+          continue;
+        }
+        throw error;
+      }
     }
   }
 
-  return { outcome: queued > 0 ? 'queued_ai' : 'staged_fallback', staged, queued, woken: 0 };
+  return {
+    outcome: queued > 0 ? 'queued_ai' : staged === 0 && skippedStale > 0 ? 'skip_source_changed' : 'staged_fallback',
+    staged,
+    queued,
+    woken: 0,
+  };
 }
 
 export interface DyBundleGenerateDeps {

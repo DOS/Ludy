@@ -13,7 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DyBundleWriter } from '@ludy/agent';
+import { DyBundleWriter, buildFallbackDyBundle } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -100,8 +100,8 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       rt.query<T>(name, input, { actor: asUser(userId), orgId });
 
     await exec<PipelineStage[]>(owner, 'crm.pipeline.setup', {});
-    const stages = await rows<{ id: string; kind: string }>(
-      `SELECT id, kind FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC`,
+    const stages = await rows<{ id: string; kind: string; name: string }>(
+      `SELECT id, kind, name FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC`,
       [orgId],
     );
     const openStage = stages.find((s) => s.kind === 'open')!;
@@ -1436,5 +1436,426 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     expect(pass2Row.items.dealNote?.summary).toContain('[đã xóa]');
     expect(pass2Row.items.dealNote?.summary).not.toContain('lan9313@khach.test');
     expect(pass2Row.items.proposedTask?.title).toBe('Rà soát điều khoản chung');
+  });
+
+  it('invalidates superseded pending bundles on new customer inbound message, keeps AI debounce, and blocks mid-AI stale staging', async () => {
+    const o = await setupOrg();
+    const partyId = await o.party('Chị Thảo Đổi Yêu Cầu', 'thao-supersede@khach.test');
+    const nowMs = Date.now();
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fbConn,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-sup-1',
+            messageId: 'ext-sup-a',
+            direction: 'in',
+            contact: { id: 'fb-sup-thao', name: 'Chị Thảo' },
+            text: 'Đặt giúp chị 500 hộp gói tiêu chuẩn nhé.',
+            at: new Date(nowMs - 180_000).toISOString(),
+            verified: true,
+          },
+          {
+            kind: 'direct',
+            threadId: 'th-sup-race',
+            messageId: 'ext-sup-race-1',
+            direction: 'in',
+            contact: { id: 'fb-sup-race', name: 'Chị Thảo Race' },
+            text: 'Báo giá giúp chị 300 hộp gói tiêu chuẩn nhé.',
+            at: new Date(nowMs - 180_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'test-sup-ingest-init' }, orgId: o.orgId },
+    );
+
+    const msgs = await rows<{ id: string; conversation_id: string; external_message_id: string }>(
+      `SELECT id, conversation_id, external_message_id
+         FROM ludy_kernel.conversation_message
+        WHERE org_id = $1 AND external_message_id = ANY($2::text[])`,
+      [o.orgId, ['ext-sup-a', 'ext-sup-race-1']],
+    );
+    const msgA = msgs.find((r) => r.external_message_id === 'ext-sup-a')!;
+    const msgRace1 = msgs.find((r) => r.external_message_id === 'ext-sup-race-1')!;
+    await rows(
+      `UPDATE ludy_kernel.conversation
+          SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false
+        WHERE org_id = $1 AND id = ANY($3::uuid[])`,
+      [o.orgId, partyId, [msgA.conversation_id, msgRace1.conversation_id]],
+    );
+    const deal = await o.deal(partyId, 'Deal Superseded Inbound', msgA.conversation_id);
+    const dealRace = await o.deal(partyId, 'Deal Mid-AI Race Inbound', msgRace1.conversation_id);
+
+    const engageGrant = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, coworker)
+       VALUES ($1, $2, $3, $4, 'External Dy', 'ext.example.test', ARRAY['ludy.read', 'ludy.engage.write']::text[], $5, now(), now() + interval '30 days', $3, 'company', 'sales')`,
+      [o.orgId, engageGrant, o.owner, `client-sup-${engageGrant}`, `oauth-sup-${engageGrant}`],
+    );
+    const engageActor: UserActor = {
+      type: 'user',
+      userId: o.owner,
+      aal: 'aal1',
+      mcp: {
+        grantId: engageGrant,
+        clientId: `client-sup-${engageGrant}`,
+        clientName: 'External Dy',
+        scopes: ['ludy.read', 'ludy.engage.write'],
+        kind: 'company',
+      },
+    };
+
+    // 1. Stage 1 already-applied MCP bundle (must stay applied) + 1 pending builtin bundle + 1 pending MCP bundle on th-sup-1.
+    const appliedRes = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        conversationId: msgA.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: msgA.id,
+        idempotencyKey: 'sup-applied-stays',
+        dealNote: { summary: 'Đã ghi nhận yêu cầu ban đầu 500 hộp', nextStep: null, dueOn: null },
+      },
+      { actor: engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedRes.id, applyItems: ['deal_note'] });
+
+    const evalA = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      {
+        orgId: o.orgId,
+        eventId: randomUUID(),
+        sourceKind: 'deal_inbound',
+        payload: {
+          conversationId: msgA.conversation_id,
+          messageId: msgA.id,
+          kind: 'direct',
+          provider: 'facebook_page',
+          partyId,
+          occurredAt: new Date(nowMs - 180_000).toISOString(),
+          isAutoReply: false,
+          fromBot: false,
+          senderVerified: true,
+          isHistorySync: false,
+        },
+      },
+    );
+    expect(evalA).toEqual({ outcome: 'queued_ai', staged: 0, queued: 1, woken: 0 });
+    const genEventA = (
+      await rows<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'sourceId' = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [o.orgId, msgA.id],
+      )
+    )[0]!;
+    let writerCalls = 0;
+    const writer = new DyBundleWriter(AI_CONFIG, async () => {
+      writerCalls += 1;
+      return {
+        output: {
+          dealNoteSummary: 'Khách đặt 500 hộp gói tiêu chuẩn.',
+          dealNextStep: 'Chốt đơn 500 hộp',
+          replySubject: null,
+          replyBody: 'Em xác nhận đơn 500 hộp gói tiêu chuẩn của Chị Thảo ạ.',
+          taskTitle: 'Đóng gói 500 hộp cho Chị Thảo',
+          taskDescription: 'Chuẩn bị đơn 500 hộp.',
+        },
+        usage: { inputTokens: 80, outputTokens: 60 },
+      };
+    });
+    const genResA = await runDyBundleGenerate(
+      { runtime: worker, dyBundleWriter: writer, meter: systemMeter(worker, {}) },
+      { orgId: o.orgId, ...(genEventA.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
+    );
+    expect(genResA).toEqual({ outcome: 'staged_ai', created: true });
+    expect(writerCalls).toBe(1);
+
+    const mcpPendingRes = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        conversationId: msgA.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: msgA.id,
+        idempotencyKey: 'sup-mcp-pending',
+        proposedTask: { title: 'Gọi xác nhận đơn 500 hộp', description: null, dueOn: null },
+      },
+      { actor: engageActor, orgId: o.orgId },
+    );
+
+    const pendingBefore = await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id, status: 'pending' });
+    expect(pendingBefore.bundles).toHaveLength(2);
+    const builtinBundleId = pendingBefore.bundles.find((b) => b.origin === 'builtin')!.id;
+
+    // 2. Bot noise, unverified direct message, and old history-sync backfill MUST NOT invalidate valid pending bundles.
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fbConn,
+        observedAt: new Date(nowMs - 5_000).toISOString(),
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-sup-1',
+            messageId: 'ext-sup-old-backfill',
+            direction: 'in',
+            contact: { id: 'fb-sup-thao', name: 'Chị Thảo' },
+            text: 'Tin nhắn lịch sử từ hôm qua.',
+            at: new Date(nowMs - DAY_MS).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'test-sup-backfill' }, orgId: o.orgId },
+    );
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fbConn,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-sup-1',
+            messageId: 'ext-sup-bot-noise',
+            direction: 'in',
+            contact: { id: 'fb-sup-thao', name: 'Chị Thảo' },
+            text: 'Tin nhắn tự động từ bot.',
+            at: new Date(nowMs - 120_000).toISOString(),
+            fromBot: true,
+            verified: true,
+          },
+          {
+            kind: 'direct',
+            threadId: 'th-sup-1',
+            messageId: 'ext-sup-unverified-noise',
+            direction: 'in',
+            contact: { id: 'fb-sup-thao', name: 'Chị Thảo' },
+            text: 'Tin chưa xác minh.',
+            at: new Date(nowMs - 110_000).toISOString(),
+            verified: false,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'test-sup-noise' }, orgId: o.orgId },
+    );
+    expect((await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id, status: 'pending' })).bundles).toHaveLength(2);
+
+    // 3. New real customer inbound message B arrives within 10 minutes cancelling the 500-box order:
+    //    both pending bundles (builtin + MCP) immediately become dismissed + scrubbed, applied bundle survives,
+    //    list returns empty, approve rejects, and evaluating msgB keeps 10m AI debounce (0 extra LLM calls).
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.fbConn,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-sup-1',
+            messageId: 'ext-sup-b',
+            direction: 'in',
+            contact: { id: 'fb-sup-thao', name: 'Chị Thảo' },
+            text: 'Khoan đã em ơi, hủy đơn 500 hộp giúp chị nhé!',
+            at: new Date(nowMs - 60_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'test-sup-ingest-b' }, orgId: o.orgId },
+    );
+    const msgB = (
+      await rows<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = 'ext-sup-b'`,
+        [o.orgId],
+      )
+    )[0]!;
+
+    const afterMsgB = await rows<{ id: string; status: string; items: unknown }>(
+      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [appliedRes.id, builtinBundleId, mcpPendingRes.id]],
+    );
+    expect(afterMsgB.find((r) => r.id === appliedRes.id)?.status).toBe('applied');
+    expect(JSON.stringify(afterMsgB.find((r) => r.id === appliedRes.id)?.items)).toContain('Đã ghi nhận yêu cầu ban đầu 500 hộp');
+    for (const staleId of [builtinBundleId, mcpPendingRes.id]) {
+      const row = afterMsgB.find((r) => r.id === staleId)!;
+      expect(row.status).toBe('dismissed');
+      expect(JSON.stringify(row.items)).not.toContain('500 hộp');
+      expect(JSON.stringify(row.items)).toContain('[đã xóa]');
+    }
+    expect((await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id, status: 'pending' })).bundles).toEqual([]);
+    await expect(o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: builtinBundleId })).rejects.toMatchObject({
+      status: 409,
+      code: 'BUNDLE_NOT_PENDING',
+    });
+
+    const evalB = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      {
+        orgId: o.orgId,
+        eventId: randomUUID(),
+        sourceKind: 'deal_inbound',
+        payload: {
+          conversationId: msgA.conversation_id,
+          messageId: msgB.id,
+          kind: 'direct',
+          provider: 'facebook_page',
+          partyId,
+          occurredAt: new Date(nowMs - 60_000).toISOString(),
+          isAutoReply: false,
+          fromBot: false,
+          senderVerified: true,
+          isHistorySync: false,
+        },
+      },
+    );
+    expect(evalB.outcome).toBe('skip_debounced');
+    expect(writerCalls).toBe(1);
+
+    // 4. Mid-AI generation race: msgRace2 arrives while DyBundleWriter is running on msgRace1 -> stage blocks saving cleanly.
+    const evalRace1 = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      {
+        orgId: o.orgId,
+        eventId: randomUUID(),
+        sourceKind: 'deal_inbound',
+        payload: {
+          conversationId: msgRace1.conversation_id,
+          messageId: msgRace1.id,
+          kind: 'direct',
+          provider: 'facebook_page',
+          partyId,
+          occurredAt: new Date(nowMs - 180_000).toISOString(),
+          isAutoReply: false,
+          fromBot: false,
+          senderVerified: true,
+          isHistorySync: false,
+        },
+      },
+    );
+    expect(evalRace1).toEqual({ outcome: 'queued_ai', staged: 0, queued: 1, woken: 0 });
+    const genRaceEvent = (
+      await rows<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'sourceId' = $2
+          ORDER BY created_at DESC LIMIT 1`,
+        [o.orgId, msgRace1.id],
+      )
+    )[0]!;
+    const midAiWriter = new DyBundleWriter(AI_CONFIG, async (prompt) => {
+      // Simulate customer msgRace2 arriving while AI is thinking.
+      await worker.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: o.fbConn,
+          events: [
+            {
+              kind: 'direct',
+              threadId: 'th-sup-race',
+              messageId: 'ext-sup-race-2',
+              direction: 'in',
+              contact: { id: 'fb-sup-race', name: 'Chị Thảo Race' },
+              text: 'Hủy báo giá 300 hộp giúp chị nhé!',
+              at: new Date(nowMs - 30_000).toISOString(),
+              verified: true,
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test-sup-mid-ai' }, orgId: o.orgId },
+      );
+      expect(prompt.prompt).toContain('300 hộp');
+      return {
+        output: {
+          dealNoteSummary: 'Khách hỏi báo giá 300 hộp.',
+          dealNextStep: 'Gửi báo giá 300 hộp',
+          replySubject: null,
+          replyBody: 'Em gửi báo giá 300 hộp ạ.',
+          taskTitle: 'Gửi báo giá 300 hộp',
+          taskDescription: null,
+        },
+        usage: { inputTokens: 80, outputTokens: 60 },
+      };
+    });
+    const genRaceRes = await runDyBundleGenerate(
+      { runtime: worker, dyBundleWriter: midAiWriter, meter: systemMeter(worker, {}) },
+      { orgId: o.orgId, ...(genRaceEvent.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
+    );
+    expect(genRaceRes).toEqual({ outcome: 'skip_source_changed', created: false });
+    expect((await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`, [o.orgId, dealRace.id]))[0]?.n).toBe(0);
+
+    // Explicit stale sourceOccurredAt on MCP stage rejects CONTENT_CHANGED (409), while current trigger timestamp (even with sourceId=conversationId) succeeds.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealRace.id,
+          conversationId: msgRace1.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: msgRace1.id,
+          sourceOccurredAt: new Date(nowMs - 180_000).toISOString(),
+          idempotencyKey: 'sup-mcp-stale-occurred-at',
+          dealNote: { summary: 'Stale 300 hộp proposal', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+    const mcpCurrentConvStage = await rt.execute<{ created: boolean }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealRace.id,
+        conversationId: msgRace1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: msgRace1.conversation_id,
+        sourceOccurredAt: new Date(nowMs - 30_000).toISOString(),
+        idempotencyKey: 'sup-mcp-current-conv-trigger',
+        dealNote: { summary: 'Khách đã hủy báo giá 300 hộp', nextStep: null, dueOn: null },
+      },
+      { actor: engageActor, orgId: o.orgId },
+    );
+    expect(mcpCurrentConvStage.created).toBe(true);
+
+    // 5. Belt-and-suspenders live check on list + approve if an out-of-band inbound message has higher seq than bundle context.
+    const msgRace2 = (
+      await rows<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = 'ext-sup-race-2'`,
+        [o.orgId],
+      )
+    )[0]!;
+    const raceStage2 = await worker.execute<{ created: boolean; bundle: { id: string } }>(
+      'crm.dy_bundle.stage',
+      {
+        dealId: dealRace.id,
+        partyId,
+        conversationId: msgRace1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: msgRace2.id,
+        sourceOccurredAt: new Date().toISOString(),
+        idempotencyKey: 'sup-race-2-fresh',
+        contextMessageIds: [msgRace1.id, msgRace2.id],
+        items: buildFallbackDyBundle({
+          sourceKind: 'deal_inbound',
+          deal: { title: dealRace.title, stage: o.openStage.name, amount: dealRace.amount, expectedClose: null, contactName: 'Chị Thảo Race' },
+          conversationId: msgRace1.conversation_id,
+          meeting: null,
+          inbound: { channel: 'facebook_page', subject: null, messages: ['Hủy báo giá 300 hộp giúp chị nhé!'] },
+          quote: null,
+        }),
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.test' }, orgId: o.orgId },
+    );
+    expect(raceStage2.created).toBe(true);
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (
+         org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted
+       ) VALUES ($1, $2, $3, $4, 'direct', 99, 'in', now(), now(), 'contact', 'Cho chị đổi sang 50 hộp thôi nhé.', true)`,
+      [o.orgId, randomUUID(), msgRace1.conversation_id, o.fbConn],
+    );
+    expect((await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: dealRace.id, status: 'pending' })).bundles).toEqual([]);
+    await expect(o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: raceStage2.bundle.id })).rejects.toMatchObject({
+      status: 409,
+      code: 'CONTENT_CHANGED',
+    });
   });
 });

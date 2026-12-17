@@ -196,7 +196,7 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles } from './conversation-erase.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -1216,6 +1216,8 @@ async function ingestEvents(
     removedConversationIds: [],
     editedMessageIds: [],
     editedConversationIds: [],
+    supersededMessageIds: [],
+    supersededCutoffByConv: new Map(),
   };
   for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
     const { event, eventNanos } = events[eventIdx]!;
@@ -1286,9 +1288,17 @@ async function ingestEvents(
       }
     }
   }
-  if (bundleScrubQueue.removedMessageIds.length > 0 || bundleScrubQueue.editedMessageIds.length > 0) {
+  if (
+    bundleScrubQueue.removedMessageIds.length > 0 ||
+    bundleScrubQueue.editedMessageIds.length > 0 ||
+    bundleScrubQueue.supersededCutoffByConv.size > 0
+  ) {
     // Acquire crm.dy_bundle_conv locks across ALL affected conversations in sorted order before locking any dy_action_bundle row.
-    await acquireDyBundleConvLocks(ctx, [...bundleScrubQueue.removedConversationIds, ...bundleScrubQueue.editedConversationIds]);
+    await acquireDyBundleConvLocks(ctx, [
+      ...bundleScrubQueue.removedConversationIds,
+      ...bundleScrubQueue.editedConversationIds,
+      ...bundleScrubQueue.supersededCutoffByConv.keys(),
+    ]);
     if (bundleScrubQueue.removedMessageIds.length > 0) {
       await scrubRemovedInboundBundles(ctx, {
         messageIds: bundleScrubQueue.removedMessageIds,
@@ -1300,6 +1310,12 @@ async function ingestEvents(
         messageIds: bundleScrubQueue.editedMessageIds,
         conversationIds: bundleScrubQueue.editedConversationIds,
         pendingOnly: true,
+      });
+    }
+    if (bundleScrubQueue.supersededCutoffByConv.size > 0) {
+      await scrubSupersededInboundBundles(ctx, {
+        cutoffByConversation: bundleScrubQueue.supersededCutoffByConv,
+        excludingMessageIds: bundleScrubQueue.supersededMessageIds,
       });
     }
   }
@@ -2421,6 +2437,8 @@ interface BundleScrubQueue {
   removedConversationIds: string[];
   editedMessageIds: string[];
   editedConversationIds: string[];
+  supersededMessageIds: string[];
+  supersededCutoffByConv: Map<string, Date | null>;
 }
 
 async function ingestEvent(
@@ -2964,7 +2982,9 @@ async function ingestEvent(
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
       email_refs: event.kind === 'email' ? [...new Set(event.refs ?? [])] : [],
-      sender_verified: event.kind === 'email' ? event.verified === true : null,
+      sender_verified: event.kind === 'email' ? event.verified === true : (event.verified === false ? false : null),
+      from_bot: event.direction === 'in' && event.fromBot === true,
+      is_history_sync: event.direction === 'in' && observedTs !== null,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -3044,6 +3064,16 @@ async function ingestEvent(
     !predatesResolution &&
     (event.kind === 'email' || event.kind === 'direct')
   ) {
+    const verifiedInbound = event.kind === 'email' ? event.verified === true : !unverifiedSender && event.verified !== false;
+    if (bundleScrubQueue && !event.hidden && !event.fromBot && verifiedInbound) {
+      bundleScrubQueue.supersededMessageIds.push(stored.id);
+      const prevCutoff = bundleScrubQueue.supersededCutoffByConv.get(conversation.id);
+      if (observedTs === null) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, null);
+      } else if (prevCutoff !== null && (prevCutoff === undefined || activityAt.getTime() > prevCutoff.getTime())) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, activityAt);
+      }
+    }
     const resolvedPartyId = (event.kind === 'email' ? event.verified !== true : unverifiedSender) ? null : (conversation.party_id ?? linked?.party_id ?? null);
     await ctx.emit('kernel.conversation.inbound_recorded', {
       conversationId: conversation.id,

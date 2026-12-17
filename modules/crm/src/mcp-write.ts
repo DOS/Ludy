@@ -66,6 +66,7 @@ export const mcpDyBundleStage = defineCommand({
       sourceKind: input.sourceKind,
       sourceId: input.sourceId,
       sourceOccurredAt: input.sourceOccurredAt ?? ctx.now.toISOString(),
+      hasExplicitSourceOccurredAt: input.sourceOccurredAt !== undefined,
       idempotencyKey: `mcp:${grantId}:${input.idempotencyKey}`,
       origin: 'mcp',
       coworker: 'sales',

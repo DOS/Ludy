@@ -5533,6 +5533,8 @@ export interface KernelConversationMessageTable {
   reply_draft_id: ColumnType<string | null, string | null, NotGranted>;
   reply_active_ms: ColumnType<number | null, number | null, NotGranted>;
   reply_elapsed_ms: ColumnType<number | null, number | null, NotGranted>;
+  from_bot: ColumnType<boolean, boolean | undefined, NotGranted>;
+  is_history_sync: ColumnType<boolean, boolean | undefined, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
