@@ -3323,6 +3323,51 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     });
     expect(userCtxRes.hash).toBeNull();
 
+    const noCtxRes = await checkAppDefiner(async () => {});
+    expect(noCtxRes.hash).toBeNull();
+
+    const systemCtxHash = await inAdminTx(async (admin) => {
+      await admin.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [o.orgId]);
+      await admin.query('SET LOCAL ROLE ludy_worker');
+      const r = await admin.query<{ h: string | null }>(
+        `SELECT pg_catalog.encode(ludy_meetings.org_minutes_version_sha256($1::uuid, $2::uuid), 'hex') AS h`,
+        [o.orgId, mAsked],
+      );
+      return r.rows[0]?.h ?? null;
+    });
+    expect(systemCtxHash).toBeNull();
+
+    const definerMeta = await rows<{
+      secdef: boolean;
+      config: string[] | null;
+      pub_exec: boolean;
+      auth_exec: boolean;
+      prober_exec: boolean;
+      reporter_exec: boolean;
+    }>(
+      `SELECT p.prosecdef AS secdef,
+              p.proconfig AS config,
+              pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
+              pg_catalog.has_function_privilege($1, p.oid, 'EXECUTE') AS auth_exec,
+              pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS prober_exec,
+              pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS reporter_exec
+       FROM pg_catalog.pg_proc p
+       WHERE p.oid = 'ludy_meetings.org_minutes_version_sha256(uuid,uuid)'::regprocedure`,
+      [
+        dbIds ? dbIds.role('auth_reader') : 'ludy_auth_reader',
+        dbIds ? dbIds.role('prober') : 'ludy_prober',
+        dbIds ? dbIds.role('reporter') : 'ludy_reporter',
+      ],
+    );
+    expect(definerMeta[0]).toEqual({
+      secdef: true,
+      config: ['search_path=pg_catalog, pg_temp'],
+      pub_exec: false,
+      auth_exec: false,
+      prober_exec: false,
+      reporter_exec: false,
+    });
+
     // MCP stage succeeds with asked_aloud present, and list/find/export/approve all stay consistent (no false CONTENT_CHANGED).
     const stagedAsked = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
