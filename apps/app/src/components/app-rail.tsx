@@ -4,15 +4,16 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { type AppId, type InstalledApp, APP_ICON } from '../lib/apps.ts';
+import { type AppId, type InstalledApp } from '../lib/apps.ts';
+import { APP_ICON } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 
 export interface AppRailProps {
   slug: string;
   apps: readonly InstalledApp[];
   currentAppId: AppId | null;
-  badges: Record<string, number | string | null>;
-  appDots: Record<string, boolean>;
+  badges: Partial<Record<string, number | string | null>>;
+  appDots: Partial<Record<string, boolean>>;
   vyOpen: boolean;
   onOpenVy: () => void;
   canUseVy: boolean;
@@ -34,7 +35,7 @@ export function AppRail({
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useAppRailCollapsed();
 
-  const handleAppClick = (home: string, e: React.MouseEvent) => {
+  const handleAppClick = (home: string, e: import("react").MouseEvent) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
     if (typeof document !== 'undefined' && 'startViewTransition' in document) {
       e.preventDefault();
@@ -58,7 +59,7 @@ export function AppRail({
       <div className="flex flex-1 flex-col gap-2 p-2 max-md:flex-row max-md:justify-around max-md:p-1 max-md:items-center">
         {canUseVy && (
           <Tooltip>
-            <TooltipTrigger asChild>
+            <TooltipTrigger render={
               <button
                 type="button"
                 onClick={onOpenVy}
@@ -74,8 +75,8 @@ export function AppRail({
                 {!collapsed && (
                   <span className="font-medium max-md:hidden truncate">{gmName}</span>
                 )}
-              </button>
-            </TooltipTrigger>
+              </button>}
+            />
             {collapsed && <TooltipContent side="right" className="max-md:hidden">{gmName}</TooltipContent>}
           </Tooltip>
         )}
@@ -87,7 +88,7 @@ export function AppRail({
 
           return (
             <Tooltip key={a.id}>
-              <TooltipTrigger asChild>
+              <TooltipTrigger render={
                 <Link
                   to={a.home}
                   params={{ slug }}
@@ -117,8 +118,8 @@ export function AppRail({
                       {appSwitcherLabel(a.id)} {badgeCount ? `(${badgeCount})` : showDot ? '(Unread)' : ''}
                     </span>
                   )}
-                </Link>
-              </TooltipTrigger>
+                </Link>}
+              />
               {collapsed && <TooltipContent side="right" className="max-md:hidden">{appSwitcherLabel(a.id)}</TooltipContent>}
             </Tooltip>
           );
@@ -127,17 +128,17 @@ export function AppRail({
 
       <div className="p-2 max-md:hidden">
         <Tooltip>
-          <TooltipTrigger asChild>
+          <TooltipTrigger render={
             <button
               type="button"
               onClick={() => setCollapsed(c => !c)}
               className="flex w-full items-center justify-center rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               style={{ minHeight: '44px' }}
             >
-              <NavIcon name={collapsed ? 'expand' : 'collapse'} className="size-5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right" className="max-md:hidden">{collapsed ? t('expand') : t('collapse')}</TooltipContent>
+              <NavIcon name={collapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5" />
+            </button>}
+            />
+          <TooltipContent side="right" className="max-md:hidden">{collapsed ? t('expandSidebar') : t('collapseSidebar')}</TooltipContent>
         </Tooltip>
       </div>
     </nav>

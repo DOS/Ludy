@@ -3,7 +3,7 @@
 // SSR-safe, storage-error-safe, synced across tabs, and guarded for the `[` focus shortcut.
 import { useSyncExternalStore } from 'react';
 
-export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
+const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
 
 const listeners = new Set<() => void>();
 let memoryCollapsed = false;
@@ -22,7 +22,7 @@ function parseStoredCollapsed(value: string | null): boolean {
   return value === '1' || value === 'true';
 }
 
-export function readAppRailCollapsed(): boolean {
+function readAppRailCollapsed(): boolean {
   if (storageWriteFailed) return memoryCollapsed;
   const store = localStorageOrNull();
   if (!store) return memoryCollapsed;
@@ -40,7 +40,7 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-export function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)): void {
+function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)): void {
   const resolved = typeof next === 'function' ? next(readAppRailCollapsed()) : next;
   memoryCollapsed = resolved;
   const store = localStorageOrNull();
@@ -79,7 +79,7 @@ function attachStorageSync(): void {
   };
 }
 
-export function subscribeAppRailCollapsed(listener: () => void): () => void {
+function subscribeAppRailCollapsed(listener: () => void): () => void {
   listeners.add(listener);
   attachStorageSync();
   return () => {

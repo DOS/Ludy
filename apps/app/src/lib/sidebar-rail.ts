@@ -96,9 +96,6 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
 }
 
 /** Whether the current route owns a secondary sidebar menu (an installed App or Settings). */
-export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
-  return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);
-}
 
 export interface SidebarToggleKeyLike {
   key: string;

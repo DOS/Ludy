@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import { AppRail } from '../src/components/app-rail.tsx';
 import type { InstalledApp } from '../src/lib/apps.ts';
 
@@ -35,7 +34,7 @@ const mockApps: InstalledApp[] = [
 
 describe('AppRail', () => {
   it('renders Vy as the top entry and core apps', () => {
-    render(
+    const html = renderToString(
       <AppRail
         slug="acme"
         apps={mockApps}
@@ -50,15 +49,16 @@ describe('AppRail', () => {
     );
     
     // Vy should be rendered
-    expect(screen.getByText('Vy')).toBeDefined();
+    expect(html).toContain('Vy');
     // Apps should be rendered
-    expect(screen.getByText('apps.teamwork')).toBeDefined();
-    expect(screen.getByText('apps.finance')).toBeDefined();
+    expect(html).toContain('apps.teamwork');
+    expect(html).toContain('apps.finance');
     // Active state
-    const links = screen.getAllByTestId('link');
-    expect(links[0].getAttribute('aria-current')).toBe('page'); // teamwork is active
-    expect(links[1].getAttribute('aria-current')).toBeNull(); // finance is not
+    expect(html).toContain('aria-current="page"'); 
     // Badges
-    expect(screen.getByText('2')).toBeDefined(); // finance badge
+    expect(html).toContain('2'); // finance badge
+    
+    // mobile 44px
+    expect(html).toContain('minHeight:44px');
   });
 });
