@@ -393,7 +393,7 @@ export function projectAutomationMeetingRuleProblem(
 export function projectAutomationProjectLevelRuleProblem(
   triggerEvent: string,
   conditions: ReadonlyArray<{ field: string }>,
-  actions: ReadonlyArray<{ type: string }>,
+  actions: ReadonlyArray<{ type: string; target?: string }>,
 ): string | null {
   if (!isProjectAutomationProjectLevelTrigger(triggerEvent)) {
     const goalCond = conditions.find((c) => c.field === 'goal_health');
@@ -408,7 +408,16 @@ export function projectAutomationProjectLevelRuleProblem(
   }
   const allowed: readonly string[] = PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES;
   const badAction = actions.find((a) => !allowed.includes(a.type));
-  return badAction ? `A ${triggerEvent} rule cannot run task-only action ${badAction.type}` : null;
+  if (badAction) return `A ${triggerEvent} rule cannot run task-only action ${badAction.type}`;
+  if (triggerEvent === 'budget.threshold_crossed') {
+    const badNotify = actions.find(
+      (a) => a.type === 'notify_member' && (a.target === 'assignee' || a.target === 'creator'),
+    );
+    if (badNotify) {
+      return 'A budget.threshold_crossed notify_member action requires project_owner or specific_member';
+    }
+  }
+  return null;
 }
 
 export const zProjectAutomationRule = z.object({

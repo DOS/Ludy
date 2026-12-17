@@ -27903,6 +27903,7 @@ export const en = {
       vyMetricExpenses: 'Actual expenses',
       vyMetricGrossMargin: 'Gross margin',
       vyMetricRunway: 'Estimated runway',
+      vyWeeklyBurnValue: '{amount} {currency}/wk',
       vyMetricUnset: 'Not set',
       vyScopeCreepTitle: 'Scope-creep signals detected',
       vyReasonNonBillable: 'Non-billable share above 30%',

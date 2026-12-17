@@ -169,7 +169,7 @@ describe('Wave 25 Slice 2 UI: @Vy Margin Brief Dialog & Budget Threshold Automat
     expect(managerHtml).toContain('data-testid="vy-brief-runway"');
     expect(managerHtml).toContain('0 tuần');
     expect(managerHtml).toContain('Âm biên');
-    expect(managerHtml).not.toContain('—');
+    expect(managerHtml).not.toContain('\u2014');
 
     // Non-manager payload omits internal cost/margin fields -> margin section must not render.
     const {

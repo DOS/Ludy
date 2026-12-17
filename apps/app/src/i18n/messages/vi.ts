@@ -27926,6 +27926,7 @@ export const vi = {
       vyMetricExpenses: 'Chi phí ngoài giờ công',
       vyMetricGrossMargin: 'Biên lợi nhuận gộp',
       vyMetricRunway: 'Dự kiến còn lại',
+      vyWeeklyBurnValue: '{amount} {currency}/tuần',
       vyMetricUnset: 'Chưa đặt',
       vyScopeCreepTitle: 'Tín hiệu trượt phạm vi cần lưu ý',
       vyReasonNonBillable: 'Giờ không tính phí trên 30%',

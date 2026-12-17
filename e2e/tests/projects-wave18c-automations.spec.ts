@@ -92,7 +92,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
 
     const gallery = autoDialog.getByTestId('automation-template-gallery');
     await expect(gallery).toBeVisible();
-    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(16);
+    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(17);
 
     // Keyboard navigation across ARIA role="tablist" categories
     const allTab = autoDialog.getByTestId('automation-recipe-category-tab-all');
@@ -103,7 +103,7 @@ test('Wave 18C Slice 2 Vietnamese SME Recipe Library, live KHI/NEU/THI preview &
     await page.keyboard.press('ArrowRight');
     await expect(slaTab).toHaveAttribute('aria-selected', 'true');
     await expect(slaTab).toBeFocused();
-    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(5);
+    await expect(gallery.locator('[data-testid^="automation-template-card-"]')).toHaveCount(6);
     await expect(autoDialog.getByTestId('automation-template-card-overdue_2d_escalate')).toBeVisible();
     await expect(autoDialog.getByTestId('automation-template-card-urgent_unassigned_alert')).toBeVisible();
 

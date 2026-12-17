@@ -488,28 +488,35 @@ function costAlertTierRank(tier: ProjectCostAlertTier): number {
   return 0;
 }
 
-export async function syncProjectCostAlertState(
+async function persistProjectCostAlertTransition(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
   project: Pick<
     ProjectRow,
-    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+    'id' | 'status' | 'budget_amount' | 'cost_alert_tier' | 'margin_negative_alerted'
   >,
-): Promise<ProjectMarginSummary> {
-  const [marginSummary, hiddenTasks] = await Promise.all([
-    loadProjectMarginSummary(ctx.trx, ctx.orgId, project),
-    countHiddenProjectTasks(ctx.trx, ctx.orgId, project.id),
-  ]);
-  const candidateTier = marginSummary.costAlertTier;
-  const candidateNegative = marginSummary.marginStatus === 'negative';
+): Promise<void> {
+  const hasPositiveBudget =
+    project.budget_amount !== null && money(project.budget_amount).greaterThan(0);
 
-  // When LE-restricted tasks exist in the project, visible costs are a lower bound on true cost:
-  // allow upward threshold crossings immediately, but never falsely downgrade persisted alert state.
+  // Fast path: when no positive money budget is configured and no persisted alert state needs clearing, skip DB scans.
+  if (!hasPositiveBudget && project.cost_alert_tier === 'none' && !project.margin_negative_alerted) {
+    return;
+  }
+
+  let nextTier: ProjectCostAlertTier = 'none';
+  let nextNegative = false;
+  if (hasPositiveBudget) {
+    const { rows } = await sql<{ cost_alert_tier: string; margin_negative: boolean }>`
+      SELECT cost_alert_tier, margin_negative
+        FROM ludy_projects.project_cost_alert_state(${ctx.orgId}::uuid, ${project.id}::uuid)`.execute(ctx.trx);
+    const evaluated = rows[0];
+    if (evaluated) {
+      nextTier = evaluated.cost_alert_tier as ProjectCostAlertTier;
+      nextNegative = Boolean(evaluated.margin_negative);
+    }
+  }
+
   const prevRank = costAlertTierRank(project.cost_alert_tier);
-  const candidateRank = costAlertTierRank(candidateTier);
-  const nextTier: ProjectCostAlertTier =
-    hiddenTasks > 0 && candidateRank < prevRank ? project.cost_alert_tier : candidateTier;
-  const nextNegative = hiddenTasks > 0 ? candidateNegative || project.margin_negative_alerted : candidateNegative;
-
   if (nextTier !== project.cost_alert_tier || nextNegative !== project.margin_negative_alerted) {
     await ctx.trx
       .updateTable('ludy_projects.project')
@@ -540,7 +547,27 @@ export async function syncProjectCostAlertState(
       });
     }
   }
-  return marginSummary;
+}
+
+export async function syncProjectCostAlertStateOnly(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<void> {
+  await persistProjectCostAlertTransition(ctx, project);
+}
+
+export async function syncProjectCostAlertState(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<ProjectMarginSummary> {
+  await persistProjectCostAlertTransition(ctx, project);
+  return loadProjectMarginSummary(ctx.trx, ctx.orgId, project);
 }
 
 export interface MemberProfile {

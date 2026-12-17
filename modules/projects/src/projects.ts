@@ -108,7 +108,7 @@ import {
   ownerDisplayName,
   resolveCreateMemberIds,
   stopRunningProjectTimers,
-  syncProjectCostAlertState,
+  syncProjectCostAlertStateOnly,
   taskNotFound,
   userOf,
 } from './shared.ts';
@@ -431,12 +431,10 @@ export const projectUpdate = defineCommand({
         nextDefaultCostRate !== prevDefaultCostRate ||
         row.visibility !== nextVisibility
       ) {
-        await syncProjectCostAlertState(ctx, {
+        await syncProjectCostAlertStateOnly(ctx, {
           id: row.id,
           status: row.status,
           budget_amount: nextBudgetAmount,
-          budget_currency: nextBudgetCurrency,
-          default_hourly_cost_rate: nextDefaultCostRate,
           cost_alert_tier: row.cost_alert_tier,
           margin_negative_alerted: row.margin_negative_alerted,
         });
@@ -625,6 +623,7 @@ export const projectMemberRemove = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_calendar_feed', ['revoked_at', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project', ['cost_alert_tier', 'margin_negative_alerted', 'updated_at']),
     TIME_ENTRY_STOP_WRITE,
   ],
   target: projectTarget,
@@ -651,7 +650,10 @@ export const projectMemberRemove = defineCommand({
 
     const removed = deleted !== undefined;
     if (removed && row.visibility === 'private') {
-      await stopRunningProjectTimers(ctx, row.id, { kind: 'user', userId: input.userId });
+      const stoppedIds = await stopRunningProjectTimers(ctx, row.id, { kind: 'user', userId: input.userId });
+      if (stoppedIds.length > 0) {
+        await syncProjectCostAlertStateOnly(ctx, row);
+      }
     }
     ctx.audit({ projectId: row.id, memberUserId: input.userId, removed });
     if (removed) {

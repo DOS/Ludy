@@ -226,6 +226,15 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
         actions: [{ type: 'set_status', status: 'done' }],
       }),
     ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.automation.rule.create', {
+        projectId,
+        name: 'Invalid task-only notify target on budget trigger',
+        triggerEvent: 'budget.threshold_crossed',
+        conditions: [],
+        actions: [{ type: 'notify_member', target: 'assignee' }],
+      }),
+    ).rejects.toMatchObject({ status: 422 });
 
     // Create Tier-1 budget.threshold_crossed automation rule covering notify_member, post_comms_message, emit_webhook, create_task.
     const { rule } = await exec<{ rule: ProjectAutomationRuleView }>(
@@ -313,7 +322,7 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
 
     // 3) Unrelated project edit (rename) & small expense staying in warning_80 (90%) -> ZERO duplicate events.
     await exec(org.orgId, owner.userId, 'projects.project.update', {
-      id: projectId,
+      projectId,
       name: 'Dự án Cảnh báo Ngân sách W25 (Đổi tên)',
     });
     await exec(org.orgId, owner.userId, 'projects.expense.create', {
@@ -545,7 +554,7 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
             'Biên lợi nhuận gộp đang âm -2.500.000 VND (-25%) và dự kiến còn 0 tuần.',
             'Cần rà soát chi phí và chốt phụ lục phát sinh trước khi thực hiện thêm.',
           ],
-          draftSuggestion: 'Đề xuất bổ sung dự toán cho chi phí thực 12.500.000 VND.',
+          draftSuggestion: 'Đề xuất chốt phụ lục bổ sung dự toán 10.000.000 VND trước khi triển khai tiếp.',
         },
         usage: { inputTokens: 110, outputTokens: 70 },
       }),
@@ -571,7 +580,7 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
 
     // 8) Raising budget resets alert state cleanly without firing; re-crossing 80% fires once!
     await exec(org.orgId, owner.userId, 'projects.project.update', {
-      id: projectId,
+      projectId,
       budgetAmount: '25000000.00', // 12.5M / 25M = 50% -> resets to none & false
     });
     expect(await readBudgetThresholdEvents(org.orgId, projectId)).toHaveLength(3);

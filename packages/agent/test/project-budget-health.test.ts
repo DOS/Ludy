@@ -263,7 +263,8 @@ describe('project-budget-health coworker (Wave 17B Slice 3, #8348)', () => {
     expect(nonManagerPrompt).not.toContain('Labor cost amount');
     expect(nonManagerPrompt).not.toContain('Gross margin amount');
 
-    // Grounded AI output citing exact decimal.js cost/margin/runway values passes summaryNumbersOutside.
+    // Grounded AI output citing exact decimal.js cost/margin/runway values passes summaryNumbersOutside,
+    // while draftSuggestion stays strictly client-safe (no internal cost/margin amounts).
     const grounded = verifyProjectBudgetHealthAiOutput(
       {
         sentences: [
@@ -271,11 +272,59 @@ describe('project-budget-health coworker (Wave 17B Slice 3, #8348)', () => {
           'Biên lợi nhuận gộp đang ở mức -2.000.000,5 VND (-20%) với tốc độ chi 6.000.000,25 VND mỗi tuần và dự kiến còn 0 tuần.',
           'Dự án có 1 việc quá hạn nên cần rà soát chi phí và chốt phụ lục phát sinh trước khi làm tiếp.',
         ],
-        draftSuggestion: 'Đề xuất phụ lục ngân sách do chi phí thực đạt 12.000.000,5 VND.',
+        draftSuggestion: 'Đề xuất phụ lục phát sinh cho dự án: đã ghi 17 giờ tính phí (4.000.000 VND).',
       },
       marginInput,
     );
     expect(grounded).not.toBeNull();
+    expect(detVi.draftSuggestion).not.toContain('12.000.000');
+    expect(detVi.draftSuggestion).not.toContain('-2.000.000');
+
+    // Refuses client-facing draftSuggestion that leaks internal actual cost or margin wording/numbers.
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Tổng chi phí thực tế là 12.000.000,50 VND gồm 4.000.000 VND nhân công và 8.000.000,50 VND chi phí ngoài giờ công.',
+            'Biên lợi nhuận gộp đang ở mức -2.000.000,5 VND (-20%) và dự kiến còn 0 tuần.',
+            'Dự án có 1 việc quá hạn nên cần rà soát chi phí.',
+          ],
+          draftSuggestion: 'Đề xuất bổ sung dự toán vì chi phí thực tế đạt 12.000.000,5 VND.',
+        },
+        marginInput,
+      ),
+    ).toBeNull();
+
+    // Refuses flipped-sign negative margin (claiming positive margin when actual gross margin is negative).
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Tổng chi phí thực tế là 12.000.000,50 VND.',
+            'Biên lợi nhuận gộp đạt 2.000.000,5 VND (20%) rất khả quan.',
+            'Dự án có 1 việc quá hạn.',
+          ],
+          draftSuggestion: null,
+        },
+        marginInput,
+      ),
+    ).toBeNull();
+
+    // Deterministic healthy brief omits margin claims when cost telemetry is absent (non-manager / zero-setup).
+    const healthyNoCost = buildDeterministicProjectBudgetHealthBrief({
+      ...sampleInput,
+      metrics: {
+        ...watchMetrics,
+        burnPct: '40.0',
+        hoursBurnPct: '40.0',
+        nonBillableRatioPct: '10.0',
+        overdueTaskCount: 0,
+        scopeCreepSignal: false,
+        scopeCreepReasons: [],
+      },
+    });
+    expect(healthyNoCost.riskStatus).toBe('healthy');
+    expect(healthyNoCost.summaryBullets[2]).not.toContain('biên lợi nhuận');
 
     // Invented cost/margin figure is refused by summaryNumbersOutside.
     expect(

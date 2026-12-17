@@ -136,60 +136,71 @@ export function projectsTodayItemsOf(
           hasExplicitCostRate: budgetRow.hasExplicitCostRate ?? false,
         },
       );
-      if (marginSummary.hasCostData && marginSummary.costBurnPct !== null) {
-        const costBurnPctInt = Math.max(1, money(marginSummary.costBurnPct).floor().toNumber());
-        const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
-        if (marginSummary.marginStatus === 'negative') {
-          prioritized.push({
-            priority: -2,
-            sortMs: -costBurnPctInt,
-            dedupeKey: `budget:${budgetRow.projectId}`,
-            taskId: '',
-            projectId: budgetRow.projectId,
-            item: {
-              kind: 'flag',
-              app: 'projects',
-              id: `margin-negative:${budgetRow.projectId}`,
-              title: { key: 'projects.marginNegative', params: { pct: costBurnPctInt } },
-              severity: 'block',
-              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-              href,
-            },
-          });
-        } else if (marginSummary.costAlertTier === 'over_100') {
-          prioritized.push({
-            priority: -1,
-            sortMs: -costBurnPctInt,
-            dedupeKey: `budget:${budgetRow.projectId}`,
-            taskId: '',
-            projectId: budgetRow.projectId,
-            item: {
-              kind: 'flag',
-              app: 'projects',
-              id: `cost-over:${budgetRow.projectId}`,
-              title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
-              severity: 'block',
-              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-              href,
-            },
-          });
-        } else if (marginSummary.costAlertTier === 'warning_80') {
-          prioritized.push({
-            priority: 1,
-            sortMs: -costBurnPctInt,
-            dedupeKey: `budget:${budgetRow.projectId}`,
-            taskId: '',
-            projectId: budgetRow.projectId,
-            item: {
-              kind: 'flag',
-              app: 'projects',
-              id: `cost-warn:${budgetRow.projectId}`,
-              title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
-              severity: 'warn',
-              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-              href,
-            },
-          });
+      if (marginSummary.hasCostData && marginSummary.budgetAmount !== null) {
+        const budgetDec = money(marginSummary.budgetAmount);
+        if (budgetDec.greaterThan(0)) {
+          const rawPctFloor = money(marginSummary.totalActualCostAmount)
+            .mul(100)
+            .div(budgetDec)
+            .floor()
+            .toNumber();
+          const costBurnPctInt =
+            marginSummary.costAlertTier === 'warning_80'
+              ? Math.min(99, Math.max(80, rawPctFloor))
+              : Math.max(100, rawPctFloor);
+          const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
+          if (marginSummary.marginStatus === 'negative') {
+            prioritized.push({
+              priority: -2,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `margin-negative:${budgetRow.projectId}`,
+                title: { key: 'projects.marginNegative', params: { pct: costBurnPctInt } },
+                severity: 'block',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          } else if (marginSummary.costAlertTier === 'over_100') {
+            prioritized.push({
+              priority: -1,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `cost-over:${budgetRow.projectId}`,
+                title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
+                severity: 'block',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          } else if (marginSummary.costAlertTier === 'warning_80') {
+            prioritized.push({
+              priority: 1,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `cost-warn:${budgetRow.projectId}`,
+                title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
+                severity: 'warn',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          }
         }
       }
     }
@@ -595,6 +606,7 @@ export const projectsToday = defineQuery({
             AND te.project_id = p.id
             AND te.ended_at IS NOT NULL
             AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
             AND (
               te.task_id IS NULL
               OR EXISTS (

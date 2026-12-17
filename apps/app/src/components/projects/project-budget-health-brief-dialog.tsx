@@ -322,7 +322,10 @@ export function ProjectBudgetHealthBriefDialog({
                     </dd>
                     {brief.metrics.weeklyBurnRateAmount !== undefined && (
                       <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums" data-testid="vy-brief-weekly-burn">
-                        {formatDecimalMoney(brief.metrics.weeklyBurnRateAmount, locale)} {brief.metrics.currency}
+                        {t('vyWeeklyBurnValue', {
+                          amount: formatDecimalMoney(brief.metrics.weeklyBurnRateAmount, locale),
+                          currency: brief.metrics.currency,
+                        })}
                       </dd>
                     )}
                   </div>
