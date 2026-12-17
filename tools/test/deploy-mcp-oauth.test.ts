@@ -71,7 +71,7 @@ describe.runIf(runHere)('deploy.sh check-mcp-oauth', () => {
   });
 
   it('rejects invalid token', () => {
-    const res = check('OPENAI_APPS_CHALLENGE_TOKEN=invalid\ntoken\n');
+    const res = check('OPENAI_APPS_CHALLENGE_TOKEN=invalidétoken\n');
     expect(res.status).toBe(2);
     expect(res.stderr).toContain('OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token');
   });
