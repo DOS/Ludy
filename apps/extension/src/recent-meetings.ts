@@ -18,6 +18,22 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor',
 
 export type MeetingServerStatus = 'ready' | 'processing' | 'completed' | 'error';
 export type RecentMeetingStatus = 'uploaded' | 'processing' | 'completed' | 'error';
+export type RecentMeetingFilterId = 'all' | 'ready' | 'processing' | 'error';
+export type RecentMeetingStatusBucket = Exclude<RecentMeetingFilterId, 'all'>;
+
+export interface RecentMeetingFilterCounts {
+  all: number;
+  ready: number;
+  processing: number;
+  error: number;
+}
+
+export const RECENT_MEETING_FILTER_IDS: readonly RecentMeetingFilterId[] = [
+  'all',
+  'ready',
+  'processing',
+  'error',
+] as const;
 
 export interface RecentMeetingEntry {
   meetingId: string;
@@ -88,6 +104,38 @@ export function mapServerStatusToRecent(server: {
 
 export function isTerminalRecentStatus(status: RecentMeetingStatus): boolean {
   return status === 'completed' || status === 'error';
+}
+
+/** Maps a stored recent-meeting status into its triage filter bucket. */
+export function categorizeRecentStatus(status: RecentMeetingStatus): RecentMeetingStatusBucket {
+  if (status === 'completed') return 'ready';
+  if (status === 'error') return 'error';
+  return 'processing';
+}
+
+/** Counts recent meetings across All, Ready, Processing (including uploaded), and Error buckets. */
+export function countRecentMeetings(
+  items: readonly Pick<RecentMeetingEntry, 'status'>[],
+): RecentMeetingFilterCounts {
+  const counts: RecentMeetingFilterCounts = {
+    all: items.length,
+    ready: 0,
+    processing: 0,
+    error: 0,
+  };
+  for (const item of items) {
+    counts[categorizeRecentStatus(item.status)] += 1;
+  }
+  return counts;
+}
+
+/** Filters recent meetings by the selected status filter without mutating the input array. */
+export function filterRecentMeetings<T extends Pick<RecentMeetingEntry, 'status'>>(
+  items: readonly T[],
+  filter: RecentMeetingFilterId,
+): T[] {
+  if (filter === 'all') return [...items];
+  return items.filter((item) => categorizeRecentStatus(item.status) === filter);
 }
 
 export function meetingWebUrl(appAddress: string, orgSlug: string, meetingId: string): string | null {

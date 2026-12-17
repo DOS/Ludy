@@ -4,12 +4,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClient } from '../src/api.ts';
 import {
+  LIVE_NOTE_QUICK_TAGS,
+  LIVE_NOTE_TEXT_MAX,
   LIVE_NOTES_SESSION_KEY,
   LIVE_NOTES_SESSION_MAX,
   appendSessionLiveNote,
+  applyLiveNoteQuickTagPrefix,
   cleanQuickNoteText,
   clearSessionLiveNotes,
+  detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatSessionLiveNotesForCopy,
   loadSessionLiveNotes,
   type SessionStorageLike,
 } from '../src/live-notes-session.ts';
@@ -120,12 +125,83 @@ describe('session-only live notes storage helper (#8827)', () => {
     expect(session.data[LIVE_NOTES_SESSION_KEY]).toBeUndefined();
     expect(await loadSessionLiveNotes(session, MEETING_ID)).toEqual([]);
   });
+
+  it('detects and applies non-stacking VI/EN quick-tag prefixes while preserving unrelated brackets (#9708)', () => {
+    expect(LIVE_NOTE_QUICK_TAGS.map((t) => t.id)).toEqual(['decision', 'action', 'question']);
+
+    expect(detectLiveNoteQuickTagId('[Quyết định] Chốt giá 15tr', 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Việc cần làm] Gửi hợp đồng', 'vi')).toBe('action');
+    expect(detectLiveNoteQuickTagId('[Câu hỏi] Khi nào nghiệm thu?', 'vi')).toBe('question');
+    expect(detectLiveNoteQuickTagId('[Decision] Finalize scope', 'en')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Action] Send quote', 'en')).toBe('action');
+    expect(detectLiveNoteQuickTagId('[Question] Timeline?', 'en')).toBe('question');
+    // Recognizes canonical prefixes across both languages.
+    expect(detectLiveNoteQuickTagId('[Decision] Chốt giá', 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Quyết định] Finalize', 'en')).toBe('decision');
+    // Preserves unrelated bracketed text.
+    expect(detectLiveNoteQuickTagId('[Sprint 12] Chốt giá', 'vi')).toBeNull();
+    expect(detectLiveNoteQuickTagId('Chốt giá [Quyết định]', 'vi')).toBeNull();
+
+    // Insertion on empty or plain text.
+    expect(applyLiveNoteQuickTagPrefix('', 'decision', 'vi')).toBe('[Quyết định] ');
+    expect(applyLiveNoteQuickTagPrefix('Chốt giá 15tr', 'decision', 'vi')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyLiveNoteQuickTagPrefix('  Send invoice', 'action', 'en')).toBe('[Action] Send invoice');
+    // Unrelated [bracket] text is preserved after the canonical tag.
+    expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'question', 'vi')).toBe('[Câu hỏi] [Sprint 12] Chốt giá');
+    // Switching tags never stacks, even across VI <-> EN.
+    expect(applyLiveNoteQuickTagPrefix('[Quyết định] Chốt giá', 'action', 'vi')).toBe('[Việc cần làm] Chốt giá');
+    expect(applyLiveNoteQuickTagPrefix('[Decision] Chốt giá', 'question', 'vi')).toBe('[Câu hỏi] Chốt giá');
+    expect(applyLiveNoteQuickTagPrefix('[Việc cần làm]', 'decision', 'en')).toBe('[Decision] ');
+    // Respects LIVE_NOTE_TEXT_MAX cap.
+    const longBody = 'a'.repeat(LIVE_NOTE_TEXT_MAX);
+    expect(applyLiveNoteQuickTagPrefix(longBody, 'action', 'vi')).toHaveLength(LIVE_NOTE_TEXT_MAX);
+  });
+
+  it('exports session live notes chronologically as plain text and returns empty string when empty (#9708)', () => {
+    expect(formatSessionLiveNotesForCopy([], 'Đánh dấu')).toBe('');
+
+    const out = formatSessionLiveNotesForCopy(
+      [
+        {
+          elapsedSeconds: 165,
+          stamp: '[02:45]',
+          text: '★',
+          isBookmark: true,
+          savedAt: '2026-12-14T16:42:45.000Z',
+        },
+        {
+          elapsedSeconds: 72,
+          stamp: '[01:12]',
+          text: '[Quyết định]  Chốt giá\n15tr',
+          isBookmark: false,
+          savedAt: '2026-12-14T16:43:00.000Z',
+        },
+      ],
+      'Đánh dấu',
+    );
+    expect(out).toBe('[01:12] [Quyết định] Chốt giá 15tr\n[02:45] ★ Đánh dấu');
+
+    const withoutBookmarkLabel = formatSessionLiveNotesForCopy([
+      {
+        elapsedSeconds: 15,
+        stamp: '[00:15]',
+        text: '★',
+        isBookmark: true,
+        savedAt: '2026-12-14T16:40:15.000Z',
+      },
+    ]);
+    expect(withoutBookmarkLabel).toBe('[00:15] ★');
+  });
 });
 
-describe('bilingual live quick notes strings (#8827)', () => {
+describe('bilingual live quick notes strings (#8827, #9708)', () => {
   it('keeps all live quick-note strings <= 75 chars without em dashes in both VI and EN', () => {
     const keys = [
       'recBookmark',
+      'recBookmarkLabel',
+      'recQuickTagGroupLabel',
+      'recNoteTimestampTitle',
+      'recNoteTimestampFrozenTitle',
       'recQuickNoteLabel',
       'recQuickNotePlaceholder',
       'recQuickNoteSave',
@@ -135,6 +211,11 @@ describe('bilingual live quick notes strings (#8827)', () => {
       'recNoteEnded',
       'recNoteFailed',
       'recNotesListLabel',
+      'recNotesCount',
+      'recNotesCopy',
+      'recNotesCopyLabel',
+      'recNotesCopied',
+      'recNotesCopyFailed',
     ] as const;
     for (const key of keys) {
       for (const dict of [VIETNAMESE, ENGLISH]) {
@@ -166,6 +247,8 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
     listeners: Map<string, Array<(event?: FakeEvent) => void>>;
     isConnected: boolean;
     textContent: string;
+    selectionStart: number;
+    selectionEnd: number;
     setAttribute: (k: string, v: string) => void;
     removeAttribute: (k: string) => void;
     append: (...items: Array<FakeNode | string>) => void;
@@ -174,13 +257,19 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
     after: () => void;
     remove: () => void;
     focus: () => void;
+    setSelectionRange: (start: number, end: number) => void;
     click: () => void;
     pressKey: (key: string) => FakeEvent;
     setValue: (next: string) => void;
     textContentValue: () => string;
   }
 
-  function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
+  function makeFakeNode(
+    tag: string,
+    idMap: Map<string, FakeNode>,
+    rootRef: { current: FakeNode | null },
+    focusRef: { active: FakeNode | null },
+  ): FakeNode {
     const node: FakeNode = {
       tag,
       id: '',
@@ -192,6 +281,8 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       children: [],
       listeners: new Map(),
       isConnected: false,
+      selectionStart: 0,
+      selectionEnd: 0,
       get textContent() {
         return node.textContentValue();
       },
@@ -224,7 +315,7 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
         }
         node.children = [];
         node.append(...items);
-        rebuildIds(node, idMap);
+        if (rootRef.current) rebuildIds(rootRef.current, idMap);
       },
       addEventListener(event, cb) {
         const list = node.listeners.get(event) ?? [];
@@ -233,7 +324,13 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       },
       after() {},
       remove() {},
-      focus() {},
+      focus() {
+        focusRef.active = node;
+      },
+      setSelectionRange(start, end) {
+        node.selectionStart = start;
+        node.selectionEnd = end;
+      },
       click() {
         for (const cb of node.listeners.get('click') ?? []) cb();
       },
@@ -286,9 +383,12 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
   it('appends bookmarks and Enter quick notes into session list and clears chrome.storage.session on stop', async () => {
     vi.resetModules();
     const idMap = new Map<string, FakeNode>();
-    const root = makeFakeNode('div', idMap);
+    const rootRef: { current: FakeNode | null } = { current: null };
+    const focusRef: { active: FakeNode | null } = { active: null };
+    const root = makeFakeNode('div', idMap, rootRef, focusRef);
     root.id = 'root';
     root.isConnected = true;
+    rootRef.current = root;
 
     const sessionData: Record<string, unknown> = {};
     const startedAt = Date.now() - 65_000;
@@ -323,7 +423,7 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
 
     vi.stubGlobal('document', {
       getElementById: (id: string) => (id === 'root' ? root : idMap.get(id) ?? null),
-      createElement: (tag: string) => makeFakeNode(tag, idMap),
+      createElement: (tag: string) => makeFakeNode(tag, idMap, rootRef, focusRef),
     });
     vi.stubGlobal('IDBKeyRange', {
       bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
@@ -452,6 +552,271 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       await settle();
       expect(sessionData[LIVE_NOTES_SESSION_KEY]).toBeUndefined();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('supports quick-tag chips, frozen [mm:ss] badge, failure draft preservation, and 1-click session notes copy (#9708)', async () => {
+    vi.resetModules();
+    const idMap = new Map<string, FakeNode>();
+    const rootRef: { current: FakeNode | null } = { current: null };
+    const focusRef: { active: FakeNode | null } = { active: null };
+    const root = makeFakeNode('div', idMap, rootRef, focusRef);
+    root.id = 'root';
+    root.isConnected = true;
+    rootRef.current = root;
+
+    const sessionData: Record<string, unknown> = {};
+    const baseNow = Date.parse('2026-12-17T10:00:00.000Z');
+    let nowMs = baseNow + 65_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    const localData: Record<string, unknown> = {
+      'ludy-extension-state': {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        activeOrg: 'org-1',
+        accounts: {
+          'org-1': {
+            orgId: 'org-1',
+            orgSlug: 'demo',
+            orgName: 'Demo',
+            token: `crx_${'b'.repeat(43)}`,
+            tokenId: 'tok-1',
+            expiresAt: '2027-01-01T00:00:00.000Z',
+          },
+        },
+        enabled: { meetings: true },
+      },
+      [RECORDING_KEY]: {
+        meetingId: MEETING_ID,
+        title: 'Họp triển khai',
+        startedAt: baseNow,
+        orgId: 'org-1',
+        address: 'https://api.ludy.vn',
+        tokenId: 'tok-1',
+      },
+    };
+
+    let failNextAppend = false;
+    const appendedPayloads: Array<Record<string, unknown>> = [];
+    const copiedTexts: string[] = [];
+    let failCopy = false;
+    let deferredCopyResolve: (() => void) | null = null;
+    let deferNextCopy = false;
+
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => (id === 'root' ? root : idMap.get(id) ?? null),
+      createElement: (tag: string) => makeFakeNode(tag, idMap, rootRef, focusRef),
+    });
+    vi.stubGlobal('IDBKeyRange', {
+      bound: (lower: unknown, upper: unknown) => ({ lower, upper }),
+    });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null as null | (() => void),
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            error: null as null | Error,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const openReq = { result: db, onsuccess: null as null | (() => void), onerror: null as null | (() => void), onupgradeneeded: null as null | (() => void) };
+        queueMicrotask(() => openReq.onsuccess?.());
+        return openReq;
+      },
+    });
+    vi.stubGlobal('navigator', {
+      language: 'vi',
+      userAgent: 'Chrome',
+      clipboard: {
+        writeText: async (text: string) => {
+          if (deferNextCopy) {
+            deferNextCopy = false;
+            copiedTexts.push(text);
+            await new Promise<void>((resolve) => {
+              deferredCopyResolve = resolve;
+            });
+            return;
+          }
+          if (failCopy) throw new Error('clipboard denied');
+          copiedTexts.push(text);
+        },
+      },
+    });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/extension/me')) {
+        return jsonResponse(200, {
+          tokenId: 'tok-1',
+          orgId: 'org-1',
+          orgSlug: 'demo',
+          orgName: 'Demo',
+          scopes: ['meetings'],
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          features: { meetings: true, agenda: false, notes: false },
+        });
+      }
+      if (url.endsWith('/api/rpc/meetings/notesAppend')) {
+        if (failNextAppend) {
+          failNextAppend = false;
+          return jsonResponse(500, { json: { code: 'INTERNAL', message: 'boom' } });
+        }
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { json: Record<string, unknown> };
+        appendedPayloads.push(parsed.json);
+        return jsonResponse(200, {
+          json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-17T10:01:05.000Z' },
+        });
+      }
+      if (url.endsWith('/api/config')) {
+        return jsonResponse(200, { uploads: 'direct', modules: ['meetings'] });
+      }
+      return jsonResponse(200, { json: {} });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      runtime: {
+        getManifest: () => ({ web_accessible_resources: [] }),
+        getURL: (p: string) => `chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/${p}`,
+        sendMessage: async (msg: { type?: string }) => {
+          if (msg.type === 'stop') {
+            delete localData[RECORDING_KEY];
+            return { ok: true, uploaded: true, meetingId: MEETING_ID };
+          }
+          return { ok: false, reason: 'idle' };
+        },
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in localData).map((k) => [k, localData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => Object.assign(localData, items),
+          remove: async (key: string) => {
+            delete localData[key];
+          },
+        },
+        session: makeSessionArea(sessionData),
+      },
+      permissions: { contains: async () => true, request: async () => true, remove: async () => true },
+      tabs: { query: async () => [{ id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
+    });
+
+    try {
+      await import('../src/popup.ts');
+      await settle();
+
+      const decisionChip = idMap.get('rec-tag-decision')!;
+      const actionChip = idMap.get('rec-tag-action')!;
+      const questionChip = idMap.get('rec-tag-question')!;
+      const timestampEl = idMap.get('rec-note-timestamp')!;
+      const noteInput = idMap.get('rec-note-input')!;
+      const notesHeader = idMap.get('rec-notes-header')!;
+      const copyBtn = idMap.get('rec-notes-copy')!;
+      const statusEl = idMap.get('rec-note-status')!;
+
+      expect(decisionChip.textContent).toBe('Quyết định');
+      expect(actionChip.textContent).toBe('Việc cần làm');
+      expect(questionChip.textContent).toBe('Câu hỏi');
+      expect(noteInput.attributes['aria-describedby']).toBe('rec-note-timestamp');
+      expect(timestampEl.textContent).toBe('[01:05]');
+      expect(timestampEl.attributes['data-frozen']).toBe('false');
+      expect(notesHeader.hidden).toBe(true);
+
+      // Clicking a chip freezes timestamp, inserts prefix, updates aria-pressed, and moves caret to end.
+      decisionChip.click();
+      expect(noteInput.value).toBe('[Quyết định] ');
+      expect(decisionChip.attributes['aria-pressed']).toBe('true');
+      expect(actionChip.attributes['aria-pressed']).toBe('false');
+      expect(timestampEl.textContent).toBe('[01:05]');
+      expect(timestampEl.attributes['data-frozen']).toBe('true');
+      expect(focusRef.active).toBe(noteInput);
+      expect(noteInput.selectionStart).toBe('[Quyết định] '.length);
+      expect(noteInput.selectionEnd).toBe('[Quyết định] '.length);
+
+      // Clearing input unfreezes timestamp back to live time and resets chip aria-pressed.
+      nowMs = baseNow + 80_000;
+      noteInput.setValue('');
+      expect(timestampEl.textContent).toBe('[01:20]');
+      expect(timestampEl.attributes['data-frozen']).toBe('false');
+      expect(decisionChip.attributes['aria-pressed']).toBe('false');
+
+      // Re-clicking decision chip freezes at the new anchor (80s), then switching chip replaces prefix cleanly.
+      decisionChip.click();
+      expect(timestampEl.textContent).toBe('[01:20]');
+      expect(timestampEl.attributes['data-frozen']).toBe('true');
+
+      nowMs = baseNow + 90_000;
+      noteInput.setValue('[Quyết định] Gửi báo giá');
+      actionChip.click();
+      expect(noteInput.value).toBe('[Việc cần làm] Gửi báo giá');
+      expect(actionChip.attributes['aria-pressed']).toBe('true');
+      expect(decisionChip.attributes['aria-pressed']).toBe('false');
+      expect(timestampEl.textContent).toBe('[01:20]');
+      expect(timestampEl.attributes['data-frozen']).toBe('true');
+
+      // Failed save preserves draft and frozen anchor.
+      failNextAppend = true;
+      noteInput.pressKey('Enter');
+      await settle();
+      expect(noteInput.value).toBe('[Việc cần làm] Gửi báo giá');
+      expect(timestampEl.textContent).toBe('[01:20]');
+      expect(timestampEl.attributes['data-frozen']).toBe('true');
+      expect(statusEl.textContent).toBe(VIETNAMESE.recNoteFailed);
+
+      // Subsequent save succeeds at the frozen 80s anchor, clears input, unfreezes badge, and reveals copy header.
+      noteInput.pressKey('Enter');
+      await settle();
+      expect(appendedPayloads).toHaveLength(1);
+      expect(appendedPayloads[0]).toEqual({
+        meetingId: MEETING_ID,
+        elapsedSeconds: 80,
+        text: '[Việc cần làm] Gửi báo giá',
+      });
+      expect(noteInput.value).toBe('');
+      expect(actionChip.attributes['aria-pressed']).toBe('false');
+      expect(timestampEl.textContent).toBe('[01:30]');
+      expect(timestampEl.attributes['data-frozen']).toBe('false');
+      expect(notesHeader.hidden).toBe(false);
+      expect(idMap.get('rec-notes-count')?.textContent).toBe('Ghi chú phiên này (1)');
+
+      // 1-click copy writes chronological plain-text notes and announces success.
+      copyBtn.click();
+      await settle();
+      expect(copiedTexts).toEqual(['[01:20] [Việc cần làm] Gửi báo giá']);
+      expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopied);
+
+      // Clipboard failure surfaces error status inline.
+      failCopy = true;
+      copyBtn.click();
+      await settle();
+      expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopyFailed);
+      expect(statusEl.className).toContain('is-error');
+
+      // Stale copy completion after stop recording is ignored safely.
+      failCopy = false;
+      deferNextCopy = true;
+      copyBtn.click();
+      idMap.get('stop-recording')!.click();
+      await settle();
+      deferredCopyResolve?.();
+      await settle();
+      expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopyFailed);
+    } finally {
+      root.replaceChildren();
+      nowSpy.mockRestore();
       vi.unstubAllGlobals();
     }
   });

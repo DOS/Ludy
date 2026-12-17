@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for per-account recent recorded meetings history, status mapping, URL safety, and API parsing (#8684).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createClient } from '../src/api.ts';
 import {
   applyRecentMeetingServerStatus,
+  categorizeRecentStatus,
   clearRecentMeetingsForAccount,
   clearRecentMeetingsForOrg,
+  countRecentMeetings,
+  filterRecentMeetings,
   isTerminalRecentStatus,
   loadRecentMeetings,
   mapServerStatusToRecent,
   MAX_RECENT_MEETINGS,
   meetingWebUrl,
+  RECENT_MEETING_FILTER_IDS,
   RECENT_MEETING_MAX_AGE_MS,
   RECENT_MEETINGS_KEY,
   recentMeetingsAccountKey,
@@ -19,6 +23,7 @@ import {
   removeRecentMeeting,
   sanitizeRecentMeetingEntry,
   updateRecentMeetingStatus,
+  type RecentMeetingEntry,
 } from '../src/recent-meetings.ts';
 import type { StorageArea } from '../src/state.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
@@ -419,5 +424,367 @@ describe('a finished meeting that was deleted or expired leaves the list (#8861)
     expect(await applyRecentMeetingServerStatus(area, null, ID_1, { state: 'not_found' }, NOW)).toBe(false);
     expect(await applyRecentMeetingServerStatus(area, key, 'not-a-uuid', found('completed'), NOW)).toBe(false);
     expect(await ids(area)).toEqual([ID_1, ID_2, ID_3, ID_4]);
+  });
+});
+
+describe('recent recordings triage status filters (#9708)', () => {
+  const sample: RecentMeetingEntry[] = [
+    { meetingId: ID_1, title: 'Họp xong', recordedAtMs: 4000, lengthSeconds: 120, status: 'completed' },
+    { meetingId: ID_2, title: 'Đang dịch', recordedAtMs: 3000, lengthSeconds: 90, status: 'processing' },
+    { meetingId: ID_3, title: 'Mới tải lên', recordedAtMs: 2000, lengthSeconds: 60, status: 'uploaded' },
+    { meetingId: ID_4, title: 'Họp lỗi', recordedAtMs: 1000, lengthSeconds: 30, status: 'error' },
+  ];
+
+  it('categorizes statuses, counts buckets, and filters without mutating input', () => {
+    expect(RECENT_MEETING_FILTER_IDS).toEqual(['all', 'ready', 'processing', 'error']);
+    expect(categorizeRecentStatus('completed')).toBe('ready');
+    expect(categorizeRecentStatus('uploaded')).toBe('processing');
+    expect(categorizeRecentStatus('processing')).toBe('processing');
+    expect(categorizeRecentStatus('error')).toBe('error');
+
+    expect(countRecentMeetings(sample)).toEqual({ all: 4, ready: 1, processing: 2, error: 1 });
+    expect(countRecentMeetings([])).toEqual({ all: 0, ready: 0, processing: 0, error: 0 });
+
+    const allFiltered = filterRecentMeetings(sample, 'all');
+    expect(allFiltered).toEqual(sample);
+    expect(allFiltered).not.toBe(sample);
+    expect(filterRecentMeetings(sample, 'ready').map((x) => x.meetingId)).toEqual([ID_1]);
+    expect(filterRecentMeetings(sample, 'processing').map((x) => x.meetingId)).toEqual([ID_2, ID_3]);
+    expect(filterRecentMeetings(sample, 'error').map((x) => x.meetingId)).toEqual([ID_4]);
+  });
+
+  interface FakeNode {
+    tag: string;
+    id: string;
+    className: string;
+    value: string;
+    disabled: boolean;
+    hidden: boolean;
+    attributes: Record<string, string>;
+    children: Array<FakeNode | string>;
+    listeners: Map<string, Array<() => void>>;
+    isConnected: boolean;
+    textContent: string;
+    setAttribute: (k: string, v: string) => void;
+    removeAttribute: (k: string) => void;
+    append: (...items: Array<FakeNode | string>) => void;
+    replaceChildren: (...items: Array<FakeNode | string>) => void;
+    addEventListener: (event: string, cb: () => void) => void;
+    after: () => void;
+    remove: () => void;
+    focus: () => void;
+    click: () => void;
+    selectOption: (next: string) => void;
+  }
+
+  function makeFakeDom() {
+    const idMap = new Map<string, FakeNode>();
+    const rootRef: { current: FakeNode | null } = { current: null };
+    const rebuild = () => {
+      idMap.clear();
+      const visit = (n: FakeNode) => {
+        if (n.id) idMap.set(n.id, n);
+        for (const c of n.children) if (typeof c !== 'string') visit(c);
+      };
+      if (rootRef.current) visit(rootRef.current);
+    };
+    const makeNode = (tag: string): FakeNode => {
+      const node: FakeNode = {
+        tag,
+        id: '',
+        className: '',
+        value: '',
+        disabled: false,
+        hidden: false,
+        attributes: {},
+        children: [],
+        listeners: new Map(),
+        isConnected: false,
+        get textContent() {
+          return node.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+        },
+        set textContent(next: string) {
+          node.children = next ? [next] : [];
+        },
+        setAttribute(k, v) {
+          node.attributes[k] = v;
+          if (k === 'id') {
+            node.id = v;
+            idMap.set(v, node);
+          } else if (k === 'class') {
+            node.className = v;
+          } else if (k === 'value') {
+            node.value = v;
+          }
+        },
+        removeAttribute(k) {
+          delete node.attributes[k];
+        },
+        append(...items) {
+          for (const item of items) node.children.push(item);
+        },
+        replaceChildren(...items) {
+          node.children = [];
+          for (const item of items) node.children.push(item);
+          rebuild();
+        },
+        addEventListener(event, cb) {
+          const list = node.listeners.get(event) ?? [];
+          list.push(cb);
+          node.listeners.set(event, list);
+        },
+        after() {},
+        remove() {},
+        focus() {},
+        click() {
+          for (const cb of node.listeners.get('click') ?? []) cb();
+        },
+        selectOption(next) {
+          node.value = next;
+          for (const cb of node.listeners.get('change') ?? []) cb();
+        },
+      };
+      return node;
+    };
+    const root = makeNode('div');
+    root.id = 'root';
+    root.isConnected = true;
+    rootRef.current = root;
+    return { root, idMap, makeNode };
+  }
+
+  function findByClass(node: FakeNode, cls: string): FakeNode[] {
+    const out: FakeNode[] = [];
+    if (node.className.split(/\s+/).includes(cls)) out.push(node);
+    for (const c of node.children) if (typeof c !== 'string') out.push(...findByClass(c, cls));
+    return out;
+  }
+
+  async function mountRecentPopup(opts: {
+    recentByOrg: Record<string, RecentMeetingEntry[]>;
+    agendaEvents?: Array<{ id: string; title: string; startsAt: string; endsAt: string; joinHost: string | null }>;
+  }) {
+    vi.resetModules();
+    const { root, idMap, makeNode } = makeFakeDom();
+    const now = Date.now();
+    const accounts: Record<string, { orgId: string; orgSlug: string; orgName: string; token: string; tokenId: string; expiresAt: string }> = {};
+    const recentAccounts: Record<string, RecentMeetingEntry[]> = {};
+    for (const [orgId, list] of Object.entries(opts.recentByOrg)) {
+      const tokenId = `tok-${orgId}`;
+      accounts[orgId] = {
+        orgId,
+        orgSlug: orgId,
+        orgName: orgId.toUpperCase(),
+        token: `crx_${orgId}_${'a'.repeat(35)}`,
+        tokenId,
+        expiresAt: '2028-01-01T00:00:00.000Z',
+      };
+      const key = recentMeetingsAccountKey({
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        orgId,
+        tokenId,
+      })!;
+      recentAccounts[key] = list.map((item) => ({ ...item, recordedAtMs: now - item.recordedAtMs }));
+    }
+    const orgIds = Object.keys(accounts);
+    const localData: Record<string, unknown> = {
+      'ludy-extension-state': {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        activeOrg: orgIds[0],
+        accounts,
+        enabled: { meetings: true },
+      },
+      [RECENT_MEETINGS_KEY]: { v: 1, accounts: recentAccounts },
+    };
+
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => (id === 'root' ? root : (idMap.get(id) ?? null)),
+      createElement: (tag: string) => makeNode(tag),
+    });
+    vi.stubGlobal('IDBKeyRange', { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) });
+    vi.stubGlobal('indexedDB', {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null as null | (() => void),
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            error: null as null | Error,
+            objectStore: () => ({
+              getAll: () => {
+                const req = { result: [] as unknown[], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const openReq = { result: db, onsuccess: null as null | (() => void), onerror: null as null | (() => void), onupgradeneeded: null as null | (() => void) };
+        queueMicrotask(() => openReq.onsuccess?.());
+        return openReq;
+      },
+    });
+    vi.stubGlobal('navigator', { language: 'vi', userAgent: 'Chrome', clipboard: { writeText: async () => undefined } });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      const matched = Object.values(accounts).find((acc) => auth === `Bearer ${acc.token}`) ?? Object.values(accounts)[0]!;
+      if (url.endsWith('/api/extension/me')) {
+        return new Response(
+          JSON.stringify({
+            tokenId: matched.tokenId,
+            orgId: matched.orgId,
+            orgSlug: matched.orgSlug,
+            orgName: matched.orgName,
+            scopes: opts.agendaEvents ? ['meetings', 'agenda'] : ['meetings'],
+            expiresAt: '2028-01-01T00:00:00.000Z',
+            features: { meetings: true, agenda: Boolean(opts.agendaEvents), notes: false },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/rpc/meetings/agenda/next')) {
+        return new Response(
+          JSON.stringify({ json: { enabled: true, events: opts.agendaEvents ?? [] } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/rpc/meetings/agenda/prep')) {
+        return new Response(
+          JSON.stringify({ json: { enabled: true, items: [] } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/config')) {
+        return new Response(JSON.stringify({ uploads: 'direct', modules: ['meetings'] }), { status: 200 });
+      }
+      return new Response('{}', { status: 503 });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      runtime: {
+        getManifest: () => ({ web_accessible_resources: [] }),
+        getURL: (p: string) => `chrome-extension://test/${p}`,
+        sendMessage: async () => ({ ok: true }),
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.filter((k) => k in localData).map((k) => [k, localData[k]]));
+          },
+          set: async (items: Record<string, unknown>) => Object.assign(localData, items),
+          remove: async (key: string) => {
+            delete localData[key];
+          },
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      permissions: { contains: async () => true, request: async () => true, remove: async () => true },
+      tabs: { query: async () => [], create: async () => undefined },
+    });
+
+    await import('../src/popup.ts');
+    await vi.waitFor(() => {
+      expect(idMap.get('recent-meetings')).toBeDefined();
+    });
+    return { root, idMap };
+  }
+
+  it('hides #recent-filters when fewer than 2 items exist, renders live filter pills + countdown badge when >= 2, and resets on org switch (#9708)', async () => {
+    try {
+      const single = await mountRecentPopup({
+        recentByOrg: {
+          org1: [{ meetingId: ID_1, title: 'Một cuộc họp', recordedAtMs: 60_000, lengthSeconds: 60, status: 'completed' }],
+        },
+      });
+      expect(single.idMap.get('recent-filters')).toBeUndefined();
+      expect(findByClass(single.root, 'recent-item')).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const now = Date.now();
+    try {
+      const multi = await mountRecentPopup({
+        recentByOrg: {
+          org1: [
+            { meetingId: ID_1, title: 'Họp xong', recordedAtMs: 10_000, lengthSeconds: 120, status: 'completed' },
+            { meetingId: ID_2, title: 'Đang xử lý', recordedAtMs: 20_000, lengthSeconds: 90, status: 'processing' },
+            { meetingId: ID_3, title: 'Vừa tải lên', recordedAtMs: 30_000, lengthSeconds: 60, status: 'uploaded' },
+          ],
+          org2: [
+            { meetingId: ID_4, title: 'Org 2 Xong', recordedAtMs: 10_000, lengthSeconds: 45, status: 'completed' },
+            { meetingId: ID_5, title: 'Org 2 Lỗi', recordedAtMs: 20_000, lengthSeconds: 50, status: 'error' },
+          ],
+        },
+        agendaEvents: [
+          {
+            id: ID_6,
+            title: 'Họp giao ban',
+            startsAt: new Date(now + 3 * 60_000).toISOString(),
+            endsAt: new Date(now + 33 * 60_000).toISOString(),
+            joinHost: 'meet.google.com',
+          },
+        ],
+      });
+
+      // Countdown badge renders inside .agenda-event.
+      const countdownBadges = findByClass(multi.root, 'agenda-countdown');
+      expect(countdownBadges).toHaveLength(1);
+      expect(countdownBadges[0]?.attributes['data-tone']).toBe('imminent');
+      expect(countdownBadges[0]?.textContent).toBe('Còn 3 phút');
+
+      // Filter pills render with live counts inside #recent-meetings-body.
+      expect(multi.idMap.get('recent-filters')).toBeDefined();
+      expect(multi.idMap.get('recent-filter-all')?.attributes['aria-pressed']).toBe('true');
+      expect(multi.idMap.get('recent-filter-all')?.textContent).toBe('Tất cả3');
+      expect(multi.idMap.get('recent-filter-ready')?.textContent).toBe('Sẵn sàng1');
+      expect(multi.idMap.get('recent-filter-processing')?.textContent).toBe('Đang xử lý2');
+      expect(multi.idMap.get('recent-filter-error')?.textContent).toBe('Lỗi0');
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(3);
+
+      // Filter to Ready -> shows 1 item.
+      multi.idMap.get('recent-filter-ready')!.click();
+      expect(multi.idMap.get('recent-filter-ready')?.attributes['aria-pressed']).toBe('true');
+      expect(multi.idMap.get('recent-filter-all')?.attributes['aria-pressed']).toBe('false');
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(1);
+      expect(multi.idMap.get('recent-empty')?.hidden).toBe(true);
+
+      // Filter to Error (0 items) -> shows #recent-empty copy.
+      multi.idMap.get('recent-filter-error')!.click();
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(0);
+      expect(multi.idMap.get('recent-list')?.hidden).toBe(true);
+      expect(multi.idMap.get('recent-empty')?.hidden).toBe(false);
+      expect(multi.idMap.get('recent-empty')?.textContent).toBe(VIETNAMESE.recentFilterEmpty.error);
+
+      // Switching org resets filter back to 'all'.
+      multi.idMap.get('org')!.selectOption('org2');
+      await vi.waitFor(() => {
+        expect(multi.idMap.get('recent-filter-all')?.textContent).toBe('Tất cả2');
+      });
+      expect(multi.idMap.get('recent-filter-all')?.attributes['aria-pressed']).toBe('true');
+      expect(multi.idMap.get('recent-filter-error')?.attributes['aria-pressed']).toBe('false');
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(2);
+
+      // Selecting a non-default filter on org2 and signing out resets filter back to 'all' for remaining org1.
+      multi.idMap.get('recent-filter-error')!.click();
+      expect(multi.idMap.get('recent-filter-error')?.attributes['aria-pressed']).toBe('true');
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(1);
+      multi.idMap.get('sign-out')!.click();
+      await vi.waitFor(() => {
+        expect(multi.idMap.get('recent-filter-all')?.textContent).toBe('Tất cả3');
+      });
+      expect(multi.idMap.get('recent-filter-all')?.attributes['aria-pressed']).toBe('true');
+      expect(multi.idMap.get('recent-filter-error')?.attributes['aria-pressed']).toBe('false');
+      expect(findByClass(multi.root, 'recent-item')).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
