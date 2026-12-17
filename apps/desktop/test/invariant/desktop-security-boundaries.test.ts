@@ -25,11 +25,41 @@ const REGEX_PREV_KEYWORDS = new Set([
   'do',
 ]);
 
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+// Non-whitespace, non-identifier, non-punctuator sentinel emitted at the end of masked
+// string, template, and regex literals so division after a literal (e.g. `+'1' / 2` or
+// `'a'! / 2`) is never misclassified as starting a regex literal.
+const VALUE_SENTINEL = String.fromCharCode(1);
+
 const canStartRegex = (maskedOut: readonly string[], endIdx: number = maskedOut.length - 1): boolean => {
   let j = endIdx;
   while (j >= 0 && /\s/.test(maskedOut[j] ?? '')) j--;
   if (j < 0) return true;
   const prev = maskedOut[j] ?? '';
+  if (prev === VALUE_SENTINEL) return false;
+  if (prev === ')') {
+    let parenDepth = 0;
+    let p = j;
+    while (p >= 0) {
+      const ch = maskedOut[p] ?? '';
+      if (ch === ')') parenDepth++;
+      else if (ch === '(') {
+        parenDepth--;
+        if (parenDepth === 0) break;
+      }
+      p--;
+    }
+    if (p <= 0) return false;
+    let wEnd = p - 1;
+    while (wEnd >= 0 && /\s/.test(maskedOut[wEnd] ?? '')) wEnd--;
+    if (wEnd < 0 || !/[A-Za-z0-9_$]/.test(maskedOut[wEnd] ?? '')) return false;
+    let wStart = wEnd;
+    while (wStart >= 0 && /[A-Za-z0-9_$]/.test(maskedOut[wStart] ?? '')) wStart--;
+    let beforeWord = wStart;
+    while (beforeWord >= 0 && /\s/.test(maskedOut[beforeWord] ?? '')) beforeWord--;
+    if (beforeWord >= 0 && maskedOut[beforeWord] === '.') return false;
+    return CONTROL_PAREN_KEYWORDS.has(maskedOut.slice(wStart + 1, wEnd + 1).join(''));
+  }
   if ((prev === '+' || prev === '-') && j > 0 && maskedOut[j - 1] === prev) return false;
   if (prev === '!') return canStartRegex(maskedOut, j - 1);
   if (/[([{},;:?&|=+\-*%^~<>]/.test(prev)) return true;
@@ -96,9 +126,12 @@ const maskCommentsStringsAndRegex = (src: string): string => {
           continue;
         }
         const cur = src.charAt(i);
-        pushBlank(cur);
         i++;
-        if (cur === quote) break;
+        if (cur === quote) {
+          out.push(VALUE_SENTINEL);
+          break;
+        }
+        pushBlank(cur);
       }
       continue;
     }
@@ -121,9 +154,12 @@ const maskCommentsStringsAndRegex = (src: string): string => {
           break;
         }
         const cur = src.charAt(i);
-        pushBlank(cur);
         i++;
-        if (cur === '`') break;
+        if (cur === '`') {
+          out.push(VALUE_SENTINEL);
+          break;
+        }
+        pushBlank(cur);
       }
       continue;
     }
@@ -160,6 +196,7 @@ const maskCommentsStringsAndRegex = (src: string): string => {
           out.push(' ');
           i++;
         }
+        out[out.length - 1] = VALUE_SENTINEL;
         continue;
       }
       out.push('/');
@@ -196,9 +233,12 @@ const maskCommentsStringsAndRegex = (src: string): string => {
             break;
           }
           const cur = src.charAt(i);
-          pushBlank(cur);
           i++;
-          if (cur === '`') break;
+          if (cur === '`') {
+            out.push(VALUE_SENTINEL);
+            break;
+          }
+          pushBlank(cur);
         }
       }
       continue;
@@ -228,6 +268,7 @@ const extractBalancedBlock = (src: string, openIdx: number, openChar: string, cl
 const extractNavigationGuardBody = (maskedSrc: string): { count: number; body: string | null } => {
   const matches = [...maskedSrc.matchAll(/\bfunction\s+isAllowedDesktopNavigationOrigin\s*\(/g)];
   if (matches.length !== 1) return { count: matches.length, body: null };
+  if (/\basync\s+function\s+isAllowedDesktopNavigationOrigin\b/.test(maskedSrc)) return { count: 1, body: null };
   const match = matches[0];
   if (!match || match.index === undefined) return { count: 0, body: null };
   const startIdx = match.index;
@@ -422,16 +463,31 @@ describe('desktop security boundaries invariants', () => {
       hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { return false\n  || true; }'),
     ).toBe(false);
     expect(
-      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x++ / 2;\n  return true;\n  const b = 1 / 2; }'),
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x++ / 2; return true; // ok\n  return false; }'),
     ).toBe(false);
     expect(
-      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x-- / 2;\n  return true;\n  const b = 1 / 2; }'),
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x-- / 2; return true; // ok\n  return false; }'),
     ).toBe(false);
     expect(
-      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x! / 2;\n  return true;\n  const b = 1 / 2; }'),
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x! / 2; return true; // ok\n  return false; }'),
     ).toBe(false);
     expect(
-      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = obj.in / 2;\n  return true;\n  const b = 1 / 2; }'),
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = obj.in / 2; return true; // ok\n  return false; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns("function isAllowedDesktopNavigationOrigin(c, url) { const n = +'1' / 2; return true; // ok\n  return false; }"),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const n = +`${1}` / 2; return true; // ok\n  return false; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns("function isAllowedDesktopNavigationOrigin(c, url) { const n = 'a'! / 2; return true; // ok\n  return false; }"),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { if (false) /}/.test(url); return true; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('async function isAllowedDesktopNavigationOrigin(c, url) { return false; }'),
     ).toBe(false);
     expect(
       hasOnlyAllowedReturns('/* function isAllowedDesktopNavigationOrigin(c, url) { return false; } */\nfunction isAllowedDesktopNavigationOrigin(c, url) { return true; }'),
