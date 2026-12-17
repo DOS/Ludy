@@ -438,6 +438,49 @@ describe('Wave 25 Slice 1 helpers, validation, and SSR UI (#9539, Refs #9538)', 
     });
     expect(csv).toContain('12000000.0000 VND');
     expect(csv).toContain(`'-20.0%`);
+
+    // Unpriced project (hasCostData=false) leaves CSV actualCost and grossMargin empty instead of exporting 100.0%.
+    const unpricedItem: ProjectPortfolioItem = {
+      ...portfolioItem,
+      id: '01900000-0000-7000-8000-000000000889',
+      name: 'Unpriced Project',
+      marginSummary: {
+        ...negativeMarginSummary,
+        totalActualCostAmount: '0.0000',
+        grossMarginAmount: '10000000.0000',
+        grossMarginPct: '100.0',
+        marginStatus: 'none',
+        costAlertTier: 'none',
+        hasCostData: false,
+      },
+    };
+    const unpricedCsv = buildPortfolioCsv([unpricedItem], {
+      headers: {
+        project: 'Project',
+        status: 'Status',
+        visibility: 'Visibility',
+        health: 'Health',
+        startOn: 'Start',
+        targetOn: 'Target',
+        scheduleSource: 'Source',
+        progress: 'Progress',
+        tasks: 'Tasks',
+        overdue: 'Overdue',
+        budgetBurn: 'Budget',
+        actualCost: 'Actual cost',
+        grossMargin: 'Gross margin (%)',
+        owner: 'Owner',
+      },
+      statusLabels: { active: 'Active' },
+      visibilityLabels: { org: 'Org', private: 'Private' },
+      healthLabels: { at_risk: 'At risk' },
+      scheduleSourceExplicit: 'Explicit',
+      scheduleSourceDerived: 'Derived',
+      scheduleSourceUnset: 'Unset',
+      unassignedOwner: 'Unassigned',
+    });
+    expect(unpricedCsv).not.toContain('100.0%');
+    expect(unpricedCsv).toContain('50%,,,Minh Anh');
   });
 
   it('registers expense command labels and Wave 25 error codes in both vi and en catalogs', () => {

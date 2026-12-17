@@ -401,7 +401,7 @@ export function buildPortfolioCsv(
     const budgetBurnText = burnFloor !== null ? `${burnFloor}%` : '';
     const margin = project.canManage ? project.marginSummary : undefined;
     const actualCostCsv = margin?.hasCostData ? `${margin.totalActualCostAmount} ${margin.currency}` : '';
-    const grossMarginCsv = margin?.grossMarginPct != null ? `${margin.grossMarginPct}%` : '';
+    const grossMarginCsv = margin?.hasCostData && margin.grossMarginPct != null ? `${margin.grossMarginPct}%` : '';
     const metaValueByFieldId = new Map((project.metaFieldValues ?? []).map((v) => [v.fieldId, v]));
 
     const rowCells = [

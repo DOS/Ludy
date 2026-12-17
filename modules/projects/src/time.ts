@@ -826,12 +826,12 @@ export const projectTimeStop = defineCommand({
     const nextBillable = input.billable ?? existing.billable;
     const nextHourlyRate =
       input.hourlyRate !== undefined ? normalizeHourlyRateInput(input.hourlyRate) ?? null : existing.hourly_rate;
+    if (input.costRate !== undefined) {
+      assertCanManage(ctx, project, userId);
+    }
     const existingCostRate = formatCostDecimalOutput(existing.cost_rate);
     const nextCostRate =
       input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : existingCostRate;
-    if (input.costRate !== undefined && nextCostRate !== existingCostRate) {
-      assertCanManage(ctx, project, userId);
-    }
     const nextNote = input.note !== undefined ? normalizeNoteInput(input.note) ?? null : existing.note;
 
     const timing = computeStoppedTimeEntry(existing.started_at, ctx.now);
@@ -1011,12 +1011,12 @@ export const projectTimeUpdate = defineCommand({
     const nextBillable = input.billable ?? existing.billable;
     const nextHourlyRate =
       input.hourlyRate !== undefined ? normalizeHourlyRateInput(input.hourlyRate) ?? null : existing.hourly_rate;
+    if (input.costRate !== undefined) {
+      assertCanManage(ctx, project, userId);
+    }
     const existingCostRate = formatCostDecimalOutput(existing.cost_rate);
     const nextCostRate =
       input.costRate !== undefined ? (normalizeCostRateInput(input.costRate) ?? null) : existingCostRate;
-    if (input.costRate !== undefined && nextCostRate !== existingCostRate) {
-      assertCanManage(ctx, project, userId);
-    }
     const nextNote = input.note !== undefined ? normalizeNoteInput(input.note) ?? null : existing.note;
 
     let nextStartedAt = toDate(existing.started_at);

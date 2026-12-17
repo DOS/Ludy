@@ -226,7 +226,7 @@ suite('Wave 25 Slice 1: labor cost rates, project expenses & margin engine (#953
     );
     expect(ownerAfterMemberLog.marginSummary?.laborCostAmount).toBe('2000000.0000');
 
-    // Member cannot override per-entry costRate (403 FORBIDDEN).
+    // Member cannot override per-entry costRate (403 FORBIDDEN) or probe hidden costRate on update/stop.
     await expect(
       exec(org.orgId, member.userId, 'projects.time.log', {
         projectId,
@@ -236,6 +236,66 @@ suite('Wave 25 Slice 1: labor cost rates, project expenses & margin engine (#953
         costRate: '500000',
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Owner sets explicit per-entry costRate = 350000 on member's completed entry; member probing null or exact value on update gets 403 FORBIDDEN.
+    await exec(org.orgId, owner.userId, 'projects.time.update', {
+      projectId,
+      entryId: memberLogRes.entry.id,
+      costRate: '350000',
+    });
+    await expect(
+      exec(org.orgId, member.userId, 'projects.time.update', {
+        projectId,
+        entryId: memberLogRes.entry.id,
+        costRate: null,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec(org.orgId, member.userId, 'projects.time.update', {
+        projectId,
+        entryId: memberLogRes.entry.id,
+        costRate: '350000',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // Restore memberLogRes.entry.costRate to null so downstream assertions use project default 200k cleanly.
+    await exec(org.orgId, owner.userId, 'projects.time.update', {
+      projectId,
+      entryId: memberLogRes.entry.id,
+      costRate: null,
+    });
+
+    // Running entry stop probes by non-manager with costRate: null or exact manager-set costRate must both return 403 FORBIDDEN.
+    const startedProbe = await exec<{ entry: { id: string } }>(org.orgId, member.userId, 'projects.time.start', {
+      projectId,
+      billable: false,
+    });
+    await exec(org.orgId, owner.userId, 'projects.time.update', {
+      projectId,
+      entryId: startedProbe.entry.id,
+      costRate: '350000',
+    });
+    await expect(
+      exec(org.orgId, member.userId, 'projects.time.stop', {
+        projectId,
+        entryId: startedProbe.entry.id,
+        costRate: null,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec(org.orgId, member.userId, 'projects.time.stop', {
+        projectId,
+        entryId: startedProbe.entry.id,
+        costRate: '350000',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await exec(org.orgId, member.userId, 'projects.time.stop', {
+      projectId,
+      entryId: startedProbe.entry.id,
+    });
+    await exec(org.orgId, member.userId, 'projects.time.delete', {
+      projectId,
+      entryId: startedProbe.entry.id,
+    });
 
     // Owner logs 5h billable with explicit per-entry costRate = 400000 -> another 2,000,000.0000 labor cost (total 4,000,000).
     // Also test projects.time.log syncs persisted project.cost_alert_tier when high-rate time pushes burn >= 80% & >= 100%, then delete restores it.
