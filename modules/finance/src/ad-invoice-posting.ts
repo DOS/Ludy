@@ -107,17 +107,24 @@ export const adInvoicePostingStatus = defineQuery({
     if (input.adInvoiceIds.length === 0) return {};
 
     const postedRows = await ctx.trx
-      .selectFrom('ludy_finance.ad_invoice_posting')
-      .select(['ad_invoice_id', 'journal_voucher_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('ad_invoice_id', 'in', input.adInvoiceIds)
+      .selectFrom('ludy_finance.ad_invoice_posting as p')
+      .leftJoin('ludy_finance.journal_voucher as v', (join) =>
+        join.onRef('v.org_id', '=', 'p.org_id').onRef('v.id', '=', 'p.journal_voucher_id')
+      )
+      .select(['p.ad_invoice_id', 'p.journal_voucher_id', 'v.number as voucher_number'])
+      .where('p.org_id', '=', ctx.orgId)
+      .where('p.ad_invoice_id', 'in', input.adInvoiceIds)
       .execute();
 
     const result: FinanceAdInvoicePostingStatusResult = {};
     const unpostedIds = new Set(input.adInvoiceIds);
 
     for (const row of postedRows) {
-      result[row.ad_invoice_id] = { status: 'posted', journalVoucherId: row.journal_voucher_id };
+      result[row.ad_invoice_id] = { 
+        status: 'posted', 
+        journalVoucherId: row.journal_voucher_id,
+        voucherCode: row.voucher_number ? `NVK${String(row.voucher_number).padStart(5, '0')}` : null,
+      };
       unpostedIds.delete(row.ad_invoice_id);
     }
 

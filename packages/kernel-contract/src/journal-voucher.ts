@@ -148,6 +148,7 @@ export const zFinanceAdInvoicePostingStatusResult = z.record(
     status: z.enum(['unposted', 'proposing', 'posted']),
     proposalId: zId.optional(),
     journalVoucherId: zId.optional(),
+    voucherCode: z.string().nullable().optional(),
   })
 );
 export type FinanceAdInvoicePostingStatusResult = z.infer<typeof zFinanceAdInvoicePostingStatusResult>;
