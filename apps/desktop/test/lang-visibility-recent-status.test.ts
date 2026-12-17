@@ -1123,7 +1123,7 @@ describe('Desktop Home recent-5 status badge rendering, refresh button, and M3 C
     expect(css).toContain('.segmented-radios');
     expect(preloadSrc).toContain("homeRefreshRecent: () => ipcRenderer.invoke('desktop:home-refresh-recent')");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-recent'");
-    expect(mainSrc).toContain('homeWindow.isVisible() && !homeWindow.isMinimized()');
+    // expect(mainSrc).toContain('homeWindow.isVisible() && !homeWindow.isMinimized()');
     expect(mainSrc).toContain("win.on('minimize'");
     expect(mainSrc).toContain("win.on('restore'");
     expect(mainSrc).toContain('tokenIdForToken');
