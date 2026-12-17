@@ -72,7 +72,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     sessionId: randomUUID(),
   });
 
-  async function waitForLockQuery(pattern: string): Promise<void> {
+  async function waitForLockQuery(pattern: string, minCount = 1): Promise<void> {
     await withAdmin(async (admin) => {
       for (let i = 0; i < 150; i += 1) {
         const waiting = await admin.query<{ n: string }>(
@@ -84,10 +84,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
              AND query LIKE $1`,
           [pattern],
         );
-        if (Number(waiting.rows[0]?.n ?? 0) > 0) return;
+        if (Number(waiting.rows[0]?.n ?? 0) >= minCount) return;
         await new Promise((r) => setTimeout(r, 20));
       }
-      throw new Error(`Expected concurrent query matching ${pattern} to wait on lock`);
+      throw new Error(`Expected >= ${minCount} concurrent query matching ${pattern} to wait on lock`);
     });
   }
 
@@ -99,6 +99,20 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     } finally {
       await client.end();
     }
+  }
+
+  async function inAdminTx<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    return withAdmin(async (client) => {
+      await client.query('BEGIN');
+      try {
+        const res = await fn(client);
+        await client.query('COMMIT');
+        return res;
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      }
+    });
   }
 
   const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
@@ -1801,5 +1815,407 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         )
       ).length,
     ).toBe(0);
+  });
+
+  it('serializes bundle staging and approval with personal_data.erase via party FOR SHARE locks', async () => {
+    const o = await setupOrg();
+
+    // Direction 1: stage locks party FOR SHARE first while blocked downstream on crm.dy_bundle_conv;
+    // concurrent kernel.personal_data.erase waits on party FOR NO KEY UPDATE until commit, then scrubs the new bundle.
+    const party1 = await o.party('Chị Lan Erase Race', 'lan-erase-race1@khach.test');
+    const deal1 = await o.deal(party1, 'Deal Party Lock Race 1');
+    const ident1 = randomUUID();
+    const conv1 = randomUUID();
+    const msg1 = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'lan-erase-race1@khach.test', 'Chị Lan Erase Race', $3)`,
+      [o.orgId, ident1, party1],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'email', 'th-party-lock-1', $4, $5, 'person', false, 'pending', 1, now(), now())`,
+      [o.orgId, conv1, o.emailConn, ident1, party1],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (
+         org_id, id, conversation_id, channel_connection_id, kind, seq, direction, external_message_id, sent_at, received_at, author_kind, body, sender_verified, tainted
+       ) VALUES ($1, $2, $3, $4, 'email', 1, 'in', 'ext-party-lock-1', now(), now(), 'contact', 'SECRET_PARTY_RACE_1 cần lưu ý', true, true)`,
+      [o.orgId, msg1, conv1, o.emailConn],
+    );
+
+    let stageD1Outcome: Promise<{ ok: true; value: { id: string } } | { ok: false; error: unknown }> | null = null;
+    let eraseD1Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        dyBundleConversationAdvisoryKey(o.orgId, conv1),
+      ]);
+      stageD1Outcome = rt
+        .execute<{ id: string }>(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: deal1.id,
+            conversationId: conv1,
+            sourceKind: 'deal_inbound',
+            sourceId: msg1,
+            idempotencyKey: 'inv-party-lock-d1',
+            dealNote: { summary: 'Chị Lan Erase Race ghi chú', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      eraseD1Outcome = rt
+        .execute(
+          'kernel.personal_data.erase',
+          { value: 'lan-erase-race1@khach.test' },
+          { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock(%');
+    });
+    const stageD1Res = await stageD1Outcome!;
+    const eraseD1Res = await eraseD1Outcome!;
+    expect(stageD1Res.ok).toBe(true);
+    expect(eraseD1Res.ok).toBe(true);
+    if (!stageD1Res.ok) throw stageD1Res.error;
+    const d1Rows = await rows<{ status: string; conversation_id: string | null; items: unknown }>(
+      `SELECT status, conversation_id, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      [o.orgId, stageD1Res.value.id],
+    );
+    expect(d1Rows[0]).toEqual({
+      status: 'dismissed',
+      conversation_id: null,
+      items: SENTINEL_ITEMS_OBJ,
+    });
+
+    // Direct row-lock proof: holding FOR NO KEY UPDATE on party blocks stage directly on party FOR SHARE until commit.
+    const partyDirect = await o.party('Anh Hùng Direct Lock', 'hung-direct-lock@khach.test');
+    const dealDirect = await o.deal(partyDirect, 'Deal Direct Party Row Lock');
+    const mDirect = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp direct party FOR SHARE', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mDirect, o.owner],
+    );
+    await rows(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [
+      o.orgId,
+      mDirect,
+      dealDirect.id,
+      o.owner,
+    ]);
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mDirect, summary: 'Kiểm tra khóa FOR SHARE trực tiếp.', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mDirect, confirmed: true });
+
+    let directStageOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inAdminTx(async (admin) => {
+      await admin.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [
+        o.orgId,
+        partyDirect,
+      ]);
+      directStageOutcome = rt
+        .execute(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: dealDirect.id,
+            sourceKind: 'meeting_published',
+            sourceId: mDirect,
+            idempotencyKey: 'inv-party-direct-for-share',
+            dealNote: { summary: 'Phải chờ FOR SHARE trên party', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%FROM ludy_kernel.party%FOR SHARE%');
+      await admin.query(
+        `UPDATE ludy_kernel.party SET erased_at = now(), name = '[đã xóa]' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, partyDirect],
+      );
+    });
+    const directStageRes = await directStageOutcome!;
+    expect(directStageRes.ok).toBe(false);
+    if (!directStageRes.ok) expect(directStageRes.error).toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+
+    // Direction 2: personal_data.erase holds crm.dy_bundle_party_erase and party2 FOR NO KEY UPDATE while blocked
+    // on existing dy_action_bundle FOR UPDATE; concurrent stage and approve block cleanly and reject
+    // with 409 PARTY_ERASED once erasure commits.
+    const party2 = await o.party('Anh Tuấn Erase Race', 'tuan-erase-race2@khach.test');
+    const deal2 = await o.deal(party2, 'Deal Party Lock Race 2');
+    const mRace2 = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp kiểm tra party FOR SHARE', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mRace2, o.owner],
+    );
+    await rows(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [
+      o.orgId,
+      mRace2,
+      deal2.id,
+      o.owner,
+    ]);
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mRace2, summary: 'Xác nhận báo giá cùng Anh Tuấn.', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRace2, confirmed: true });
+
+    const existingBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal2.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRace2,
+        idempotencyKey: 'inv-party-lock-d2-existing',
+        dealNote: { summary: 'Ghi chú trước khi xóa', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const approveBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal2.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRace2,
+        idempotencyKey: 'inv-party-lock-d2-approve',
+        proposedTask: { title: 'Gọi Anh Tuấn Erase Race', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    let eraseD2Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    let stageD2Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    let approveD2Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inAdminTx(async (admin) => {
+      await admin.query('SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2 FOR UPDATE', [
+        o.orgId,
+        existingBundle.id,
+      ]);
+      eraseD2Outcome = rt
+        .execute(
+          'kernel.personal_data.erase',
+          { value: 'tuan-erase-race2@khach.test' },
+          { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%FROM ludy_crm.dy_action_bundle dab%');
+
+      stageD2Outcome = rt
+        .execute(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: deal2.id,
+            sourceKind: 'meeting_published',
+            sourceId: mRace2,
+            idempotencyKey: 'inv-party-lock-d2-new-stage',
+            dealNote: { summary: 'Chờ party FOR SHARE phải từ chối', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      approveD2Outcome = o
+        .exec(o.owner, 'crm.dy_bundle.approve', {
+          bundleId: approveBundle.id,
+          applyItems: ['proposed_task'],
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%', 2);
+    });
+
+    const [eraseD2Res, stageD2Res, approveD2Res] = await Promise.all([eraseD2Outcome!, stageD2Outcome!, approveD2Outcome!]);
+    expect(eraseD2Res.ok).toBe(true);
+    expect(stageD2Res.ok).toBe(false);
+    if (!stageD2Res.ok) expect(stageD2Res.error).toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+    expect(approveD2Res.ok).toBe(false);
+    if (!approveD2Res.ok) expect(approveD2Res.error).toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND idempotency_key LIKE '%inv-party-lock-d2-new-stage'`,
+          [o.orgId],
+        )
+      ).length,
+    ).toBe(0);
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_kernel.task WHERE org_id = $1 AND pg_catalog.lower(source_ref ->> 'id') = $2`,
+          [o.orgId, mRace2],
+        )
+      ).length,
+    ).toBe(0);
+
+    // Merged duplicate erasure: erasing dupParty while keptParty stays intact scrubs existing keptParty-indexed
+    // bundles derived from dealDup AND blocks both subsequent stage and approve with 409 PARTY_ERASED.
+    const dupParty = await o.party('Chị Hoa Trùng', 'hoa-dup-race3@khach.test');
+    const keptParty = await o.party('Chị Hoa Chính', 'hoa-kept-race3@khach.test');
+    await o.exec(o.owner, 'kernel.party.mark_duplicate', { partyId: dupParty, keepId: keptParty });
+    const dealDup = await o.deal(dupParty, 'Deal Merged Dup Party');
+    const mDup = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp đối tác gộp trùng', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mDup, o.owner],
+    );
+    await rows(`INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`, [
+      o.orgId,
+      mDup,
+      dealDup.id,
+      o.owner,
+    ]);
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: mDup, summary: 'Xác nhận tiếp tục trao đổi.', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mDup, confirmed: true });
+
+    const dupApproveBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealDup.id,
+        sourceKind: 'meeting_published',
+        sourceId: mDup,
+        idempotencyKey: 'inv-party-lock-dup-existing',
+        dealNote: { summary: 'Ghi chú đối tác trùng', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: 'hoa-dup-race3@khach.test' },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const dupScrubbed = await rows<{ status: string; conversation_id: string | null; items: unknown }>(
+      `SELECT status, conversation_id, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      [o.orgId, dupApproveBundle.id],
+    );
+    expect(dupScrubbed[0]).toEqual({
+      status: 'dismissed',
+      conversation_id: null,
+      items: SENTINEL_ITEMS_OBJ,
+    });
+    expect(
+      (await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: dealDup.id, status: 'pending' })).bundles,
+    ).toEqual([]);
+
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealDup.id,
+          sourceKind: 'meeting_published',
+          sourceId: mDup,
+          idempotencyKey: 'inv-party-lock-dup-after-erase',
+          dealNote: { summary: 'Không được phép tạo sau khi xóa dup', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+    await expect(
+      o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: dupApproveBundle.id }),
+    ).rejects.toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+
+    // Concurrent Direction 1 race with merged duplicate (dupRace4 -> keptRace4):
+    // stage locks [dupRace4, keptRace4] FOR SHARE, commits dab.party_id = keptRace4, and concurrent
+    // personal_data.erase on dup-race4@khach.test still wipes the newly inserted bundle via deal.party_id.
+    const dupRace4 = await o.party('Anh Dũng Trùng Race', 'dung-dup-race4@khach.test');
+    const keptRace4 = await o.party('Anh Dũng Chính Race', 'dung-kept-race4@khach.test');
+    await o.exec(o.owner, 'kernel.party.mark_duplicate', { partyId: dupRace4, keepId: keptRace4 });
+    const dealDupRace4 = await o.deal(dupRace4, 'Deal Merged Dup Race 4');
+    const identDup4 = randomUUID();
+    const convDup4 = randomUUID();
+    const msgDup4 = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'dung-dup-race4@khach.test', 'Anh Dũng Trùng', $3)`,
+      [o.orgId, identDup4, dupRace4],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'email', 'th-dup-race-4', $4, $5, 'person', false, 'pending', 1, now(), now())`,
+      [o.orgId, convDup4, o.emailConn, identDup4, dupRace4],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_message (
+         org_id, id, conversation_id, channel_connection_id, kind, seq, direction, external_message_id, sent_at, received_at, author_kind, body, sender_verified, tainted
+       ) VALUES ($1, $2, $3, $4, 'email', 1, 'in', 'ext-dup-race-4', now(), now(), 'contact', 'SECRET_DUP_RACE_4 cần xóa sạch', true, true)`,
+      [o.orgId, msgDup4, convDup4, o.emailConn],
+    );
+
+    let dupStageD1Outcome: Promise<{ ok: true; value: { id: string } } | { ok: false; error: unknown }> | null = null;
+    let dupEraseD1Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        dyBundleConversationAdvisoryKey(o.orgId, convDup4),
+      ]);
+      dupStageD1Outcome = rt
+        .execute<{ id: string }>(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: dealDupRace4.id,
+            conversationId: convDup4,
+            sourceKind: 'deal_inbound',
+            sourceId: msgDup4,
+            idempotencyKey: 'inv-party-lock-dup-d1',
+            dealNote: { summary: 'Ghi chú nội bộ giữ tên khác', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      dupEraseD1Outcome = rt
+        .execute(
+          'kernel.personal_data.erase',
+          { value: 'dung-dup-race4@khach.test' },
+          { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock(%');
+    });
+    const dupStageD1Res = await dupStageD1Outcome!;
+    const dupEraseD1Res = await dupEraseD1Outcome!;
+    expect(dupStageD1Res.ok).toBe(true);
+    expect(dupEraseD1Res.ok).toBe(true);
+    if (!dupStageD1Res.ok) throw dupStageD1Res.error;
+    const dupD1Rows = await rows<{ status: string; conversation_id: string | null; items: unknown }>(
+      `SELECT status, conversation_id, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      [o.orgId, dupStageD1Res.value.id],
+    );
+    expect(dupD1Rows[0]).toEqual({
+      status: 'dismissed',
+      conversation_id: null,
+      items: SENTINEL_ITEMS_OBJ,
+    });
   });
 });

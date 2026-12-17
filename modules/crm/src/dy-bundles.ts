@@ -18,6 +18,7 @@ import {
   DY_BUNDLE_SOURCE_KINDS,
   DY_BUNDLE_TTL_DAYS,
   dyBundleConversationAdvisoryKey,
+  dyBundlePartyEraseAdvisoryKey,
   zDyBundleApproveInput,
   zDyBundleApproveOutput,
   zDyBundleDismissInput,
@@ -166,28 +167,89 @@ export interface StageDyBundleParams {
   items: DyBundleItems;
 }
 
-async function assertVerifiedDealConversation(
+interface LockedDealRow {
+  id: string;
+  party_id: string;
+  closed_at: Date | null;
+  stage_kind: string;
+  canonical_party_id: string;
+  party_erased: boolean;
+  canonical_bundle_party_id?: string | null;
+}
+
+interface LockedConversationRef {
+  id: string;
+  partyId: string | null;
+  senderUnverified: boolean | null;
+}
+
+interface LockedPartyRow {
+  id: string;
+  duplicate_of: string | null;
+  erased_at: Date | null;
+  name: string;
+}
+
+const isPartyRowErased = (row: Pick<LockedPartyRow, 'erased_at' | 'name'>): boolean =>
+  row.erased_at !== null || row.name === ERASED_PARTY_NAME;
+
+async function lockOpenDeal(
   ctx: CommandContext,
-  canonicalPartyId: string,
+  dealId: string,
+  opts: { bundlePartyId?: string | null | undefined; closedMessage: string; notFoundMessage: string },
+): Promise<LockedDealRow> {
+  const dealRes = await sql<LockedDealRow>`
+    SELECT d.id,
+           d.party_id,
+           d.closed_at,
+           s.kind AS stage_kind,
+           k.id AS canonical_party_id,
+           (
+             p.erased_at IS NOT NULL OR k.erased_at IS NOT NULL
+             OR p.name = ${ERASED_PARTY_NAME} OR k.name = ${ERASED_PARTY_NAME}
+           ) AS party_erased
+           ${opts.bundlePartyId ? sql`, bk.id AS canonical_bundle_party_id` : sql``}
+    FROM ludy_crm.deal d
+    JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+    JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+    JOIN ludy_kernel.party k ON k.org_id = p.org_id AND k.id = coalesce(p.duplicate_of, p.id) AND k.duplicate_of IS NULL
+    ${
+      opts.bundlePartyId
+        ? sql`LEFT JOIN ludy_kernel.party bp ON bp.org_id = d.org_id AND bp.id = ${opts.bundlePartyId}::uuid
+              LEFT JOIN ludy_kernel.party bk ON bk.org_id = d.org_id AND bk.id = coalesce(bp.duplicate_of, bp.id) AND bk.duplicate_of IS NULL`
+        : sql``
+    }
+    WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${dealId}::uuid
+    FOR SHARE OF d`.execute(ctx.trx);
+  const deal = dealRes.rows[0];
+  if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, opts.notFoundMessage);
+  if (deal.closed_at !== null || deal.stage_kind !== 'open') {
+    throw new DomainError('DEAL_CLOSED', 409, opts.closedMessage);
+  }
+  if (deal.party_erased) {
+    throw new DomainError('PARTY_ERASED', 409, 'Liên hệ của cơ hội đã được xóa dữ liệu');
+  }
+  return deal;
+}
+
+async function lockDealConversation(
+  ctx: CommandContext,
   conversationId: string,
-  opts: { requireVerified: boolean; forReply: boolean; lockKeyShare?: boolean },
-): Promise<void> {
+  opts: { forReply: boolean; lockKeyShare?: boolean | undefined },
+): Promise<LockedConversationRef> {
   const conv = await sql<{
     id: string;
     kind: string;
     intent: string | null;
     sender_unverified: boolean | null;
     party_id: string | null;
-    party_erased: boolean;
   }>`
     SELECT c.id,
            c.kind,
            c.intent,
            c.sender_unverified,
-           coalesce(p.duplicate_of, p.id) AS party_id,
-           (p.id IS NULL OR p.erased_at IS NOT NULL OR p.name = ${ERASED_PARTY_NAME}) AS party_erased
+           c.party_id
     FROM ludy_kernel.conversation c
-    LEFT JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
     WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ${conversationId}::uuid
     LIMIT 1
     ${opts.lockKeyShare ? sql`FOR KEY SHARE OF c` : sql``}`.execute(ctx.trx);
@@ -201,12 +263,157 @@ async function assertVerifiedDealConversation(
   if (opts.forReply && convRow.kind !== 'email' && convRow.kind !== 'direct') {
     throw new DomainError('CONVERSATION_KIND_INVALID', 422, 'Chỉ hỗ trợ hội thoại email hoặc tin nhắn trực tiếp');
   }
-  if (convRow.party_erased || convRow.party_id !== canonicalPartyId) {
+  if (!convRow.party_id) {
     throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại không khớp với khách hàng của cơ hội');
   }
-  if (opts.requireVerified && convRow.sender_unverified !== false) {
-    throw new DomainError('UNVERIFIED_SENDER', 409, 'Người gửi của hội thoại này chưa được xác minh');
+  return {
+    id: convRow.id,
+    partyId: convRow.party_id.toLowerCase(),
+    senderUnverified: convRow.sender_unverified,
+  };
+}
+
+// Locks every referenced party row and its canonical kept party FOR SHARE in ascending id order
+// (matching mark_duplicate, unmark_duplicate, and personalDataErase FOR NO KEY UPDATE), retrying
+// via savepoint if duplicate_of shifts concurrently while waiting on the lock. Must run AFTER
+// lockDealConversation so global lock order always remains deal -> conversation -> party -> ... -> dy_action_bundle
+// (matching fillPartyContactFromConversation: conversation -> party).
+async function lockCanonicalPartiesForShare(
+  ctx: CommandContext,
+  rawIds: ReadonlyArray<string>,
+): Promise<{
+  canonicalOf: (rawId: string) => {
+    raw: LockedPartyRow | undefined;
+    kept: LockedPartyRow | undefined;
+    canonicalId: string | null;
+    erased: boolean;
+  };
+}> {
+  const targets = [...new Set(rawIds.map((id) => id.toLowerCase()))];
+  if (targets.length === 0) {
+    return {
+      canonicalOf: () => ({ raw: undefined, kept: undefined, canonicalId: null, erased: true }),
+    };
   }
+
+  // Serialize behind active kernel.personal_data.erase via shared org barrier before locking any party row
+  // so multi-row party FOR SHARE never inverts against personalDataErase post-initial party updates.
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundlePartyEraseAdvisoryKey(ctx.orgId)}, 0))`.execute(ctx.trx);
+
+  const peekRes = await sql<{ id: string; duplicate_of: string | null }>`
+    SELECT id, duplicate_of
+    FROM ludy_kernel.party
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND id = ANY(${targets}::uuid[])`.execute(ctx.trx);
+  let guessedCanonical = new Map<string, string>(
+    peekRes.rows.map((r) => [r.id.toLowerCase(), (r.duplicate_of ?? r.id).toLowerCase()]),
+  );
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const lockIds = [...new Set([...targets, ...guessedCanonical.values()])].sort();
+    await sql`SAVEPOINT dy_bundle_party_lock`.execute(ctx.trx);
+    const lockedRes = await sql<LockedPartyRow>`
+      SELECT id, duplicate_of, erased_at, name
+      FROM ludy_kernel.party
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ANY(${lockIds}::uuid[])
+      ORDER BY id ASC
+      FOR SHARE`.execute(ctx.trx);
+    const byId = new Map(lockedRes.rows.map((r) => [r.id.toLowerCase(), r]));
+
+    let stable = true;
+    const nextGuesses = new Map<string, string>();
+    for (const id of targets) {
+      const row = byId.get(id);
+      if (!row) {
+        if (guessedCanonical.has(id)) stable = false;
+        continue;
+      }
+      const actualKept = (row.duplicate_of ?? row.id).toLowerCase();
+      nextGuesses.set(id, actualKept);
+      const keptRow = byId.get(actualKept);
+      if (actualKept !== guessedCanonical.get(id) || !keptRow || keptRow.duplicate_of !== null) {
+        stable = false;
+        if (keptRow?.duplicate_of) {
+          nextGuesses.set(id, keptRow.duplicate_of.toLowerCase());
+        }
+      }
+    }
+
+    if (stable) {
+      await sql`RELEASE SAVEPOINT dy_bundle_party_lock`.execute(ctx.trx);
+      return {
+        canonicalOf: (rawId: string) => {
+          const raw = byId.get(rawId.toLowerCase());
+          if (!raw) return { raw: undefined, kept: undefined, canonicalId: null, erased: true };
+          const canonicalId = (raw.duplicate_of ?? raw.id).toLowerCase();
+          const kept = byId.get(canonicalId);
+          const erased = isPartyRowErased(raw) || !kept || isPartyRowErased(kept);
+          return { raw, kept, canonicalId, erased };
+        },
+      };
+    }
+
+    await sql`ROLLBACK TO SAVEPOINT dy_bundle_party_lock`.execute(ctx.trx);
+    await sql`RELEASE SAVEPOINT dy_bundle_party_lock`.execute(ctx.trx);
+    guessedCanonical = nextGuesses;
+  }
+
+  throw new DomainError('PARTY_CHANGING', 409, 'Liên hệ này đang được gộp hoặc tách; hãy thử lại');
+}
+
+async function lockAndVerifyDealParties(
+  ctx: CommandContext,
+  opts: {
+    dealPartyId: string;
+    requestedPartyId?: string | null | undefined;
+    bundlePartyId?: string | null | undefined;
+    conversation?: LockedConversationRef | null | undefined;
+    requireVerifiedConversation?: boolean | undefined;
+  },
+): Promise<{ canonicalPartyId: string }> {
+  const targets = [
+    opts.dealPartyId,
+    ...(opts.requestedPartyId ? [opts.requestedPartyId] : []),
+    ...(opts.bundlePartyId ? [opts.bundlePartyId] : []),
+    ...(opts.conversation?.partyId ? [opts.conversation.partyId] : []),
+  ];
+  const locked = await lockCanonicalPartiesForShare(ctx, targets);
+  const dealParty = locked.canonicalOf(opts.dealPartyId);
+  if (!dealParty.raw || !dealParty.canonicalId) {
+    throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội liên kết');
+  }
+  if (dealParty.erased) {
+    throw new DomainError('PARTY_ERASED', 409, 'Liên hệ của cơ hội đã được xóa dữ liệu');
+  }
+  if (opts.requestedPartyId) {
+    const reqParty = locked.canonicalOf(opts.requestedPartyId);
+    if (!reqParty.raw || reqParty.erased || !reqParty.canonicalId) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hợp lệ cho cơ hội');
+    }
+    if (reqParty.canonicalId !== dealParty.canonicalId) {
+      throw new DomainError('PARTY_MISMATCH', 409, 'Liên hệ không khớp với cơ hội đã chọn');
+    }
+  }
+  if (opts.bundlePartyId) {
+    const bundleParty = locked.canonicalOf(opts.bundlePartyId);
+    if (!bundleParty.raw || !bundleParty.canonicalId || bundleParty.canonicalId !== dealParty.canonicalId) {
+      throw new DomainError('DEAL_PARTY_CHANGED', 409, 'Khách hàng của cơ hội đã thay đổi kể từ khi gợi ý được tạo');
+    }
+    if (bundleParty.erased) {
+      throw new DomainError('PARTY_ERASED', 409, 'Liên hệ của cơ hội đã được xóa dữ liệu');
+    }
+  }
+  if (opts.conversation) {
+    const convParty = opts.conversation.partyId ? locked.canonicalOf(opts.conversation.partyId) : undefined;
+    if (!convParty || !convParty.raw || convParty.erased || convParty.canonicalId !== dealParty.canonicalId) {
+      throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại không khớp với khách hàng của cơ hội');
+    }
+    if (opts.requireVerifiedConversation && opts.conversation.senderUnverified !== false) {
+      throw new DomainError('UNVERIFIED_SENDER', 409, 'Người gửi của hội thoại này chưa được xác minh');
+    }
+  }
+  return { canonicalPartyId: dealParty.canonicalId };
 }
 
 async function visibleMeetingPairs(
@@ -247,36 +454,10 @@ export async function stageDyBundleRow(
   ctx: CommandContext,
   params: StageDyBundleParams,
 ): Promise<{ created: boolean; bundle: DyBundleView }> {
-  const dealRes = await sql<{
-    id: string;
-    closed_at: Date | null;
-    stage_kind: string;
-    canonical_party_id: string;
-    party_erased: boolean;
-  }>`
-    SELECT d.id,
-           d.closed_at,
-           s.kind AS stage_kind,
-           k.id AS canonical_party_id,
-           (
-             p.erased_at IS NOT NULL OR k.erased_at IS NOT NULL
-             OR p.name = ${ERASED_PARTY_NAME} OR k.name = ${ERASED_PARTY_NAME}
-           ) AS party_erased
-    FROM ludy_crm.deal d
-    JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-    JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
-    JOIN ludy_kernel.party k ON k.org_id = p.org_id AND k.id = coalesce(p.duplicate_of, p.id) AND k.duplicate_of IS NULL
-    WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${params.dealId}::uuid
-    FOR SHARE OF d`.execute(ctx.trx);
-
-  const deal = dealRes.rows[0];
-  if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
-  if (deal.closed_at !== null || deal.stage_kind !== 'open') {
-    throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội này đã đóng, không thể tạo gợi ý hành động');
-  }
-  if (deal.party_erased) {
-    throw new DomainError('PARTY_ERASED', 409, 'Liên hệ của cơ hội đã được xóa dữ liệu');
-  }
+  const deal = await lockOpenDeal(ctx, params.dealId, {
+    notFoundMessage: 'Không tìm thấy cơ hội này',
+    closedMessage: 'Cơ hội này đã đóng, không thể tạo gợi ý hành động',
+  });
   if (params.partyId !== null) {
     const reqParty = await sql<{ canonical_id: string; erased: boolean }>`
       SELECT coalesce(p.duplicate_of, p.id) AS canonical_id,
@@ -300,27 +481,24 @@ export async function stageDyBundleRow(
   if (params.sourceKind === 'deal_inbound' && !params.conversationId) {
     throw new DomainError('CONVERSATION_REQUIRED', 422, 'Gợi ý từ tin nhắn/email đến phải gắn với một hội thoại');
   }
-  if (params.conversationId) {
-    await assertVerifiedDealConversation(ctx, deal.canonical_party_id, params.conversationId, {
-      requireVerified: params.sourceKind === 'deal_inbound' || params.origin === 'mcp' || parsedItems.replyDraft !== null,
-      forReply: true,
-      lockKeyShare: true,
-    });
-  }
   const replyConvId = parsedItems.replyDraft?.conversationId ?? null;
-  if (replyConvId !== null) {
-    if (params.conversationId !== null && replyConvId !== params.conversationId) {
-      throw new DomainError('CONVERSATION_MISMATCH', 409, 'Hội thoại phản hồi không khớp với hội thoại đã liên kết');
-    }
-    if (params.conversationId === null) {
-      await assertVerifiedDealConversation(ctx, deal.canonical_party_id, replyConvId, {
-        requireVerified: true,
-        forReply: true,
-        lockKeyShare: true,
-      });
-    }
+  if (params.conversationId !== null && replyConvId !== null && replyConvId !== params.conversationId) {
+    throw new DomainError('CONVERSATION_MISMATCH', 409, 'Hội thoại phản hồi không khớp với hội thoại đã liên kết');
   }
   const effectiveConversationId = params.conversationId ?? replyConvId;
+  const requireVerifiedConversation =
+    params.sourceKind === 'deal_inbound' || params.origin === 'mcp' || parsedItems.replyDraft !== null;
+  const lockedConversation =
+    effectiveConversationId !== null
+      ? await lockDealConversation(ctx, effectiveConversationId, { forReply: true, lockKeyShare: true })
+      : null;
+
+  const { canonicalPartyId } = await lockAndVerifyDealParties(ctx, {
+    dealPartyId: deal.party_id,
+    requestedPartyId: params.partyId,
+    conversation: lockedConversation,
+    requireVerifiedConversation,
+  });
 
   if (params.sourceKind === 'deal_inbound' && effectiveConversationId) {
     // Hold SHARED conversation-bundle lock through INSERT/commit so concurrent event.removed / edit /
@@ -505,7 +683,7 @@ export async function stageDyBundleRow(
     VALUES (
       ${ctx.orgId}::uuid,
       ${deal.id}::uuid,
-      ${deal.canonical_party_id}::uuid,
+      ${canonicalPartyId}::uuid,
       ${effectiveConversationId}::uuid,
       ${params.sourceKind},
       ${params.sourceId}::uuid,
@@ -835,7 +1013,7 @@ export const dyBundleApprove = defineCommand({
     }
 
     // Unlocked pre-read to fail fast and discover target FK IDs before locking in canonical order:
-    // deal -> conversation -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
+    // deal -> conversation -> party (FOR SHARE) -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
     const preRowRes = await sql<BundleApproveRow>`
       SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_version, origin, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
@@ -867,42 +1045,12 @@ export const dyBundleApprove = defineCommand({
 
     const preSelection = resolveBundleSelection(preRow, input);
 
-    const dealRes = await sql<{
-      id: string;
-      party_id: string;
-      canonical_deal_party_id: string;
-      canonical_bundle_party_id: string | null;
-      party_erased: boolean;
-      closed_at: Date | null;
-      stage_kind: string;
-    }>`
-      SELECT d.id,
-             d.party_id,
-             dk.id AS canonical_deal_party_id,
-             bk.id AS canonical_bundle_party_id,
-             (
-               dp.erased_at IS NOT NULL OR dk.erased_at IS NOT NULL
-               OR dp.name = ${ERASED_PARTY_NAME} OR dk.name = ${ERASED_PARTY_NAME}
-             ) AS party_erased,
-             d.closed_at,
-             s.kind AS stage_kind
-      FROM ludy_crm.deal d
-      JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-      JOIN ludy_kernel.party dp ON dp.org_id = d.org_id AND dp.id = d.party_id
-      JOIN ludy_kernel.party dk ON dk.org_id = dp.org_id AND dk.id = coalesce(dp.duplicate_of, dp.id) AND dk.duplicate_of IS NULL
-      LEFT JOIN ludy_kernel.party bp ON bp.org_id = d.org_id AND bp.id = ${preRow.party_id}::uuid
-      LEFT JOIN ludy_kernel.party bk ON bk.org_id = d.org_id AND bk.id = coalesce(bp.duplicate_of, bp.id) AND bk.duplicate_of IS NULL
-      WHERE d.org_id = ${ctx.orgId}::uuid AND d.id = ${preRow.deal_id}::uuid
-      FOR SHARE OF d`.execute(ctx.trx);
-    const deal = dealRes.rows[0];
-    if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội liên kết');
-    if (deal.closed_at !== null || deal.stage_kind !== 'open') {
-      throw new DomainError('DEAL_CLOSED', 409, 'Cơ hội này đã đóng, không thể áp dụng thêm hành động');
-    }
-    if (deal.party_erased) {
-      throw new DomainError('PARTY_ERASED', 409, 'Liên hệ của cơ hội đã được xóa dữ liệu');
-    }
-    if (!deal.canonical_bundle_party_id || deal.canonical_bundle_party_id !== deal.canonical_deal_party_id) {
+    const deal = await lockOpenDeal(ctx, preRow.deal_id, {
+      bundlePartyId: preRow.party_id,
+      notFoundMessage: 'Không tìm thấy cơ hội liên kết',
+      closedMessage: 'Cơ hội này đã đóng, không thể áp dụng thêm hành động',
+    });
+    if (!deal.canonical_bundle_party_id || deal.canonical_bundle_party_id !== deal.canonical_party_id) {
       throw new DomainError('DEAL_PARTY_CHANGED', 409, 'Khách hàng của cơ hội đã thay đổi kể từ khi gợi ý được tạo');
     }
 
@@ -912,13 +1060,16 @@ export const dyBundleApprove = defineCommand({
         : preSelection.requested.includes('reply_draft')
           ? preSelection.verifiedReplyConvId
           : null;
-    if (lockedConvId !== null) {
-      await assertVerifiedDealConversation(ctx, deal.canonical_deal_party_id, lockedConvId, {
-        requireVerified: true,
-        forReply: true,
-        lockKeyShare: true,
-      });
-    }
+    const lockedConversation =
+      lockedConvId !== null
+        ? await lockDealConversation(ctx, lockedConvId, { forReply: true, lockKeyShare: true })
+        : null;
+    await lockAndVerifyDealParties(ctx, {
+      dealPartyId: deal.party_id,
+      bundlePartyId: preRow.party_id,
+      conversation: lockedConversation,
+      requireVerifiedConversation: lockedConversation !== null,
+    });
     if (preRow.source_kind === 'deal_inbound' && preRow.conversation_id) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, preRow.conversation_id)}, 0))`.execute(ctx.trx);
       const srcMsg = await sql<{

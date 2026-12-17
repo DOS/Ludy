@@ -24,6 +24,7 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  dyBundlePartyEraseAdvisoryKey,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -3005,7 +3006,28 @@ function buildDyBundleErasePredicate(
 ): { active: boolean; pass1Cond: RawBuilder<boolean>; pass2Cond: RawBuilder<boolean> } {
   const active = prepPartyIds.length > 0 || !shortNumber;
   const partyScopeCond =
-    prepPartyIds.length > 0 ? sql<boolean>`dab.party_id = ANY(${prepPartyIds}::uuid[])` : sql<boolean>`false`;
+    prepPartyIds.length > 0
+      ? sql<boolean>`(
+          dab.party_id = ANY(${prepPartyIds}::uuid[])
+          OR EXISTS (
+            SELECT 1
+              FROM ludy_crm.deal d
+             WHERE d.org_id = dab.org_id
+               AND d.id = dab.deal_id
+               AND d.party_id = ANY(${prepPartyIds}::uuid[])
+          )
+          OR (
+            dab.conversation_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+                FROM ludy_kernel.conversation c
+               WHERE c.org_id = dab.org_id
+                 AND c.id = dab.conversation_id
+                 AND c.party_id = ANY(${prepPartyIds}::uuid[])
+            )
+          )
+        )`
+      : sql<boolean>`false`;
   const pass1Cond =
     prepPartyIds.length > 0
       ? sql<boolean>`(${partyScopeCond} AND (dab.status = 'pending' OR dab.conversation_id IS NOT NULL OR dab.items <> ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb))`
@@ -4227,6 +4249,11 @@ export const personalDataErase = defineCommand({
     };
     const match = (kind: PersonalDataKind, column: string) => columnMatch(kind, probe, sql.ref(column));
     const never = sql<boolean>`false`;
+
+    // Acquire the single bounded org party-erasure barrier BEFORE holding any row lock so multi-row party
+    // FOR SHARE readers (crm.dy_bundle.stage / crm.mcp.dy_bundle_stage / crm.dy_bundle.approve) and deleteThreads
+    // cannot invert against post-initial party updates (company unlink, profile redaction, extraCp backfill, pass-2 email match).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${dyBundlePartyEraseAdvisoryKey(ctx.orgId)}, 0))`.execute(ctx.trx);
 
     // Parties the value identifies, and whether the books name them.
     const partyMatch = sql<boolean>`(${match('email', 'p.email') ?? never} OR ${match('phone', 'p.phone') ?? never} OR ${match('tax_code', 'p.tax_code') ?? never})`;
@@ -7393,7 +7420,7 @@ export const personalDataErase = defineCommand({
          WHERE dab.org_id = ${ctx.orgId}::uuid
            AND (${dyBundlePred.pass1Cond} OR ${dyBundlePred.pass2Cond})
          ORDER BY dab.id
-         FOR UPDATE`.execute(ctx.trx);
+         FOR UPDATE OF dab`.execute(ctx.trx);
       const wipeIds = bundleLocks.filter((b) => b.is_party_match).map((b) => b.id);
       const redactIds = bundleLocks.filter((b) => !b.is_party_match).map((b) => b.id);
       if (wipeIds.length > 0) {

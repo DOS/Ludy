@@ -5,7 +5,7 @@
 // deletion callback, explicit channel erase) and `channels.ts` (automatic deletion on TikTok Shop
 // disconnect) without introducing circular imports.
 import { sql } from 'kysely';
-import { dyBundleConversationAdvisoryKey } from '@ludy/kernel-contract';
+import { dyBundleConversationAdvisoryKey, dyBundlePartyEraseAdvisoryKey } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 
 export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
@@ -15,6 +15,27 @@ const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
   replyDraft: null,
   proposedTask: null,
 });
+
+/**
+ * Acquires shared `crm.dy_bundle_party_erase` and locks any party rows referencing the given conversations
+ * via `email_source_conversation_id` / `phone_source_conversation_id` in ascending id order BEFORE `crm.dy_bundle_conv`
+ * and `DELETE FROM ludy_kernel.conversation` trigger ON DELETE SET NULL updates on `ludy_kernel.party`.
+ */
+export async function lockSourceConversationParties(ctx: CommandContext, conversationIds: readonly string[]): Promise<void> {
+  const uniqueIds = [...new Set(conversationIds)];
+  if (uniqueIds.length === 0) return;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundlePartyEraseAdvisoryKey(ctx.orgId)}, 0))`.execute(ctx.trx);
+  await sql`
+    SELECT p.id
+    FROM ludy_kernel.party p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND (
+        p.email_source_conversation_id = ANY (${uniqueIds}::uuid[])
+        OR p.phone_source_conversation_id = ANY (${uniqueIds}::uuid[])
+      )
+    ORDER BY p.id ASC
+    FOR NO KEY UPDATE`.execute(ctx.trx);
+}
 
 /** Acquires transaction-scoped exclusive locks on `crm.dy_bundle_conv` in sorted conversation ID order before touching dy_action_bundle. */
 export async function acquireDyBundleConvLocks(ctx: CommandContext, conversationIds: readonly string[]): Promise<void> {
@@ -87,6 +108,7 @@ export async function deleteThreads(
   ctx: CommandContext,
   filter: ReturnType<typeof sql>,
   prelockedYtIds?: ReadonlySet<string>,
+  prelockedPartyConvs?: ReadonlySet<string>,
 ): Promise<{ threads: number; messages: number }> {
   // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
   // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
@@ -132,14 +154,20 @@ export async function deleteThreads(
     await eraseGoneProposals(ctx);
     return { threads: 0, messages: 0 };
   }
-  // Lock child conversation_message rows in id order BEFORE crm.dy_bundle_conv so ON DELETE CASCADE
-  // matches ingestEvents (conversation -> conversation_message -> crm.dy_bundle_conv -> dy_action_bundle).
+  // Lock child conversation_message and party source-conversation rows in canonical order BEFORE crm.dy_bundle_conv
+  // so ON DELETE CASCADE / SET NULL match (conversation -> conversation_message -> crm.dy_bundle_party_erase -> party -> crm.dy_bundle_conv).
   await sql`
     SELECT m.id FROM ludy_kernel.conversation_message m
     WHERE m.org_id = ${ctx.orgId}::uuid
       AND m.conversation_id = ANY (${lockedTargetIds}::uuid[])
     ORDER BY m.id
     FOR UPDATE OF m`.execute(ctx.trx);
+  const partyLockTargets = prelockedPartyConvs
+    ? lockedTargetIds.filter((id) => !prelockedPartyConvs.has(id))
+    : lockedTargetIds;
+  if (partyLockTargets.length > 0) {
+    await lockSourceConversationParties(ctx, partyLockTargets);
+  }
   await acquireDyBundleConvLocks(ctx, lockedTargetIds);
   // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
   // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.

@@ -196,7 +196,7 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, scrubRemovedInboundBundles } from './conversation-erase.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -6499,11 +6499,13 @@ export const conversationEraseContact = defineCommand({
         ORDER BY m.id
         FOR UPDATE OF m`.execute(ctx.trx);
     }
+    const prelockedPartyConvSet = new Set(lockedConvIds);
+    await lockSourceConversationParties(ctx, lockedConvIds);
     await acquireDyBundleConvLocks(ctx, lockedConvIds);
     const erased =
       targetIds.length > 0
-        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds)
-        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds);
+        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds, prelockedPartyConvSet)
+        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds, prelockedPartyConvSet);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
       // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.
@@ -6991,16 +6993,24 @@ export const conversationPurgeExpired = defineCommand({
     }
     const deleteConvTargets = [...rowIds, ...emptyTtIds];
     const allConvLockTargets = [...deleteConvTargets, ...affectedConvIds];
+    const prelockedPartyConvSet = new Set(deleteConvTargets);
+    if (deleteConvTargets.length > 0) {
+      await lockSourceConversationParties(ctx, deleteConvTargets);
+    }
     if (allConvLockTargets.length > 0) {
       await acquireDyBundleConvLocks(ctx, allConvLockTargets);
     }
     const prelockedYtSet = new Set(allLockedYtIds);
-    const erased = rowIds.length > 0 ? await deleteThreads(ctx, sql`c.id = ANY (${rowIds}::uuid[])`, prelockedYtSet) : { threads: 0, messages: 0 };
+    const erased =
+      rowIds.length > 0
+        ? await deleteThreads(ctx, sql`c.id = ANY (${rowIds}::uuid[])`, prelockedYtSet, prelockedPartyConvSet)
+        : { threads: 0, messages: 0 };
     if (emptyTtIds.length > 0) {
       const emptyRemoved = await deleteThreads(
         ctx,
         sql`c.id = ANY (${emptyTtIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
         prelockedYtSet,
+        prelockedPartyConvSet,
       );
       emptiedTtThreads = emptyRemoved.threads;
     }

@@ -274,3 +274,8 @@ export type DyBundleDismissOutput = z.infer<typeof zDyBundleDismissOutput>;
 export function dyBundleConversationAdvisoryKey(orgId: string, conversationId: string): string {
   return `crm.dy_bundle_conv:${orgId.toLowerCase()}:${conversationId.toLowerCase()}`;
 }
+
+/** Org-scoped advisory xact lock barrier serializing kernel.personal_data.erase (EXCLUSIVE) against multi-row party FOR SHARE readers (#9313). */
+export function dyBundlePartyEraseAdvisoryKey(orgId: string): string {
+  return `crm.dy_bundle_party_erase:${orgId.toLowerCase()}`;
+}
