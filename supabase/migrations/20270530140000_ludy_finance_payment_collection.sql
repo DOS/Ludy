@@ -59,7 +59,8 @@ CREATE INDEX IF NOT EXISTS virtual_account_assignment_org_ref_idx
   ON ludy_finance.virtual_account_assignment (org_id, reference_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS virtual_account_assignment_org_provider_acct_uidx
-  ON ludy_finance.virtual_account_assignment (org_id, provider, account_number);
+  ON ludy_finance.virtual_account_assignment (org_id, provider, account_number)
+  WHERE status = 'active';
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.virtual_account_assignment');
 

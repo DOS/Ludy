@@ -24,11 +24,11 @@ export type VirtualAccountStatusKey = z.infer<typeof zVirtualAccountStatus>;
 export const zPaymentCollectionWebhookStatus = z.enum(['received', 'matched', 'unmatched', 'ignored']);
 export type PaymentCollectionWebhookStatusKey = z.infer<typeof zPaymentCollectionWebhookStatus>;
 
-// Positive decimal string with up to 15 integer digits and up to 4 decimal places; never JS numbers for money.
+// Positive decimal string with up to 15 integer digits and up to 2 decimal places; never JS numbers for money.
 export const zCollectionPositiveAmount = z
   .string()
   .trim()
-  .regex(/^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/, 'Amount must be a positive decimal string with at most 4 decimal places');
+  .regex(/^(?:(?:0\.(?=\d{1,2}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,2})?))$/, 'Amount must be a positive decimal string with at most 2 decimal places');
 
 export const zCreatePaymentCollectionIntentInput = z.strictObject({
   provider: zPaymentCollectionProvider.default('sandbox'),
@@ -41,7 +41,13 @@ export const zCreatePaymentCollectionIntentInput = z.strictObject({
   description: z.string().trim().max(500).default(''),
   expiresAt: z.string().datetime().optional(),
   providerIntentId: z.string().trim().min(1).max(128).optional(),
-  paymentUrl: z.string().trim().url().max(1000).optional(),
+  paymentUrl: z
+    .string()
+    .trim()
+    .url()
+    .max(1000)
+    .refine((u) => new URL(u).protocol === 'https:', 'Payment URL must use https')
+    .optional(),
   qrData: z.string().trim().min(1).max(2000).optional(),
   virtualAccountNumber: z.string().trim().min(1).max(64).optional(),
 });

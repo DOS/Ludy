@@ -166,6 +166,7 @@ const cancelIntent = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.intentId)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Khong tim thay yeu cau thu tien');
@@ -183,8 +184,12 @@ const cancelIntent = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.intentId)
+      .where('status', '=', 'pending')
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!updated) {
+      throw new DomainError('CONFLICT', 409, 'Chi co the huy yeu cau thu tien dang cho thanh toan');
+    }
 
     ctx.audit({ intent_id: updated.id, status: updated.status });
     return toIntentView(updated);
