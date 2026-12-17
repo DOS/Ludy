@@ -963,9 +963,56 @@ function HouseholdScreen() {
 }
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
+type HrEmployeesTabParam =
+  | 'directory'
+  | 'records'
+  | 'approvals'
+  | 'settings'
+  | 'probation'
+  | 'offboarding'
+  | 'contracts';
+
+interface HrEmployeesSearch {
+  action?: 'new';
+  employeeId?: string;
+  tab?: HrEmployeesTabParam;
+  focus?: 'probation' | 'expiring';
+}
+
+const HR_EMPLOYEES_TABS: ReadonlySet<string> = new Set([
+  'directory',
+  'records',
+  'approvals',
+  'settings',
+  'probation',
+  'offboarding',
+  'contracts',
+]);
+const HR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseHrEmployeesSearch(search: Record<string, unknown>): HrEmployeesSearch {
+  const out: HrEmployeesSearch = {};
+  if (search.action === 'new') out.action = 'new';
+  if (typeof search.employeeId === 'string' && HR_UUID_RE.test(search.employeeId)) {
+    out.employeeId = search.employeeId.toLowerCase();
+  }
+  if (typeof search.tab === 'string' && HR_EMPLOYEES_TABS.has(search.tab)) {
+    out.tab = search.tab as HrEmployeesTabParam;
+  }
+  if (search.focus === 'probation' || search.focus === 'expiring') {
+    out.focus = search.focus;
+  }
+  return out;
+}
+
 // The HR app's staff list (#2530), with the hr module: owners and admins only.
 // Sensitive HR reads log access in Runtime.query(), so they are intentionally not prefetched on hover (#7905).
-const hrEmployeesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/employees', component: HrEmployeesPage });
+const hrEmployeesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/employees',
+  validateSearch: parseHrEmployeesSearch,
+  component: HrEmployeesPage,
+});
 const hrAttendanceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/attendance', remountDeps: ({ params }) => params, component: HrAttendancePage });
 // Lightweight recruiting (#3425): job openings, candidate pipeline, calendar interviews, 1-click hire and Ly brief.
 const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/recruiting', component: HrRecruitingPage });

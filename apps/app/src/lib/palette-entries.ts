@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure builders for OrgLayout's Cmd+K recent entries and inline quick actions (#4525).
+// Pure builders for OrgLayout's Cmd+K recent entries, quick actions, and salary-safe employee search (#4525, #9515).
+import type { HrTeamDirectoryMember } from '@ludy/kernel-contract';
 import { LOCALE_NAMES, LOCALES, type Locale } from '../i18n/locale.ts';
 import { ALL_NAV, type NavItem, type NavMessage, type ShellVisibility } from './apps.ts';
-import type { PaletteEntry } from './palette.ts';
+import { MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
 import {
   detailSectionKeyForPath,
   filterVisibleRecentItems,
@@ -59,12 +60,177 @@ export function buildRecentPaletteEntries({
   });
 }
 
+export type HrQuickActionRole = 'manager' | 'member' | 'none';
+
+export interface HrQuickActionStrings {
+  newEmployee: string;
+  newEmployeeDetail: string;
+  payroll: string;
+  payrollDetail: string;
+  attendance: string;
+  attendanceDetail: string;
+  declarations: string;
+  declarationsDetail: string;
+  bankTemplates: string;
+  bankTemplatesDetail: string;
+  recruiting: string;
+  recruitingDetail: string;
+  myHr: string;
+  myHrDetail: string;
+  myAttendance: string;
+  myAttendanceDetail: string;
+  myPay: string;
+  myPayDetail: string;
+}
+
+export interface HrQuickActionHandlers {
+  onNewEmployee: () => void;
+  onPayroll: () => void;
+  onAttendance: () => void;
+  onDeclarations: () => void;
+  onBankTemplates: () => void;
+  onRecruiting: () => void;
+  onMyHr: () => void;
+  onMyAttendance: () => void;
+  onMyPay: () => void;
+}
+
+interface HrQuickActionSpec {
+  id: string;
+  labelKey: keyof HrQuickActionStrings;
+  detailKey: keyof HrQuickActionStrings;
+  handlerKey: keyof HrQuickActionHandlers;
+  keywords: string;
+}
+
+const MANAGER_HR_PRIMARY_ACTIONS: readonly HrQuickActionSpec[] = [
+  {
+    id: 'action:hr-new-employee',
+    labelKey: 'newEmployee',
+    detailKey: 'newEmployeeDetail',
+    handlerKey: 'onNewEmployee',
+    keywords: 'them nhan vien moi tao ho so nhan su add new employee hire staff hr',
+  },
+];
+
+const MANAGER_HR_SECONDARY_ACTIONS: readonly HrQuickActionSpec[] = [
+  {
+    id: 'action:hr-payroll',
+    labelKey: 'payroll',
+    detailKey: 'payrollDetail',
+    handlerKey: 'onPayroll',
+    keywords: 'bang luong ky luong tinh luong monthly payroll salary run hr',
+  },
+  {
+    id: 'action:hr-attendance',
+    labelKey: 'attendance',
+    detailKey: 'attendanceDetail',
+    handlerKey: 'onAttendance',
+    keywords: 'cham cong ca lam viec tang ca attendance shifts overtime hr',
+  },
+  {
+    id: 'action:hr-declarations',
+    labelKey: 'declarations',
+    detailKey: 'declarationsDetail',
+    handlerKey: 'onDeclarations',
+    keywords: 'ke khai bhxh tncn d02 c12 05 kk hr declarations tax social insurance',
+  },
+  {
+    id: 'action:hr-bank-templates',
+    labelKey: 'bankTemplates',
+    detailKey: 'bankTemplatesDetail',
+    handlerKey: 'onBankTemplates',
+    keywords: 'mau file luong ngan hang chuyen khoan vietqr bank salary templates export hr',
+  },
+  {
+    id: 'action:hr-recruiting',
+    labelKey: 'recruiting',
+    detailKey: 'recruitingDetail',
+    handlerKey: 'onRecruiting',
+    keywords: 'tuyen dung ung vien phong van thu moi recruiting hiring candidates offers hr',
+  },
+  {
+    id: 'action:hr-my',
+    labelKey: 'myHr',
+    detailKey: 'myHrDetail',
+    handlerKey: 'onMyHr',
+    keywords: 'cong nhan vien cua toi nghi phep phieu luong my hr self service',
+  },
+];
+
+const MEMBER_HR_ACTIONS: readonly HrQuickActionSpec[] = [
+  {
+    id: 'action:hr-my-attendance',
+    labelKey: 'myAttendance',
+    detailKey: 'myAttendanceDetail',
+    handlerKey: 'onMyAttendance',
+    keywords: 'cham cong cua toi xin nghi phep tang ca ca lam viec my attendance leave overtime check in hr',
+  },
+  {
+    id: 'action:hr-my-pay',
+    labelKey: 'myPay',
+    detailKey: 'myPayDetail',
+    handlerKey: 'onMyPay',
+    keywords: 'phieu luong cua toi thu nhap quyet toan thue my payslip salary pit hr',
+  },
+];
+
+function mapHrQuickActions(
+  specs: readonly HrQuickActionSpec[],
+  strings: HrQuickActionStrings | undefined,
+  handlers: Partial<HrQuickActionHandlers> | undefined,
+): PaletteEntry[] {
+  if (!strings || !handlers) return [];
+  return specs.flatMap((spec) => {
+    const run = handlers[spec.handlerKey];
+    if (!run) return [];
+    return [
+      {
+        id: spec.id,
+        group: 'actions' as const,
+        label: strings[spec.labelKey],
+        detail: strings[spec.detailKey],
+        keywords: spec.keywords,
+        run,
+      },
+    ];
+  });
+}
+
+/** Formats non-sensitive HR directory metadata for palette rows and recent records (never salary or sealed PII). */
+export function formatEmployeeDirectoryDetail(
+  member: Pick<HrTeamDirectoryMember, 'jobTitle' | 'departmentName' | 'workEmail'>,
+): string | undefined {
+  const parts = [member.jobTitle, member.departmentName, member.workEmail]
+    .map((v) => v?.trim() ?? '')
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+/** Builds salary-safe Cmd+K employee quick-search entries capped at 8 active directory rows. */
+export function buildEmployeePaletteEntries(
+  members: readonly HrTeamDirectoryMember[],
+  onSelect: (member: HrTeamDirectoryMember) => void,
+): PaletteEntry[] {
+  return members.slice(0, MAX_PALETTE_EMPLOYEES).map((member) => {
+    const detail = formatEmployeeDirectoryDetail(member);
+    return {
+      id: `employee:${member.id}`,
+      group: 'employees' as const,
+      label: member.displayName,
+      ...(detail ? { detail } : {}),
+      run: () => onSelect(member),
+    };
+  });
+}
+
 export interface QuickActionPaletteStrings {
   newTask: string;
   quickCapturePalette: string;
   tasksLabel: string;
   askNotesVy?: string | undefined;
   askNotesVyDetail?: string | undefined;
+  hr?: HrQuickActionStrings | undefined;
   switchThemeAction: string;
   switchOrgAction: string;
   currentChoice: string;
@@ -85,10 +251,12 @@ export function buildQuickActionEntries({
   canQuickCapture,
   canCreateTeamTask,
   canAskNotesVy = false,
+  hrRole = 'none',
   strings,
   onQuickCapture,
   onNewTeamTask,
   onAskNotesVy,
+  hrHandlers,
   onSwitchOrg,
   onOpenClients,
   onAddOrg,
@@ -104,10 +272,12 @@ export function buildQuickActionEntries({
   canQuickCapture: boolean;
   canCreateTeamTask: boolean;
   canAskNotesVy?: boolean | undefined;
+  hrRole?: HrQuickActionRole | undefined;
   strings: QuickActionPaletteStrings;
   onQuickCapture: () => void;
   onNewTeamTask: () => void;
   onAskNotesVy?: (() => void) | undefined;
+  hrHandlers?: Partial<HrQuickActionHandlers> | undefined;
   onSwitchOrg: (orgSlug: string) => void;
   onOpenClients: () => void;
   onAddOrg: () => void;
@@ -254,5 +424,25 @@ export function buildQuickActionEntries({
         ]
       : [];
 
-  return [...directOrgEntries, ...newTaskEntry, ...askNotesVyEntry, switchThemeEntry, switchOrgEntry, ...localeEntries, signOutEntry];
+  const hrPrimaryEntries =
+    hrRole === 'manager'
+      ? mapHrQuickActions(MANAGER_HR_PRIMARY_ACTIONS, strings.hr, hrHandlers)
+      : hrRole === 'member'
+        ? mapHrQuickActions(MEMBER_HR_ACTIONS, strings.hr, hrHandlers)
+        : [];
+
+  const hrSecondaryEntries =
+    hrRole === 'manager' ? mapHrQuickActions(MANAGER_HR_SECONDARY_ACTIONS, strings.hr, hrHandlers) : [];
+
+  return [
+    ...directOrgEntries,
+    ...newTaskEntry,
+    ...askNotesVyEntry,
+    ...hrPrimaryEntries,
+    switchThemeEntry,
+    switchOrgEntry,
+    ...localeEntries,
+    signOutEntry,
+    ...hrSecondaryEntries,
+  ];
 }

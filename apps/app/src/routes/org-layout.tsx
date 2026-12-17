@@ -33,7 +33,13 @@ import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-m
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
 import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
-import { buildQuickActionEntries, buildRecentPaletteEntries } from '../lib/palette-entries.ts';
+import {
+  buildEmployeePaletteEntries,
+  buildQuickActionEntries,
+  buildRecentPaletteEntries,
+  formatEmployeeDirectoryDetail,
+  type HrQuickActionRole,
+} from '../lib/palette-entries.ts';
 import {
   detailSectionKeyForPath,
   isRecentItemVisible,
@@ -181,10 +187,19 @@ export function OrgLayout() {
     return () => window.removeEventListener(OPEN_VY_DRAWER_EVENT, onOpenVy);
   }, []);
   // The org's search (#673): parties, documents and journal entries for what is typed in the palette, where finance runs;
-  // and the notes the member may read, where notes runs (#1675).
+  // notes where notes runs (#1675); comms where projects runs (#8340); and salary-safe HR employee directory for managers (#9515).
   const financeOn = NAV.some((n) => n.module === 'finance');
   const notesOn = installedModules().includes('notes');
   const projectsOn = installedModules().includes('projects');
+  const hrOn = installedModules().includes('hr');
+  const hrEmployeeSearchOn = hrOn && managerHere;
+  const hrQuickActionRole: HrQuickActionRole = !hrOn
+    ? 'none'
+    : managerHere
+      ? 'manager'
+      : roleHere === 'member'
+        ? 'member'
+        : 'none';
   const sidebarProjectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active'] } }),
     enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
@@ -373,7 +388,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn || projectsOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -395,15 +410,25 @@ export function OrgLayout() {
     enabled: projectsOn && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Salary-safe HR directory quick search (#9515): strictly managers (owner/admin), never members/viewers, and never hr.payroll.employees.list.
+  const employeesFound = useQuery({
+    ...orpc.hr.team.directory.queryOptions({ input: { search: term ?? '' } }),
+    enabled: hrOn && managerHere && entity.ready && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   const searchState =
     typed === null
       ? 'idle'
-      : (financeOn && found.isError) || (notesOn && notesFound.isError) || (projectsOn && commsFound.isError)
+      : (financeOn && found.isError) ||
+          (notesOn && notesFound.isError) ||
+          (projectsOn && commsFound.isError) ||
+          (hrEmployeeSearchOn && employeesFound.isError)
         ? 'failed'
         : term !== typed ||
             (financeOn && (!entity.ready || found.isFetching)) ||
             (notesOn && notesFound.isFetching) ||
-            (projectsOn && commsFound.isFetching)
+            (projectsOn && commsFound.isFetching) ||
+            (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching))
           ? 'searching'
           : 'idle';
   const paletteKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K';
@@ -525,12 +550,33 @@ export function OrgLayout() {
         canQuickCapture,
         canCreateTeamTask,
         canAskNotesVy: notesOn,
+        hrRole: hrQuickActionRole,
         strings: {
           newTask: tp('newTask'),
           quickCapturePalette: tmw('quickCapturePalette'),
           tasksLabel: t('tasks'),
           askNotesVy: tp('askNotesVy'),
           askNotesVyDetail: tp('askNotesVyDetail'),
+          hr: {
+            newEmployee: tp('hr.newEmployee'),
+            newEmployeeDetail: tp('hr.newEmployeeDetail'),
+            payroll: tp('hr.payroll'),
+            payrollDetail: tp('hr.payrollDetail'),
+            attendance: tp('hr.attendance'),
+            attendanceDetail: tp('hr.attendanceDetail'),
+            declarations: tp('hr.declarations'),
+            declarationsDetail: tp('hr.declarationsDetail'),
+            bankTemplates: tp('hr.bankTemplates'),
+            bankTemplatesDetail: tp('hr.bankTemplatesDetail'),
+            recruiting: tp('hr.recruiting'),
+            recruitingDetail: tp('hr.recruitingDetail'),
+            myHr: tp('hr.myHr'),
+            myHrDetail: tp('hr.myHrDetail'),
+            myAttendance: tp('hr.myAttendance'),
+            myAttendanceDetail: tp('hr.myAttendanceDetail'),
+            myPay: tp('hr.myPay'),
+            myPayDetail: tp('hr.myPayDetail'),
+          },
           switchThemeAction: tp('switchThemeAction'),
           switchOrgAction: tp('switchOrgAction'),
           currentChoice: tp('currentChoice'),
@@ -544,6 +590,17 @@ export function OrgLayout() {
         onQuickCapture: () => setQuickCaptureOpen(true),
         onNewTeamTask: () => void navigate({ to: '/$slug/tasks', params: { slug }, search: { new: '1' } }),
         onAskNotesVy: () => void navigate({ to: '/$slug/notes', params: { slug }, search: { askVy: '1' } }),
+        hrHandlers: {
+          onNewEmployee: () => void navigate({ to: '/$slug/hr/employees', params: { slug }, search: { action: 'new' } }),
+          onPayroll: () => void navigate({ to: '/$slug/hr/payroll', params: { slug } }),
+          onAttendance: () => void navigate({ to: '/$slug/hr/attendance', params: { slug } }),
+          onDeclarations: () => void navigate({ to: '/$slug/hr/declarations', params: { slug } }),
+          onBankTemplates: () => void navigate({ to: '/$slug/hr/bank-templates', params: { slug } }),
+          onRecruiting: () => void navigate({ to: '/$slug/hr/recruiting', params: { slug } }),
+          onMyHr: () => void navigate({ to: '/$slug/hr/my', params: { slug } }),
+          onMyAttendance: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'attendance' } as never }),
+          onMyPay: () => void navigate({ to: '/$slug/hr/my', params: { slug }, search: { tab: 'pay' } as never }),
+        },
         onSwitchOrg: (orgSlug) => void navigate({ to: '/$slug/overview', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
@@ -552,7 +609,7 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, hrQuickActionRole, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
@@ -612,8 +669,24 @@ export function OrgLayout() {
         },
       };
     });
+    const employeeEntries =
+      settled && hrEmployeeSearchOn && employeesFound.data
+        ? buildEmployeePaletteEntries(employeesFound.data.items, (emp) => {
+            const detail = formatEmployeeDirectoryDetail(emp);
+            rememberSearchRecord(
+              `/hr/employees?employeeId=${encodeURIComponent(emp.id)}`,
+              emp.displayName,
+              detail,
+            );
+            void navigate({
+              to: '/$slug/hr/employees',
+              params: { slug },
+              search: { employeeId: emp.id },
+            });
+          })
+        : [];
     const data = settled && financeOn ? found.data : undefined;
-    if (!data) return [...noteEntries, ...commsEntries];
+    if (!data) return [...noteEntries, ...commsEntries, ...employeeEntries];
     return [
       ...data.parties.map((p) => {
         const detail = p.taxCode ? tp('taxCode', { code: p.taxCode }) : undefined;
@@ -679,8 +752,9 @@ export function OrgLayout() {
       }),
       ...noteEntries,
       ...commsEntries,
+      ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, financeOn, notesOn, projectsOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
   const shellNav = ({
     mode,
