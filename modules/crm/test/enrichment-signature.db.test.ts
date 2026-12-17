@@ -400,13 +400,43 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       externalUserId: 'entity@cluster.test',
       messages: [
         {
-          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Hotline: 0900000007</p>',
+          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Named: blocked&commat;cluster&period;test<br>Hotline: 0900000007</p>',
         },
       ],
     });
     const htmlEntityPrev = await preview(o, { partyId: htmlEntityPerson.partyId }, o.owner);
     expect(htmlEntityPrev.items.some((i) => i.field === 'email' && i.proposedValue === 'blocked@cluster.test')).toBe(false);
     expect(htmlEntityPrev.items.some((i) => i.field === 'phone' && i.proposedValue === '0900000007')).toBe(true);
+
+    // Long inbound email (> 6,000 chars) whose reply separator sits past char 6,000 must still strip quoted history cleanly.
+    const longQuotePerson = await execute<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Khach Thu Dai',
+    });
+    const fillerPara = 'Trao doi hop dong dich vu va dieu khoan bao hanh trong nam nay. '.repeat(110);
+    await insertConversation(o, {
+      partyId: longQuotePerson.partyId,
+      provider: 'email',
+      kind: 'email',
+      externalUserId: 'long@cluster.test',
+      messages: [
+        {
+          body: [
+            fillerPara,
+            'Tran trong,',
+            'Chuc danh: Truong phong Du an',
+            'On Tue, Nov 1 2026 at 10:00, Thread User wrote:',
+            fillerPara,
+            'Dia chi: 999 Duong Cu Trong Trich Dan, Q1, TP.HCM',
+            'Company: Cong ty Cu Khong Duoc Goi Y',
+          ].join('\n'),
+        },
+      ],
+    });
+    const longQuotePrev = await preview(o, { partyId: longQuotePerson.partyId }, o.owner);
+    expect(longQuotePrev.items.some((i) => i.field === 'job_title' && i.proposedValue === 'Truong phong Du an')).toBe(true);
+    expect(longQuotePrev.items.some((i) => i.field === 'address')).toBe(false);
+    expect(longQuotePrev.items.some((i) => i.field === 'company')).toBe(false);
 
     // Party suppressed via reason = 'erasure' (direct or across duplicate cluster) is completely excluded.
     const erasedByMail = await execute<{ partyId: string }>(o, 'kernel.party.create', {

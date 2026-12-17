@@ -281,4 +281,45 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
       createCompany: true,
     });
   });
+
+  it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named HTML entities', () => {
+    expect(stripSignatureHtml('<p>Email: erased&commat;cluster&period;test</p>')).toBe('Email: erased@cluster.test');
+
+    const existingOrg = {
+      id: 'co-acme',
+      name: 'Cong ty TNHH Acme Viet Nam',
+      email: null,
+      website: null,
+      taxCode: '0312345670',
+    };
+    const drafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-mst-match', name: 'Le Quoc Minh' }),
+      messages: [],
+      quotes: [],
+      bookings: [
+        {
+          id: 'b-mst-match',
+          title: 'Tu van giai phap',
+          visitorName: 'Le Quoc Minh',
+          email: null,
+          phone: null,
+          note: 'Company: ACME VN\nMST: 0312345670',
+        },
+      ],
+      orgCompanies: [existingOrg],
+      takenTaxCodes: new Set(['0312345670']),
+      excludedEmails: [],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+
+    const byField = Object.fromEntries(drafts.map((d) => [d.field, d]));
+    expect(byField.tax_code).toBeUndefined();
+    expect(byField.company).toMatchObject({
+      source: 'booking',
+      proposedValue: 'co-acme',
+      proposedLabel: 'Cong ty TNHH Acme Viet Nam',
+    });
+    expect(byField.company?.createCompany).toBeUndefined();
+  });
 });

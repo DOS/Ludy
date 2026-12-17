@@ -226,18 +226,63 @@ export interface EnrichmentSignatureAiSourceOutput {
 
 const HIDDEN_HTML_TAGS = ['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'embed'] as const;
 const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
+  tab: ' ',
+  newline: '\n',
   nbsp: ' ',
+  excl: '!',
+  quot: '"',
+  num: '#',
+  dollar: '$',
+  percnt: '%',
+  amp: '&',
+  apos: "'",
+  lpar: '(',
+  rpar: ')',
+  ast: '*',
+  midast: '*',
+  plus: '+',
+  comma: ',',
+  hyphen: '-',
+  dash: '-',
+  period: '.',
+  sol: '/',
+  colon: ':',
+  semi: ';',
+  lt: '<',
+  equals: '=',
+  gt: '>',
+  quest: '?',
+  commat: '@',
+  lsqb: '[',
+  lbrack: '[',
+  bsol: '\\',
+  rsqb: ']',
+  rbrack: ']',
+  circ: '^',
+  hat: '^',
+  lowbar: '_',
+  underbar: '_',
+  grave: '`',
+  diacriticalgrave: '`',
+  lcub: '{',
+  lbrace: '{',
+  verbar: '|',
+  vert: '|',
+  verticalline: '|',
+  rcub: '}',
+  rbrace: '}',
+  tilde: '~',
   ndash: '-',
   mdash: '-',
+  lsquo: "'",
+  rsquo: "'",
+  ldquo: '"',
+  rdquo: '"',
+  hellip: '...',
 };
 
 function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,8});/g, (whole, body: string) => {
+  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,23});/g, (whole, body: string) => {
     if (body.startsWith('#x') || body.startsWith('#X')) {
       const code = Number.parseInt(body.slice(2), 16);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
@@ -869,13 +914,12 @@ function extractEnterpriseOrLabeledTaxCode(
   lines: readonly string[],
   takenTaxCodes: ReadonlySet<string>,
   ownTaxCode: string | null,
-): { value: string; excerpt: string } | null {
+): { hintTaxCode: string | null; candidate: { value: string; excerpt: string } | null } {
+  let hintTaxCode: string | null = null;
   for (const line of lines) {
     for (const seg of splitMultiFieldSegments(line)) {
       for (const code of taxCodesIn(seg)) {
         if (code.length !== 10 && !code.includes('-')) continue;
-        if (code === ownTaxCode) continue;
-        if (takenTaxCodes.has(code)) continue;
         const pattern = new RegExp(`(?<![\\w.-])${code.replace('-', '-?')}(?!\\w|\\.\\d)`);
         const match = pattern.exec(seg);
         const idx = match?.index ?? 0;
@@ -885,11 +929,16 @@ function extractEnterpriseOrLabeledTaxCode(
         const hasPhoneCue = PHONE_CUE_BEFORE.test(before);
         if (!hasBranch && (!hasTaxCue || (hasPhoneCue && !hasTaxCue))) continue;
         if (!hasBranch && VN_MOBILE_PREFIX.test(code) && !hasTaxCue) continue;
-        return { value: code, excerpt: cleanOneLine(seg, 120) ?? `MST ${code}` };
+        hintTaxCode ??= code;
+        if (code === ownTaxCode || takenTaxCodes.has(code)) continue;
+        return {
+          hintTaxCode,
+          candidate: { value: code, excerpt: cleanOneLine(seg, 120) ?? `MST ${code}` },
+        };
       }
     }
   }
-  return null;
+  return { hintTaxCode, candidate: null };
 }
 
 export function foldCompanyKey(name: string): string {
@@ -1102,9 +1151,9 @@ export function extractDeterministicSignatureCandidates(
           record({ field: 'website', source: 'quote', sourceLabel: `${labelBase}: ${remarkSite.excerpt}`, proposedValue: remarkSite.value });
         }
         const remarkTax = extractEnterpriseOrLabeledTaxCode(remarkLines, input.takenTaxCodes, party.taxCode);
-        if (remarkTax) {
-          extractedTaxHint ??= remarkTax.value;
-          record({ field: 'tax_code', source: 'quote', sourceLabel: `${labelBase}: ${remarkTax.excerpt}`, proposedValue: remarkTax.value });
+        if (remarkTax.hintTaxCode) extractedTaxHint ??= remarkTax.hintTaxCode;
+        if (remarkTax.candidate) {
+          record({ field: 'tax_code', source: 'quote', sourceLabel: `${labelBase}: ${remarkTax.candidate.excerpt}`, proposedValue: remarkTax.candidate.value });
         }
         const remarkAddr = extractAddressFromLines(remarkLines, false);
         if (remarkAddr) {
@@ -1174,9 +1223,9 @@ export function extractDeterministicSignatureCandidates(
           record({ field: 'website', source: 'booking', sourceLabel: nSite.excerpt, proposedValue: nSite.value });
         }
         const nTax = extractEnterpriseOrLabeledTaxCode(noteLines, input.takenTaxCodes, party.taxCode);
-        if (nTax) {
-          extractedTaxHint ??= nTax.value;
-          record({ field: 'tax_code', source: 'booking', sourceLabel: nTax.excerpt, proposedValue: nTax.value });
+        if (nTax.hintTaxCode) extractedTaxHint ??= nTax.hintTaxCode;
+        if (nTax.candidate) {
+          record({ field: 'tax_code', source: 'booking', sourceLabel: nTax.candidate.excerpt, proposedValue: nTax.candidate.value });
         }
         const nAddr = extractAddressFromLines(noteLines, false);
         if (nAddr) {
@@ -1228,9 +1277,9 @@ export function extractDeterministicSignatureCandidates(
         record({ field: 'website', source: sourceKind, sourceLabel: sSite.excerpt, proposedValue: sSite.value });
       }
       const sTax = extractEnterpriseOrLabeledTaxCode(sigLines, input.takenTaxCodes, party.taxCode);
-      if (sTax) {
-        extractedTaxHint ??= sTax.value;
-        record({ field: 'tax_code', source: sourceKind, sourceLabel: sTax.excerpt, proposedValue: sTax.value });
+      if (sTax.hintTaxCode) extractedTaxHint ??= sTax.hintTaxCode;
+      if (sTax.candidate) {
+        record({ field: 'tax_code', source: sourceKind, sourceLabel: sTax.candidate.excerpt, proposedValue: sTax.candidate.value });
       }
       const sAddr = extractAddressFromLines(sigLines, true);
       if (sAddr) {
@@ -1267,9 +1316,9 @@ export function extractDeterministicSignatureCandidates(
         record({ field: 'website', source: sourceKind, sourceLabel: lSite.excerpt, proposedValue: lSite.value });
       }
       const lTax = extractEnterpriseOrLabeledTaxCode(allLines, input.takenTaxCodes, party.taxCode);
-      if (lTax) {
-        extractedTaxHint ??= lTax.value;
-        record({ field: 'tax_code', source: sourceKind, sourceLabel: lTax.excerpt, proposedValue: lTax.value });
+      if (lTax.hintTaxCode) extractedTaxHint ??= lTax.hintTaxCode;
+      if (lTax.candidate) {
+        record({ field: 'tax_code', source: sourceKind, sourceLabel: lTax.candidate.excerpt, proposedValue: lTax.candidate.value });
       }
     }
   }
@@ -1651,10 +1700,8 @@ export const enrichmentSignatureAiSource = defineQuery({
         sender_unverified: boolean;
         external_user_id: string | null;
         head: string;
-        tail: string;
-        body_len: number;
       }>`
-        SELECT ranked.party_id, ranked.id, ranked.conversation_id, ranked.conversation_kind, ranked.sender_unverified, ranked.external_user_id, ranked.head, ranked.tail, ranked.body_len
+        SELECT ranked.party_id, ranked.id, ranked.conversation_id, ranked.conversation_kind, ranked.sender_unverified, ranked.external_user_id, ranked.head
         FROM (
           SELECT
             c.party_id,
@@ -1663,9 +1710,7 @@ export const enrichmentSignatureAiSource = defineQuery({
             c.kind AS conversation_kind,
             c.sender_unverified,
             i.external_user_id,
-            pg_catalog.left(COALESCE(m.body, ''), 6000) AS head,
-            pg_catalog.right(COALESCE(m.body, ''), 2000) AS tail,
-            pg_catalog.char_length(COALESCE(m.body, ''))::int AS body_len,
+            pg_catalog.left(COALESCE(m.body, ''), 16000) AS head,
             ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.sent_at DESC, m.id DESC) AS rn
           FROM ludy_kernel.conversation_message m
           JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
@@ -1784,7 +1829,6 @@ export const enrichmentSignatureAiSource = defineQuery({
     const messagesByCanon = new Map<string, SignatureMessageInput[]>();
     for (const m of msgRes.rows) {
       const canon = clusterMemberToCanonical.get(m.party_id) ?? m.party_id;
-      const body = m.body_len > 6000 ? `${m.head}\n${m.tail}` : m.head;
       const list = messagesByCanon.get(canon) ?? [];
       list.push({
         id: m.id,
@@ -1792,7 +1836,7 @@ export const enrichmentSignatureAiSource = defineQuery({
         conversationKind: m.conversation_kind,
         senderUnverified: m.sender_unverified,
         externalUserId: m.external_user_id,
-        body,
+        body: m.head,
       });
       messagesByCanon.set(canon, list);
     }

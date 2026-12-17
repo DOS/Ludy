@@ -294,8 +294,78 @@ export function stripQuotedReplyTail(plainText: string): string {
     .trim();
 }
 
+const SAFE_NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  tab: ' ',
+  newline: '\n',
+  nbsp: ' ',
+  excl: '!',
+  quot: '"',
+  num: '#',
+  dollar: '$',
+  percnt: '%',
+  amp: '&',
+  apos: "'",
+  lpar: '(',
+  rpar: ')',
+  ast: '*',
+  midast: '*',
+  plus: '+',
+  comma: ',',
+  hyphen: '-',
+  dash: '-',
+  period: '.',
+  sol: '/',
+  colon: ':',
+  semi: ';',
+  equals: '=',
+  quest: '?',
+  commat: '@',
+  lsqb: '[',
+  lbrack: '[',
+  bsol: '\\',
+  rsqb: ']',
+  rbrack: ']',
+  circ: '^',
+  hat: '^',
+  lowbar: '_',
+  underbar: '_',
+  grave: '`',
+  diacriticalgrave: '`',
+  lcub: '{',
+  lbrace: '{',
+  verbar: '|',
+  vert: '|',
+  verticalline: '|',
+  rcub: '}',
+  rbrace: '}',
+  tilde: '~',
+  ndash: '-',
+  mdash: '-',
+  lsquo: "'",
+  rsquo: "'",
+  ldquo: '"',
+  rdquo: '"',
+  hellip: '...',
+};
+
+function decodeSignatureEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,23});/g, (whole, body: string) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const code = Number.parseInt(body.slice(2), 16);
+      if (code === 0x3c || code === 0x3e) return whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    if (body.startsWith('#')) {
+      const code = Number.parseInt(body.slice(1), 10);
+      if (code === 0x3c || code === 0x3e) return whole;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return SAFE_NAMED_HTML_ENTITIES[body.toLowerCase()] ?? whole;
+  });
+}
+
 export function prepareSignatureSnippetText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
-  const cleanHtml = stripUntrustedHtml(rawText);
+  const cleanHtml = decodeSignatureEntities(stripUntrustedHtml(rawText));
   if (cleanHtml === '') return '';
   const candidate = sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
   if (candidate === '') return '';

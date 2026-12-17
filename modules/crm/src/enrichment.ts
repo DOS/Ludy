@@ -453,7 +453,7 @@ async function computePreviewBatch(
         c.kind AS conversation_kind,
         c.sender_unverified,
         i.external_user_id,
-        pg_catalog.left(COALESCE(m.body, ''), 6000) AS head,
+        pg_catalog.left(COALESCE(m.body, ''), 16000) AS head,
         pg_catalog.right(COALESCE(m.body, ''), 2000) AS tail,
         pg_catalog.char_length(COALESCE(m.body, ''))::int AS body_len,
         ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.sent_at DESC, m.id DESC) AS rn
@@ -493,13 +493,14 @@ async function computePreviewBatch(
       sigList = [];
       sigMessagesByParty.set(canonId, sigList);
     }
+    // Use contiguous body prefix (never splice a truncated tail over an omitted middle gap that may hold a reply delimiter).
     sigList.push({
       id: m.id,
       conversationId: m.conversation_id,
       conversationKind: m.conversation_kind,
       senderUnverified: m.sender_unverified,
       externalUserId: m.external_user_id,
-      body: m.body_len > 6000 ? `${m.head}\n${m.tail}` : m.head,
+      body: m.head,
     });
   }
 

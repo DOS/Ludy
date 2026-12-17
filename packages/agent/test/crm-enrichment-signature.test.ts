@@ -312,38 +312,42 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     );
 
     const reader = new InboxReader({ baseURL, apiKey: 'test-key', model: 'test-model', maxRetries: 0 });
-    const res = await reader.extractEnrichmentSignature({
-      parties: [
-        {
-          partyId: PARTY_A,
-          partyKind: 'person',
-          missing: {
-            email: false,
-            phone: false,
-            company: false,
-            jobTitle: true,
-            taxCode: false,
-            address: false,
-            website: false,
-          },
-          snippets: [
-            {
-              id: 'm-redact',
-              sourceKind: 'email_signature',
-              label: 'Sig',
-              text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+    const { meter } = makeRecorder();
+    const res = await withAiScope({ orgId: 'org-1', meter }, () =>
+      reader.extractEnrichmentSignature({
+        parties: [
+          {
+            partyId: PARTY_A,
+            partyKind: 'person',
+            missing: {
+              email: false,
+              phone: false,
+              company: false,
+              jobTitle: true,
+              taxCode: false,
+              address: false,
+              website: false,
             },
-          ],
-        },
-      ],
-      excludedEmails: ['suppressed@hoamai.test'],
-      excludedDomains: ['ourorg.test'],
-    });
+            snippets: [
+              {
+                id: 'm-redact',
+                sourceKind: 'email_signature',
+                label: 'Sig',
+                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Team: our@ourorg.test | Alt: public@hoamai.test',
+              },
+            ],
+          },
+        ],
+        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test'],
+        excludedDomains: ['ourorg.test'],
+      }),
+    );
 
     expect(res.kind).toBe('extracted');
     expect(requests).toHaveLength(1);
     const wire = JSON.stringify(requests[0]);
     expect(wire).not.toContain('suppressed@hoamai.test');
+    expect(wire).not.toContain('erased@hoamai.test');
     expect(wire).not.toContain('our@ourorg.test');
     expect(wire).toContain('public@hoamai.test');
     expect(wire).toContain('[redacted-email]');
