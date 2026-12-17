@@ -2,6 +2,7 @@
 // Contacts of the CRM (CRM plan 5 and 6, step K4, #2228): the parties of the org as a list a member searches, filters and
 // saves views of, and the command that adds one by hand. A contact is a kernel `party`; nothing here is a new record.
 import { z } from 'zod';
+import { zPartyProfile } from './crm-targets.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zId } from './schemas.ts';
 
@@ -188,6 +189,8 @@ export const zContact = z.object({
   // 'mcp' when a connected AI app added the contact (under the name of the person who connected it), and whether its text may be the app's (#4149): the screen says so.
   actorOrigin: z.enum(['ui', 'mcp']),
   tainted: z.boolean(),
+  // Optional CRM-local Target Account & Contact Lifecycle Stage profile (ludy_crm.party_profile, #9551 Slice 2).
+  profile: zPartyProfile.nullable().optional(),
 });
 export type Contact = z.infer<typeof zContact>;
 

@@ -75,6 +75,7 @@ import {
   loadProjectMetaFieldValuesMap,
 } from './meta-fields.ts';
 import { loadProjectMilestones, validateProjectMilestone } from './milestones.ts';
+import { loadHrAlignmentResolver, resolveHrOkrBridgeIds } from './okr-bridge.ts';
 import { parseStoredRecurrence } from './recurring.ts';
 import { loadTaskAttachmentAndSubIssueStats } from './sub-issues.ts';
 import {
@@ -147,6 +148,8 @@ export const projectCreate = defineCommand({
       'start_on',
       'target_on',
       'health_status',
+      'hr_okr_objective_id',
+      'hr_okr_key_result_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -177,6 +180,10 @@ export const projectCreate = defineCommand({
     const targetOn = input.targetOn ?? null;
     const healthStatus = input.healthStatus ?? null;
     assertValidProjectDateRange(startOn, targetOn);
+    const hrBridge =
+      (input.hrOkrObjectiveId ?? null) !== null || (input.hrOkrKeyResultId ?? null) !== null
+        ? await resolveHrOkrBridgeIds(ctx, input.hrOkrObjectiveId ?? null, input.hrOkrKeyResultId ?? null)
+        : { objectiveId: null, keyResultId: null };
     const description = descriptionOf(input.description);
     const created = await ctx.trx
       .insertInto('ludy_projects.project')
@@ -196,6 +203,8 @@ export const projectCreate = defineCommand({
         start_on: startOn,
         target_on: targetOn,
         health_status: healthStatus,
+        hr_okr_objective_id: hrBridge.objectiveId,
+        hr_okr_key_result_id: hrBridge.keyResultId,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -232,6 +241,8 @@ export const projectCreate = defineCommand({
       startOn,
       targetOn,
       healthStatus,
+      hrOkrObjectiveId: hrBridge.objectiveId,
+      hrOkrKeyResultId: hrBridge.keyResultId,
       memberCount: memberIds.length,
     });
     await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
@@ -265,6 +276,8 @@ export const projectUpdate = defineCommand({
       'start_on',
       'target_on',
       'health_status',
+      'hr_okr_objective_id',
+      'hr_okr_key_result_id',
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id', 'created_at']),
@@ -305,6 +318,40 @@ export const projectUpdate = defineCommand({
     const nextTargetOn = input.targetOn !== undefined ? input.targetOn : row.target_on;
     const nextHealthStatus = input.healthStatus !== undefined ? input.healthStatus : row.health_status;
     assertValidProjectDateRange(nextStartOn, nextTargetOn);
+
+    let nextHrObjectiveId = row.hr_okr_objective_id;
+    let nextHrKeyResultId = row.hr_okr_key_result_id;
+    const hrFieldsTouched = input.hrOkrObjectiveId !== undefined || input.hrOkrKeyResultId !== undefined;
+    if (hrFieldsTouched) {
+      if (input.hrOkrObjectiveId !== undefined) {
+        nextHrObjectiveId = input.hrOkrObjectiveId;
+        if (input.hrOkrObjectiveId === null && input.hrOkrKeyResultId === undefined) {
+          nextHrKeyResultId = null;
+        } else if (
+          input.hrOkrObjectiveId !== row.hr_okr_objective_id &&
+          input.hrOkrKeyResultId === undefined
+        ) {
+          nextHrKeyResultId = null;
+        }
+      }
+      if (input.hrOkrKeyResultId !== undefined) {
+        nextHrKeyResultId = input.hrOkrKeyResultId;
+        if (input.hrOkrKeyResultId === null && input.hrOkrObjectiveId === undefined) {
+          nextHrObjectiveId = row.hr_okr_objective_id;
+        }
+      }
+      const hrObjChanged = nextHrObjectiveId !== row.hr_okr_objective_id;
+      const hrKrChanged = nextHrKeyResultId !== row.hr_okr_key_result_id;
+      const needsHrValidation =
+        (hrObjChanged && nextHrObjectiveId !== null) ||
+        (hrKrChanged && nextHrKeyResultId !== null) ||
+        (hrObjChanged && nextHrKeyResultId !== null);
+      if (needsHrValidation) {
+        const bridge = await resolveHrOkrBridgeIds(ctx, nextHrObjectiveId, nextHrKeyResultId);
+        nextHrObjectiveId = bridge.objectiveId;
+        nextHrKeyResultId = bridge.keyResultId;
+      }
+    }
     if (nextBudgetCurrency !== row.budget_currency) {
       const [existingExpense, existingCostTimeEntry] = await Promise.all([
         ctx.trx
@@ -347,6 +394,8 @@ export const projectUpdate = defineCommand({
       ...(nextStartOn !== row.start_on ? ['startOn'] : []),
       ...(nextTargetOn !== row.target_on ? ['targetOn'] : []),
       ...(nextHealthStatus !== row.health_status ? ['healthStatus'] : []),
+      ...(nextHrObjectiveId !== row.hr_okr_objective_id ? ['hrOkrObjectiveId'] : []),
+      ...(nextHrKeyResultId !== row.hr_okr_key_result_id ? ['hrOkrKeyResultId'] : []),
     ];
 
     if (changed.length > 0) {
@@ -419,6 +468,8 @@ export const projectUpdate = defineCommand({
           start_on: nextStartOn,
           target_on: nextTargetOn,
           health_status: nextHealthStatus,
+          hr_okr_objective_id: nextHrObjectiveId,
+          hr_okr_key_result_id: nextHrKeyResultId,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -461,6 +512,7 @@ export const projectUpdate = defineCommand({
       ...(input.startOn !== undefined ? { startOn: nextStartOn } : {}),
       ...(input.targetOn !== undefined ? { targetOn: nextTargetOn } : {}),
       ...(input.healthStatus !== undefined ? { healthStatus: nextHealthStatus } : {}),
+      ...(hrFieldsTouched ? { hrOkrObjectiveId: nextHrObjectiveId, hrOkrKeyResultId: nextHrKeyResultId } : {}),
     });
     if (changed.length > 0) {
       await ctx.emit('projects.project.updated', { projectId: row.id });
@@ -1059,6 +1111,8 @@ export const projectList = defineQuery({
         'p.start_on',
         'p.target_on',
         'p.health_status',
+        'p.hr_okr_objective_id',
+        'p.hr_okr_key_result_id',
         'p.created_at',
         'p.updated_at',
       ])
@@ -1085,6 +1139,9 @@ export const projectList = defineQuery({
              AND gl.goal_id = ${input.goalId}::uuid
         )`,
       );
+    }
+    if (input.hrOkrObjectiveId !== undefined) {
+      q = q.where('p.hr_okr_objective_id', '=', input.hrOkrObjectiveId);
     }
     if (input.cursor !== undefined) {
       q = q.where(
@@ -1114,7 +1171,7 @@ export const projectList = defineQuery({
     const projectIds = page.map((r) => r.id);
     const ownerIds = page.map((r) => r.owner_user_id).filter((id): id is string => id !== null);
     const manageableProjects = page.filter((r) => canManageProject(ctx.role, userId, r.owner_user_id));
-    const [profiles, memberCountsRes, taskCountsRes, goalsByProject, metaValuesByProject, marginMap] = await Promise.all([
+    const [profiles, memberCountsRes, taskCountsRes, goalsByProject, metaValuesByProject, marginMap, resolveHrAlignment] = await Promise.all([
       memberProfilesMap(ctx.trx, ownerIds),
       sql<{ project_id: string; n: string }>`
         SELECT project_id, pg_catalog.count(*)::text AS n
@@ -1137,6 +1194,7 @@ export const projectList = defineQuery({
       manageableProjects.length > 0
         ? loadProjectMarginSummariesBatch(ctx.trx, ctx.orgId, manageableProjects)
         : Promise.resolve(new Map<string, ProjectMarginSummary>()),
+      loadHrAlignmentResolver(ctx, page),
     ]);
     const membersByProject = new Map(memberCountsRes.rows.map((r) => [r.project_id, Number(r.n)]));
     const tasksByProject = new Map(
@@ -1168,6 +1226,9 @@ export const projectList = defineQuery({
         startOn: r.start_on,
         targetOn: r.target_on,
         healthStatus: r.health_status as ProjectHealthStatus | null,
+        hrOkrObjectiveId: r.hr_okr_objective_id,
+        hrOkrKeyResultId: r.hr_okr_key_result_id,
+        hrAlignment: resolveHrAlignment(r),
         memberCount: membersByProject.get(r.id) ?? 0,
         openTaskCount: counts?.open ?? 0,
         doneTaskCount: counts?.done ?? 0,
@@ -1191,7 +1252,7 @@ export const projectGet = defineQuery({
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
     const isManager = canManageProject(ctx.role, userId, row.owner_user_id);
-    const [profiles, binding, goalSummary, budgetSummary, marginSummary, metaFields, metaValuesMap] = await Promise.all([
+    const [profiles, binding, goalSummary, budgetSummary, marginSummary, metaFields, metaValuesMap, resolveHrAlignment] = await Promise.all([
       memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
       ctx.trx
         .selectFrom('ludy_projects.github_project_binding')
@@ -1204,6 +1265,7 @@ export const projectGet = defineQuery({
       isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, row) : Promise.resolve(undefined),
       loadOrgMetaFields(ctx.trx, ctx.orgId, false),
       loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, [row.id]),
+      loadHrAlignmentResolver(ctx, [row]),
     ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     return {
@@ -1235,6 +1297,9 @@ export const projectGet = defineQuery({
       startOn: row.start_on,
       targetOn: row.target_on,
       healthStatus: row.health_status,
+      hrOkrObjectiveId: row.hr_okr_objective_id,
+      hrOkrKeyResultId: row.hr_okr_key_result_id,
+      hrAlignment: resolveHrAlignment(row),
       budgetSummary,
       canManage: isManager,
       canWrite: canWriteProject(ctx.role, row.status),
@@ -1356,7 +1421,7 @@ export const projectBoard = defineQuery({
 
     const isManager = canManageProject(ctx.role, userId, row.owner_user_id);
     const viewerHasSeat = positionRows.some((p) => p.status !== 'archived' && p.holder_user_id === userId);
-    const [hiddenByEntityCount, binding, budgetSummary, marginSummary] = await Promise.all([
+    const [hiddenByEntityCount, binding, budgetSummary, marginSummary, resolveHrAlignment] = await Promise.all([
       countHiddenProjectTasks(ctx.trx, ctx.orgId, row.id),
       ctx.trx
         .selectFrom('ludy_projects.github_project_binding')
@@ -1366,6 +1431,7 @@ export const projectBoard = defineQuery({
         .executeTakeFirst(),
       loadProjectBudgetSummary(ctx.trx, ctx.orgId, row),
       isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, row) : Promise.resolve(undefined),
+      loadHrAlignmentResolver(ctx, [row]),
     ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     const taskKeyPrefix = githubEnabled ? (binding?.task_key_prefix ?? null) : null;
@@ -1399,6 +1465,9 @@ export const projectBoard = defineQuery({
       startOn: row.start_on,
       targetOn: row.target_on,
       healthStatus: row.health_status,
+      hrOkrObjectiveId: row.hr_okr_objective_id,
+      hrOkrKeyResultId: row.hr_okr_key_result_id,
+      hrAlignment: resolveHrAlignment(row),
       budgetSummary,
       canManage: isManager,
       canWrite: canWriteProject(ctx.role, row.status),

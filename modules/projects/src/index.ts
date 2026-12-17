@@ -18,9 +18,17 @@ import {
   projectsPortfolioOverview,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import {
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  type ProjectOkrRiskBriefInputs,
+} from './okr-alignment.ts';
 export {
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
@@ -794,6 +802,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,

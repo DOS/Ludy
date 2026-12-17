@@ -887,7 +887,7 @@ export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit'
 export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
 export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
 export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
-export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'paid', 'cancelled', 'expired'] as const;
+export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'partial', 'paid', 'cancelled', 'expired'] as const;
 export type PaymentCollectionIntentStatus = (typeof PAYMENT_COLLECTION_INTENT_STATUSES)[number];
 export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
 export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
@@ -899,30 +899,36 @@ export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_
 export type PaymentCollectionIntentTable = Refine<
   G.FinancePaymentCollectionIntentTable,
   {
+    legal_entity_id: LegalEntityColumn;
     provider: PaymentCollectionProviderDb;
     reference_kind: PaymentCollectionReferenceKind;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<PaymentCollectionIntentStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 
 export type VirtualAccountAssignmentTable = Refine<
   G.FinanceVirtualAccountAssignmentTable,
   {
+    legal_entity_id: LegalEntityColumn;
     provider: PaymentCollectionProviderDb;
     scope_kind: VirtualAccountScopeKindDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<VirtualAccountStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 
 export type PaymentCollectionWebhookEventTable = Refine<
   G.FinancePaymentCollectionWebhookEventTable,
   {
+    legal_entity_id: ColumnType<string, string | undefined, string>;
     provider: PaymentCollectionProviderDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     processing_status: Generated<PaymentCollectionWebhookStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
@@ -1509,6 +1515,26 @@ export type CrmPartyAttentionSeenTable = Refine<
   G.CrmPartyAttentionSeenTable,
   { kind: (typeof PARTY_ATTENTION_KINDS)[number] }
 >;
+// Target Accounts & Contact Lifecycle Stage + Monthly/Quarterly Sales Revenue Targets (#9551 Slice 2).
+export const PARTY_LIFECYCLE_STAGES = ['target', 'lead', 'prospect', 'customer', 'churned'] as const;
+export const TARGET_ACCOUNT_TIERS = ['a', 'b', 'c'] as const;
+export type CrmPartyProfileTable = Refine<
+  G.CrmPartyProfileTable,
+  {
+    lifecycle_stage: Generated<(typeof PARTY_LIFECYCLE_STAGES)[number]>;
+    target_tier: (typeof TARGET_ACCOUNT_TIERS)[number] | null;
+  }
+>;
+export const SALES_TARGET_PERIOD_KINDS = ['month', 'quarter'] as const;
+export const SALES_TARGET_SCOPE_KINDS = ['org', 'member'] as const;
+export type CrmSalesTargetTable = Refine<
+  G.CrmSalesTargetTable,
+  {
+    period_kind: (typeof SALES_TARGET_PERIOD_KINDS)[number];
+    scope_kind: (typeof SALES_TARGET_SCOPE_KINDS)[number];
+    currency: Generated<(typeof DEAL_CURRENCIES)[number]>;
+  }
+>;
 export const DEAL_NEXT_STEP_STATUSES = ['open', 'done', 'closed'] as const;
 export const DEAL_NEXT_STEP_CLOSE_REASONS = ['deal_edited', 'deal_moved', 'deal_closed', 'quote_decided'] as const;
 export type CrmDealNextStepTable = Refine<
@@ -1531,6 +1557,20 @@ export type CrmActivityLogTable = Refine<
     outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
   }
 >;
+// Event-driven Dy pre-staged action bundles on deal-linked meetings and inbound emails (#9313).
+export const DY_BUNDLE_STATUSES = ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] as const;
+export const DY_BUNDLE_SOURCE_KINDS = ['meeting_published', 'deal_inbound'] as const;
+export const DY_BUNDLE_ORIGINS = ['builtin', 'mcp'] as const;
+export const DY_BUNDLE_COWORKERS = ['sales'] as const;
+export type CrmDyActionBundleTable = Refine<
+  G.CrmDyActionBundleTable,
+  {
+    source_kind: (typeof DY_BUNDLE_SOURCE_KINDS)[number];
+    origin: (typeof DY_BUNDLE_ORIGINS)[number];
+    coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
+    status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
 export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
 export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
 export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
@@ -1547,6 +1587,14 @@ export type CrmEnrichmentScheduleTable = Refine<
   G.CrmEnrichmentScheduleTable,
   {
     cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
+  }
+>;
+// Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+export const CRM_COMPANY_DOSSIER_STATUSES = ['processing', 'ready', 'failed'] as const;
+export type CrmCompanyDossierTable = Refine<
+  G.CrmCompanyDossierTable,
+  {
+    status: Generated<(typeof CRM_COMPANY_DOSSIER_STATUSES)[number]>;
   }
 >;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
@@ -1725,6 +1773,58 @@ export type CrmSalesOrderShipmentTable = Refine<
   {
     carrier: (typeof SHIPPING_CARRIERS)[number];
     status: Generated<(typeof SALES_ORDER_SHIPMENT_STATUSES)[number]>;
+  }
+>;
+export const ENRICHMENT_CONNECTOR_PRESETS = ['generic_https_json', 'hunter', 'apollo', 'vn_registry_openapi'] as const;
+export type EnrichmentConnectorPreset = (typeof ENRICHMENT_CONNECTOR_PRESETS)[number];
+export const ENRICHMENT_CONNECTOR_AUTH_MODES = ['bearer', 'header', 'none'] as const;
+export type EnrichmentConnectorAuthMode = (typeof ENRICHMENT_CONNECTOR_AUTH_MODES)[number];
+export const ENRICHMENT_CONNECTOR_TEST_STATUSES = [
+  'untested',
+  'ok',
+  'auth_error',
+  'http_error',
+  'timeout',
+  'blocked',
+  'invalid_response',
+  'network_error',
+  'rate_limited',
+] as const;
+export type EnrichmentConnectorTestStatus = (typeof ENRICHMENT_CONNECTOR_TEST_STATUSES)[number];
+export type CrmEnrichmentConnectorTable = Refine<
+  G.CrmEnrichmentConnectorTable,
+  {
+    preset: EnrichmentConnectorPreset;
+    auth_mode: EnrichmentConnectorAuthMode;
+    last_test_status: Generated<EnrichmentConnectorTestStatus>;
+  }
+>;
+export const ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES = ['byo_connector', 'mcp_external'] as const;
+export type EnrichmentExternalProposalSource = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS = [
+  'name',
+  'email',
+  'phone',
+  'company',
+  'job_title',
+  'tax_code',
+  'address',
+  'website',
+  'description',
+  'logo_url',
+] as const;
+export type EnrichmentExternalProposalField = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS = ['user', 'mcp'] as const;
+export type EnrichmentExternalProposalOrigin = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES = ['pending', 'applied', 'dismissed'] as const;
+export type EnrichmentExternalProposalStatus = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES)[number];
+export type CrmEnrichmentExternalProposalTable = Refine<
+  G.CrmEnrichmentExternalProposalTable,
+  {
+    source: ColumnType<EnrichmentExternalProposalSource, EnrichmentExternalProposalSource | undefined, G.NotGranted>;
+    field: ColumnType<EnrichmentExternalProposalField, EnrichmentExternalProposalField, G.NotGranted>;
+    actor_origin: ColumnType<EnrichmentExternalProposalOrigin, EnrichmentExternalProposalOrigin | undefined, G.NotGranted>;
+    status: Generated<EnrichmentExternalProposalStatus>;
   }
 >;
 
@@ -3834,8 +3934,12 @@ type Refined = Tables<{
   'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
+  'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
+  'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
+  'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
@@ -3843,6 +3947,7 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -3851,6 +3956,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;

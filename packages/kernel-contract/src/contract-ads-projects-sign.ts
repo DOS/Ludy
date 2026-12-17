@@ -95,10 +95,14 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectOkrRiskBriefInput,
+  zProjectOkrRiskBriefResult,
   zProjectPortfolioExecutiveBriefInput,
   zProjectPortfolioExecutiveBriefResult,
   zProjectPortfolioOverviewInput,
   zProjectPortfolioOverviewResult,
+  zProjectsOkrLinkedProjectsAsk,
+  zProjectsOkrLinkedProjectsResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -864,6 +868,7 @@ export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
   portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
+  okrRiskBrief: oc.input(zProjectOkrRiskBriefInput).output(zProjectOkrRiskBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),
@@ -1187,6 +1192,10 @@ export const projectsContract = {
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),
     goalsToggle: oc.input(zProjectGoalsToggleInput.extend({ idempotencyKey: zId })).output(zProjectSettingsResult),
+  },
+  // Wave 27 Slice 1 (#9636): caller-RLS reverse lookup of projects aligned to a Company OKR.
+  okr: {
+    linkedProjects: oc.input(zProjectsOkrLinkedProjectsAsk).output(zProjectsOkrLinkedProjectsResult),
   },
   goal: {
     list: oc.input(zProjectGoalListInput).output(zProjectGoalListResult),

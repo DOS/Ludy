@@ -87,6 +87,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['notes'],
     why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",
   },
+  'packages/kernel/src/conversation-erase.ts': {
+    modules: ['crm'],
+    why: "scrubRemovedInboundBundles (#9313) scrubs and dismisses derived deal_inbound rows in ludy_crm.dy_action_bundle whenever an inbound message is removed on platform, erased, or purged (ADR-0031, migrations create the table; zero CRM rows is a fast no-op when CRM is off)",
+  },
   'packages/kernel/src/conversations.ts': {
     modules: ['crm'],
     why: "kernel.conversation.get checks ctx.installed('crm') and ctx.appEnabled('crm') before reading open deal title and earliest verified upcoming booking from ludy_crm.deal, ludy_crm.pipeline_stage, ludy_crm.booking, and ludy_crm.event_type for savedReplyContext merge fields (#9086), returning nulls when CRM is absent or disabled",
@@ -106,6 +110,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
+  },
+  'packages/kernel/src/mcp-conversations.ts': {
+    modules: ['crm'],
+    why: "kernel.mcp.conversation_context checks ctx.installed('crm') and ctx.appEnabled('crm') before reading up to 5 open deals in ludy_crm.deal and ludy_crm.pipeline_stage for the thread's party (#9313), returning empty openDeals when CRM is absent or disabled",
   },
   'packages/kernel/src/mcp-wake.ts': {
     modules: ['meetings'],
@@ -162,7 +170,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
   'apps/kernel/src/crm-worker.ts': { modules: ['crm'], why: 'the contact import staging sweep, worked and scheduled only when crm is installed (worker.ts)' },
-  'apps/kernel/src/credential-reseal.ts': { modules: ['email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; the chat alert targets are resealed only when social is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
+  'apps/kernel/src/credential-reseal.ts': { modules: ['crm', 'email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; CRM BYO enrichment connector keys (#9548) are resealed only when crm is installed and counted whatever is installed; the chat alert targets are resealed only when social is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },
   'apps/kernel/src/marketplace-push-relay.ts': { modules: ['finance'], why: "the worker's relay of a marketplace's signed push (#4327, #4315): the worker-only crove_finance definers that claim and delete the waiting pushes, count a refused one and sweep the old ones, run only when finance is installed (worker.ts)" },
   'apps/kernel/src/bank-statement-retention.ts': { modules: ['finance'], why: "the nightly deletion of the staged rows of a decided bank statement (#2195): the worker-only ludy_finance definers, run only when finance is installed (worker.ts)" },

@@ -172,6 +172,8 @@ export const AI_FEATURES = {
   'crm.enrichment_signature': 'crm',
   // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
   'crm.pipeline_insights': 'crm',
+  // Event-driven Dy pre-staged action bundle (#9313): stages deal note + next step, reply draft, and proposed task for 1-click human approval; never auto-writes or auto-sends.
+  'crm.dy_bundle': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
@@ -243,6 +245,8 @@ export const AI_FEATURES = {
   'meetings.portal_update_draft': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
+  // Vy's on-demand Company OKR delivery risk brief (#9638, Wave 27 Slice 3): read-only, <<< >>> fenced OKR/project titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.okr_delivery_brief': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

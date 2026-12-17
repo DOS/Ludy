@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   PROJECT_LIST_LIMIT,
+  PROJECT_PORTFOLIO_BRIEF_OKR_LIMIT,
   PROJECT_PORTFOLIO_BRIEF_OVERLOADED_LIMIT,
   PROJECT_PORTFOLIO_BRIEF_RISKY_LIMIT,
   vietnamToday,
@@ -16,6 +17,7 @@ import {
   type ProjectHealthStatus,
   type ProjectMarginSummary,
   type ProjectMilestoneStatus,
+  type ProjectPortfolioBriefAtRiskOkr,
   type ProjectPortfolioBriefCounts,
   type ProjectPortfolioBriefOverloadedMember,
   type ProjectPortfolioBriefProjectSummary,
@@ -34,6 +36,7 @@ import {
   loadOrgMetaFields,
   loadProjectMetaFieldValuesMap,
 } from './meta-fields.ts';
+import { loadHrAlignmentResolver } from './okr-bridge.ts';
 import {
   READERS,
   canManageProject,
@@ -76,6 +79,7 @@ export interface ProjectPortfolioExecutiveBriefInputs {
   counts: ProjectPortfolioBriefCounts;
   attentionProjects: ProjectPortfolioBriefProjectSummary[];
   overloadedMembers: ProjectPortfolioBriefOverloadedMember[];
+  atRiskOkrs?: ProjectPortfolioBriefAtRiskOkr[] | undefined;
   includesPrivateProjects: boolean;
   aiAllowed: boolean;
   aiStopped: boolean;
@@ -145,6 +149,8 @@ async function loadPortfolioOverviewData(
         'p.start_on',
         'p.target_on',
         'p.health_status',
+        'p.hr_okr_objective_id',
+        'p.hr_okr_key_result_id',
         'p.billing_mode',
         'p.budget_amount',
         'p.budget_currency',
@@ -176,6 +182,10 @@ async function loadPortfolioOverviewData(
       q = q.where(sql<boolean>`p.name ILIKE ${pattern} ESCAPE '!'`);
     }
 
+    if (input.hrOkrObjectiveId !== undefined) {
+      q = q.where('p.hr_okr_objective_id', '=', input.hrOkrObjectiveId);
+    }
+
     const rows = await q
       .orderBy(sql`p.target_on ASC NULLS LAST`)
       .orderBy('p.updated_at', 'desc')
@@ -203,7 +213,7 @@ async function loadPortfolioOverviewData(
 
     const projectIds = page.map((r) => r.id);
 
-    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject] = await Promise.all([
+    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject, resolveHrAlignment] = await Promise.all([
       // Batched task counts & derived task schedule bounds under caller le_scope RLS.
       sql<{
         project_id: string;
@@ -314,6 +324,7 @@ async function loadPortfolioOverviewData(
         ORDER BY overdue_task_count DESC, active_task_count DESC, pos.holder_user_id ASC
         LIMIT ${WORKLOAD_SUMMARY_LIMIT}`.execute(ctx.trx),
       loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, projectIds),
+      loadHrAlignmentResolver(ctx, page),
     ]);
 
     const workloadUserIds = workloadRes.rows.map((r) => r.user_id);
@@ -392,6 +403,9 @@ async function loadPortfolioOverviewData(
         derivedStartOn,
         derivedTargetOn,
         healthStatus,
+        hrOkrObjectiveId: r.hr_okr_objective_id,
+        hrOkrKeyResultId: r.hr_okr_key_result_id,
+        hrAlignment: resolveHrAlignment(r),
         totalTasks,
         completedTasks,
         inProgressTasks,
@@ -528,6 +542,19 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       severity: number;
       summary: ProjectPortfolioBriefProjectSummary;
     }> = [];
+    const okrGroups = new Map<
+      string,
+      {
+        objectiveId: string;
+        title: string;
+        quarter: string;
+        totalLinkedProjectCount: number;
+        slippingProjectCount: number;
+        overdueTasks: number;
+        slippingMilestones: number;
+        completionPctSum: number;
+      }
+    >();
 
     for (const project of overview.projects) {
       const slippingMilestones = project.milestones.filter(
@@ -536,6 +563,43 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       );
       slippingMilestoneCount += slippingMilestones.length;
       const earliestSlipping = slippingMilestones[0] ?? null;
+
+      if (
+        project.status !== 'archived' &&
+        project.hrAlignment?.accessible &&
+        project.hrAlignment.scope === 'company' &&
+        project.hrAlignment.objectiveId !== null &&
+        project.hrAlignment.objectiveTitle !== null
+      ) {
+        const isOkrProjectSlipping =
+          project.status !== 'done' &&
+          (project.healthStatus === 'at_risk' ||
+            project.healthStatus === 'off_track' ||
+            project.overdueTasks > 0 ||
+            slippingMilestones.length > 0 ||
+            project.budgetSummary?.status === 'warning_80' ||
+            project.budgetSummary?.status === 'over_100' ||
+            (project.targetOn !== null && project.targetOn < asOfDate));
+        const objId = project.hrAlignment.objectiveId;
+        const existing = okrGroups.get(objId) ?? {
+          objectiveId: objId,
+          title: project.hrAlignment.objectiveTitle,
+          quarter: project.hrAlignment.quarter ?? '',
+          totalLinkedProjectCount: 0,
+          slippingProjectCount: 0,
+          overdueTasks: 0,
+          slippingMilestones: 0,
+          completionPctSum: 0,
+        };
+        existing.totalLinkedProjectCount += 1;
+        existing.completionPctSum += project.completionPct;
+        if (isOkrProjectSlipping) {
+          existing.slippingProjectCount += 1;
+          existing.overdueTasks += project.overdueTasks;
+          existing.slippingMilestones += slippingMilestones.length;
+        }
+        okrGroups.set(objId, existing);
+      }
 
       const severity = attentionSeverity(project, earliestSlipping !== null);
       if (severity > 0) {
@@ -599,6 +663,31 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
         overdueTasks: m.overdueTaskCount,
       }));
 
+    const atRiskOkrs: ProjectPortfolioBriefAtRiskOkr[] = Array.from(okrGroups.values())
+      .filter((g) => g.slippingProjectCount > 0)
+      .sort(
+        (a, b) =>
+          b.slippingProjectCount - a.slippingProjectCount ||
+          b.overdueTasks - a.overdueTasks ||
+          b.slippingMilestones - a.slippingMilestones ||
+          a.title.localeCompare(b.title) ||
+          a.objectiveId.localeCompare(b.objectiveId),
+      )
+      .slice(0, PROJECT_PORTFOLIO_BRIEF_OKR_LIMIT)
+      .map((g) => ({
+        objectiveId: g.objectiveId,
+        title: g.title,
+        quarter: g.quarter,
+        slippingProjectCount: g.slippingProjectCount,
+        totalLinkedProjectCount: g.totalLinkedProjectCount,
+        overdueTasks: g.overdueTasks,
+        slippingMilestones: g.slippingMilestones,
+        avgDeliveryPct: new Decimal(g.completionPctSum)
+          .div(g.totalLinkedProjectCount)
+          .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+          .toNumber(),
+      }));
+
     return {
       asOfDate,
       counts: {
@@ -612,6 +701,7 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       },
       attentionProjects,
       overloadedMembers,
+      atRiskOkrs,
       includesPrivateProjects: overview.projects.some((p) => p.visibility === 'private'),
       aiAllowed,
       aiStopped,

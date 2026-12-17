@@ -37,7 +37,12 @@ import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLoc
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
+  CrmEnrichmentConnectorListOutput,
+  CrmEnrichmentConnectorRemoveOutput,
   CrmEnrichmentCoverageOutput,
+  CrmEnrichmentExternalProposalDecideOutput,
+  CrmEnrichmentExternalProposalListOutput,
+  EnrichmentConnectorSummary,
   EnrichmentBatchRunGetOutput,
   EnrichmentBatchRunSummary,
   EnrichmentBatchRunsListOutput,
@@ -46,6 +51,7 @@ import type {
   MeetingHookView,
   MeetingResearchSourceOutput,
 } from '@ludy/kernel-contract';
+import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -86,7 +92,6 @@ import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
   TODAY_WEEKLY_READ,
-  TaxLookupLimiter,
   TaxLookupUpstreamError,
   caldavUrlHashes,
   clientOverviews,
@@ -129,11 +134,12 @@ import type {
 } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
+import { analyzeCompanyDossierFromBase64, getSharedTaxLookupLimiter, getSharedWebsiteProbe } from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -384,10 +390,11 @@ import {
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
-import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
+import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
+import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -1129,7 +1136,7 @@ export function createRpcHandler(
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
-  const defaultTaxLookupLimiter = new TaxLookupLimiter();
+  const defaultTaxLookupLimiter = getSharedTaxLookupLimiter(runtime);
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
@@ -1660,7 +1667,8 @@ export function createRpcHandler(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
     drafts,
   );
-  const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
+  const enrichmentConnectors = createEnrichmentConnectorService();
   const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
@@ -1743,6 +1751,15 @@ export function createRpcHandler(
       ? {
           projectPortfolioExecutiveBrief:
             conversationReader.projectPortfolioExecutiveBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectOkrRiskBriefCoworker = projectOkrRiskBriefAi(
+    conversationReader?.projectOkrRiskBrief
+      ? {
+          projectOkrRiskBrief:
+            conversationReader.projectOkrRiskBrief.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -5025,9 +5042,21 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
         ),
       },
+      targets: {
+        progress: os.crm.targets.progress.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_target.progress', input, { actor, orgId })),
+        ),
+        upsert: os.crm.targets.upsert.handler(crmCommand('crm.sales_target.upsert')),
+        delete: os.crm.targets.delete.handler(crmCommand('crm.sales_target.delete')),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
+      },
+      dyBundles: {
+        list: os.crm.dyBundles.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.dy_bundle.list', input, { actor, orgId }))),
+        approve: os.crm.dyBundles.approve.handler(crmCommand('crm.dy_bundle.approve')),
+        dismiss: os.crm.dyBundles.dismiss.handler(crmCommand('crm.dy_bundle.dismiss')),
       },
       // Quotes of a deal (#2693): reads for every role, writes for the roles that write deals; no command sends anything.
       quotes: {
@@ -5256,6 +5285,10 @@ export function createRpcHandler(
         hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
         ),
+        getProfile: os.crm.contacts.getProfile.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.party_profile.get', input, { actor, orgId })),
+        ),
+        setProfile: os.crm.contacts.setProfile.handler(crmCommand('crm.party_profile.set')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -5338,6 +5371,85 @@ export function createRpcHandler(
             }),
           ),
         ),
+        connectors: {
+          list: os.crm.enrichment.connectors.list.handler(({ context }) =>
+            inCrm(context, async (orgId, actor): Promise<CrmEnrichmentConnectorListOutput> => {
+              const res = await runtime.query<{ items: EnrichmentConnectorSummary[] }>(
+                'crm.enrichment.connectors.list',
+                {},
+                { actor, orgId },
+              );
+              const sealingAvailable = Boolean(channels?.broker) && channels?.broker.id !== 'none';
+              return { sealingAvailable, items: res.items };
+            }),
+          ),
+          upsert: os.crm.enrichment.connectors.upsert.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.upsert(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+          remove: os.crm.enrichment.connectors.remove.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentConnectorRemoveOutput>(
+                'crm.enrichment.connector.remove',
+                { connectorId: input.connectorId },
+                { actor, orgId },
+              ),
+            ),
+          ),
+          test: os.crm.enrichment.connectors.test.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.test(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input.connectorId,
+              ),
+            ),
+          ),
+          lookup: os.crm.enrichment.connectors.lookup.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.lookup(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+        },
+        externalProposals: {
+          list: os.crm.enrichment.externalProposals.list.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.query<CrmEnrichmentExternalProposalListOutput>(
+                'crm.enrichment.external_proposal.list',
+                input,
+                { actor, orgId },
+              ),
+            ),
+          ),
+          decide: os.crm.enrichment.externalProposals.decide.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentExternalProposalDecideOutput>(
+                'crm.enrichment.external_proposal.decide',
+                {
+                  proposalId: input.proposalId,
+                  decision: input.decision,
+                  ...(input.expectedPartyVersion !== undefined
+                    ? { expectedPartyVersion: input.expectedPartyVersion }
+                    : {}),
+                  ...(input.confirmOverwriteVerified !== undefined
+                    ? { confirmOverwriteVerified: input.confirmOverwriteVerified }
+                    : {}),
+                },
+                {
+                  actor,
+                  orgId,
+                  ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+                },
+              ),
+            ),
+          ),
+        },
         batchScheduleGet: os.crm.enrichment.batchScheduleGet.handler(({ context }) =>
           inCrm(context, (orgId, actor) =>
             runtime.query<EnrichmentBatchScheduleOutput>('crm.enrichment.batch_schedule.get', {}, { actor, orgId }),
@@ -5377,6 +5489,50 @@ export function createRpcHandler(
                 triggerKind: 'manual',
               },
               { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
+      },
+      dossier: {
+        analyze: os.crm.dossier.analyze.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            analyzeCompanyDossierFromBase64({
+              runtime,
+              orgId,
+              actor,
+              input,
+              taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
+              defaultTaxLookupLimiter,
+              websiteProbe: companyWebsiteProbe,
+            }),
+          ),
+        ),
+        list: os.crm.dossier.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.list', input, { actor, orgId })),
+        ),
+        get: os.crm.dossier.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.get', input, { actor, orgId })),
+        ),
+        requestResearch: os.crm.dossier.requestResearch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.request_research',
+              { dossierId: input.dossierId },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+            ),
+          ),
+        ),
+        applyToCompany: os.crm.dossier.applyToCompany.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.apply_to_company',
+              {
+                dossierId: input.dossierId,
+                partyId: input.partyId,
+                fields: input.fields,
+                confirmOverwriteVerified: input.confirmOverwriteVerified,
+              },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
             ),
           ),
         ),
@@ -9587,6 +9743,9 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối nguồn giao dịch Tingee');
+          }
           const hosted = channels?.bankFeedHosted;
           if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_tingee')) throw new DomainError('BANK_FEED_TINGEE_DISABLED', 404, 'Nguồn giao dịch Tingee chưa được bật trên máy chủ này');
           if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
@@ -10836,6 +10995,25 @@ export function createRpcHandler(
           );
         }),
       ),
+      okrRiskBrief: os.projects.okrRiskBrief.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectOkrRiskBriefInputs>(
+            'projects.okr.risk_brief_inputs',
+            {
+              ...(input.quarter ? { quarter: input.quarter } : {}),
+              ...(input.objectiveId ? { objectiveId: input.objectiveId } : {}),
+            },
+            { actor, orgId },
+          );
+          return prepareProjectOkrRiskBrief(
+            projectOkrRiskBriefCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       scheduleAssist: os.projects.scheduleAssist.handler(({ context, input }) =>
@@ -11260,6 +11438,9 @@ export function createRpcHandler(
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
         goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
+      },
+      okr: {
+        linkedProjects: os.projects.okr.linkedProjects.handler(projectsQuery('projects.okr.linked_projects')),
       },
       goal: {
         list: os.projects.goal.list.handler(projectsQuery('projects.goal.list')),

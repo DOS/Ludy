@@ -12,7 +12,7 @@ export type PaymentCollectionCurrencyKey = z.infer<typeof zPaymentCollectionCurr
 export const zPaymentCollectionReferenceKind = z.enum(['invoice', 'quote', 'deposit', 'manual']);
 export type PaymentCollectionReferenceKindKey = z.infer<typeof zPaymentCollectionReferenceKind>;
 
-export const zPaymentCollectionIntentStatus = z.enum(['pending', 'paid', 'cancelled', 'expired']);
+export const zPaymentCollectionIntentStatus = z.enum(['pending', 'partial', 'paid', 'cancelled', 'expired']);
 export type PaymentCollectionIntentStatusKey = z.infer<typeof zPaymentCollectionIntentStatus>;
 
 export const zVirtualAccountScopeKind = z.enum(['partner', 'invoice']);
@@ -31,6 +31,7 @@ export const zCollectionPositiveAmount = z
   .regex(/^(?:(?:0\.(?=\d{1,2}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,2})?))$/, 'Amount must be a positive decimal string with at most 2 decimal places');
 
 export const zCreatePaymentCollectionIntentInput = z.strictObject({
+  legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider.default('sandbox'),
   referenceKind: zPaymentCollectionReferenceKind,
   referenceId: z.string().trim().min(1).max(128),
@@ -54,11 +55,13 @@ export const zCreatePaymentCollectionIntentInput = z.strictObject({
 export type CreatePaymentCollectionIntentInput = z.infer<typeof zCreatePaymentCollectionIntentInput>;
 
 export const zCancelPaymentCollectionIntentInput = z.strictObject({
+  legalEntityId: zId.optional(),
   intentId: zId,
 });
 export type CancelPaymentCollectionIntentInput = z.infer<typeof zCancelPaymentCollectionIntentInput>;
 
 export const zAssignVirtualAccountInput = z.strictObject({
+  legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider.default('sandbox'),
   scopeKind: zVirtualAccountScopeKind,
   referenceId: z.string().trim().min(1).max(128),
@@ -73,6 +76,7 @@ export const zAssignVirtualAccountInput = z.strictObject({
 export type AssignVirtualAccountInput = z.infer<typeof zAssignVirtualAccountInput>;
 
 export const zCloseVirtualAccountInput = z.strictObject({
+  legalEntityId: zId.optional(),
   vaAssignmentId: zId,
 });
 export type CloseVirtualAccountInput = z.infer<typeof zCloseVirtualAccountInput>;
@@ -92,11 +96,13 @@ export type RecordWebhookPaymentInput = z.infer<typeof zRecordWebhookPaymentInpu
 
 export const zPaymentCollectionIntentView = z.object({
   id: zId,
+  legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider,
   referenceKind: zPaymentCollectionReferenceKind,
   referenceId: z.string(),
   partyId: zId.nullable(),
   amount: z.string(),
+  paidAmount: z.string().optional(),
   currency: zPaymentCollectionCurrency,
   status: zPaymentCollectionIntentStatus,
   providerIntentId: z.string().nullable(),
@@ -114,6 +120,7 @@ export type PaymentCollectionIntentView = z.infer<typeof zPaymentCollectionInten
 
 export const zVirtualAccountAssignmentView = z.object({
   id: zId,
+  legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider,
   scopeKind: zVirtualAccountScopeKind,
   referenceId: z.string(),
@@ -142,13 +149,96 @@ export const zRecordWebhookPaymentResult = z.object({
 export type RecordWebhookPaymentResult = z.infer<typeof zRecordWebhookPaymentResult>;
 
 export const zListPaymentCollectionIntentsInput = z.strictObject({
+  legalEntityId: zId.optional(),
   status: zPaymentCollectionIntentStatus.optional(),
   referenceId: z.string().trim().min(1).max(128).optional(),
+  referenceIds: z.array(z.string().trim().min(1).max(128)).min(1).max(50).optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });
 
+export const PAYMENT_COLLECTION_RECEIVED_EVENT = 'finance.payment_collection.received' as const;
+
+export function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 1000) return false;
+  try {
+    return new URL(trimmed).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const zSafeHttpsUrl = z
+  .string()
+  .trim()
+  .url()
+  .max(1000)
+  .refine((u) => isSafeHttpsUrl(u), 'Payment URL must use https');
+
+export const zPublicPaymentCollectionView = z.strictObject({
+  provider: zPaymentCollectionProvider,
+  status: z.enum(['pending', 'paid']),
+  amount: z.string().trim().min(1).max(32),
+  currency: zPaymentCollectionCurrency,
+  paymentUrl: zSafeHttpsUrl.nullable(),
+  qrData: z.string().trim().min(1).max(2000).nullable(),
+  virtualAccountNumber: z.string().trim().min(1).max(64).nullable(),
+  bankCode: z.string().trim().min(1).max(32).nullable(),
+  expiresAt: z.string().nullable(),
+  paidAt: z.string().nullable(),
+});
+export type PublicPaymentCollectionView = z.infer<typeof zPublicPaymentCollectionView>;
+
+/**
+ * Sanitizes an untrusted public payment collection payload from SQL or HTTP:
+ * strips all internal/unknown keys and enforces https:-only paymentUrl.
+ */
+export function sanitizePublicPaymentCollection(raw: unknown): PublicPaymentCollectionView | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const provider = obj.provider === 'tingee' || obj.provider === 'sandbox' ? obj.provider : null;
+  const status = obj.status === 'pending' || obj.status === 'paid' ? obj.status : null;
+  const amount = typeof obj.amount === 'string' ? obj.amount.trim() : '';
+  const currency = obj.currency === 'VND' ? 'VND' : null;
+  if (!provider || !status || !amount || !/^\d+(?:\.\d{1,4})?$/.test(amount) || !currency) {
+    return null;
+  }
+  const paymentUrl = isSafeHttpsUrl(obj.paymentUrl) ? obj.paymentUrl.trim() : null;
+  const qrData =
+    typeof obj.qrData === 'string' && obj.qrData.trim().length > 0 && obj.qrData.trim().length <= 2000
+      ? obj.qrData.trim()
+      : null;
+  const virtualAccountNumber =
+    typeof obj.virtualAccountNumber === 'string' &&
+    obj.virtualAccountNumber.trim().length > 0 &&
+    obj.virtualAccountNumber.trim().length <= 64
+      ? obj.virtualAccountNumber.trim()
+      : null;
+  const bankCode =
+    typeof obj.bankCode === 'string' && obj.bankCode.trim().length > 0 && obj.bankCode.trim().length <= 32
+      ? obj.bankCode.trim()
+      : null;
+  const expiresAt = typeof obj.expiresAt === 'string' && obj.expiresAt.trim().length > 0 ? obj.expiresAt.trim() : null;
+  const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.trim().length > 0 ? obj.paidAt.trim() : null;
+  return {
+    provider,
+    status,
+    amount,
+    currency,
+    paymentUrl,
+    qrData,
+    virtualAccountNumber,
+    bankCode,
+    expiresAt,
+    paidAt,
+  };
+}
+
 export const zListVirtualAccountsInput = z.strictObject({
+  legalEntityId: zId.optional(),
   status: zVirtualAccountStatus.optional(),
   referenceId: z.string().trim().min(1).max(128).optional(),
+  referenceIds: z.array(z.string().trim().min(1).max(128)).min(1).max(50).optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });

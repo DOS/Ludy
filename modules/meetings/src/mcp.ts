@@ -15,10 +15,16 @@
 //
 // A meeting that is unknown, of another org, of attendees only, not published, or whose text period ended answers one and the same MEETING_NOT_FOUND, so a client learns nothing about meetings it may not read.
 import { sql } from 'kysely';
-import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE_ID, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, holdsContactDetail, plainLine, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpMyMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMeetingVisibleIdsInput, type McpMyMeetingsInput } from '@ludy/kernel-contract';
+import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE_ID, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, holdsContactDetail, plainLine, zMcpDecisionsInput, zMcpMeetingVisibleIdsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpMyMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, type McpMyMeetingsInput } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
+import {
+  filterOrgPublishedMeetingIds,
+  readOrgPublishedMinutesVersionHash,
+  readPublishedMeetingSnapshots,
+} from './dy-bundle-source.ts';
+import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -435,20 +441,59 @@ export const mcpSearch = defineQuery({
   },
 });
 
-/** Internal company-grant batch visibility check called by projects.mcp.triage_summary via ctx.query; never exposed as a public MCP tool (#4493). */
+/**
+ * Internal company-grant batch visibility and published-version lookup called by `projects.mcp.triage_summary` and
+ * `crm.mcp.dy_bundle_stage` (`mcpPrefetch` in `mcp_company` read context for `versionsById`, plus live in-tx check via
+ * `is_org_minutes_meeting`); never exposed as a public MCP tool (#4493, #9313).
+ */
 export const mcpMeetingVisibleIds = defineQuery({
   name: 'meetings.mcp.visible_ids',
-  input: zMeetingVisibleIdsInput,
+  input: zMcpMeetingVisibleIdsInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx, input): Promise<{ visibleIds: string[] }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    visibleIds: string[];
+    versionsById: Record<string, string>;
+    meetingSnapshots: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }>;
+  }> => {
     requireCompanyGrant(ctx);
-    if (input.meetingIds.length === 0) return { visibleIds: [] };
-    const rows = await visibleMeetings(ctx)
-      .select('m.id')
-      .where('m.id', 'in', [...new Set(input.meetingIds)])
-      .execute();
-    return { visibleIds: rows.map((r) => r.id) };
+    let visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+    if (input.lockShare === true && visibleIds.length > 0) {
+      const roRes = await sql<{ ro: string | null }>`
+        SELECT pg_catalog.current_setting('transaction_read_only', true) AS ro`.execute(ctx.trx);
+      if (roRes.rows[0]?.ro !== 'on') {
+        for (const id of [...visibleIds].sort()) {
+          await lockDyBundleMeeting(ctx.trx, ctx.orgId, id, 'read');
+        }
+        visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+      }
+    }
+    const snapshots = await readPublishedMeetingSnapshots(ctx.trx, ctx.orgId, visibleIds);
+    const versionsById: Record<string, string> = {};
+    const meetingSnapshots: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }> = [];
+    for (const id of visibleIds) {
+      const snap = snapshots.get(id);
+      if (snap) {
+        versionsById[id] = snap.minutesVersion;
+        if (meetingSnapshots.length < 5) {
+          meetingSnapshots.push({
+            id: snap.id,
+            title: plainLine(snap.title, TITLE_MAX),
+            publishedAt: snap.publishedAt,
+            minutesVersion: snap.minutesVersion,
+          });
+        }
+        continue;
+      }
+      // In sealed write contexts (mcp_engage_write under lockShare: true), table RLS omits meeting/meeting_result;
+      // re-read live minutesVersion via org_minutes_version_sha256 under the active meetings.dy_bundle lock (#9313).
+      const liveHash = await readOrgPublishedMinutesVersionHash(ctx.trx, ctx.orgId, id);
+      if (liveHash) versionsById[id] = liveHash;
+    }
+    return { visibleIds, versionsById, meetingSnapshots };
   },
 });
 

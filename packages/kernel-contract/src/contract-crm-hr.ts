@@ -34,8 +34,19 @@ import {
 import {
   zCrmEnrichmentApplyOutput,
   zCrmEnrichmentApplyRpcInput,
+  zCrmEnrichmentConnectorListOutput,
+  zCrmEnrichmentConnectorLookupInput,
+  zCrmEnrichmentConnectorLookupOutput,
+  zCrmEnrichmentConnectorRef,
+  zCrmEnrichmentConnectorRemoveOutput,
+  zCrmEnrichmentConnectorTestOutput,
+  zCrmEnrichmentConnectorUpsertInput,
   zCrmEnrichmentCoverageOutput,
   zCrmEnrichmentDyHintOutput,
+  zCrmEnrichmentExternalProposalDecideInput,
+  zCrmEnrichmentExternalProposalDecideOutput,
+  zCrmEnrichmentExternalProposalListInput,
+  zCrmEnrichmentExternalProposalListOutput,
   zCrmEnrichmentPreviewInput,
   zCrmEnrichmentPreviewOutput,
   zCrmEnrichmentSignatureInput,
@@ -48,6 +59,7 @@ import {
   zCrmHygieneSummaryOutput,
   zCrmPartyHygieneInput,
   zCrmPartyHygieneOutput,
+  zEnrichmentConnectorSummary,
   zEnrichmentBatchRunGetInput,
   zEnrichmentBatchRunGetOutput,
   zEnrichmentBatchRunSummary,
@@ -57,6 +69,17 @@ import {
   zEnrichmentBatchScheduleSetRpcInput,
   zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
+import {
+  zCrmCompanyDossier,
+  zCrmDossierAnalyzeInput,
+  zCrmDossierApplyToCompanyInput,
+  zCrmDossierApplyToCompanyOutput,
+  zCrmDossierGetInput,
+  zCrmDossierListInput,
+  zCrmDossierListOutput,
+  zCrmDossierRequestResearchInput,
+  zCrmDossierRequestResearchOutput,
+} from './crm-dossier.ts';
 import {
   zHrCandidateEmailDeliveryView,
   zHrCandidateEmailDraftAsk,
@@ -190,6 +213,17 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zPartyProfile,
+  zPartyProfileGetInput,
+  zPartyProfileSetInput,
+  zSalesTarget,
+  zSalesTargetDeleteInput,
+  zSalesTargetDeleted,
+  zSalesTargetProgress,
+  zSalesTargetProgressQuery,
+  zSalesTargetUpsertInput,
+} from './crm-targets.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -316,6 +350,14 @@ import {
   zDealBookings,
   zDealBookingsQuery,
 } from './crm.ts';
+import {
+  zDyBundleApproveInput,
+  zDyBundleApproveOutput,
+  zDyBundleDismissInput,
+  zDyBundleDismissOutput,
+  zDyBundleListInput,
+  zDyBundleListOutput,
+} from './crm-dy-bundles.ts';
 import {
   zHrDepartmentAdd,
   zHrDepartmentEdit,
@@ -1162,6 +1204,9 @@ export const crmContract = {
     // E1/E2 data hygiene and delivery-risk check for one contact or a bounded batch (#9083).
     hygiene: oc.input(zCrmPartyHygieneInput).output(zCrmPartyHygieneOutput),
     hygieneBatch: oc.input(zCrmHygieneBatchInput).output(zCrmHygieneBatchOutput),
+    // Target Accounts & Contact Lifecycle Stage profile stored in ludy_crm.party_profile (#9551 Slice 2).
+    getProfile: oc.input(zPartyProfileGetInput).output(zPartyProfile.nullable()),
+    setProfile: oc.input(zPartyProfileSetInput).output(zPartyProfile),
   },
   // CRM Data Enrichment Coverage & PDPL-compliant enricher (#8943): 100% single-tenant first-party + public B2B lookups.
   enrichment: {
@@ -1172,6 +1217,18 @@ export const crmContract = {
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
     signatureRefine: oc.input(zCrmEnrichmentSignatureInput).output(zCrmEnrichmentSignatureOutput),
+    // BYO external enrichment connectors & staged external proposal queue (#9548).
+    connectors: {
+      list: oc.input(z.strictObject({})).output(zCrmEnrichmentConnectorListOutput),
+      upsert: oc.input(zCrmEnrichmentConnectorUpsertInput).output(zEnrichmentConnectorSummary),
+      remove: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorRemoveOutput),
+      test: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorTestOutput),
+      lookup: oc.input(zCrmEnrichmentConnectorLookupInput).output(zCrmEnrichmentConnectorLookupOutput),
+    },
+    externalProposals: {
+      list: oc.input(zCrmEnrichmentExternalProposalListInput).output(zCrmEnrichmentExternalProposalListOutput),
+      decide: oc.input(zCrmEnrichmentExternalProposalDecideInput).output(zCrmEnrichmentExternalProposalDecideOutput),
+    },
     batchScheduleGet: oc.input(z.strictObject({})).output(zEnrichmentBatchScheduleOutput),
     batchScheduleSet: oc.input(zEnrichmentBatchScheduleSetRpcInput).output(zEnrichmentBatchScheduleOutput),
     batchRuns: oc.input(zEnrichmentBatchRunsListInput).output(zEnrichmentBatchRunsListOutput),
@@ -1227,6 +1284,20 @@ export const crmContract = {
     update: oc.input(zCrmActivityUpdate).output(zCrmActivityItem),
     delete: oc.input(zCrmActivityDelete).output(zCrmActivityDeleted),
   },
+  // Event-driven Dy pre-staged action bundles (#9313): list, approve (all or selective items with edits), or dismiss.
+  dyBundles: {
+    list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
+    approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
+    dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
+  },
+  // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+  dossier: {
+    analyze: oc.input(zCrmDossierAnalyzeInput).output(zCrmCompanyDossier),
+    list: oc.input(zCrmDossierListInput).output(zCrmDossierListOutput),
+    get: oc.input(zCrmDossierGetInput).output(zCrmCompanyDossier),
+    requestResearch: oc.input(zCrmDossierRequestResearchInput).output(zCrmDossierRequestResearchOutput),
+    applyToCompany: oc.input(zCrmDossierApplyToCompanyInput).output(zCrmDossierApplyToCompanyOutput),
+  },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.
   nextSteps: {
@@ -1248,6 +1319,12 @@ export const crmContract = {
   // Deterministic weekly sales summary for the AI-off CRM "Tuần rồi" block (#8181).
   salesWeek: {
     summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
+  },
+  // Monthly and quarterly org/member Sales Revenue Targets and attainment tracking (#9551 Slice 2).
+  targets: {
+    progress: oc.input(zSalesTargetProgressQuery).output(zSalesTargetProgress),
+    upsert: oc.input(zSalesTargetUpsertInput).output(zSalesTarget),
+    delete: oc.input(zSalesTargetDeleteInput).output(zSalesTargetDeleted),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {

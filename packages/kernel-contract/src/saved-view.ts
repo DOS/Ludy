@@ -6,6 +6,7 @@
 // view cannot name a field the server does not know. The server turns an AST into a `where` (saved-view-filter.ts in
 // @ludy/kernel), so a view only ever narrows what row-level security already lets the member read.
 import { z } from 'zod';
+import { zPartyLifecycleStage, zTargetAccountTier } from './crm-targets.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 export const FILTER_AST_VERSION = 1;
@@ -56,6 +57,9 @@ const PARTY_FIELDS = {
   has_open_deal: { label: 'Có cơ hội đang mở', ops: { is: yesNo } },
   // The company a person works at (#2438): one company (a merged one reads as the company kept), or none.
   company: { label: 'Công ty', ops: { is: zId, is_empty: none } },
+  // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2, stored in ludy_crm.party_profile).
+  lifecycle_stage: { label: 'Giai đoạn khách hàng', ops: { is: zPartyLifecycleStage } },
+  target_tier: { label: 'Hạng khách mục tiêu', ops: { is: zTargetAccountTier } },
   created: { label: 'Ngày tạo', ops: { within_last_days: days } },
 } as const satisfies Record<string, FieldSpec>;
 

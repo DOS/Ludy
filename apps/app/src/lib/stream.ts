@@ -150,7 +150,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
       // today.contactAttention: Home's contact attention block (#5264) reads the deals' quotes and next steps, and names no contact in its key.
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.byParty' || path === 'crm.targets.progress' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
       return (path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.salesOrders.byDeal') && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
@@ -160,6 +160,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
       if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'today.contactAttention') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
+      if (path === 'crm.enrichment.externalProposals.list') {
+        return id === STREAM_HINT_MANY_ID || !options?.input?.partyId || options?.input?.partyId === id;
+      }
       return (path === 'crm.deals.byParty' || path === 'crm.activities.byParty' || path === 'crm.salesOrders.list' || path === 'crm.contacts.attention' || path === 'crm.contacts.hygiene' || path === 'parties.timeline') && (id === STREAM_HINT_MANY_ID || options?.input?.partyId === id);
     }
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.

@@ -196,7 +196,7 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals } from './conversation-erase.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -1211,6 +1211,14 @@ async function ingestEvents(
       FOR UPDATE OF m`.execute(ctx.trx);
   }
   const mutatingMsgIdsSeen = new Set<string>();
+  const bundleScrubQueue: BundleScrubQueue = {
+    removedMessageIds: [],
+    removedConversationIds: [],
+    editedMessageIds: [],
+    editedConversationIds: [],
+    supersededMessageIds: [],
+    supersededCutoffByConv: new Map(),
+  };
   for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
     const { event, eventNanos } = events[eventIdx]!;
     if (isEventBlocked(event, eventNanos)) {
@@ -1247,7 +1255,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1274,10 +1282,41 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
+    }
+  }
+  if (
+    bundleScrubQueue.removedMessageIds.length > 0 ||
+    bundleScrubQueue.editedMessageIds.length > 0 ||
+    bundleScrubQueue.supersededCutoffByConv.size > 0
+  ) {
+    // Acquire crm.dy_bundle_conv locks across ALL affected conversations in sorted order before locking any dy_action_bundle row.
+    await acquireDyBundleConvLocks(ctx, [
+      ...bundleScrubQueue.removedConversationIds,
+      ...bundleScrubQueue.editedConversationIds,
+      ...bundleScrubQueue.supersededCutoffByConv.keys(),
+    ]);
+    if (bundleScrubQueue.removedMessageIds.length > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: bundleScrubQueue.removedMessageIds,
+        conversationIds: bundleScrubQueue.removedConversationIds,
+      });
+    }
+    if (bundleScrubQueue.editedMessageIds.length > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: bundleScrubQueue.editedMessageIds,
+        conversationIds: bundleScrubQueue.editedConversationIds,
+        mode: 'edited',
+      });
+    }
+    if (bundleScrubQueue.supersededCutoffByConv.size > 0) {
+      await scrubSupersededInboundBundles(ctx, {
+        cutoffByConversation: bundleScrubQueue.supersededCutoffByConv,
+        excludingMessageIds: bundleScrubQueue.supersededMessageIds,
+      });
     }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
@@ -2393,6 +2432,15 @@ async function syncObservedHideState(
   }
 }
 
+interface BundleScrubQueue {
+  removedMessageIds: string[];
+  removedConversationIds: string[];
+  editedMessageIds: string[];
+  editedConversationIds: string[];
+  supersededMessageIds: string[];
+  supersededCutoffByConv: Map<string, Date | null>;
+}
+
 async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
@@ -2407,6 +2455,7 @@ async function ingestEvent(
   observedTs: TimestampValue | null = null,
   receivedTs: TimestampValue | null = null,
   observedInBatch: Set<string> = new Set(),
+  bundleScrubQueue?: BundleScrubQueue,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -2453,6 +2502,15 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      if (bundleScrubQueue) {
+        bundleScrubQueue.removedMessageIds.push(existing.id);
+        bundleScrubQueue.removedConversationIds.push(existing.conversation_id);
+      } else {
+        await scrubRemovedInboundBundles(ctx, {
+          messageIds: [existing.id],
+          conversationIds: [existing.conversation_id],
+        });
+      }
     } else if (!event.removed && !existing.platform_removed_at) {
       const willEdit = Boolean(event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body);
       const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
@@ -2506,6 +2564,16 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        if (bundleScrubQueue) {
+          bundleScrubQueue.editedMessageIds.push(existing.id);
+          bundleScrubQueue.editedConversationIds.push(existing.conversation_id);
+        } else {
+          await scrubRemovedInboundBundles(ctx, {
+            messageIds: [existing.id],
+            conversationIds: [existing.conversation_id],
+            mode: 'edited',
+          });
+        }
       }
       if (willSyncHide && event.hidden !== undefined) {
         await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
@@ -2914,7 +2982,9 @@ async function ingestEvent(
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
       email_refs: event.kind === 'email' ? [...new Set(event.refs ?? [])] : [],
-      sender_verified: event.kind === 'email' ? event.verified === true : null,
+      sender_verified: event.kind === 'email' ? event.verified === true : (event.verified === false ? false : null),
+      from_bot: event.direction === 'in' && event.fromBot === true,
+      is_history_sync: event.direction === 'in' && observedTs !== null,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -2986,6 +3056,37 @@ async function ingestEvent(
   // them would be a notice for each reader.
   if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
     await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+  }
+  if (
+    inbound &&
+    !event.removed &&
+    !event.edited &&
+    !predatesResolution &&
+    (event.kind === 'email' || event.kind === 'direct')
+  ) {
+    const verifiedInbound = event.kind === 'email' ? event.verified === true : !unverifiedSender && event.verified !== false;
+    if (bundleScrubQueue && !event.hidden && !event.fromBot && verifiedInbound) {
+      bundleScrubQueue.supersededMessageIds.push(stored.id);
+      const prevCutoff = bundleScrubQueue.supersededCutoffByConv.get(conversation.id);
+      if (observedTs === null) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, null);
+      } else if (prevCutoff !== null && (prevCutoff === undefined || activityAt.getTime() > prevCutoff.getTime())) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, activityAt);
+      }
+    }
+    const resolvedPartyId = (event.kind === 'email' ? event.verified !== true : unverifiedSender) ? null : (conversation.party_id ?? linked?.party_id ?? null);
+    await ctx.emit('kernel.conversation.inbound_recorded', {
+      conversationId: conversation.id,
+      messageId: stored.id,
+      kind: event.kind,
+      provider,
+      partyId: resolvedPartyId,
+      occurredAt: activityAt.toISOString(),
+      isAutoReply: false,
+      fromBot: event.fromBot === true,
+      senderVerified: event.kind === 'email' ? event.verified === true : !unverifiedSender && resolvedPartyId !== null,
+      isHistorySync: observedTs !== null,
+    });
   }
   return 'stored';
 }
@@ -6222,11 +6323,11 @@ export const conversationRetentionSet = defineCommand({
 // Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
 async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: readonly string[]): Promise<number> {
   if (authorIdentityIds.length === 0) return 0;
-  const { rows } = await sql<{ count: string }>`
+  const { rows } = await sql<{ id: string; conversation_id: string }>`
     WITH gone AS (
       DELETE FROM ludy_kernel.conversation_message m
       WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ANY(${authorIdentityIds}::uuid[])
-      RETURNING m.conversation_id
+      RETURNING m.id, m.conversation_id
     ),
     staled AS (
       UPDATE ludy_kernel.conversation_draft d
@@ -6235,8 +6336,14 @@ async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: re
         AND d.conversation_id IN (SELECT DISTINCT conversation_id FROM gone)
         AND d.state IN ('requested', 'live')
     )
-    SELECT pg_catalog.count(*)::text AS count FROM gone`.execute(ctx.trx);
-  return Number(rows[0]?.count ?? 0);
+    SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+  if (rows.length > 0) {
+    await scrubRemovedInboundBundles(ctx, {
+      messageIds: rows.map((r) => r.id),
+      conversationIds: rows.map((r) => r.conversation_id),
+    });
+  }
+  return rows.length;
 }
 
 // Erases one customer at the org's request (a data subject asking, or the org's own decision): every thread of the person whose
@@ -6393,8 +6500,9 @@ export const conversationEraseContact = defineCommand({
       )
       SELECT ${sql.raw(CONVERSATION_COLUMNS.join(', '))}
       FROM locked
-      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
-    const conversation = lockedConvs.rows[0];
+      ORDER BY id`.execute(ctx.trx);
+    const conversation = lockedConvs.rows.find((row) => row.id === convPeek.id);
+    const lockedConvIds = lockedConvs.rows.map((row) => row.id);
     if (!conversation) throw notFound();
     let subject = conversation.identity_id;
     if (input.messageId) {
@@ -6411,10 +6519,23 @@ export const conversationEraseContact = defineCommand({
     if (subject !== subjectPeek || (subjectRowPeek && !k1Row && !plainRow)) {
       throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
+    // Lock child conversation_message rows BEFORE crm.dy_bundle_conv so deleteThreads/deleteAuthoredMessages follow
+    // channel_connection -> conversation -> conversation_message -> crm.dy_bundle_conv -> dy_action_bundle.
+    if (lockedConvIds.length > 0) {
+      await sql`
+        SELECT m.id FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ANY (${lockedConvIds}::uuid[])
+        ORDER BY m.id
+        FOR UPDATE OF m`.execute(ctx.trx);
+    }
+    const prelockedPartyConvSet = new Set(lockedConvIds);
+    await lockSourceConversationParties(ctx, lockedConvIds);
+    await acquireDyBundleConvLocks(ctx, lockedConvIds);
     const erased =
       targetIds.length > 0
-        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds)
-        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds);
+        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds, prelockedPartyConvSet)
+        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds, prelockedPartyConvSet);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
       // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.
@@ -6847,9 +6968,19 @@ export const conversationPurgeExpired = defineCommand({
         FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
       rows = lockedRes.rows;
     }
-    const erased = rows.length > 0 ? await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`) : { threads: 0, messages: 0 };
+    const rowIds = rows.map((r) => r.id);
+    // Lock all child messages of already-locked expired threads BEFORE expiredTtMsgs (which locks/deletes
+    // TikTok Shop messages via SKIP LOCKED) so conversation_message row locks never invert with ingestEvents.
+    if (rowIds.length > 0) {
+      await sql`
+        SELECT m.id FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ANY (${rowIds}::uuid[])
+        ORDER BY m.id
+        FOR UPDATE OF m`.execute(ctx.trx);
+    }
     // Active TikTok Shop threads (#8186) can still carry older individual messages past the 90-day buyer-data ceiling;
-    // purge those expired messages in bounded batches while keeping the recent portion of the thread intact.
+    // purge those expired messages in bounded batches before acquiring sorted crm.dy_bundle_conv locks and deleting threads.
     const expiredTtMsgs = await sql<{ id: string; conversation_id: string }>`
       SELECT m.id, m.conversation_id
       FROM ludy_kernel.conversation_message m
@@ -6857,31 +6988,68 @@ export const conversationPurgeExpired = defineCommand({
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'tiktok_shop'
         AND m.sent_at < ${tiktokCutoffSql}
+        AND (${rowIds.length === 0}::boolean OR NOT (m.conversation_id = ANY (${rowIds}::uuid[])))
       ORDER BY m.sent_at, m.id
       LIMIT ${input.limit}
       FOR UPDATE OF m SKIP LOCKED`.execute(ctx.trx);
     let purgedTtMessages = 0;
     let emptiedTtThreads = 0;
+    let goneRows: Array<{ id: string; conversation_id: string }> = [];
+    let affectedConvIds: string[] = [];
+    let emptyTtIds: string[] = [];
     if (expiredTtMsgs.rows.length > 0) {
       const msgIds = expiredTtMsgs.rows.map((r) => r.id);
-      const affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
-      const { rows: goneRows } = await sql<{ n: string }>`
+      affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
+      const delRes = await sql<{ id: string; conversation_id: string }>`
         WITH gone AS (
           DELETE FROM ludy_kernel.conversation_message m
           WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ANY (${msgIds}::uuid[])
-          RETURNING m.id
+          RETURNING m.id, m.conversation_id
         )
-        SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
-      purgedTtMessages = Number(goneRows[0]?.n ?? 0);
+        SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+      goneRows = delRes.rows;
+      purgedTtMessages = goneRows.length;
       if (purgedTtMessages > 0) {
-        // If trimming expired messages left any TikTok Shop thread with zero messages remaining, delete that empty thread shell too.
-        const emptyRemoved = await deleteThreads(
-          ctx,
-          sql`c.id = ANY (${affectedConvIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
-        );
-        emptiedTtThreads = emptyRemoved.threads;
-        await eraseGoneProposals(ctx);
+        const emptyLockRes = await sql<{ id: string }>`
+          SELECT c.id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.id = ANY (${affectedConvIds}::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)
+          ORDER BY c.id
+          FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+        emptyTtIds = emptyLockRes.rows.map((r) => r.id);
       }
+    }
+    const deleteConvTargets = [...rowIds, ...emptyTtIds];
+    const allConvLockTargets = [...deleteConvTargets, ...affectedConvIds];
+    const prelockedPartyConvSet = new Set(deleteConvTargets);
+    if (deleteConvTargets.length > 0) {
+      await lockSourceConversationParties(ctx, deleteConvTargets);
+    }
+    if (allConvLockTargets.length > 0) {
+      await acquireDyBundleConvLocks(ctx, allConvLockTargets);
+    }
+    const prelockedYtSet = new Set(allLockedYtIds);
+    const erased =
+      rowIds.length > 0
+        ? await deleteThreads(ctx, sql`c.id = ANY (${rowIds}::uuid[])`, prelockedYtSet, prelockedPartyConvSet)
+        : { threads: 0, messages: 0 };
+    if (emptyTtIds.length > 0) {
+      const emptyRemoved = await deleteThreads(
+        ctx,
+        sql`c.id = ANY (${emptyTtIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
+        prelockedYtSet,
+        prelockedPartyConvSet,
+      );
+      emptiedTtThreads = emptyRemoved.threads;
+    }
+    if (purgedTtMessages > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: goneRows.map((r) => r.id),
+        conversationIds: affectedConvIds,
+      });
+      await eraseGoneProposals(ctx);
     }
     const totalThreads = erased.threads + emptiedTtThreads;
     const totalMessages = erased.messages + purgedTtMessages;

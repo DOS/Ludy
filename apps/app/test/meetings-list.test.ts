@@ -252,15 +252,12 @@ describe('meetings-list helpers (#4477)', () => {
     expect(hasActiveMeetingFilter({ ...EMPTY_MEETING_FILTER, search: 'hop' })).toBe(true);
     expect(
       countActiveMeetingFilters({
+        ...EMPTY_MEETING_FILTER,
         search: 'hop',
         status: 'ready',
         visibility: 'org',
         media: 'transcript',
         platform: 'meet',
-        label: '',
-        partyId: '',
-        dealId: '',
-        projectId: '',
       }),
     ).toBe(4);
     expect(countActiveMeetingFilters({ ...EMPTY_MEETING_FILTER, label: 'Khách Hoa Sen' })).toBe(1);

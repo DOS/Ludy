@@ -27,6 +27,10 @@ name: deploy
 # meetings AI settings (DEPLOY_MEETINGS_SUMMARY, DEPLOY_MEETINGS_TRANSCRIBE, DEPLOY_TRANSCRIBE_BASE_URL,
 # DEPLOY_TRANSCRIBE_MODEL, DEPLOY_TRANSCRIBE_API_MODE, DEPLOY_AI_PRICE_AUDIO_PER_MIN, and optional secret
 # DEPLOY_TRANSCRIBE_API_KEY) into the host's env file. Define all of these in the environment only.
+#
+# Opt-in (#9656): when DEPLOY_AGENT_GATEWAY_ENVIRONMENT names the environment being deployed, the deploy writes the allowlisted
+# Agent Gateway settings (DEPLOY_AGENT_GATEWAY_URL, DEPLOY_AGENT_GATEWAY_CLIENT_ID, DEPLOY_AGENT_GATEWAY_KEY_ID, and secret
+# DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM) into the host's env file. Define all of these in the environment only.
 
 on:
   push:
@@ -595,6 +599,69 @@ jobs:
           echo 'enabled=true' >> "$GITHUB_OUTPUT"
           echo "file=$file" >> "$GITHUB_OUTPUT"
 
+      # Opt-in (#9656): when DEPLOY_AGENT_GATEWAY_ENVIRONMENT names this environment, write the allowlisted Agent Gateway
+      # settings to a private file, check it with deploy.sh check-agent-gateway, upload it with the release, and pass
+      # --agent-gateway-settings to deploy.sh deploy. Define all of these in the environment only.
+      - name: Prepare the Agent Gateway settings
+        id: agent_gateway
+        if: steps.config.outputs.ready == 'true' && needs.target.outputs.action == 'deploy'
+        env:
+          ENVIRONMENT: ${{ needs.target.outputs.environment }}
+          OPT_IN: ${{ vars.DEPLOY_AGENT_GATEWAY_ENVIRONMENT }}
+          DEPLOY_AGENT_GATEWAY_URL: ${{ vars.DEPLOY_AGENT_GATEWAY_URL }}
+          DEPLOY_AGENT_GATEWAY_CLIENT_ID: ${{ vars.DEPLOY_AGENT_GATEWAY_CLIENT_ID }}
+          DEPLOY_AGENT_GATEWAY_KEY_ID: ${{ vars.DEPLOY_AGENT_GATEWAY_KEY_ID }}
+          DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM: ${{ secrets.DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          any_set=0
+          for src in DEPLOY_AGENT_GATEWAY_URL DEPLOY_AGENT_GATEWAY_CLIENT_ID DEPLOY_AGENT_GATEWAY_KEY_ID DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM; do
+            if [ -n "${!src}" ]; then any_set=1; break; fi
+          done
+          if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            if ((any_set)); then
+              echo "::notice title=Agent Gateway settings ignored::DEPLOY_AGENT_GATEWAY_* settings are defined but DEPLOY_AGENT_GATEWAY_ENVIRONMENT is not '$ENVIRONMENT': the host env file is left alone. Define them in the environment only."
+            else
+              echo 'No Agent Gateway settings opted in for this environment: the host env file is left alone.'
+            fi
+            exit 0
+          fi
+          for check_val in "$DEPLOY_AGENT_GATEWAY_URL" "$DEPLOY_AGENT_GATEWAY_CLIENT_ID" "$DEPLOY_AGENT_GATEWAY_KEY_ID" "$DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM"; do
+            case "$check_val" in
+              *$'\n'* | *$'\r'*) echo '::error::Agent Gateway settings must be single-line values'; exit 1 ;;
+            esac
+          done
+          dir="$RUNNER_TEMP/agent-gateway"
+          install -m 700 -d "$dir"
+          file="$dir/agent-gateway.env"
+          (
+            umask 077
+            { set +x; } 2>/dev/null
+            {
+              if [ -n "$DEPLOY_AGENT_GATEWAY_URL" ]; then
+                printf 'AGENT_GATEWAY_URL=%s\n' "$DEPLOY_AGENT_GATEWAY_URL"
+              fi
+              if [ -n "$DEPLOY_AGENT_GATEWAY_CLIENT_ID" ]; then
+                printf 'AGENT_GATEWAY_CLIENT_ID=%s\n' "$DEPLOY_AGENT_GATEWAY_CLIENT_ID"
+              fi
+              if [ -n "$DEPLOY_AGENT_GATEWAY_KEY_ID" ]; then
+                printf 'AGENT_GATEWAY_KEY_ID=%s\n' "$DEPLOY_AGENT_GATEWAY_KEY_ID"
+              fi
+              if [ -n "$DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM" ]; then
+                printf 'AGENT_GATEWAY_PRIVATE_KEY_PEM=%s\n' "$DEPLOY_AGENT_GATEWAY_PRIVATE_KEY_PEM"
+              fi
+            } > "$file"
+            chmod 600 "$file"
+          )
+          # Names only: a failed check names the setting, never its value.
+          bash tools/deploy/deploy.sh check-agent-gateway "$file"
+          echo 'Agent Gateway settings given: AGENT_GATEWAY_URL AGENT_GATEWAY_CLIENT_ID AGENT_GATEWAY_KEY_ID AGENT_GATEWAY_PRIVATE_KEY_PEM' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'enabled=true'
+            echo "file=$file"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload the deploy script and the compose file
         if: steps.config.outputs.ready == 'true'
         env:
@@ -603,17 +670,19 @@ jobs:
           IDP_FILE: ${{ steps.idp.outputs.file }}
           MEETINGS_AI_FILE: ${{ steps.meetings_ai.outputs.file }}
           MCP_OAUTH_FILE: ${{ steps.mcp_oauth.outputs.file }}
+          AGENT_GATEWAY_FILE: ${{ steps.agent_gateway.outputs.file }}
         run: |
           set -euo pipefail
           # compose.pilot.yml travels with the release (#2133): deploy.sh stages it from the directory of the compose file.
           # A release from before the file existed has none to send.
           files=(deploy.sh)
           if [ -f tools/deploy/compose.pilot.yml ]; then files+=(compose.pilot.yml); fi
-          # The identity provider (#2704) and meetings AI (#7037) settings files travel in the same private directory.
+          # The identity provider (#2704), meetings AI (#7037), MCP OAuth (#9505) and Agent Gateway (#9656) settings files travel in the same private directory.
           extra=()
           if [ -n "$IDP_FILE" ]; then extra+=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
           if [ -n "$MEETINGS_AI_FILE" ]; then extra+=(-C "$(dirname "$MEETINGS_AI_FILE")" meetings-ai-settings.env); fi
           if [ -n "$MCP_OAUTH_FILE" ]; then extra+=(-C "$(dirname "$MCP_OAUTH_FILE")" mcp-oauth-settings.env); fi
+          if [ -n "$AGENT_GATEWAY_FILE" ]; then extra+=(-C "$(dirname "$AGENT_GATEWAY_FILE")" agent-gateway.env); fi
           tar -cf - -C tools/deploy "${files[@]}" -C "$GITHUB_WORKSPACE" docker-compose.yml "${extra[@]}" \
             | ssh -F "$SSH_CONFIG" ludy-target "umask 077 && mkdir -p '$REMOTE' && tar -xf - -C '$REMOTE'"
 
@@ -632,6 +701,7 @@ jobs:
           MODULES: ${{ steps.modules.outputs.modules }}
           MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
           MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
+          AGENT_GATEWAY_ENABLED: ${{ steps.agent_gateway.outputs.enabled }}
         run: |
           set -euo pipefail
           [[ "$ACTOR" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || { echo '::error::unexpected actor name'; exit 1; }
@@ -651,6 +721,7 @@ jobs:
             fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
             if [ "$MCP_OAUTH_ENABLED" = true ]; then settings+=" --mcp-oauth-settings '$REMOTE/mcp-oauth-settings.env'"; fi
+            if [ "$AGENT_GATEWAY_ENABLED" = true ]; then settings+=" --agent-gateway-settings '$REMOTE/agent-gateway.env'"; fi
             printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target \
               "bash '$REMOTE/deploy.sh' deploy $registry --release '$RELEASE' --image '$IMAGE' --extract-image '$EXTRACT' --media-image '$MEDIA' --build '$BUILD' --compose '$REMOTE/docker-compose.yml'$settings"
           fi
@@ -698,6 +769,7 @@ jobs:
           MODULES: ${{ steps.modules.outputs.modules }}
           MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
           MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
+          AGENT_GATEWAY_ENABLED: ${{ steps.agent_gateway.outputs.enabled }}
         run: |
           {
             echo "- $ACTION on the host: $HOST_OUTCOME"
@@ -705,6 +777,7 @@ jobs:
             if [ "$MODULES_ENABLED" = true ]; then echo "- module settings: updated for LUDY_MODULES=$MODULES (when changed; see host log)"; fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then echo '- meetings AI settings: given to the deploy (the host log names what changed)'; fi
             if [ "$MCP_OAUTH_ENABLED" = true ]; then echo '- MCP OAuth settings: given to the deploy (the host log names what changed)'; fi
+            if [ "$AGENT_GATEWAY_ENABLED" = true ]; then echo '- Agent Gateway settings: given to the deploy (the host log names what changed)'; fi
             echo "- public smoke test: ${SMOKE_OUTCOME:-not run (no DEPLOY_PUBLIC_URL)}"
             if [ "$ACTION" = deploy ]; then echo "- release: $RELEASE"; fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -716,7 +789,7 @@ jobs:
           REMOTE: ${{ steps.config.outputs.remote }}
         run: |
           ssh -F "$SSH_CONFIG" ludy-target "rm -rf '$REMOTE'" < /dev/null || true
-          rm -rf "$(dirname "$SSH_CONFIG")" "$RUNNER_TEMP/idp" "$RUNNER_TEMP/meetings-ai-settings"
+          rm -rf "$(dirname "$SSH_CONFIG")" "$RUNNER_TEMP/idp" "$RUNNER_TEMP/meetings-ai-settings" "$RUNNER_TEMP/mcp-oauth-settings" "$RUNNER_TEMP/agent-gateway"
 
   # The partner's release notes (#691; plan §7 rule 6): one line per PR, from the "Release note (vi):" line of its body
   # (tools/release-notes.mjs). Written to the summary on every v* tag; published as the tag's GitHub Release only once
