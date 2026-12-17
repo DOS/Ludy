@@ -429,8 +429,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
   let empAnId = '';
   let empBinhId = '';
 
-  let memberCtx: BrowserContext | null = null;
-  let viewerCtx: BrowserContext | null = null;
+  const contexts: BrowserContext[] = [];
   let memberPage!: Page;
   let viewerPage!: Page;
 
@@ -454,7 +453,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
         consoleErrors,
         label: 'member',
       });
-      memberCtx = member.ctx;
+      contexts.push(member.ctx);
       memberPage = member.page;
 
       const viewer = await inviteAndCreateContext({
@@ -469,7 +468,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
         consoleErrors,
         label: 'viewer',
       });
-      viewerCtx = viewer.ctx;
+      contexts.push(viewer.ctx);
       viewerPage = viewer.page;
 
       const orgRes = await postRpc(page.request, 'org/get', ownerToken, slug, {});
@@ -1295,8 +1294,9 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       await memberPage.setViewportSize({ width: 1440, height: 900 });
     });
   } finally {
-    await memberCtx?.close();
-    await viewerCtx?.close();
+    for (const ctx of contexts) {
+      await ctx.close();
+    }
   }
 
   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);

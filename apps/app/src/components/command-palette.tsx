@@ -126,7 +126,7 @@ export function CommandPalettePanel({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium text-foreground">{entry.label}</div>
-                        {entry.detail && <div className="truncate text-xs text-subtle-foreground">{entry.detail}</div>}
+                        {entry.detail && <div className="truncate text-xs text-muted-foreground">{entry.detail}</div>}
                       </div>
                       {(entry.badge || hasChildren) && (
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -155,7 +155,7 @@ export function CommandPalettePanel({
           {t(search === 'searching' ? 'searching' : 'searchFailed')}
         </p>
       )}
-      <p className="border-t bg-muted/50 px-4 py-2 text-xs text-subtle-foreground">{t(activeSubmenu ? 'submenuHint' : 'hint')}</p>
+      <p className="border-t bg-muted/50 px-4 py-2 text-xs text-muted-foreground">{t(activeSubmenu ? 'submenuHint' : 'hint')}</p>
     </>
   );
 }
