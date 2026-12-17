@@ -9,10 +9,15 @@ export const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique'
 // An app's folded "Thêm" group (lean nav F2, #4792) holds screens too (Hàng hóa, Sổ sách): unfold it so the walk sees them.
 export async function unfoldMore(sidebar: Locator): Promise<void> {
   const more = sidebar.getByRole('button', { name: 'Thêm', exact: true });
-  const count = await more.count();
-  if (count === 0) return;
-  try { if (!(await more.isVisible({ timeout: 1000 }))) return; } catch { return; }
-  if ((await more.getAttribute('aria-expanded')) === 'false') await more.click();
+  if ((await more.count()) === 0) return;
+  try {
+    if (!(await more.isVisible({ timeout: 1000 }))) return;
+    if ((await more.getAttribute('aria-expanded', { timeout: 2000 })) === 'false') {
+      await more.click();
+    }
+  } catch {
+    return;
+  }
 }
 
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
@@ -26,7 +31,9 @@ export async function appScreens(page: Page): Promise<string[]> {
   const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
   for (let i = 0; i < appCount; i++) {
-    await appRail.getByRole('link').nth(i).click();
+    const link = appRail.getByRole('link').nth(i);
+    await link.click();
+    await expect(link).toHaveAttribute('aria-current', 'page');
     await page.waitForLoadState('networkidle');
     await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {

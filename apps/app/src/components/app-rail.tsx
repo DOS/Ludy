@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { Link, useNavigate, useLocation } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
@@ -35,26 +34,10 @@ export function AppRail({
   gmName,
 }: AppRailProps) {
   const t = useTranslations('nav');
-  const navigate = useNavigate();
   const pathname = useLocation({ select: (s) => s.pathname });
   const [collapsed, setCollapsed] = useAppRailCollapsed();
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
-
-  const handleAppClick = (home: string, e: MouseEvent) => {
-    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (
-      typeof document !== 'undefined' &&
-      'startViewTransition' in document &&
-      typeof document.startViewTransition === 'function' &&
-      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
-      e.preventDefault();
-      document.startViewTransition(() => {
-        return navigate({ to: home, params: { slug } }).catch(() => {});
-      });
-    }
-  };
 
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
 
@@ -149,7 +132,6 @@ export function AppRail({
                   <Link
                     to={item.to}
                     params={{ slug }}
-                    onClick={(e) => handleAppClick(item.to, e)}
                     aria-current={isSelected ? 'page' : undefined}
                     aria-label={label}
                     className={cn(
@@ -202,7 +184,6 @@ export function AppRail({
                   <Link
                     to={a.home}
                     params={{ slug }}
-                    onClick={(e) => handleAppClick(a.home, e)}
                     aria-current={selected ? 'page' : undefined}
                     aria-label={fullAriaLabel}
                     className={cn(

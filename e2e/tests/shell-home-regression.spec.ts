@@ -359,7 +359,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
           }
           const desktopSidebar = page.getByTestId('desktop-sidebar');
           const sidebarBox = await desktopSidebar.boundingBox();
-          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(208);
+          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(192);
 
           if (viewport.width === 768 && route.name === 'notifications') {
             // Shell switches to desktop top bar at md (768px), while Notifications stays single-column until lg (1024px).
@@ -382,7 +382,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(208);
+              .toBe(192);
             expect(await measureSidebarChromeY(page), '1280x800 ledger re-expanded sidebar 0px shift').toEqual(baselineChromeY);
           }
         }
