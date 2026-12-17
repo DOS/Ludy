@@ -46,6 +46,8 @@ describe('popup strings', () => {
     for (const strings of [ENGLISH, VIETNAMESE]) {
       expect(strings.starting).not.toContain('\u2014');
       expect(strings.meetingsReopenRequired).not.toContain('\u2014');
+      expect(strings.videoMissing).not.toContain('\u2014');
+      expect(strings.videoMissing.length).toBeGreaterThan(0);
     }
   });
 

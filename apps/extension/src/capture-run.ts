@@ -30,6 +30,7 @@ import type { CaptureHeld } from './messages.ts';
 const HEARTBEAT_MS = 30_000;
 const AUDIO_BITS_PER_SECOND = 64_000;
 const VIDEO_BITS_PER_SECOND = 1_500_000;
+const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1_500;
 
 interface RecorderAttempt {
   mimeType: string | undefined;
@@ -109,6 +110,7 @@ export interface Running {
   meetingId: string;
   startedAt: number;
   micMissing: boolean;
+  videoMissing?: boolean;
   elapsedMs(): number;
   isPaused?(): boolean;
   pause?(): Promise<{ paused: boolean; elapsedMs: number }> | { paused: boolean; elapsedMs: number };
@@ -148,6 +150,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   let attempts: RecorderAttempt[] = buildRecorderAttempts(plan.mimeCandidates, effectiveKind);
   let selectedAttemptIndex = 0;
   let micMissing = false;
+  let videoMissing = false;
   let micTracks: Array<{ enabled?: boolean }> = [];
   let paused = false;
   // A1 (#3159): a recording that ends without the member's click is reported once, with a code.
@@ -186,15 +189,29 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         void context.close();
       });
       if (context.state === 'suspended' && typeof context.resume === 'function') {
-        await context.resume().catch(() => undefined);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          context.resume().then(
+            () => 'resumed' as const,
+            () => 'rejected' as const,
+          ),
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), AUDIO_CONTEXT_RESUME_TIMEOUT_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (outcome === 'rejected' || (outcome === 'timeout' && context.state === 'suspended')) {
+          throw new Error('AudioContext resume failed');
+        }
       }
       const videoTracks = plan.kind === 'video' ? tab.getVideoTracks() : [];
       if (plan.kind === 'video' && videoTracks.length === 0) {
         // Never construct a video MediaRecorder with zero video tracks; fall back to audio when audio exists, else fail as 'device'.
-        if (tab.getAudioTracks().length === 0 && !mic) {
+        if (tab.getAudioTracks().length === 0 && micTracks.length === 0) {
           throw new Error('no tab audio or video tracks');
         }
         effectiveKind = 'audio';
+        videoMissing = true;
         attempts = buildRecorderAttempts(recorderMimeCandidates(isTypeSupported, 'audio'), 'audio');
       }
       // A video track exists only when the plan asked the tab for one and the browser supplied it.
@@ -448,6 +465,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       meetingId,
       startedAt,
       micMissing,
+      ...(videoMissing ? { videoMissing: true } : {}),
       elapsedMs: () => clock.elapsedMs(deps.now()),
       isPaused: () => paused,
       async pause() {

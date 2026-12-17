@@ -93,7 +93,7 @@ const root = document.getElementById('root') as HTMLElement;
 const area = chrome.storage.local;
 const store = createIndexedDbChunkStore();
 
-type Child = Node | string | null | false;
+type Child = Node | string | null | false | undefined;
 type Props = Record<string, string | boolean | (() => unknown) | undefined>;
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -514,6 +514,7 @@ function recordingBanner(
         h('span', { class: 'rec-title' }, label),
       ),
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
+      ...(scopeMatch === 'same' && recording.videoMissing ? [h('p', { class: 'error', id: 'rec-video-missing' }, T.videoMissing)] : []),
       ...liveNotesNodes,
       h(
         'div',
@@ -1169,7 +1170,7 @@ async function notesView(
   orgId: string,
   token: string,
   hideHeading = false,
-  takeNoticeBanner?: () => Node | null,
+  takeNoticeBanner: () => Node | null = () => null,
 ): Promise<Node[]> {
   const clipperGranted = await chrome.permissions.contains({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
   const clipperOn = clipperGranted && state.enabled.clipper === true;
@@ -1323,7 +1324,7 @@ async function notesView(
       h('div', {}, h('label', { class: 'block', for: 'capture-title' }, isNote ? T.captureTitleNote : T.captureTitleTodo), titleInput),
       ...bodyFields,
       sourceChip,
-      takeNoticeBanner?.(),
+      takeNoticeBanner(),
       h('button', {
         class: 'primary btn-block',
         id: 'capture-save',
@@ -1487,7 +1488,7 @@ async function meetingsView(
   onMount: Array<() => void>,
   hideHeading = false,
   liveCall: LiveCallProbe = { detectedTab: null, extractedRoomTitle: null },
-  takeNoticeBanner?: () => Node | null,
+  takeNoticeBanner: () => Node | null = () => null,
 ): Promise<Node[]> {
   if (hasActiveRecording) return [];
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
@@ -1508,7 +1509,7 @@ async function meetingsView(
         { class: 'card' },
         h('p', { class: 'note' }, T.meetingsNote),
         meetingsPermDetails,
-        takeNoticeBanner?.(),
+        takeNoticeBanner(),
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
@@ -1813,7 +1814,7 @@ async function meetingsView(
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
       startHint,
-      takeNoticeBanner?.(),
+      takeNoticeBanner(),
       startBtn,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
@@ -2389,7 +2390,7 @@ async function startRecording(): Promise<void> {
       ...(draft.partyId ? { partyId: draft.partyId } : {}),
     })) as StartReply | undefined;
     if (opSeq !== startOpSeq) {
-      shouldRender = false;
+      shouldRender = Boolean(reply?.ok);
       return;
     }
     if (!reply || typeof reply.ok !== 'boolean') {
@@ -2439,14 +2440,14 @@ async function startRecording(): Promise<void> {
     }
   } catch {
     if (opSeq !== startOpSeq) {
-      shouldRender = false;
+      shouldRender = Boolean(reply?.ok);
       return;
     }
     notice = T.blockers.setup;
   } finally {
     if (opSeq === startOpSeq) starting = false;
+    if (shouldRender) await render();
   }
-  if (shouldRender) await render();
 }
 
 async function togglePauseRecording(wantPaused: boolean): Promise<void> {

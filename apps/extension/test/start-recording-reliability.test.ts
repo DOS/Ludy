@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from '../src/api.ts';
 import { capturePlan, recorderMimeCandidates } from '../src/capture-plan.ts';
 import { startCapture, type CaptureDeps, type CaptureParams } from '../src/capture-run.ts';
+import { RECORDING_KEY } from '../src/messages.ts';
 import { RECENT_MEETINGS_KEY, recentMeetingsAccountKey } from '../src/recent-meetings.ts';
 import { VIETNAMESE } from '../src/strings.ts';
 
@@ -185,8 +186,17 @@ async function waitForUi(check: () => void): Promise<void> {
   await vi.waitFor(check, { timeout: 2_000, interval: 5 });
 }
 
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
 describe('popup start recording UX, banner placement, and activeTab guard (#9537)', () => {
-  afterEach(() => {
+  const mountedRoots: FakeNode[] = [];
+
+  afterEach(async () => {
+    for (const r of mountedRoots.splice(0)) r.replaceChildren();
+    await settle();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -237,6 +247,7 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     const root = makeFakeNode('div', idMap);
     root.isConnected = true;
     root.setAttribute('id', 'root');
+    mountedRoots.push(root);
 
     const streamIdCalls: number[] = [];
     const sentMessages: unknown[] = [];
@@ -376,6 +387,7 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     return {
       root,
       held,
+      storageData,
       streamIdCalls,
       sentMessages,
       getById: (id: string) => idMap.get(id),
@@ -541,6 +553,78 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     const notesCapture = ui.getById('notes-capture')!;
     expect(findParentOf(ui.root, noticeEl)).toBe(notesCapture);
     expect(noticeEl.textContentValue()).toBe(VIETNAMESE.captureTitleRequired);
+  });
+
+  it('shows active recording banner when org switch occurs mid-start and start still succeeds, and renders videoMissing warning', async () => {
+    let resolveStart!: (value: unknown) => void;
+    let ui!: Awaited<ReturnType<typeof mountPopup>>;
+    ui = await mountPopup({
+      multiOrg: true,
+      sendMessage: () =>
+        new Promise((resolve) => {
+          resolveStart = (reply) => {
+            if (typeof reply === 'object' && reply !== null && (reply as { ok?: boolean }).ok) {
+              ui.storageData[RECORDING_KEY] = {
+                meetingId: 'mtg-org1',
+                title: 'Org 1 Call',
+                startedAt: Date.now(),
+                keepVideo: false,
+                micMissing: false,
+                orgId: 'org1',
+                address: 'https://api.ludy.vn',
+                tokenId: 'tok-1',
+              };
+            }
+            resolve(reply);
+          };
+        }),
+    });
+
+    await waitForUi(() => {
+      expect(ui.getById('start')).toBeDefined();
+    });
+
+    ui.getById('title')!.setValue('Org 1 Call');
+    ui.getById('method')!.selectOption('in_call_chat');
+    ui.getById('agreed')!.setChecked(true);
+    ui.getById('start')!.click();
+
+    await waitForUi(() => {
+      expect(ui.sentMessages).toHaveLength(1);
+    });
+
+    ui.getById('org')!.selectOption('org2');
+    await waitForUi(() => {
+      expect(ui.getById('start')?.textContentValue()).toBe(VIETNAMESE.start);
+    });
+
+    resolveStart({ ok: true, meetingId: 'mtg-org1', startedAt: Date.now(), micMissing: false });
+    await waitForUi(() => {
+      expect(ui.getById('stop-recording')).toBeDefined();
+    });
+    expect(ui.root.textContentValue()).toContain(VIETNAMESE.recordingOtherOrg);
+  });
+
+  it('renders videoMissing warning inside .rec-card for same-org active recording', async () => {
+    const sameOrgUi = await mountPopup({
+      extraStorage: {
+        [RECORDING_KEY]: {
+          meetingId: 'mtg-video-warn',
+          title: 'Video Fallback Call',
+          startedAt: Date.now(),
+          keepVideo: false,
+          micMissing: false,
+          videoMissing: true,
+          orgId: 'org1',
+          address: 'https://api.ludy.vn',
+          tokenId: 'tok-1',
+        },
+      },
+    });
+    await waitForUi(() => {
+      expect(sameOrgUi.getById('rec-video-missing')).toBeDefined();
+    });
+    expect(sameOrgUi.getById('rec-video-missing')!.textContentValue()).toBe(VIETNAMESE.videoMissing);
   });
 });
 
@@ -864,6 +948,116 @@ describe('background cold-start retry, AUDIO_PLAYBACK, 401 signedOut, and offscr
 
     const exhausted = await runWithError('Could not establish connection. Receiving end does not exist.', 1_600);
     expect(exhausted).toEqual({ reply: { ok: false, reason: 'setup' }, attempts: 6, closedOffscreen: 1 });
+  });
+
+  it('locks concurrent background start requests and propagates videoMissing fallback state', async () => {
+    vi.resetModules();
+    const listeners: Array<(raw: unknown, sender: unknown, respond: (res: unknown) => void) => boolean | undefined> = [];
+    let resolveMe!: (res: Response) => void;
+    let closedOffscreen = 0;
+    const storageData: Record<string, unknown> = {
+      'ludy-extension-state': {
+        appAddress: 'https://app.ludy.vn',
+        apiAddress: 'https://api.ludy.vn',
+        accounts: {
+          org1: { orgId: 'org1', orgSlug: 'dos', token: 'crx_test', tokenId: 'tok-1', expiresAt: '2027-01-01T00:00:00Z' },
+        },
+        activeOrg: 'org1',
+        enabled: { meetings: true },
+      },
+    };
+
+    vi.stubGlobal('navigator', { language: 'vi-VN' });
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/api/config')) return new Response(JSON.stringify({ uploads: 'direct' }), { status: 200 });
+      if (url.endsWith('/api/extension/me')) {
+        return new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('chrome', {
+      i18n: { getUILanguage: () => 'vi' },
+      permissions: { contains: async () => true },
+      runtime: {
+        id: 'ext-1',
+        getContexts: async () => [],
+        sendMessage: async () => ({
+          ok: true,
+          meetingId: 'mtg-video-missing',
+          startedAt: 1_700_000_000_000,
+          micMissing: false,
+          videoMissing: true,
+        }),
+        onMessage: {
+          addListener: (fn: (typeof listeners)[number]) => listeners.push(fn),
+        },
+      },
+      offscreen: {
+        createDocument: async () => undefined,
+        closeDocument: async () => {
+          closedOffscreen += 1;
+        },
+      },
+      storage: {
+        local: {
+          get: async (key: string) => (key in storageData ? { [key]: storageData[key] } : {}),
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(storageData, items);
+          },
+          remove: async (key: string) => {
+            delete storageData[key];
+          },
+        },
+      },
+      action: { setBadgeText: async () => undefined, setBadgeBackgroundColor: async () => undefined, setTitle: async () => undefined },
+    });
+
+    await import('../src/background.ts');
+    const sendStart = (streamId: string) =>
+      new Promise<unknown>((resolve) => {
+        listeners[0]!(
+          {
+            type: 'start',
+            title: 'Concurrent Start Check',
+            consentMethod: 'in_call_chat',
+            consentAgreed: true,
+            keepVideo: true,
+            liveNotes: false,
+            streamId,
+          },
+          { id: 'ext-1' },
+          resolve,
+        );
+      });
+
+    const firstPromise = sendStart('stream-1');
+    await vi.waitFor(() => expect(resolveMe).toBeDefined());
+    const secondReply = await sendStart('stream-2');
+    expect(secondReply).toEqual({ ok: false, reason: 'busy' });
+    expect(closedOffscreen).toBe(0);
+
+    resolveMe(
+      new Response(
+        JSON.stringify({ tokenId: 'tok-1', orgId: 'org1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: { meetings: true } }),
+        { status: 200 },
+      ),
+    );
+    const firstReply = await firstPromise;
+    expect(firstReply).toEqual({
+      ok: true,
+      meetingId: 'mtg-video-missing',
+      startedAt: 1_700_000_000_000,
+      micMissing: false,
+      videoMissing: true,
+    });
+    expect(closedOffscreen).toBe(0);
+    expect(storageData[RECORDING_KEY]).toMatchObject({
+      meetingId: 'mtg-video-missing',
+      keepVideo: false,
+      videoMissing: true,
+    });
   });
 });
 
@@ -1198,7 +1392,10 @@ describe('capture-run AudioContext.resume(), keepVideo MediaRecorder fallback, a
     expect(createdMeetings).toEqual([{ keepVideo: false }]);
     expect(recorderOptions).toEqual([{ mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 64_000 }]);
     expect([...metas.values()][0]?.kind).toBe('audio');
-    if (res.ok) await res.running.stop();
+    if (res.ok) {
+      expect(res.running.videoMissing).toBe(true);
+      await res.running.stop();
+    }
 
     // When neither video nor audio tracks exist, fails cleanly as 'device' without creating a meeting.
     const createSpy = vi.fn(async () => ({ meetingId: 'never' }));
@@ -1210,6 +1407,31 @@ describe('capture-run AudioContext.resume(), keepVideo MediaRecorder fallback, a
       now: () => 1_700_000_000_000,
     });
     expect(emptyRes).toEqual({ ok: false, reason: 'device' });
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // When suspended AudioContext.resume() rejects, cleans up tracks/context and fails cleanly as 'device'.
+    const tabStop = vi.fn();
+    const ctxClose = vi.fn(async () => undefined);
+    vi.stubGlobal('AudioContext', class {
+      state = 'suspended';
+      destination = {};
+      resume = async () => {
+        throw new Error('Autoplay blocked');
+      };
+      createMediaStreamDestination = () => ({ stream: new FakeStream() });
+      createMediaStreamSource = () => ({ connect() {} });
+      close = ctxClose;
+    });
+    const resumeFailRes = await startCapture(baseParams(false), {
+      store: memoryStore().store,
+      client: () => ({ createMeeting: createSpy }) as unknown as Client,
+      getTabStream: async () => new FakeStream([{ stop: tabStop }], []) as unknown as MediaStream,
+      getMicStream: async () => null,
+      now: () => 1_700_000_000_000,
+    });
+    expect(resumeFailRes).toEqual({ ok: false, reason: 'device' });
+    expect(tabStop).toHaveBeenCalled();
+    expect(ctxClose).toHaveBeenCalled();
     expect(createSpy).not.toHaveBeenCalled();
   });
 });

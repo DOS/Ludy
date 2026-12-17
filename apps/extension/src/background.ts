@@ -372,8 +372,9 @@ async function start(request: StartRequest): Promise<StartReply> {
     meetingId: reply.meetingId,
     title: request.title.trim(),
     startedAt: reply.startedAt,
-    keepVideo: request.keepVideo,
+    keepVideo: reply.videoMissing ? false : request.keepVideo,
     micMissing: reply.micMissing,
+    ...(reply.videoMissing ? { videoMissing: true } : {}),
     ...scope,
   };
   await chrome.storage.local.set({
@@ -395,8 +396,18 @@ async function isOffscreenOpen(): Promise<boolean | 'unknown'> {
   }
 }
 
+let startInFlight: Promise<StartReply> | null = null;
 let stopInFlight: Promise<StopReply> | null = null;
 let pauseInFlight: Promise<PauseReply> | null = null;
+
+function startLocked(request: StartRequest): Promise<StartReply> {
+  if (startInFlight || stopInFlight) return Promise.resolve({ ok: false, reason: 'busy' });
+  const task = start(request).finally(() => {
+    if (startInFlight === task) startInFlight = null;
+  });
+  startInFlight = task;
+  return task;
+}
 
 function setPaused(wantPaused: boolean): Promise<PauseReply> {
   if (stopInFlight) return Promise.resolve({ ok: false, reason: 'idle' });
@@ -446,6 +457,7 @@ async function runPauseToggle(wantPaused: boolean): Promise<PauseReply> {
     startedAt: latest.startedAt,
     keepVideo: latest.keepVideo,
     micMissing: latest.micMissing,
+    ...(latest.videoMissing ? { videoMissing: true } : {}),
     ...(latest.orgId ? { orgId: latest.orgId } : {}),
     ...(latest.address ? { address: latest.address } : {}),
     ...(latest.tokenId ? { tokenId: latest.tokenId } : {}),
@@ -565,7 +577,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       respond({ ok: false, reason: 'invalid' } satisfies StartReply);
       return undefined;
     }
-    void start(request).then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
+    void startLocked(request).then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
     return true;
   }
   if (message.type === 'stop') {
