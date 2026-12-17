@@ -435,6 +435,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
@@ -7590,6 +7591,26 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_expense */
+export interface ProjectsProjectExpenseTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  category: string;
+  title: string;
+  vendor_name: string | null;
+  incurred_on: string;
+  amount: string;
+  currency: Generated<string>;
+  billable: Generated<boolean>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_goal_link */
 export interface ProjectsProjectGoalLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7771,6 +7792,9 @@ export interface ProjectsProjectTable {
   start_on: string | null;
   target_on: string | null;
   health_status: string | null;
+  default_hourly_cost_rate: string | null;
+  cost_alert_tier: Generated<string>;
+  margin_negative_alerted: Generated<boolean>;
 }
 
 /** ludy_projects.project_task_field_value */
@@ -7981,6 +8005,7 @@ export interface ProjectsTimeEntryTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   invoice_ref: string | null;
+  cost_rate: string | null;
 }
 
 /** ludy_sign.ai_analysis */

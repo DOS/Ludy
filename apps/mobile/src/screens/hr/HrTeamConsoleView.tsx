@@ -512,6 +512,11 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   }, [data, categoryFilter, readinessFilter, selectedCoverageDate]);
 
   const cleanBatch = useMemo(
+    () => buildCleanBatchSummary(filteredQueue),
+    [filteredQueue],
+  );
+
+  const queueBatchSummary = useMemo(
     () => buildCleanBatchSummary(data?.pendingQueue ?? []),
     [data?.pendingQueue],
   );
@@ -598,6 +603,35 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       setSelectedDepartmentId(nextDeptId);
     },
     [submittingTarget, adviseBusy, clearTeamDraftPanels],
+  );
+
+  const resetCleanConfirmDraft = useCallback(() => {
+    setCleanConfirmOpen(false);
+    setCleanConfirmSnapshot(null);
+  }, []);
+
+  const handleSelectCategoryFilter = useCallback(
+    (next: TeamQueueCategoryFilter) => {
+      setCategoryFilter(next);
+      resetCleanConfirmDraft();
+    },
+    [resetCleanConfirmDraft],
+  );
+
+  const handleSelectReadinessFilter = useCallback(
+    (next: TeamQueueReadinessFilter) => {
+      setReadinessFilter(next);
+      resetCleanConfirmDraft();
+    },
+    [resetCleanConfirmDraft],
+  );
+
+  const handleSelectCoverageDate = useCallback(
+    (next: string | null) => {
+      setSelectedCoverageDate(next);
+      resetCleanConfirmDraft();
+    },
+    [resetCleanConfirmDraft],
   );
 
   const handleRefresh = useCallback(() => {
@@ -1133,10 +1167,10 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
               <Text
                 style={[
                   styles.amount,
-                  { color: cleanBatch.cleanCount > 0 ? palette.success : palette.text },
+                  { color: queueBatchSummary.cleanCount > 0 ? palette.success : palette.text },
                 ]}
               >
-                {String(cleanBatch.cleanCount)}
+                {String(queueBatchSummary.cleanCount)}
               </Text>
             </View>
 
@@ -1219,7 +1253,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                   label={t('hr.team.coverage.clearDate', {
                     date: formatDateShort(selectedCoverageDate, locale),
                   })}
-                  onPress={() => setSelectedCoverageDate(null)}
+                  onPress={() => handleSelectCoverageDate(null)}
                 />
               ) : null}
             </View>
@@ -1256,7 +1290,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                       }),
                     ].join(', ')}
                     onPress={() =>
-                      setSelectedCoverageDate((cur) => (cur === day.date ? null : day.date))
+                      handleSelectCoverageDate(isSelected ? null : day.date)
                     }
                     style={[
                       styles.card,
@@ -1446,7 +1480,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                     { count: String(categoryCounts[cat]) },
                   )}
                   selected={categoryFilter === cat}
-                  onPress={() => setCategoryFilter(cat)}
+                  onPress={() => handleSelectCategoryFilter(cat)}
                 />
               ))}
             </ScrollView>
@@ -1457,8 +1491,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                   opt === 'all'
                     ? data.pendingQueue.length
                     : opt === 'clean'
-                      ? cleanBatch.cleanCount
-                      : cleanBatch.excludedCount;
+                      ? queueBatchSummary.cleanCount
+                      : queueBatchSummary.excludedCount;
                 const key =
                   opt === 'all'
                     ? 'hr.team.filters.readinessAll'
@@ -1470,7 +1504,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                     key={opt}
                     label={t(key, { count: String(count) })}
                     selected={readinessFilter === opt}
-                    onPress={() => setReadinessFilter(opt)}
+                    onPress={() => handleSelectReadinessFilter(opt)}
                   />
                 );
               })}
@@ -1489,7 +1523,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
                   </View>
                   <LinkButton
                     label={t('hr.team.filters.showAllDates')}
-                    onPress={() => setSelectedCoverageDate(null)}
+                    onPress={() => handleSelectCoverageDate(null)}
                   />
                 </View>
               </Banner>

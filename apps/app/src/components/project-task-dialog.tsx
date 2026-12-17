@@ -71,6 +71,7 @@ import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import {
   ProjectBudgetFields,
   isValidBudgetAmountInput,
+  isValidBudgetCostRateInput,
   isValidBudgetHoursInput,
   type ProjectBudgetDraft,
 } from './projects/project-budget-card.tsx';
@@ -1662,6 +1663,7 @@ export function buildProjectDetailsUpdateInput(params: {
   budgetAmount?: string | null | undefined;
   budgetCurrency?: ProjectBudgetCurrency | undefined;
   budgetHours?: string | null | undefined;
+  defaultHourlyCostRate?: string | null | undefined;
 }): ProjectUpdateInput {
   return {
     projectId: params.projectId,
@@ -1676,6 +1678,7 @@ export function buildProjectDetailsUpdateInput(params: {
     ...(params.budgetAmount !== undefined ? { budgetAmount: params.budgetAmount } : {}),
     ...(params.budgetCurrency !== undefined ? { budgetCurrency: params.budgetCurrency } : {}),
     ...(params.budgetHours !== undefined ? { budgetHours: params.budgetHours } : {}),
+    ...(params.defaultHourlyCostRate !== undefined ? { defaultHourlyCostRate: params.defaultHourlyCostRate } : {}),
   };
 }
 
@@ -1810,11 +1813,10 @@ function ProjectSettingsPanel({
   const activeMetaFields = resolvedMetaFields.filter((f) => f.archivedAt === null);
 
   const initialHasBudget =
-    project.billingMode !== null && project.billingMode !== undefined
-      ? true
-      : project.budgetAmount !== null && project.budgetAmount !== undefined
-        ? true
-        : project.budgetHours !== null && project.budgetHours !== undefined;
+    (project.billingMode !== null && project.billingMode !== undefined) ||
+    (project.budgetAmount !== null && project.budgetAmount !== undefined) ||
+    (project.budgetHours !== null && project.budgetHours !== undefined) ||
+    (project.defaultHourlyCostRate !== null && project.defaultHourlyCostRate !== undefined);
 
   const initialBaseline = {
     name: project.name,
@@ -1827,6 +1829,7 @@ function ProjectSettingsPanel({
     budgetCurrency: (project.budgetCurrency ?? 'VND') as ProjectBudgetCurrency,
     budgetAmount: project.budgetAmount ?? '',
     budgetHours: project.budgetHours ?? '',
+    defaultHourlyCostRate: project.defaultHourlyCostRate ?? '',
   };
 
   const [name, setName] = useState(initialBaseline.name);
@@ -1841,9 +1844,11 @@ function ProjectSettingsPanel({
     budgetCurrency: initialBaseline.budgetCurrency,
     budgetAmount: initialBaseline.budgetAmount,
     budgetHours: initialBaseline.budgetHours,
+    defaultHourlyCostRate: initialBaseline.defaultHourlyCostRate,
   });
   const [budgetAmountError, setBudgetAmountError] = useState(false);
   const [budgetHoursError, setBudgetHoursError] = useState(false);
+  const [budgetCostRateError, setBudgetCostRateError] = useState(false);
   const [baseline, setBaseline] = useState(initialBaseline);
   const [nameError, setNameError] = useState(false);
   const [metaState, setMetaState] = useState<{
@@ -1948,7 +1953,8 @@ function ProjectSettingsPanel({
     budgetDraft.billingMode !== baseline.billingMode ||
     budgetDraft.budgetCurrency !== baseline.budgetCurrency ||
     budgetDraft.budgetAmount.trim() !== baseline.budgetAmount.trim() ||
-    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim();
+    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim() ||
+    (budgetDraft.defaultHourlyCostRate ?? '').trim() !== baseline.defaultHourlyCostRate.trim();
   const detailsDirty =
     name !== baseline.name ||
     description !== baseline.description ||
@@ -1979,9 +1985,11 @@ function ProjectSettingsPanel({
     }
     const validAmount = isValidBudgetAmountInput(budgetDraft.budgetAmount);
     const validHours = isValidBudgetHoursInput(budgetDraft.budgetHours);
+    const validCostRate = isValidBudgetCostRateInput(budgetDraft.defaultHourlyCostRate ?? '');
     setBudgetAmountError(!validAmount);
     setBudgetHoursError(!validHours);
-    if (!validAmount || !validHours) return;
+    setBudgetCostRateError(!validCostRate);
+    if (!validAmount || !validHours || !validCostRate) return;
 
     const nextMetaErrors: Record<string, MetaFieldDraftErrorKind> = {};
     let hasMetaError = false;
@@ -2001,6 +2009,10 @@ function ProjectSettingsPanel({
     const nextBillingMode = budgetDraft.billingMode === '' ? null : budgetDraft.billingMode;
     const nextBudgetAmount = budgetDraft.budgetAmount.trim() === '' ? null : budgetDraft.budgetAmount.trim();
     const nextBudgetHours = budgetDraft.budgetHours.trim() === '' ? null : budgetDraft.budgetHours.trim();
+    const nextDefaultCostRate =
+      (budgetDraft.defaultHourlyCostRate ?? '').trim() === ''
+        ? null
+        : (budgetDraft.defaultHourlyCostRate ?? '').trim();
 
     const originOrg = resolvedSlug;
     const originLiveOrg = captureCurrentOrg();
@@ -2035,6 +2047,7 @@ function ProjectSettingsPanel({
                     budgetCurrency: budgetDraft.budgetCurrency,
                     budgetAmount: nextBudgetAmount,
                     budgetHours: nextBudgetHours,
+                    defaultHourlyCostRate: nextDefaultCostRate,
                   }
                 : {}),
             }),
@@ -2045,6 +2058,7 @@ function ProjectSettingsPanel({
             const savedDesc = nextDesc ?? '';
             const savedAmount = nextBudgetAmount ?? '';
             const savedHours = nextBudgetHours ?? '';
+            const savedCostRate = nextDefaultCostRate ?? '';
             setName(trimmed);
             setDescription(savedDesc);
             setBudgetDraft({
@@ -2052,6 +2066,7 @@ function ProjectSettingsPanel({
               budgetCurrency: budgetDraft.budgetCurrency,
               budgetAmount: savedAmount,
               budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
             });
             setBaseline({
               name: trimmed,
@@ -2064,6 +2079,7 @@ function ProjectSettingsPanel({
               budgetCurrency: budgetDraft.budgetCurrency,
               budgetAmount: savedAmount,
               budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
             });
           }
         }
@@ -2394,10 +2410,14 @@ function ProjectSettingsPanel({
               disabled={!editable || update.isPending}
               amountError={budgetAmountError}
               hoursError={budgetHoursError}
+              costRateError={budgetCostRateError}
               onChange={(next) => {
                 setBudgetDraft(next);
                 if (budgetAmountError && isValidBudgetAmountInput(next.budgetAmount)) setBudgetAmountError(false);
                 if (budgetHoursError && isValidBudgetHoursInput(next.budgetHours)) setBudgetHoursError(false);
+                if (budgetCostRateError && isValidBudgetCostRateInput(next.defaultHourlyCostRate ?? '')) {
+                  setBudgetCostRateError(false);
+                }
               }}
             />
             {editable && (budgetDraft.billingMode !== '' || budgetDraft.budgetAmount.trim() !== '' || budgetDraft.budgetHours.trim() !== '') && (
@@ -2412,6 +2432,7 @@ function ProjectSettingsPanel({
                     budgetCurrency: budgetDraft.budgetCurrency,
                     budgetAmount: '',
                     budgetHours: '',
+                    defaultHourlyCostRate: budgetDraft.defaultHourlyCostRate ?? '',
                   });
                   setBudgetAmountError(false);
                   setBudgetHoursError(false);

@@ -7213,7 +7213,7 @@ export function createRpcHandler(
     },
     journalVoucher: {
       prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query('finance.journal_voucher.prepare', input, { actor, orgId })),
+        inFinance(context, (orgId, actor) => runtime.execute('finance.journal_voucher.prepare', input, { actor, orgId })),
       ),
     },
     journal: {
@@ -11308,6 +11308,12 @@ export function createRpcHandler(
       markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
       unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
       retainerRollover: os.projects.retainerRollover.handler(projectsQuery('projects.budget.retainer_rollover')),
+      expenses: {
+        list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),
+        create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
+        update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
+        delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+      },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectBudgetHealthInputsSource>(

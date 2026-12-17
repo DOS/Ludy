@@ -1271,6 +1271,7 @@ textarea {
   padding: 8px 10px;
   font-size: 12.5px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .recent-card {

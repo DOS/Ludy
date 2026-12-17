@@ -19,7 +19,15 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, computeProjectBudgetSummaryFromTotals, money } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { READERS, formatBudgetDecimalOutput, loadProject, userOf, type Trx } from './shared.ts';
+import {
+  READERS,
+  canManageProject,
+  formatBudgetDecimalOutput,
+  loadProject,
+  loadProjectMarginSummary,
+  userOf,
+  type Trx,
+} from './shared.ts';
 
 const ZERO = new Decimal(0);
 const SIXTY = new Decimal(60);
@@ -342,8 +350,9 @@ export const projectBudgetHealthInputs = defineQuery({
   input: zProjectBudgetHealthInputsQueryInput,
   access: READERS,
   handler: async (ctx, input): Promise<ProjectBudgetHealthInputsSource> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const months = input.months ?? PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT;
     const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
 
@@ -370,7 +379,7 @@ export const projectBudgetHealthInputs = defineQuery({
     const todayDate = zonedDate(timeZone, nowDate.getTime());
     const { monthKeys, windowStartIso, windowEndExclusiveIso } = buildRetainerMonthWindow(todayDate, months, timeZone);
 
-    const [totalsRes, buckets, taskCountsRes, milestoneRes] = await Promise.all([
+    const [totalsRes, buckets, taskCountsRes, milestoneRes, marginSummary] = await Promise.all([
       sql<{
         billable_minutes: number;
         non_billable_minutes: number;
@@ -437,6 +446,7 @@ export const projectBudgetHealthInputs = defineQuery({
            AND pm.status <> 'completed'
          ORDER BY pm.sort_key ASC, pm.id ASC
          LIMIT ${MILESTONE_CONTEXT_LIMIT}`.execute(ctx.trx),
+      isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(undefined),
     ]);
 
     const agg = totalsRes.rows[0];
@@ -530,6 +540,18 @@ export const projectBudgetHealthInputs = defineQuery({
       openTaskCount,
       scopeCreepSignal: scopeCreepReasons.length > 0,
       scopeCreepReasons,
+      ...(marginSummary !== undefined
+        ? {
+            totalActualCostAmount: marginSummary.totalActualCostAmount,
+            laborCostAmount: marginSummary.laborCostAmount,
+            expenseTotalAmount: marginSummary.expenseTotalAmount,
+            grossMarginAmount: marginSummary.grossMarginAmount,
+            grossMarginPct: marginSummary.grossMarginPct,
+            weeklyBurnRateAmount: marginSummary.weeklyBurnRateAmount,
+            estimatedRunwayWeeks: marginSummary.estimatedRunwayWeeks,
+            marginStatus: marginSummary.marginStatus,
+          }
+        : {}),
     };
 
     return {

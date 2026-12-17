@@ -211,3 +211,319 @@ export function effectiveProjectBudgetBurnFloorInt(
   }
   return floored;
 }
+
+export type ProjectMarginHealthStatus = 'none' | 'healthy' | 'thin' | 'negative';
+export type ProjectCostAlertTier = 'none' | 'warning_80' | 'over_100';
+
+export const PROJECT_MARGIN_THIN_THRESHOLD_PCT = '20';
+const THIN_PCT = new Decimal(PROJECT_MARGIN_THIN_THRESHOLD_PCT);
+
+export interface ProjectMarginConfigInput {
+  budgetAmount: string | null;
+  budgetCurrency?: ProjectBudgetCurrencyCode | null | undefined;
+  defaultHourlyCostRate?: string | null | undefined;
+}
+
+export interface ProjectMarginTimeEntryInput {
+  durationMinutes: number | null;
+  costRate?: string | null | undefined;
+  startedAt?: string | null | undefined;
+}
+
+export interface ProjectMarginExpenseInput {
+  amount: string;
+  billable: boolean;
+  billedAt?: string | null | undefined;
+  incurredOn?: string | null | undefined;
+}
+
+export interface ProjectMarginAggregatedTotalsInput {
+  laborMinutesTotal: number;
+  laborCostAmount: string;
+  expenseTotalAmount: string;
+  billableExpenseAmount?: string | null | undefined;
+  unbilledExpenseAmount?: string | null | undefined;
+  expenseCount?: number | undefined;
+  hasExplicitCostRate?: boolean | undefined;
+  trailing28dCostAmount?: string | null | undefined;
+  activeWeeksInTrailingWindow?: number | null | undefined;
+}
+
+export interface ProjectMarginSummaryValue {
+  currency: ProjectBudgetCurrencyCode;
+  defaultHourlyCostRate: string | null;
+  budgetAmount: string | null;
+  laborMinutesTotal: number;
+  laborHoursTotal: string;
+  laborCostAmount: string;
+  expenseTotalAmount: string;
+  billableExpenseAmount: string;
+  unbilledExpenseAmount: string;
+  expenseCount: number;
+  totalActualCostAmount: string;
+  grossMarginAmount: string | null;
+  grossMarginPct: string | null;
+  costBurnPct: string | null;
+  costAlertTier: ProjectCostAlertTier;
+  marginStatus: ProjectMarginHealthStatus;
+  weeklyBurnRateAmount: string;
+  estimatedRunwayWeeks: string | null;
+  hasCostData: boolean;
+}
+
+function resolveMarginStatus(
+  budgetAmountDec: DecimalValue | null,
+  grossMarginRaw: DecimalValue | null,
+  grossMarginPctRaw: DecimalValue | null,
+): ProjectMarginHealthStatus {
+  if (budgetAmountDec === null || budgetAmountDec.lessThanOrEqualTo(ZERO) || grossMarginRaw === null || grossMarginPctRaw === null) {
+    return 'none';
+  }
+  if (grossMarginRaw.isNegative()) return 'negative';
+  if (grossMarginPctRaw.lessThan(THIN_PCT)) return 'thin';
+  return 'healthy';
+}
+
+function resolveCostAlertTier(costBurnRaw: DecimalValue | null): ProjectCostAlertTier {
+  if (costBurnRaw === null) return 'none';
+  if (costBurnRaw.greaterThanOrEqualTo(OVER_PCT)) return 'over_100';
+  if (costBurnRaw.greaterThanOrEqualTo(WARN_PCT)) return 'warning_80';
+  return 'none';
+}
+
+function vnTodayFromMs(ms: number): string {
+  const vnDate = new Date(ms + 7 * 60 * 60 * 1000);
+  const y = vnDate.getUTCFullYear();
+  const m = String(vnDate.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnDate.getUTCDate()).padStart(2, '0');
+  return `${String(y).padStart(4, '0')}-${m}-${d}`;
+}
+
+function shiftCalendarDate(isoDate: string, deltaDays: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + deltaDays));
+  const y = String(dt.getUTCFullYear()).padStart(4, '0');
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Computes exact project actual cost, gross margin, weekly burn rate, and remaining runway
+ * from pre-aggregated SQL totals using decimal.js (NUMERIC(18,4) precision).
+ */
+export function computeProjectMarginSummaryFromTotals(
+  config: ProjectMarginConfigInput,
+  totals: ProjectMarginAggregatedTotalsInput,
+): ProjectMarginSummaryValue {
+  const currency = resolveCurrency(config.budgetCurrency);
+  const budgetAmountDec = parseOptionalNonNegative(config.budgetAmount);
+  const defaultRateDec = parseOptionalNonNegative(config.defaultHourlyCostRate);
+
+  const laborMinutesTotal =
+    Number.isFinite(totals.laborMinutesTotal) && totals.laborMinutesTotal > 0
+      ? Math.trunc(totals.laborMinutesTotal)
+      : 0;
+  const laborHoursTotal = new Decimal(laborMinutesTotal)
+    .div(SIXTY)
+    .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+    .toFixed(2);
+
+  const laborCostDec = (parseOptionalNonNegative(totals.laborCostAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const expenseTotalDec = (parseOptionalNonNegative(totals.expenseTotalAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const billableExpenseDec = (parseOptionalNonNegative(totals.billableExpenseAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const unbilledExpenseDec = (parseOptionalNonNegative(totals.unbilledExpenseAmount) ?? ZERO).toDecimalPlaces(
+    4,
+    Decimal.ROUND_HALF_UP,
+  );
+  const expenseCount =
+    totals.expenseCount !== undefined && Number.isFinite(totals.expenseCount) && totals.expenseCount > 0
+      ? Math.trunc(totals.expenseCount)
+      : 0;
+
+  const totalActualCostDec = laborCostDec
+    .plus(expenseTotalDec)
+    .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+
+  let grossMarginRaw: DecimalValue | null = null;
+  let grossMarginAmount: string | null = null;
+  let grossMarginPctRaw: DecimalValue | null = null;
+  let grossMarginPct: string | null = null;
+  let costBurnRaw: DecimalValue | null = null;
+  let costBurnPct: string | null = null;
+
+  if (budgetAmountDec !== null) {
+    grossMarginRaw = budgetAmountDec.minus(totalActualCostDec);
+    grossMarginAmount = grossMarginRaw.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+    if (budgetAmountDec.greaterThan(ZERO)) {
+      grossMarginPctRaw = grossMarginRaw.mul(HUNDRED).div(budgetAmountDec);
+      grossMarginPct = grossMarginPctRaw.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+      costBurnRaw = totalActualCostDec.mul(HUNDRED).div(budgetAmountDec);
+      costBurnPct = costBurnRaw.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+    }
+  }
+
+  const trailing28dDec = parseOptionalNonNegative(totals.trailing28dCostAmount) ?? ZERO;
+  const rawWeeks = totals.activeWeeksInTrailingWindow ?? 4;
+  const activeWeeks = Math.min(4, Math.max(1, Number.isFinite(rawWeeks) ? Math.trunc(rawWeeks) : 4));
+  const weeklyBurnRateDec = trailing28dDec.greaterThan(ZERO)
+    ? trailing28dDec.div(new Decimal(activeWeeks)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+    : ZERO;
+
+  let estimatedRunwayWeeks: string | null = null;
+  if (budgetAmountDec !== null && grossMarginRaw !== null && weeklyBurnRateDec.greaterThan(ZERO)) {
+    if (grossMarginRaw.lessThanOrEqualTo(ZERO)) {
+      estimatedRunwayWeeks = '0.0';
+    } else {
+      estimatedRunwayWeeks = grossMarginRaw
+        .div(weeklyBurnRateDec)
+        .toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+        .toFixed(1);
+    }
+  }
+
+  const hasCostData =
+    defaultRateDec !== null ||
+    totals.hasExplicitCostRate === true ||
+    expenseCount > 0 ||
+    totalActualCostDec.greaterThan(ZERO);
+
+  return {
+    currency,
+    defaultHourlyCostRate:
+      defaultRateDec === null ? null : defaultRateDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    budgetAmount:
+      budgetAmountDec === null ? null : budgetAmountDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+    laborMinutesTotal,
+    laborHoursTotal,
+    laborCostAmount: laborCostDec.toFixed(4),
+    expenseTotalAmount: expenseTotalDec.toFixed(4),
+    billableExpenseAmount: billableExpenseDec.toFixed(4),
+    unbilledExpenseAmount: unbilledExpenseDec.toFixed(4),
+    expenseCount,
+    totalActualCostAmount: totalActualCostDec.toFixed(4),
+    grossMarginAmount,
+    grossMarginPct,
+    costBurnPct,
+    costAlertTier: resolveCostAlertTier(costBurnRaw),
+    marginStatus: hasCostData ? resolveMarginStatus(budgetAmountDec, grossMarginRaw, grossMarginPctRaw) : 'none',
+    weeklyBurnRateAmount: weeklyBurnRateDec.toFixed(4),
+    estimatedRunwayWeeks,
+    hasCostData,
+  };
+}
+
+/**
+ * Pure decimal.js project cost, margin, burn-rate, and runway calculator over time entries and expenses.
+ * Includes BOTH billable and non-billable completed time entries using COALESCE(entry.costRate, defaultHourlyCostRate, 0).
+ */
+export function computeProjectMarginSummary(
+  config: ProjectMarginConfigInput,
+  entries: ReadonlyArray<ProjectMarginTimeEntryInput>,
+  expenses: ReadonlyArray<ProjectMarginExpenseInput>,
+  options?: { nowIso?: string | undefined; activeWeeks?: number | undefined },
+): ProjectMarginSummaryValue {
+  const defaultRateDec = parseOptionalNonNegative(config.defaultHourlyCostRate) ?? ZERO;
+  const nowMs = options?.nowIso ? Date.parse(options.nowIso) : Number.NaN;
+  const hasClock = Number.isFinite(nowMs);
+  const windowStartMs = hasClock ? nowMs - 28 * 24 * 60 * 60 * 1000 : Number.NaN;
+  const todayVn = hasClock ? vnTodayFromMs(nowMs) : null;
+  const windowStartDateVn = todayVn !== null ? shiftCalendarDate(todayVn, -27) : null;
+
+  let laborMinutesTotal = 0;
+  let laborCostDec: DecimalValue = ZERO;
+  let expenseTotalDec: DecimalValue = ZERO;
+  let billableExpenseDec: DecimalValue = ZERO;
+  let unbilledExpenseDec: DecimalValue = ZERO;
+  let trailing28dCostDec: DecimalValue = ZERO;
+  let earliestTrailingActivityMs: number | null = null;
+  let expenseCount = 0;
+  let hasExplicitCostRate = false;
+
+  for (const entry of entries) {
+    if (entry.durationMinutes === null || entry.durationMinutes <= 0) continue;
+    const mins = Math.trunc(entry.durationMinutes);
+    laborMinutesTotal += mins;
+    const parsedEntryRate = parseOptionalNonNegative(entry.costRate);
+    if (parsedEntryRate !== null) {
+      hasExplicitCostRate = true;
+    }
+    const rateDec = parsedEntryRate ?? defaultRateDec;
+    const entryCost = new Decimal(mins)
+      .mul(rateDec)
+      .div(SIXTY)
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    laborCostDec = laborCostDec.plus(entryCost);
+
+    if (entryCost.greaterThan(ZERO)) {
+      if (!hasClock) {
+        trailing28dCostDec = trailing28dCostDec.plus(entryCost);
+      } else if (entry.startedAt) {
+        const startedMs = Date.parse(entry.startedAt);
+        if (Number.isFinite(startedMs) && startedMs >= windowStartMs && startedMs <= nowMs) {
+          trailing28dCostDec = trailing28dCostDec.plus(entryCost);
+          if (earliestTrailingActivityMs === null || startedMs < earliestTrailingActivityMs) {
+            earliestTrailingActivityMs = startedMs;
+          }
+        }
+      }
+    }
+  }
+
+  for (const exp of expenses) {
+    const amountDec = parseOptionalNonNegative(exp.amount);
+    if (amountDec === null || amountDec.lessThanOrEqualTo(ZERO)) continue;
+    const rounded = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    expenseCount += 1;
+    expenseTotalDec = expenseTotalDec.plus(rounded);
+    if (exp.billable) {
+      billableExpenseDec = billableExpenseDec.plus(rounded);
+      if (exp.billedAt === null || exp.billedAt === undefined) {
+        unbilledExpenseDec = unbilledExpenseDec.plus(rounded);
+      }
+    }
+
+    if (!hasClock) {
+      trailing28dCostDec = trailing28dCostDec.plus(rounded);
+    } else if (exp.incurredOn && windowStartDateVn !== null && todayVn !== null) {
+      if (exp.incurredOn >= windowStartDateVn && exp.incurredOn <= todayVn) {
+        trailing28dCostDec = trailing28dCostDec.plus(rounded);
+        const incurredMs = Date.parse(`${exp.incurredOn}T00:00:00+07:00`);
+        if (Number.isFinite(incurredMs) && (earliestTrailingActivityMs === null || incurredMs < earliestTrailingActivityMs)) {
+          earliestTrailingActivityMs = incurredMs;
+        }
+      }
+    }
+  }
+
+  let activeWeeksInTrailingWindow = options?.activeWeeks;
+  if (activeWeeksInTrailingWindow === undefined) {
+    if (hasClock && earliestTrailingActivityMs !== null && trailing28dCostDec.greaterThan(ZERO)) {
+      const spanDays = Math.max(1 / 24, (nowMs - earliestTrailingActivityMs) / (24 * 60 * 60 * 1000));
+      activeWeeksInTrailingWindow = Math.min(4, Math.max(1, Math.ceil(spanDays / 7)));
+    } else {
+      activeWeeksInTrailingWindow = 4;
+    }
+  }
+
+  return computeProjectMarginSummaryFromTotals(config, {
+    laborMinutesTotal,
+    laborCostAmount: laborCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    expenseTotalAmount: expenseTotalDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    billableExpenseAmount: billableExpenseDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    unbilledExpenseAmount: unbilledExpenseDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    expenseCount,
+    hasExplicitCostRate,
+    trailing28dCostAmount: trailing28dCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
+    activeWeeksInTrailingWindow,
+  });
+}

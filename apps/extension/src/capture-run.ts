@@ -16,9 +16,11 @@ import {
   startLiveCapture,
   uploadAfterLive,
   type ChunkStore,
+  type RecordingKind,
   type RecordingMeta,
+  type RecordingWriter,
 } from '@ludy/meeting-recorder';
-import { capturePlan } from './capture-plan.ts';
+import { capturePlan, recorderMimeCandidates } from './capture-plan.ts';
 import { createClient, LudyError, type Client } from './api.ts';
 import { consentBlocker, type BuiltInSummaryTemplate, type ConsentMethod, type MeetingLanguage, type MeetingVisibility } from './consent.ts';
 import type { CaptureHeld } from './messages.ts';
@@ -26,6 +28,31 @@ import type { CaptureHeld } from './messages.ts';
 // How often a running capture tells the server it is alive (ADR-0055 slice 1, #4123; the server ends one it has not heard from for 90 seconds). The same 30 seconds as CAPTURE_HEARTBEAT_SECONDS of the contract, which
 // the extension does not import.
 const HEARTBEAT_MS = 30_000;
+const AUDIO_BITS_PER_SECOND = 64_000;
+const VIDEO_BITS_PER_SECOND = 1_500_000;
+const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1_500;
+
+interface RecorderAttempt {
+  mimeType: string | undefined;
+  options: MediaRecorderOptions | undefined;
+}
+
+function buildRecorderAttempts(
+  candidates: readonly (string | undefined)[],
+  kind: RecordingKind,
+): RecorderAttempt[] {
+  const bitrates = {
+    audioBitsPerSecond: AUDIO_BITS_PER_SECOND,
+    ...(kind === 'video' ? { videoBitsPerSecond: VIDEO_BITS_PER_SECOND } : {}),
+  };
+  const attempts: RecorderAttempt[] = candidates.map((mimeType) => ({
+    mimeType,
+    options: { ...(mimeType ? { mimeType } : {}), ...bitrates },
+  }));
+  // Final safety fallback: browser default with no bitrate or mimeType constraints.
+  attempts.push({ mimeType: undefined, options: undefined });
+  return attempts;
+}
 
 export interface CaptureParams {
   address: string;
@@ -83,6 +110,7 @@ export interface Running {
   meetingId: string;
   startedAt: number;
   micMissing: boolean;
+  videoMissing?: boolean;
   elapsedMs(): number;
   isPaused?(): boolean;
   pause?(): Promise<{ paused: boolean; elapsedMs: number }> | { paused: boolean; elapsedMs: number };
@@ -112,11 +140,17 @@ function warnMarkStoppedFailure(err: unknown): void {
 export async function startCapture(params: CaptureParams, deps: CaptureDeps = browserDeps()): Promise<{ ok: true; running: Running } | { ok: false; reason: Failure; held?: CaptureHeld }> {
   const blocker = consentBlocker({ title: params.title, consentMethod: params.consentMethod, consentAgreed: params.consentAgreed });
   if (blocker) return { ok: false, reason: blocker };
-  const plan = capturePlan({ streamId: params.streamId, keepVideo: params.keepVideo, isTypeSupported: (t) => MediaRecorder.isTypeSupported(t) });
+  const isTypeSupported = (t: string): boolean =>
+    typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t);
+  const plan = capturePlan({ streamId: params.streamId, keepVideo: params.keepVideo, isTypeSupported });
   const client = deps.client(params.address, params.token);
   const clock = createClock();
   const cleanups: Array<() => void> = [];
+  let effectiveKind: RecordingKind = plan.kind;
+  let attempts: RecorderAttempt[] = buildRecorderAttempts(plan.mimeCandidates, effectiveKind);
+  let selectedAttemptIndex = 0;
   let micMissing = false;
+  let videoMissing = false;
   let micTracks: Array<{ enabled?: boolean }> = [];
   let paused = false;
   // A1 (#3159): a recording that ends without the member's click is reported once, with a code.
@@ -154,14 +188,40 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         for (const stream of [tab, mic]) for (const track of stream?.getTracks() ?? []) track.stop();
         void context.close();
       });
-      // A video track exists only when the plan asked the tab for one.
-      return new MediaStream([...mix.stream.getAudioTracks(), ...(plan.kind === 'video' ? tab.getVideoTracks() : [])]);
+      if (context.state === 'suspended' && typeof context.resume === 'function') {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          context.resume().then(
+            () => 'resumed' as const,
+            () => 'rejected' as const,
+          ),
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), AUDIO_CONTEXT_RESUME_TIMEOUT_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        if (outcome === 'rejected' || (outcome === 'timeout' && context.state === 'suspended')) {
+          throw new Error('AudioContext resume failed');
+        }
+      }
+      const videoTracks = plan.kind === 'video' ? tab.getVideoTracks() : [];
+      if (plan.kind === 'video' && videoTracks.length === 0) {
+        // Never construct a video MediaRecorder with zero video tracks; fall back to audio when audio exists, else fail as 'device'.
+        if (tab.getAudioTracks().length === 0 && micTracks.length === 0) {
+          throw new Error('no tab audio or video tracks');
+        }
+        effectiveKind = 'audio';
+        videoMissing = true;
+        attempts = buildRecorderAttempts(recorderMimeCandidates(isTypeSupported, 'audio'), 'audio');
+      }
+      // A video track exists only when the plan asked the tab for one and the browser supplied it.
+      return new MediaStream([...mix.stream.getAudioTracks(), ...videoTracks]);
     },
     createMeeting: async () => {
       createdMeetingId = (
         await client.createMeeting({
           title: params.title,
-          keepVideo: params.keepVideo,
+          keepVideo: effectiveKind === 'video',
           consentMethod: params.consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           liveNotes: params.liveNotes,
@@ -175,8 +235,23 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       ).meetingId;
       return createdMeetingId;
     },
-    makeRecorder: (stream) => new MediaRecorder(stream, plan.mimeType ? { mimeType: plan.mimeType } : undefined),
+    makeRecorder: (stream) => {
+      let lastError: unknown;
+      for (let i = 0; i < attempts.length; i += 1) {
+        const attempt = attempts[i]!;
+        try {
+          const rec = new MediaRecorder(stream, attempt.options);
+          selectedAttemptIndex = i;
+          return rec;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error('MediaRecorder unsupported');
+    },
     async begin(meetingId, recorder) {
+      const selectedAttempt = attempts[selectedAttemptIndex];
+      const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
       return beginRecording(
         deps.store,
         {
@@ -184,8 +259,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           scope: params.orgId,
           meetingId,
           title: params.title.trim(),
-          kind: plan.kind,
-          mimeType: recorder.mimeType || plan.mimeType || (plan.kind === 'video' ? 'video/webm' : 'audio/webm'),
+          kind: effectiveKind,
+          mimeType: recorder.mimeType || selectedAttempt?.mimeType || defaultMime,
           startedAt: deps.now(),
         },
         {
@@ -218,32 +293,186 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     }
     return { ok: false, reason: prepared.status === 'aborted' ? 'setup' : prepared.reason };
   }
-  const { recorder, writer, stream } = prepared;
+  const { recorder: initialRecorder, writer: initialWriter, stream } = prepared;
   const startedAt = deps.now();
   clock.start(startedAt);
-  const meetingId = writer.meta().meetingId;
-  recorder.ondataavailable = (event) => void writer.addChunk(event.data, clock.elapsedMs(deps.now())).catch(() => fireLost('storage_full'));
-  const stopped = new Promise<void>((resolve) =>
-    recorder.addEventListener(
+  const meetingId = initialWriter.meta().meetingId;
+  const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
+  let activeRecorder: MediaRecorder | null = initialRecorder;
+  let activeWriter: RecordingWriter = initialWriter;
+  let syncingMime = false;
+  const bufferedChunks: Array<{ data: Blob; elapsedMs: number }> = [];
+  let resolveStopped!: () => void;
+  const stopped = new Promise<void>((resolve) => {
+    resolveStopped = resolve;
+  });
+
+  const flushBufferedChunks = (): void => {
+    for (const chunk of bufferedChunks.splice(0)) {
+      void activeWriter.addChunk(chunk.data, chunk.elapsedMs).catch(() => fireLost('storage_full'));
+    }
+  };
+
+  const attachRecorderHandlers = (rec: MediaRecorder): void => {
+    rec.ondataavailable = (event) => {
+      if (activeRecorder !== rec) return;
+      const elapsedMs = clock.elapsedMs(deps.now());
+      if (syncingMime) {
+        bufferedChunks.push({ data: event.data, elapsedMs });
+        return;
+      }
+      void activeWriter.addChunk(event.data, elapsedMs).catch(() => fireLost('storage_full'));
+    };
+    rec.addEventListener(
       'stop',
       () => {
+        if (activeRecorder !== rec) return;
         // A stop nobody asked for (the browser or the device ended it).
         fireLost('unknown');
-        resolve();
+        resolveStopped();
       },
       { once: true },
-    ),
-  );
-  recorder.addEventListener('error', () => fireLost('unknown'));
-  try {
-    recorder.start(5000);
-  } catch {
-    for (const track of stream.getTracks()) track.stop();
-    for (const cleanup of cleanups) cleanup();
+    );
+    rec.addEventListener('error', () => {
+      if (activeRecorder !== rec) return;
+      fireLost('unknown');
+    });
+  };
+
+  const syncWriterMimeType = async (mimeType: string): Promise<void> => {
+    if (!mimeType || mimeType === activeWriter.meta().mimeType || activeWriter.meta().chunkCount > 0) return;
+    activeWriter = await beginRecording(
+      deps.store,
+      {
+        id: activeWriter.meta().id,
+        scope: params.orgId,
+        meetingId,
+        title: params.title.trim(),
+        kind: effectiveKind,
+        mimeType,
+        startedAt: activeWriter.meta().startedAt,
+      },
+      {
+        onMarkStoppedError: (err) => {
+          if (warnMarkStoppedRetry) warnMarkStoppedFailure(err);
+        },
+      },
+    );
+  };
+
+  const cleanupFailedStart = async (runningRec?: MediaRecorder): Promise<{ ok: false; reason: 'setup' }> => {
+    syncingMime = false;
+    bufferedChunks.length = 0;
+    activeRecorder = null;
+    if (runningRec) {
+      runningRec.ondataavailable = null;
+      if (runningRec.state !== 'inactive') {
+        try {
+          runningRec.stop();
+        } catch {
+          // Ignore cleanup stop errors on failed start.
+        }
+      }
+    }
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore track teardown errors on failed start.
+      }
+    }
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore device cleanup errors on failed start.
+      }
+    }
+    await deps.store.remove(activeWriter.meta().id).catch(() => undefined);
     void client.captureHeartbeat({ meetingId, end: true }).catch(() => undefined);
     await client.recordingStopped({ meetingId, reason: 'unknown', lengthSeconds: 0 }).catch(() => undefined);
     return { ok: false, reason: 'setup' };
+  };
+
+  let recorderStarted = false;
+  attachRecorderHandlers(initialRecorder);
+  syncingMime = true;
+  try {
+    initialRecorder.start(5000);
+    recorderStarted = true;
+  } catch {
+    syncingMime = false;
+    bufferedChunks.length = 0;
+    activeRecorder = null;
+    initialRecorder.ondataavailable = null;
+    if (initialRecorder.state !== 'inactive') {
+      try {
+        initialRecorder.stop();
+      } catch {
+        // Ignore cleanup stop errors on failed initial start.
+      }
+    }
   }
+  if (recorderStarted) {
+    try {
+      if (initialRecorder.mimeType) await syncWriterMimeType(initialRecorder.mimeType);
+    } catch {
+      return cleanupFailedStart(initialRecorder);
+    }
+    syncingMime = false;
+    flushBufferedChunks();
+  }
+
+  if (!recorderStarted) {
+    for (let i = selectedAttemptIndex + 1; i < attempts.length; i += 1) {
+      const attempt = attempts[i]!;
+      let candidate: MediaRecorder;
+      try {
+        candidate = new MediaRecorder(stream, attempt.options);
+      } catch {
+        continue;
+      }
+      const nextMime = candidate.mimeType || attempt.mimeType || defaultMime;
+      try {
+        await syncWriterMimeType(nextMime);
+      } catch {
+        return cleanupFailedStart();
+      }
+      activeRecorder = candidate;
+      attachRecorderHandlers(candidate);
+      syncingMime = true;
+      try {
+        candidate.start(5000);
+        recorderStarted = true;
+      } catch {
+        syncingMime = false;
+        bufferedChunks.length = 0;
+        activeRecorder = null;
+        candidate.ondataavailable = null;
+        if (candidate.state !== 'inactive') {
+          try {
+            candidate.stop();
+          } catch {
+            // Ignore cleanup stop errors on failed fallback start.
+          }
+        }
+        continue;
+      }
+      try {
+        if (candidate.mimeType) await syncWriterMimeType(candidate.mimeType);
+      } catch {
+        return cleanupFailedStart(candidate);
+      }
+      syncingMime = false;
+      flushBufferedChunks();
+      break;
+    }
+  }
+
+  if (!recorderStarted || !activeRecorder) {
+    return cleanupFailedStart();
+  }
+  const recorder = activeRecorder;
   // The capture tells the server it is alive; an answer of "not open" (another capture took the call over after a long silence) never stops this recording, and a failed beat is only missed.
   const heartbeat = setInterval(() => void client.captureHeartbeat({ meetingId }).catch(() => undefined), HEARTBEAT_MS);
   // Live notes: never fails the recording; null when not ticked or when the live recorder cannot start.
@@ -259,6 +488,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       meetingId,
       startedAt,
       micMissing,
+      ...(videoMissing ? { videoMissing: true } : {}),
       elapsedMs: () => clock.elapsedMs(deps.now()),
       isPaused: () => paused,
       async pause() {
@@ -276,7 +506,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             recorder.pause();
           }
           live?.pause();
-          await writer.touch(clock.elapsedMs(nowTs)).catch(() => undefined);
+          await activeWriter.touch(clock.elapsedMs(nowTs)).catch(() => undefined);
         }
         return { paused: true, elapsedMs: clock.elapsedMs(deps.now()) };
       },
@@ -308,11 +538,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         const task = (async () => {
           // Persist stopReason before releasing devices if still active so pre-stop IDB errors stay retryable without losing heartbeats or device guards (#4725).
           if (recorder.state !== 'inactive') {
-            await writer.markStopped(stopReason ?? 'user');
+            await activeWriter.markStopped(stopReason ?? 'user');
           } else {
             warnMarkStoppedRetry = true;
             try {
-              await writer.markStopped(stopReason ?? 'user').catch(warnMarkStoppedFailure);
+              await activeWriter.markStopped(stopReason ?? 'user').catch(warnMarkStoppedFailure);
             } finally {
               warnMarkStoppedRetry = false;
             }
@@ -352,9 +582,9 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
               }
             }
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
-            await writer.touch(clock.elapsedMs(deps.now())).catch(() => undefined);
+            await activeWriter.touch(clock.elapsedMs(deps.now())).catch(() => undefined);
             // The live pieces are refused once the final recording is stored, so they finish (or give up) first.
-            const uploaded = await uploadAfterLive(live, () => uploadSaved(deps, client, params.uploads, writer.meta())).catch(
+            const uploaded = await uploadAfterLive(live, () => uploadSaved(deps, client, params.uploads, activeWriter.meta())).catch(
               (err) => ({ ok: false as const, message: err instanceof Error ? err.message : 'Không tải lên được' }),
             );
             return { uploaded: uploaded.ok, meetingId, ...(uploaded.ok ? {} : { message: uploaded.message }) };

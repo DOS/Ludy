@@ -10,6 +10,7 @@ import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import {
   ACTION_ITEM_TEXT_MAX,
   ACTION_ITEM_TITLE_MAX,
+  AGENDA_LIST_MAX,
   AGENDA_PREP_ACTIONS_MAX,
   AGENDA_PREP_DECISIONS_MAX,
   AGENDA_PREP_LINE_MAX,
@@ -19,6 +20,7 @@ import {
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
   buildMinutesShareUrl,
+  buildRecordPrefillFromAgendaEvent,
   buildSaveSummaryPayload,
   buildTranscriptSearchInput,
   cleanMeetingTitleText,
@@ -80,6 +82,7 @@ interface ContractSchema {
 }
 
 interface ContractExports {
+  AGENDA_LIST_MAX: number;
   AGENDA_NEXT_MAX: number;
   AGENDA_PREP_ACTIONS_MAX: number;
   AGENDA_PREP_DECISIONS_MAX: number;
@@ -126,6 +129,9 @@ interface ContractExports {
   zActionItemDismiss: ContractSchema;
   zActionItemEdit: ContractSchema;
   zActionItemRef: ContractSchema;
+  zAgendaLink: ContractSchema;
+  zAgendaList: ContractSchema;
+  zAgendaListInput: ContractSchema;
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
@@ -928,5 +934,50 @@ describe('mobile meetings.create request body matches contract schema', () => {
     }
 
     expect(contract.zActionItemRef.safeParse({ itemId: ITEM_ID }).success).toBe(true);
+  });
+
+  it('keeps upcoming calendar agenda list, agenda link, and record prefill synced with @ludy/kernel-contract (Slice 3j)', async () => {
+    const contract = await loadContract();
+    const AGENDA_ID = '00000000-0000-4000-8000-000000000d01';
+
+    expect(AGENDA_LIST_MAX).toBe(contract.AGENDA_LIST_MAX);
+    expect(contract.zAgendaListInput.safeParse({ range: 'upcoming' }).success).toBe(true);
+    expect(
+      contract.zAgendaList.safeParse({
+        enabled: true,
+        events: [
+          {
+            id: AGENDA_ID,
+            title: 'Họp giao ban tuần',
+            startsAt: '2026-12-18T09:00:00+07:00',
+            endsAt: '2026-12-18T10:00:00+07:00',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            joinUrl: 'https://meet.google.com/abc-defg-hij',
+            invitees: 4,
+            meetingId: null,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      contract.zAgendaLink.safeParse({
+        agendaId: AGENDA_ID,
+        meetingId: MEETING_ID,
+      }).success,
+    ).toBe(true);
+
+    const longPrefill = buildRecordPrefillFromAgendaEvent({
+      id: AGENDA_ID.toUpperCase(),
+      title: `  ${'A'.repeat(230)}  `,
+    });
+    expect(longPrefill.agendaId).toBe(AGENDA_ID);
+    expect(longPrefill.title.length).toBe(MEETING_TITLE_MAX);
+    expect(
+      contract.zMeetingCreate.safeParse({
+        title: longPrefill.title,
+        consentMethod: 'told_at_start',
+      }).success,
+    ).toBe(true);
   });
 });

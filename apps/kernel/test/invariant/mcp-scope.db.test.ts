@@ -352,9 +352,10 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`); #9313 (Step 0) pre-registers `crm.mcp.dy_bundle_stage:ludy.engage.write` before Step 1 adds the command.
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`); #9313 (Step 0) pre-registers `crm.mcp.dy_bundle_stage:ludy.engage.write`, and #9548 (Step 0) pre-registers `crm.mcp.enrichment_propose_external:ludy.engage.write` before Step 1 adds the commands.
 const ENGAGE_WRITES_PENDING: readonly string[] = [
   'crm.mcp.dy_bundle_stage:ludy.engage.write',
+  'crm.mcp.enrichment_propose_external:ludy.engage.write',
 ];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];

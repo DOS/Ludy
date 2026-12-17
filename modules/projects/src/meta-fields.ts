@@ -119,22 +119,29 @@ async function lockOrgMetaFieldsShared(trx: Trx, orgId: string): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${`projects.meta_field:${orgId}`}, 0))`.execute(trx);
 }
 
-function validateNormalizedMetaOptions(
+/** Normalizes select options, rejects contact PII in option keys, and enforces the PostgreSQL jsonb byte cap. */
+export function validateNormalizedMetaOptions(
   options: Parameters<typeof validateNormalizedOptions>[0],
 ): ReturnType<typeof validateNormalizedOptions> {
   const normalized = validateNormalizedOptions(options, invalidMetaValue);
+  for (const opt of normalized) {
+    if (keyHoldsContactPii(opt.key)) {
+      throw invalidMetaValue('Mã lựa chọn không được chứa thông tin liên hệ cá nhân (số điện thoại, email hoặc đường dẫn)');
+    }
+  }
   if (pgJsonbOptionsTextBytes(normalized) > PROJECT_META_FIELD_OPTIONS_MAX_BYTES) {
     throw invalidMetaValue('Danh sách lựa chọn vượt quá giới hạn dung lượng cho phép');
   }
   return normalized;
 }
 
-function keyHoldsContactPii(key: string): boolean {
+/** Returns true when an immutable meta field or option key encodes a phone number, email, or link. */
+export function keyHoldsContactPii(key: string): boolean {
   const normalized = key.trim().toLowerCase();
   return (
     holdsContactDetail(normalized) ||
     holdsContactDetail(normalized.replaceAll('_', ' ')) ||
-    /(?:^|_)(?:0|\+?84)?\d{8,}(?:$|_)/.test(normalized)
+    /\d{8,}/.test(normalized)
   );
 }
 

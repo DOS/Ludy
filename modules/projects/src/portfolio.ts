@@ -14,6 +14,7 @@ import {
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectHealthStatus,
+  type ProjectMarginSummary,
   type ProjectMilestoneStatus,
   type ProjectPortfolioBriefCounts,
   type ProjectPortfolioBriefOverloadedMember,
@@ -38,6 +39,7 @@ import {
   canManageProject,
   canWriteProject,
   loadProjectBudgetSummariesBatch,
+  loadProjectMarginSummariesBatch,
   memberProfilesMap,
   ownerDisplayName,
   userOf,
@@ -147,6 +149,7 @@ async function loadPortfolioOverviewData(
         'p.budget_amount',
         'p.budget_currency',
         'p.budget_hours',
+        'p.default_hourly_cost_rate',
         'p.updated_at',
       ])
       .where('p.org_id', '=', ctx.orgId)
@@ -200,7 +203,7 @@ async function loadPortfolioOverviewData(
 
     const projectIds = page.map((r) => r.id);
 
-    const [taskStatsRes, milestoneRows, budgetMap, workloadRes, metaValuesByProject] = await Promise.all([
+    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject] = await Promise.all([
       // Batched task counts & derived task schedule bounds under caller le_scope RLS.
       sql<{
         project_id: string;
@@ -266,6 +269,21 @@ async function loadPortfolioOverviewData(
           budget_hours: r.budget_hours,
         })),
       ),
+      // Batched decimal.js cost & margin summaries (only for managers who can read internal costs).
+      (() => {
+        const manageable = page.filter((r) => canManageProject(ctx.role, userId, r.owner_user_id));
+        if (manageable.length === 0) return Promise.resolve(new Map<string, ProjectMarginSummary>());
+        return loadProjectMarginSummariesBatch(
+          ctx.trx,
+          ctx.orgId,
+          manageable.map((r) => ({
+            id: r.id,
+            budget_amount: r.budget_amount,
+            budget_currency: r.budget_currency as ProjectBudgetCurrency,
+            default_hourly_cost_rate: r.default_hourly_cost_rate,
+          })),
+        );
+      })(),
       // Batched member workload across caller-visible projects only.
       sql<{
         user_id: string;
@@ -359,6 +377,7 @@ async function loadPortfolioOverviewData(
       overdueTasksSum += overdueTasks;
 
       const status = r.status as ProjectStatus;
+      const canManage = canManageProject(ctx.role, userId, r.owner_user_id);
 
       return {
         id: r.id,
@@ -380,8 +399,9 @@ async function loadPortfolioOverviewData(
         completionPct,
         milestones: milestonesByProject.get(r.id) ?? [],
         budgetSummary: budgetMap.get(r.id) ?? null,
+        marginSummary: canManage ? (marginMap.get(r.id) ?? null) : null,
         metaFieldValues: metaValuesByProject.get(r.id) ?? [],
-        canManage: canManageProject(ctx.role, userId, r.owner_user_id),
+        canManage,
         canWrite: canWriteProject(ctx.role, status),
         updatedAt: new Date(r.updated_at).toISOString(),
       };
