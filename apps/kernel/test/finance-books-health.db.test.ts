@@ -33,7 +33,7 @@ suite('finance.books_health.summary', () => {
       const fileId = randomUUID();
       const sha = randomUUID().replaceAll('-', '').repeat(2);
       await root.query(`INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source) VALUES ($1, $2, $3, $4, 'ds.xlsx', 'application/octet-stream', 10, 'upload')`, [o.orgId, fileId, sha, `org/${o.orgId}/${sha}`]);
-      const entityRow = (await root.query<{ id: string }>(`SELECT id FROM ludy_finance.legal_entity WHERE org_id = $1 LIMIT 1`, [o.orgId])).rows[0];
+      const entityRow = (await root.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`, [o.orgId])).rows[0];
       if (!entityRow) throw new Error('No legal entity found');
       const defaultEntity = entityRow.id;
       const listRow = (await root.query<{ id: string }>(`INSERT INTO ludy_finance.portal_invoice_list (org_id, period, file_id, filename, direction, legal_entity_id) VALUES ($1, $2, $3, 'ds.xlsx', $4, $5) RETURNING id`, [o.orgId, period, fileId, direction, defaultEntity])).rows[0];
@@ -95,10 +95,11 @@ suite('finance.books_health.summary', () => {
 
   it('reads quarterly portal list for missing purchase invoices', async () => {
     // 1. Update org VAT filing period to 'quarter'
-    await db.updateTable('ludy_kernel.tenant')
-      .set({ vat_filing_period: 'quarter' })
-      .where('org_id', '=', o.orgId)
-      .execute();
+    await rt.execute('kernel.org.set_vat_filing_period', { vatFilingPeriod: 'quarter' }, {
+      actor: asUser(o.owner),
+      orgId: o.orgId,
+      idempotencyKey: randomUUID(),
+    });
 
     // 2. Add a list for 2026-Q4 with 2 missing purchase invoices
     await portalList('2026-Q4', 'purchase', ['Q1', 'Q2']);
