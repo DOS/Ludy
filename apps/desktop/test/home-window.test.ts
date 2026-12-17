@@ -824,7 +824,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(visibleHomeStatusLines(['Tự cập nhật: tắt (chưa có địa chỉ cập nhật)'])).toEqual([
       'Tự cập nhật: tắt (chưa có địa chỉ cập nhật)',
     ]);
-
+  });
   it('handles macOS app activate and guards all home IPC handlers with isHomeSender and allowlists', () => {
     const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
     const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
@@ -846,5 +846,4 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(controllerSrc).toContain('preselectedEventId');
     expect(controllerSrc).toContain('onUploadComplete');
   });
-});
 });
