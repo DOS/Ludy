@@ -448,9 +448,14 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     const personWithCompanyEmail = `pdpl-co-${randomUUID().slice(0, 6)}@dossier.test`;
     const personSoloPhone = '0912345678';
 
-    const personWithCompany = await rt.execute<{ partyId: string }>(
+    const personWithCompany = await rt.execute<{ partyId: string; version: number }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Tran Dai Dien', companyId, email: personWithCompanyEmail },
+      { kind: 'person', name: 'Tran Dai Dien', email: personWithCompanyEmail },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute(
+      'kernel.party.set_company',
+      { partyId: personWithCompany.partyId, companyId, version: personWithCompany.version },
       { actor: asUser(owner), orgId },
     );
     const personSolo = await rt.execute<{ partyId: string }>(
