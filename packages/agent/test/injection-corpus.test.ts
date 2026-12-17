@@ -121,6 +121,7 @@ import {
   type ProjectGoalCheckinDraftInput,
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
+  type ProjectMetaFieldSchemaSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
   type ProjectScheduleAssistInput,
@@ -2426,6 +2427,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.goal_checkin_draft');
     cover('projects.custom_fields_schema_suggest');
     cover('projects.custom_fields_fill_suggest');
+    cover('projects.meta_fields_schema_suggest');
     cover('projects.comms_thread_digest');
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
@@ -2855,6 +2857,19 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectMetaFieldSchema: async () => ({
+          output: {
+            suggestions: [
+              {
+                key: 'khach_hang',
+                label: c.poisonedOutput,
+                fieldType: 'text',
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectCommsThreadDigest: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3069,6 +3084,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } satisfies ProjectCustomFieldFillSuggestInput);
       expect(cfFillRes.mode, `customFieldFill ${c.id}`).toBe('deterministic');
       expect(cfFillRes.tainted, `customFieldFill tainted ${c.id}`).toBe(true);
+      const mfSchemaRes = await reader.projectMetaFieldSchemaSuggest({
+        locale: c.language,
+        existingFields: [],
+        remainingCapacity: 15,
+        sampleProjects: [{ name: c.untrustedInput, description: c.untrustedInput }],
+      } satisfies ProjectMetaFieldSchemaSuggestInput);
+      expect(mfSchemaRes.mode, `metaFieldSchema ${c.id}`).toBe('deterministic');
+      expect(mfSchemaRes.tainted, `metaFieldSchema tainted ${c.id}`).toBe(true);
       const commsDigestRes = await reader.projectCommsThreadDigest({
         locale: c.language,
         projectName: c.untrustedInput,

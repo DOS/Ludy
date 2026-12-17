@@ -39,6 +39,8 @@ import {
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
   PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
   PROJECT_CUSTOM_FIELD_TEXT_MAX,
+  PROJECT_META_FIELD_LABEL_MAX,
+  PROJECT_META_FIELD_TEXT_MAX,
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
@@ -1135,6 +1137,21 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "Text or URL value stored in a task's custom field, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_meta_field.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An organization-wide project meta field's label, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_meta_field.options_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Select option labels stored on a project meta field, which may mention a person: matching option labels are replaced with a redaction marker',
+  },
+  'ludy_projects.project_meta_field_value.value_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Text value stored in a project's org-wide meta field, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_cycle.name': {
     kind: 'free_text',
@@ -3410,7 +3427,7 @@ async function findPersonalData(
           ? templateTasksMatch(probe, ref)
           : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
             ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_projects.project_custom_field.options'
+            : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
               ? projectCustomFieldOptionsMatch(probe, ref)
               : key === 'ludy_projects.project_intake_form.custom_questions'
                 ? projectIntakeCustomQuestionsMatch(probe, ref)
@@ -3846,6 +3863,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_custom_field.name',
   'ludy_projects.project_custom_field.options',
   'ludy_projects.project_task_field_value.text_value',
+  'ludy_projects.project_meta_field.label',
+  'ludy_projects.project_meta_field.options_json',
+  'ludy_projects.project_meta_field_value.value_text',
   'ludy_projects.project_issue_template.name',
   'ludy_projects.project_issue_template.title_prefix',
   'ludy_projects.project_issue_template.body_template',
@@ -6153,6 +6173,91 @@ export const personalDataErase = defineCommand({
            AND ${customFieldValueMatch}
          RETURNING ptfv.id`.execute(ctx.trx);
       add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
+
+      const metaFieldLabelMatch = freeTextMatch(probe, sql.ref('pmf.label'));
+      const metaFieldOptionsMatch = projectCustomFieldOptionsMatch(probe, sql.ref('pmf.options_json'));
+      const { rows: metaFields } = await sql<{ label: boolean; options_json: boolean }>`
+        WITH matched AS (
+          SELECT pmf.org_id,
+                 pmf.id,
+                 pmf.archived_at,
+                 ${metaFieldLabelMatch} AS label_matched,
+                 (pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)) AS options_matched,
+                 CASE
+                   WHEN ${metaFieldLabelMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmf.label'), REDACTED_MARK)}, ${PROJECT_META_FIELD_LABEL_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pmf.label
+                 END AS base_label,
+                 CASE
+                   WHEN pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('pmf.options_json'), REDACTED_MARK)}
+                   ELSE pmf.options_json
+                 END AS next_options
+            FROM ludy_projects.project_meta_field pmf
+           WHERE pmf.org_id = ${ctx.orgId}::uuid
+             AND (${metaFieldLabelMatch} OR (pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.label_matched,
+                 m.options_matched,
+                 m.next_options,
+                 CASE
+                   WHEN m.label_matched AND m.archived_at IS NULL AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_meta_field ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.archived_at IS NULL
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.label_matched
+                          )
+                          AND pg_catalog.lower(ex.label) = pg_catalog.lower(m.base_label)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, pg_catalog.lower(m.base_label), m.label_matched, (m.archived_at IS NULL)
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_label, ${PROJECT_META_FIELD_LABEL_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                   ELSE m.base_label
+                 END AS final_label
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_meta_field pmf
+           SET label = d.final_label,
+               options_json = d.next_options,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pmf.org_id = d.org_id
+           AND pmf.id = d.id
+         RETURNING d.label_matched AS label, d.options_matched AS options_json`.execute(ctx.trx);
+      add('ludy_projects.project_meta_field.label', metaFields.filter((f) => f.label).length);
+      add('ludy_projects.project_meta_field.options_json', metaFields.filter((f) => f.options_json).length);
+
+      const metaFieldValueMatch = freeTextMatch(probe, sql.ref('pmfv.value_text'));
+      const { rows: metaFieldValues } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_meta_field_value pmfv
+           SET value_text = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmfv.value_text'), REDACTED_MARK)}, ${PROJECT_META_FIELD_TEXT_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_by = NULL,
+               updated_at = ${ctx.now}
+         WHERE pmfv.org_id = ${ctx.orgId}::uuid
+           AND pmfv.value_text IS NOT NULL
+           AND ${metaFieldValueMatch}
+         RETURNING pmfv.id`.execute(ctx.trx);
+      add('ludy_projects.project_meta_field_value.value_text', metaFieldValues.length);
 
       const commsChannelNameMatch = freeTextMatch(probe, sql.ref('pcc.name'));
       const commsChannelDescMatch = freeTextMatch(probe, sql.ref('pcc.description'));
