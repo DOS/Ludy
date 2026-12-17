@@ -51,6 +51,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CrmEnrichmentConnectorsPanel } from './crm-enrichment-connectors-panel.tsx';
 import { CrmEnrichmentBatchCard } from './crm-enrichment-batch-card.tsx';
 import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
@@ -912,9 +913,11 @@ function HygieneShieldCard({
 
 export function CrmEnrichmentPanel({
   canEdit,
+  canManageConnectors = canEdit,
   defaultScope = 'contacts',
 }: {
   canEdit: boolean;
+  canManageConnectors?: boolean;
   defaultScope?: 'contacts' | 'companies';
 }) {
   const t = useTranslations('contacts.enrichment');
@@ -1202,6 +1205,12 @@ export function CrmEnrichmentPanel({
         canEdit={canEdit}
         taxLookupEnabled={data.taxLookupEnabled}
         onApplied={(count) => setStatusNotice(t('appliedNotice', { count: f.number(count) }))}
+      />
+
+      <CrmEnrichmentConnectorsPanel
+        canEdit={canEdit}
+        canManageConnectors={canManageConnectors}
+        onApplied={(message) => setStatusNotice(message)}
       />
 
       {canEdit && (

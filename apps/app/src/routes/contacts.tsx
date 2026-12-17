@@ -324,6 +324,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canManageConnectors = org.data?.role === 'owner' || org.data?.role === 'admin';
   // The screen's filter and sort: what the bar shows, and what a picked view sets. The server answers for the filter below.
   const [bar, setBar] = useState<ContactFilterState>(EMPTY_CONTACT_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
@@ -509,7 +510,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         </TabsList>
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
-            <CrmEnrichmentPanel key={`${slug}:${mode}`} canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+            <CrmEnrichmentPanel
+              key={`${slug}:${mode}`}
+              canEdit={canEdit}
+              canManageConnectors={canManageConnectors}
+              defaultScope={mode === 'companies' ? 'companies' : 'contacts'}
+            />
           )}
         </TabsContent>
         <TabsContent value="list" keepMounted>
