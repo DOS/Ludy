@@ -105,20 +105,21 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const orgId = created.orgId;
     const exec = <T>(cmd: string, input: unknown) =>
       rt.execute(cmd, input, { orgId, actor: asUser(ownerId) }) as Promise<T>;
-    const query = <T>(q: string, input: unknown) =>
-      rt.query(q, input, { orgId, actor: asUser(ownerId) }) as Promise<T>;
 
-    const party = await exec<{ id: string }>('kernel.party.create', {
-      kind: 'customer',
-      name: `Customer ${label}`,
-    });
-    const stages = await query<PipelineStage[]>('crm.pipeline_stage.list', {});
-    const stageId = stages[0]?.id;
-    if (!stageId) throw new Error('Expected default CRM pipeline stage');
+    const partyId = await admin((c) =>
+      c
+        .query<{ id: string }>(
+          "INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, $2, 'organization', '0312345678', '12 Le Loi') RETURNING id",
+          [orgId, `Customer ${label}`],
+        )
+        .then((r) => r.rows[0]!.id),
+    );
+    await exec<PipelineStage[]>('crm.pipeline.setup', {});
     const deal = await exec<Deal>('crm.deal.create', {
-      partyId: party.id,
-      stageId,
+      partyId,
       title: `Deal ${label}`,
+      amount: '1000000',
+      expectedClose: '2026-12-31',
     });
     const draft = await exec<Quote>('crm.quote.save', { dealId: deal.id, lines: [] });
     const filled = await exec<Quote>('crm.quote.save', {
