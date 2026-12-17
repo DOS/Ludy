@@ -41,13 +41,20 @@ export function decisionDatePresetRange(
   return { from: `${year}-${String(quarterStartMonth).padStart(2, '0')}-01`, to: today };
 }
 
-/** Returns the matching Decision Register date preset when `from`/`to` exactly match one for `now`, else null. */
+/** Returns the matching Decision Register date preset when `from`/`to` exactly match one for `now`, else null.
+ * Pass `preferred` so dates where presets overlap (e.g. day 7 or day 30 of a quarter) keep the user's chosen chip active.
+ */
 export function activeDecisionDatePreset(
   from: string,
   to: string,
   now: Date = new Date(),
+  preferred?: DecisionDatePreset | null,
 ): DecisionDatePreset | null {
   if (from === '' || to === '') return null;
+  if (preferred) {
+    const preferredRange = decisionDatePresetRange(preferred, now);
+    if (preferredRange.from === from && preferredRange.to === to) return preferred;
+  }
   for (const preset of ['7d', '30d', 'this_quarter'] as const) {
     const range = decisionDatePresetRange(preset, now);
     if (range.from === from && range.to === to) return preset;

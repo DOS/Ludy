@@ -415,6 +415,15 @@ describe('Decision Register Vietnam-calendar presets & plain-text copy helpers (
     expect(activeDecisionDatePreset('2026-10-01', '2026-12-17', q4Mid)).toBe('this_quarter');
     expect(activeDecisionDatePreset('2026-12-11', '2026-12-17', q4Mid)).toBe('7d');
     expect(activeDecisionDatePreset('2026-12-01', '2026-12-17', q4Mid)).toBeNull();
+
+    // Quarter-start day 7 & day 30 overlap: preferred preset disambiguates cleanly.
+    const q2Day7 = new Date('2026-04-07T05:00:00.000Z');
+    expect(decisionDatePresetRange('7d', q2Day7)).toEqual({ from: '2026-04-01', to: '2026-04-07' });
+    expect(decisionDatePresetRange('this_quarter', q2Day7)).toEqual({ from: '2026-04-01', to: '2026-04-07' });
+    expect(activeDecisionDatePreset('2026-04-01', '2026-04-07', q2Day7, 'this_quarter')).toBe('this_quarter');
+    expect(activeDecisionDatePreset('2026-04-01', '2026-04-07', q2Day7, '7d')).toBe('7d');
+    const q2Day30 = new Date('2026-04-30T05:00:00.000Z');
+    expect(activeDecisionDatePreset('2026-04-01', '2026-04-30', q2Day30, 'this_quarter')).toBe('this_quarter');
   });
 
   it('formats visible decisions as clean plain text without em dashes and handles clipboard success/failure', async () => {

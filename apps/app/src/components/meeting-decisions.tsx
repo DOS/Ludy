@@ -65,6 +65,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   // The words typed, applied with Enter or the button; every other filter applies when it is chosen.
   const [typed, setTyped] = useState('');
   const [page, setPage] = useState(0);
+  const [preferredPreset, setPreferredPreset] = useState<DecisionDatePreset | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -83,6 +84,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   };
   useEffect(() => {
     clearCopyFeedback();
+    setPreferredPreset(null);
   }, [slug]);
   useEffect(
     () => () => {
@@ -110,18 +112,23 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   // The series filter holds the newest few; the series of the rows on this page that it does not hold come named by `rowSeries`, so a card always shows its series (#7571).
   const seriesTitles = new Map([...(data?.series ?? []), ...(data?.rowSeries ?? [])].map((s) => [s.seriesId, s.title]));
   const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
-  const activePreset = activeDecisionDatePreset(filters.from, filters.to);
+  const activePreset = activeDecisionDatePreset(filters.from, filters.to, undefined, preferredPreset);
 
-  const change = (patch: Partial<Filters>) => {
+  const change = (patch: Partial<Filters>, nextPreferredPreset?: DecisionDatePreset | null) => {
     clearCopyFeedback();
+    if (nextPreferredPreset !== undefined) {
+      setPreferredPreset(nextPreferredPreset);
+    } else if (patch.from !== undefined || patch.to !== undefined) {
+      setPreferredPreset(null);
+    }
     setFilters((current) => ({ ...current, ...patch }));
     setPage(0);
   };
   const toggleDatePreset = (preset: DecisionDatePreset) => {
     if (activePreset === preset) {
-      change({ from: '', to: '' });
+      change({ from: '', to: '' }, null);
     } else {
-      change(decisionDatePresetRange(preset));
+      change(decisionDatePresetRange(preset), preset);
     }
   };
   const submit = (e: FormEvent) => {
@@ -130,6 +137,7 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   };
   const clear = () => {
     clearCopyFeedback();
+    setPreferredPreset(null);
     setFilters(NO_FILTERS);
     setTyped('');
     setPage(0);

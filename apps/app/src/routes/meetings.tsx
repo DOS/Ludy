@@ -793,6 +793,15 @@ export function MeetingsPage() {
         ? router.subscribe('onResolved', ({ toLocation }) => {
             const hrefChanged = toLocation.href !== lastResolvedHrefRef.current;
             lastResolvedHrefRef.current = toLocation.href;
+            if (hrefChanged && /^\/[^/]+\/meetings\/?$/u.test(toLocation.pathname)) {
+              const nextUrlState = parseMeetingsFilterUrl(toLocation.searchStr);
+              lastSyncedUrlRef.current = {
+                search: nextUrlState.filter.search.trim(),
+                rest: nonSearchSyncKey(nextUrlState.filter, nextUrlState.sort),
+              };
+              setFilter(nextUrlState.filter);
+              setSort(nextUrlState.sort);
+            }
             if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
               activateAskDeepLink();
             }
