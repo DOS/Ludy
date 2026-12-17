@@ -128,8 +128,15 @@ let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
+let starting = false;
+let startOpSeq = 0;
 let stopping = false;
 let pauseBusy = false;
+
+function resetStartInFlight(): void {
+  starting = false;
+  startOpSeq += 1;
+}
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
@@ -669,6 +676,7 @@ async function render(): Promise<void> {
     if (!pass.isCurrent()) return null;
     const { changed } = captureDrafts.syncState(state);
     if (changed) {
+      resetStartInFlight();
       confirmDiscardId = null;
       discardBusyId = null;
       resetRecentRefreshState();
@@ -681,11 +689,18 @@ async function render(): Promise<void> {
     const initRec = rawRecording[RECORDING_KEY] as RecordingState | undefined;
     await syncSessionLiveNotes(initRec, initRec ? recordingScopeMatch(initRec, state, null) : 'other');
     if (!pass.isCurrent()) return null;
+    let bannerPlaced = false;
+    const takeNoticeBanner = (): Node | null => {
+      if (bannerPlaced || !notice) return null;
+      bannerPlaced = true;
+      return noticeBanner();
+    };
     const view = h('div', { class: 'shell' });
     const account = activeAccount(state);
     if (!account) {
       const recovery = buildRecoveryBanners(rawRecording, rawLost, state, null, pass.onMount);
-      view.append(...recovery.nodes, ...signInView(state));
+      const banner = takeNoticeBanner();
+      view.append(...recovery.nodes, ...(banner ? [banner] : []), ...signInView(state));
     } else {
       const preliminary = buildRecoveryBanners(rawRecording, rawLost, state, null, pass.onMount);
       if (preliminary.nodes.length > 0 && pass.isCurrent()) {
@@ -699,14 +714,20 @@ async function render(): Promise<void> {
         root.replaceChildren(shell);
         for (const run of pass.onMount.splice(0)) run();
       }
-      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec))));
+      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec), takeNoticeBanner)));
     }
     if (!pass.isCurrent()) return null;
     return () => {
       clearTicker();
-      const banner = noticeBanner();
-      if (banner) view.append(banner);
+      const leftoverBanner = takeNoticeBanner();
+      if (leftoverBanner) view.append(leftoverBanner);
       root.replaceChildren(view);
+      if (notice) {
+        const bannerEl = document.getElementById('popup-notice') as
+          | (HTMLElement & { scrollIntoView?: (options?: ScrollIntoViewOptions) => void })
+          | null;
+        bannerEl?.scrollIntoView?.({ block: 'nearest' });
+      }
     };
   });
 }
@@ -804,6 +825,7 @@ async function signedInView(
   onMount: Array<() => void>,
   currentTab?: chrome.tabs.Tab | undefined,
   hasInitRecording = false,
+  takeNoticeBanner: () => Node | null = () => null,
 ): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account) return [];
@@ -833,6 +855,7 @@ async function signedInView(
         const next = { ...current, activeOrg: picker.value };
         if (next.activeOrg !== current.activeOrg) {
           notice = '';
+          resetStartInFlight();
           resetRecentRefreshState();
           resetLinkTargetsState(true);
           resetDiscardState();
@@ -865,6 +888,7 @@ async function signedInView(
           onclick: () =>
             void (async () => {
               const current = await loadState(area);
+              resetStartInFlight();
               resetRecentRefreshState();
               resetLinkTargetsState(true);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
@@ -934,6 +958,7 @@ async function signedInView(
   } catch (error) {
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
+      resetStartInFlight();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       captureDrafts.clearScope(state.apiAddress, account.orgId);
@@ -957,9 +982,10 @@ async function signedInView(
       }
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
-      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording);
+      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording, takeNoticeBanner);
       const recovery = await renderRecoveryBanners(next, null, onMount);
-      return [...recovery.nodes, ...signInView(next)];
+      const banner = takeNoticeBanner();
+      return [...recovery.nodes, ...(banner ? [banner] : []), ...signInView(next)];
     }
     meTransientError = true;
     if (!STOP_NOTICES.has(notice) && notice !== T.signingIn) notice = T.loadFailedTransient;
@@ -970,6 +996,8 @@ async function signedInView(
   ]);
   out.push(...recovery.nodes);
   if (!me) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
     if (meTransientError) {
       const retryBtn = h(
         'button',
@@ -1008,6 +1036,10 @@ async function signedInView(
     }
     return out;
   }
+  if (recovery.hasRecording) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
+  }
   const features = visibleFeatures(me);
   let showNotesAsk = false;
   if (!me.scopes.includes(NOTES_SCOPE) && !(await loadNotesExcluded(chrome.storage.session)).has(account.orgId)) {
@@ -1026,6 +1058,12 @@ async function signedInView(
     const installed = await serverModules.promise;
     showNotesAsk = Boolean(installed?.includes(NOTES_SCOPE));
   }
+  const hasMeetings = features.some((f) => f.id === 'meetings');
+  const hasNotes = features.some((f) => f.id === 'notes');
+  if (!recovery.hasRecording && !hasMeetings && !hasNotes) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
+  }
   if (features.length === 0 && !showNotesAsk) out.push(h('div', { class: 'card' }, h('p', { class: 'note' }, T.noFeatures)));
   if (showNotesAsk) {
     out.push(
@@ -1038,8 +1076,8 @@ async function signedInView(
     );
   }
 
-  const hasMeetings = features.some((f) => f.id === 'meetings');
-  const hasNotes = features.some((f) => f.id === 'notes');
+  const useMeetingsBanner = hasMeetings && !recovery.hasRecording && (!hasNotes || activePanelTab === 'meetings');
+  const useNotesBanner = hasNotes && !recovery.hasRecording && (!hasMeetings || activePanelTab === 'notes');
   const meetingsNodes = hasMeetings
     ? await meetingsView(
         state,
@@ -1049,9 +1087,12 @@ async function signedInView(
         onMount,
         hasNotes && !recovery.hasRecording,
         { ...(currentTab ? { currentTab } : {}), detectedTab, extractedRoomTitle },
+        useMeetingsBanner ? takeNoticeBanner : undefined,
       )
     : [];
-  const notesNodes = hasNotes ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0) : [];
+  const notesNodes = hasNotes
+    ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0, useNotesBanner ? takeNoticeBanner : undefined)
+    : [];
 
   if (meetingsNodes.length > 0 && notesNodes.length > 0) {
     const meetingsPanel = h('div', { class: 'stack-sm', id: 'panel-meetings', role: 'tabpanel', 'aria-labelledby': 'tab-meetings', hidden: activePanelTab !== 'meetings' }, ...meetingsNodes);
@@ -1076,6 +1117,10 @@ async function signedInView(
     }, T.notesTab);
 
     const selectTab = (nextTab: 'meetings' | 'notes', focusTab = false) => {
+      if (nextTab !== activePanelTab && notice && notice !== T.uploading && notice !== T.signingIn) {
+        notice = '';
+        document.getElementById('popup-notice')?.remove();
+      }
       activePanelTab = nextTab;
       const isMeetings = nextTab === 'meetings';
       tabMeetings.className = isMeetings ? 'active-tab' : '';
@@ -1119,7 +1164,13 @@ async function signedInView(
   return out;
 }
 
-async function notesView(state: State, orgId: string, token: string, hideHeading = false): Promise<Node[]> {
+async function notesView(
+  state: State,
+  orgId: string,
+  token: string,
+  hideHeading = false,
+  takeNoticeBanner?: () => Node | null,
+): Promise<Node[]> {
   const clipperGranted = await chrome.permissions.contains({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
   const clipperOn = clipperGranted && state.enabled.clipper === true;
   const scopeState = captureDrafts.get(state.apiAddress, orgId);
@@ -1272,6 +1323,7 @@ async function notesView(state: State, orgId: string, token: string, hideHeading
       h('div', {}, h('label', { class: 'block', for: 'capture-title' }, isNote ? T.captureTitleNote : T.captureTitleTodo), titleInput),
       ...bodyFields,
       sourceChip,
+      takeNoticeBanner?.(),
       h('button', {
         class: 'primary btn-block',
         id: 'capture-save',
@@ -1435,6 +1487,7 @@ async function meetingsView(
   onMount: Array<() => void>,
   hideHeading = false,
   liveCall: LiveCallProbe = { detectedTab: null, extractedRoomTitle: null },
+  takeNoticeBanner?: () => Node | null,
 ): Promise<Node[]> {
   if (hasActiveRecording) return [];
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
@@ -1455,6 +1508,7 @@ async function meetingsView(
         { class: 'card' },
         h('p', { class: 'note' }, T.meetingsNote),
         meetingsPermDetails,
+        takeNoticeBanner?.(),
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
@@ -1554,14 +1608,15 @@ async function meetingsView(
   const startBtn = h('button', {
     class: 'primary btn-block btn-lg',
     id: 'start',
-    disabled: initialBlocker !== null,
+    disabled: starting || initialBlocker !== null,
+    'aria-busy': starting ? 'true' : undefined,
     'aria-describedby': initialBlocker !== null ? 'start-hint' : undefined,
     onclick: () => void startRecording(),
-  }, T.start);
+  }, starting ? T.starting : T.start);
   const syncStartDisabled = () => {
     const blocker = consentBlocker(draft);
     const blocked = blocker !== null;
-    (startBtn as HTMLButtonElement).disabled = blocked;
+    (startBtn as HTMLButtonElement).disabled = starting || blocked;
     if (blocked) {
       startBtn.setAttribute('aria-describedby', 'start-hint');
       startHint.textContent = T.blockers[blocker];
@@ -1758,6 +1813,7 @@ async function meetingsView(
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
       startHint,
+      takeNoticeBanner?.(),
       startBtn,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
@@ -2242,6 +2298,7 @@ async function enableAutoDetect(): Promise<void> {
 
 async function turnOff(): Promise<void> {
   notice = '';
+  resetStartInFlight();
   await activeTab.captureBaseline(chrome.permissions);
   const current = await loadState(area);
   const remove = permissionsToRemove('meetings', current.enabled);
@@ -2265,18 +2322,52 @@ async function turnOff(): Promise<void> {
 }
 
 async function startRecording(): Promise<void> {
+  if (starting) return;
+  const opSeq = ++startOpSeq;
+  starting = true;
   notice = '';
-  const blocker = consentBlocker(draft);
-  if (blocker) {
-    notice = T.blockers[blocker];
-    await render();
-    return;
+  const startBtn = document.getElementById('start') as HTMLButtonElement | null;
+  if (startBtn) {
+    startBtn.disabled = true;
+    startBtn.textContent = T.starting;
+    startBtn.setAttribute('aria-busy', 'true');
   }
+  let shouldRender = true;
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id === undefined) throw new Error('no tab');
-    // Only after the member's click here, and only for the tab they are on.
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    const blocker = consentBlocker(draft);
+    if (blocker) {
+      notice = T.blockers[blocker];
+      return;
+    }
+    if (activeTab.isJustGranted()) {
+      notice = T.meetingsReopenRequired;
+      return;
+    }
+    let tab: chrome.tabs.Tab | undefined;
+    let streamId: string;
+    try {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      if (active?.id === undefined) throw new Error('no tab');
+      tab = active;
+      // Only after the member's click here, and only for the tab they are on.
+      streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: active.id });
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      activeTab.onCaptureSucceeded();
+    } catch {
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      notice = T.blockers.device;
+      return;
+    }
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
     const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
@@ -2296,7 +2387,15 @@ async function startRecording(): Promise<void> {
       ...(joinUrl ? { joinUrl } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
       ...(draft.partyId ? { partyId: draft.partyId } : {}),
-    })) as StartReply;
+    })) as StartReply | undefined;
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
+      return;
+    }
+    if (!reply || typeof reply.ok !== 'boolean') {
+      notice = T.blockers.setup;
+      return;
+    }
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
       draft = {
@@ -2318,7 +2417,7 @@ async function startRecording(): Promise<void> {
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
       await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
     } else {
-      notice = T.blockers[reply.reason];
+      notice = T.blockers[reply.reason] ?? T.blockers.setup;
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
       if (reply.reason === 'captureRunning') {
         const since = reply.held ? new Date(reply.held.since) : null;
@@ -2339,9 +2438,15 @@ async function startRecording(): Promise<void> {
       }
     }
   } catch {
-    notice = T.blockers.device;
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
+      return;
+    }
+    notice = T.blockers.setup;
+  } finally {
+    if (opSeq === startOpSeq) starting = false;
   }
-  await render();
+  if (shouldRender) await render();
 }
 
 async function togglePauseRecording(wantPaused: boolean): Promise<void> {
