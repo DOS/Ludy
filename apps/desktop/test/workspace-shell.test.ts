@@ -1,7 +1,8 @@
+import { getWorkspaceWindow } from '../src/workspace-window.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { setupWorkspaceHandlers, ensureWorkspaceWindow, closeWorkspaceWindow } from '../src/workspace-window.ts';
-import { app, BrowserWindow, shell, ipcMain, Notification, globalShortcut } from 'electron';
+import { app, shell, ipcMain, Notification, globalShortcut } from 'electron';
 
 vi.mock('electron', () => {
   const listeners: Record<string, Function[]> = {};
@@ -99,34 +100,34 @@ describe('Workspace Shell', () => {
 
   it('origin allowlist enforcement', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
+    
     const preventDefault = vi.fn();
     
     // Internal link
-    win?.webContents?.emit('will-navigate', { preventDefault }, 'https://app.ludy.vn/test');
+    getWorkspaceWindow()?.webContents?.emit('will-navigate', { preventDefault }, 'https://app.ludy.vn/test');
     expect(preventDefault).not.toHaveBeenCalled();
 
     // External link https
-    win?.webContents?.emit('will-navigate', { preventDefault }, 'https://google.com');
+    getWorkspaceWindow()?.webContents?.emit('will-navigate', { preventDefault }, 'https://google.com');
     expect(preventDefault).toHaveBeenCalled();
     expect(shell.openExternal).toHaveBeenCalledWith('https://google.com');
 
     // Window open internal
-    const openRes1 = win?.webContents?.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
+    const openRes1 = getWorkspaceWindow()?.webContents?.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
     expect(openRes1).toEqual({ action: 'allow', overrideBrowserWindowOptions: expect.anything() });
 
     // Window open external
-    const openRes2 = win?.webContents?.invokeWindowOpen({ url: 'https://google.com' });
+    const openRes2 = getWorkspaceWindow()?.webContents?.invokeWindowOpen({ url: 'https://google.com' });
     expect(openRes2).toEqual({ action: 'deny' });
   });
 
   it('badge validation', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
+    
     setupWorkspaceHandlers(config);
     
     const setBadge = vi.mocked(app.setBadgeCount);
-    const fakeEvent = { sender: win!.webContents };
+    const fakeEvent = { sender: getWorkspaceWindow()?.webContents };
 
     ipcMain.emit('workspace-set-badge-count', fakeEvent, 5);
     expect(setBadge).toHaveBeenCalledWith(5);
@@ -144,10 +145,10 @@ describe('Workspace Shell', () => {
 
   it('notification bridge sanitization', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
+    
     setupWorkspaceHandlers(config);
 
-    const fakeEvent = { sender: win!.webContents };
+    const fakeEvent = { sender: getWorkspaceWindow()?.webContents };
     ipcMain.emit('workspace-show-notification', fakeEvent, 'Hello', { body: 'World', route: '/chat', inject: 'bad' });
     
     expect(Notification).toHaveBeenCalledWith({ title: 'Hello', body: 'World' });
