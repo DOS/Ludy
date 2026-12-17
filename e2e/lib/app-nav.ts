@@ -10,14 +10,6 @@ const APP_DISPLAY_NAME: Record<string, string> = {
 
 export async function openApp(page: Page, name: string): Promise<void> {
   const targetName = APP_DISPLAY_NAME[name] ?? name;
-  const nav = page.getByRole('navigation');
-  const directList = nav.getByRole('list', { name: 'Ứng dụng' });
-  if ((await directList.count()) > 0 && (await directList.isVisible())) {
-    await directList.getByRole('link', { name: targetName, exact: true }).click();
-    return;
-  }
-  await nav.getByTestId('app-switcher-trigger').click();
-  const popover = page.getByTestId('app-switcher-popover');
-  await expect(popover).toBeVisible();
-  await popover.getByRole('link', { name: targetName, exact: true }).click();
+  const nav = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await nav.getByRole('link', { name: targetName, exact: true }).click();
 }
