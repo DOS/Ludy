@@ -3836,18 +3836,20 @@ export function ProjectDetailView({
           </div>
         )}
 
-        <ProjectWeeklyStatus
-          key={project.id}
-          slug={slug}
-          projectId={project.id}
-          projectStatus={project.status}
-          projectVisibility={project.visibility}
-          canManage={project.canManage}
-          otherMemberCount={otherMemberCount}
-          open={weeklyStatusOpen}
-          onOpenChange={setWeeklyStatusOpen}
-          hideTrigger={true}
-        />
+        {weeklyStatusOpen && (
+          <ProjectWeeklyStatus
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canManage={project.canManage}
+            otherMemberCount={otherMemberCount}
+            open={weeklyStatusOpen}
+            onOpenChange={setWeeklyStatusOpen}
+            hideTrigger={true}
+          />
+        )}
 
         {cyclesEnabled && cyclesExpanded && (
           <ProjectCyclesPanel

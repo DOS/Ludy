@@ -10720,7 +10720,14 @@ export function createRpcHandler(
       ),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
-          const source = await runtime.query<ProjectWeeklyStatusSource>('projects.weekly_status_source', { projectId: input.projectId }, { actor, orgId });
+          const source = await runtime.query<ProjectWeeklyStatusSource>(
+            'projects.weekly_status_source',
+            {
+              projectId: input.projectId,
+              ...(input.audience ? { audience: input.audience } : {}),
+            },
+            { actor, orgId },
+          );
           return prepareProjectWeeklyStatus(projectWeeklyStatusCoworker, orgId, actor.userId, source, input.language ?? 'vi');
         }),
       ),

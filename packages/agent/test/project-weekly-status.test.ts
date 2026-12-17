@@ -4,10 +4,14 @@ import {
   AI_FEATURES,
   AiBudgetExhaustedError,
   InboxReader,
+  PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS,
+  buildDeterministicProjectWeeklyStatus,
   checkProjectWeeklyStatus,
   hasMarkdownNoise,
   projectWeeklyStatusInstructions,
   projectWeeklyStatusPrompt,
+  sanitizeWeeklyStatusBudgetHealth,
+  type ProjectWeeklyStatusBudgetHealthFact,
   type ProjectWeeklyStatusFacts,
   withAiScope,
 } from '../src/index.ts';
@@ -670,5 +674,141 @@ describe('projects.weekly_status agent checks (#2597)', () => {
         ],
       }).kind,
     ).toBe('summary');
+  });
+
+  it('supports executive audience budget/margin grounding (including negative margin in words) and strictly redacts client audience (#9542)', () => {
+    const execBudget: ProjectWeeklyStatusBudgetHealthFact = {
+      hasBudget: true,
+      billingMode: 'fixed_fee',
+      currency: 'VND',
+      budgetAmount: '10000000.00',
+      spentAmount: '4500000.00',
+      remainingAmount: '5500000.00',
+      burnPct: '45.0',
+      budgetHours: '40.00',
+      hoursUsed: '18.00',
+      remainingHours: '22.00',
+      hoursBurnPct: '45.0',
+      status: 'healthy',
+      laborCostAmount: '2000000.0000',
+      expenseTotalAmount: '10000000.0000',
+      totalActualCostAmount: '12000000.0000',
+      grossMarginAmount: '-2000000.0000',
+      grossMarginPct: '-20.0',
+      costBurnPct: '120.0',
+      costAlertTier: 'over_100',
+      marginStatus: 'negative',
+      weeklyBurnRateAmount: '3000000.0000',
+      estimatedRunwayWeeks: '0.0',
+      expenseCount: 2,
+      hasCostData: true,
+    };
+    const goals = [
+      { title: 'Tăng tỷ lệ chuyển đổi Q4', quarter: '2026-Q4', status: 'on_track', computedProgressPct: '72.5' },
+    ];
+
+    const execFacts = sampleFacts({
+      audience: 'executive',
+      goals,
+      budgetHealth: execBudget,
+    });
+    const execSys = projectWeeklyStatusInstructions('vi', 'executive');
+    const execPrompt = projectWeeklyStatusPrompt(execFacts);
+    expect(execSys).toContain('executive audience');
+    expect(execPrompt).toContain('Audience: executive');
+    expect(execPrompt).toContain('Total actual cost (VND): 12.000.000');
+    expect(execPrompt).toContain('Gross margin (VND): 2.000.000 below zero');
+    expect(execPrompt).toContain('Gross margin percentage: 20% below zero');
+    expect(execPrompt).toContain('Tăng tỷ lệ chuyển đổi Q4');
+
+    // Negative margin stated in words without a minus sign passes grounding; raw minus sign is still refused.
+    const execOk = checkProjectWeeklyStatus(execFacts, {
+      sentences: [
+        'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc và còn 1 việc quá hạn cần xử lý.',
+        'Mục tiêu Tăng tỷ lệ chuyển đổi Q4 hiện đạt 72,5% tiến độ.',
+        'Chi phí thực tế đạt 12.000.000 VND với biên lợi nhuận gộp lỗ 2.000.000 VND (âm 20%) và ngân sách đã dùng 45%.',
+      ],
+    });
+    expect(execOk.kind).toBe('summary');
+
+    const execRawMinus = checkProjectWeeklyStatus(execFacts, {
+      sentences: [
+        'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc và còn 1 việc quá hạn.',
+        'Mục tiêu Tăng tỷ lệ chuyển đổi Q4 đạt 72,5%.',
+        'Biên lợi nhuận gộp hiện là -2.000.000 VND.',
+      ],
+    });
+    expect(execRawMinus).toMatchObject({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Executive AI-off deterministic fallback covers delivery + OKRs + actual cost + margin + runway with zero em dashes.
+    const execDetVi = buildDeterministicProjectWeeklyStatus(execFacts).join(' ');
+    expect(execDetVi).toContain('Ra mắt Q4');
+    expect(execDetVi).toContain('Tăng tỷ lệ chuyển đổi Q4 (72,5%)');
+    expect(execDetVi).toContain('12.000.000 VND');
+    expect(execDetVi).toContain('lỗ 2.000.000 VND (âm 20%)');
+    expect(execDetVi).not.toContain('\u2014');
+
+    const execDetEn = buildDeterministicProjectWeeklyStatus({ ...execFacts, language: 'en' }).join(' ');
+    expect(execDetEn).toContain('actual cost 12,000,000 VND');
+    expect(execDetEn).toContain('gross margin loss of 2,000,000 VND (negative 20%)');
+    expect(execDetEn).not.toContain('\u2014');
+
+    // Client audience: strict redaction even if internal fields were passed into facts.
+    const clientSanitized = sanitizeWeeklyStatusBudgetHealth('client', execBudget);
+    expect(clientSanitized).toBeDefined();
+    for (const key of PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS) {
+      expect(Object.prototype.hasOwnProperty.call(clientSanitized, key)).toBe(false);
+    }
+
+    const clientFacts = sampleFacts({
+      audience: 'client',
+      goals,
+      budgetHealth: execBudget,
+    });
+    const clientSys = projectWeeklyStatusInstructions('vi', 'client');
+    const clientPrompt = projectWeeklyStatusPrompt(clientFacts);
+    expect(clientSys).toContain('external client audience');
+    expect(clientPrompt).toContain('Audience: client');
+    expect(clientPrompt).toContain('Budget burn: 45%');
+    expect(clientPrompt).toContain('Hours used: 18 / 40 h (45%)');
+    expect(clientPrompt).not.toContain('Labor cost');
+    expect(clientPrompt).not.toContain('Project expenses');
+    expect(clientPrompt).not.toContain('Total actual cost');
+    expect(clientPrompt).not.toContain('Gross margin');
+    expect(clientPrompt).not.toContain('Weekly cost burn rate');
+    expect(clientPrompt).not.toContain('Estimated runway');
+    expect(clientPrompt).not.toContain('12.000.000');
+    expect(clientPrompt).not.toContain('3.000.000');
+    expect(clientPrompt).not.toContain('2.000.000');
+
+    // In client mode, attempting to cite omitted internal cost (12.000.000) is refused by summaryNumbersOutside.
+    const clientLeakAttempt = checkProjectWeeklyStatus(clientFacts, {
+      sentences: [
+        'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc và đang tiến hành theo kế hoạch.',
+        'Mục tiêu Tăng tỷ lệ chuyển đổi Q4 đạt 72,5% tiến độ.',
+        'Chi phí thực tế nội bộ là 12.000.000 VND với 18 giờ đã dùng.',
+      ],
+    });
+    expect(clientLeakAttempt).toMatchObject({ kind: 'none', code: 'AI_OUTPUT_UNSAFE', badNumbers: ['12.000.000'] });
+
+    // Clean client-safe summary passes grounding.
+    const clientOk = checkProjectWeeklyStatus(clientFacts, {
+      sentences: [
+        'Tuần này dự án Ra mắt Q4 đã hoàn thành 2 việc và còn 1 việc đang chờ phản hồi.',
+        'Mục tiêu Tăng tỷ lệ chuyển đổi Q4 đã đạt 72,5% tiến độ.',
+        'Ngân sách dự án hiện sử dụng 45% với 18 giờ trên tổng 40 giờ dự kiến.',
+      ],
+    });
+    expect(clientOk.kind).toBe('summary');
+
+    // Client deterministic fallback omits every internal financial figure and word.
+    const clientDetVi = buildDeterministicProjectWeeklyStatus(clientFacts).join(' ');
+    expect(clientDetVi).toContain('45%');
+    expect(clientDetVi).toContain('18/40 giờ');
+    expect(clientDetVi).not.toContain('12.000.000');
+    expect(clientDetVi).not.toContain('2.000.000');
+    expect(clientDetVi).not.toContain('lợi nhuận');
+    expect(clientDetVi).not.toContain('nhân công');
+    expect(clientDetVi).not.toContain('\u2014');
   });
 });

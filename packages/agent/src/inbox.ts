@@ -2761,7 +2761,7 @@ export class InboxReader {
   async projectWeeklyStatus(facts: ProjectWeeklyStatusFacts, onUsage?: (usage: AiUsage) => void): Promise<ProjectWeeklyStatusResult> {
     if (facts.counts.totalVisible === 0) return { kind: 'none', code: 'EMPTY' };
     const { output, usage } = await this.generateProjectWeeklyStatus({
-      system: projectWeeklyStatusInstructions(facts.language),
+      system: projectWeeklyStatusInstructions(facts.language, facts.audience ?? 'executive'),
       prompt: projectWeeklyStatusPrompt(facts),
     });
     if (usage) onUsage?.(usage);

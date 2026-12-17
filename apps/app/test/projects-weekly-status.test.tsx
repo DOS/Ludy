@@ -69,6 +69,7 @@ function renderCard({
   locale = 'vi',
   defaultOpen = true,
   defaultComposerOpen = false,
+  defaultAudience = 'executive',
   canManage = false,
   projectStatus,
   projectVisibility,
@@ -79,6 +80,7 @@ function renderCard({
   locale?: 'vi' | 'en';
   defaultOpen?: boolean;
   defaultComposerOpen?: boolean;
+  defaultAudience?: 'executive' | 'client';
   canManage?: boolean;
   projectStatus?: string;
   projectVisibility?: ProjectVisibility;
@@ -89,7 +91,7 @@ function renderCard({
   const qc = queryHolder.current;
   qc.clear();
   if (data) {
-    qc.setQueryData(projectWeeklyStatusQueryKey('acme', PROJECT_ID, locale), data);
+    qc.setQueryData(projectWeeklyStatusQueryKey('acme', PROJECT_ID, locale, defaultAudience), data);
   }
   setActiveLocale(locale);
   return renderToStaticMarkup(
@@ -101,6 +103,7 @@ function renderCard({
             projectId={PROJECT_ID}
             defaultOpen={defaultOpen}
             defaultComposerOpen={defaultComposerOpen}
+            defaultAudience={defaultAudience}
             canManage={canManage}
             projectStatus={projectStatus}
             projectVisibility={projectVisibility}
@@ -273,5 +276,139 @@ describe('ProjectWeeklyStatus component (#2597)', () => {
     expect(weeklyStatusShareSuccessKey('private')).toBe('composer.sharedPrivateSuccess');
     expect(weeklyStatusShareSuccessKey('org')).toBe('composer.sharedSuccess');
     expect(weeklyStatusShareSuccessKey(undefined)).toBe('composer.sharedSuccess');
+  });
+
+  it('renders audience switcher, unified summary strip, OKRs, budget/margin redaction, deterministic AI-off summary, and Portal draft button (#9542)', () => {
+    const execData = fixture({
+      ai: 'off',
+      audience: 'executive',
+      sentences: [],
+      deterministicSummary: 'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc. Chi phí thực tế 8.500.000 VND, biên lợi nhuận gộp 1.500.000 VND (15%).',
+      goals: [
+        { id: '33333333-3333-4333-8333-333333333301', title: 'Tăng chuyển đổi Q4', quarter: '2026-Q4', status: 'on_track', computedProgressPct: '70.0' },
+      ],
+      budgetHealth: {
+        hasBudget: true,
+        billingMode: 'fixed_fee',
+        currency: 'VND',
+        budgetAmount: '10000000.00',
+        spentAmount: '4500000.00',
+        remainingAmount: '5500000.00',
+        burnPct: '45.0',
+        budgetHours: '40.00',
+        hoursUsed: '18.00',
+        remainingHours: '22.00',
+        hoursBurnPct: '45.0',
+        status: 'healthy',
+        laborCostAmount: '2000000.0000',
+        expenseTotalAmount: '6500000.0000',
+        totalActualCostAmount: '8500000.0000',
+        grossMarginAmount: '1500000.0000',
+        grossMarginPct: '15.0',
+        costBurnPct: '85.0',
+        costAlertTier: 'warning_80',
+        marginStatus: 'thin',
+        weeklyBurnRateAmount: '2125000.0000',
+        estimatedRunwayWeeks: '0.7',
+        expenseCount: 1,
+        hasCostData: true,
+      },
+    });
+
+    // Manager in executive mode sees audience switcher, summary strip, OKRs, executive cost/margin, deterministic summary, and Save Portal Draft button.
+    const execHtml = renderCard({
+      locale: 'vi',
+      canManage: true,
+      defaultAudience: 'executive',
+      defaultComposerOpen: true,
+      otherMemberCount: 1,
+      notesEnabled: true,
+      data: execData,
+    });
+    expect(execHtml).toContain('data-testid="project-weekly-status-audience-switcher"');
+    expect(execHtml).toContain('Nội bộ / Ban giám đốc');
+    expect(execHtml).toContain('Khách hàng (ẩn giá vốn &amp; lợi nhuận)');
+    expect(execHtml).toContain('data-testid="project-weekly-status-summary-strip"');
+    expect(execHtml).toContain('data-testid="weekly-strip-delivery"');
+    expect(execHtml).toContain('data-testid="weekly-strip-okrs"');
+    expect(execHtml).toContain('data-testid="weekly-strip-budget"');
+    expect(execHtml).toContain('data-testid="weekly-strip-margin"');
+    expect(execHtml).toContain('data-testid="project-weekly-status-executive-financials"');
+    expect(execHtml).toContain('8.500.000 VND');
+    expect(execHtml).toContain('1.500.000 VND');
+    expect(execHtml).toContain('Tăng chuyển đổi Q4');
+    expect(execHtml).toContain('data-testid="project-weekly-status-deterministic-summary"');
+    expect(execHtml).toContain('data-testid="project-weekly-status-save-portal-draft"');
+    expect(execHtml).toContain('Lưu nháp Portal khách hàng');
+
+    // Non-manager in executive mode NEVER sees executive financials.
+    const memberHtml = renderCard({
+      locale: 'vi',
+      canManage: false,
+      defaultAudience: 'executive',
+      data: {
+        ...execData,
+        budgetHealth: {
+          hasBudget: true,
+          billingMode: 'fixed_fee',
+          currency: 'VND',
+          budgetAmount: '10000000.00',
+          spentAmount: '4500000.00',
+          remainingAmount: '5500000.00',
+          burnPct: '45.0',
+          budgetHours: '40.00',
+          hoursUsed: '18.00',
+          remainingHours: '22.00',
+          hoursBurnPct: '45.0',
+          status: 'healthy',
+        },
+      },
+    });
+    expect(memberHtml).not.toContain('data-testid="project-weekly-status-executive-financials"');
+    expect(memberHtml).not.toContain('data-testid="weekly-strip-margin"');
+    expect(memberHtml).toContain('data-testid="project-weekly-status-exec-restricted-note"');
+
+    // Client mode strictly hides internal costs/margin and renders client redaction badge.
+    const clientData = fixture({
+      ai: 'off',
+      audience: 'client',
+      sentences: [],
+      deterministicSummary: 'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc. Tiến độ ngân sách: đã sử dụng 45% ngân sách, 18/40 giờ.',
+      budgetHealth: {
+        hasBudget: true,
+        billingMode: 'fixed_fee',
+        currency: 'VND',
+        budgetAmount: '10000000.00',
+        spentAmount: '4500000.00',
+        remainingAmount: '5500000.00',
+        burnPct: '45.0',
+        budgetHours: '40.00',
+        hoursUsed: '18.00',
+        remainingHours: '22.00',
+        hoursBurnPct: '45.0',
+        status: 'healthy',
+      },
+    });
+    const clientHtml = renderCard({
+      locale: 'vi',
+      canManage: true,
+      defaultAudience: 'client',
+      defaultComposerOpen: true,
+      data: clientData,
+    });
+    expect(clientHtml).toContain('data-testid="project-weekly-status-client-redaction-badge"');
+    expect(clientHtml).not.toContain('data-testid="project-weekly-status-executive-financials"');
+    expect(clientHtml).not.toContain('data-testid="weekly-strip-margin"');
+    expect(clientHtml).not.toContain('8.500.000');
+    expect(clientHtml).not.toContain('1.500.000');
+    expect(clientHtml).toContain('45%');
+
+    // Draft seed uses server deterministicSummary when AI is off.
+    const seededDet = buildWeeklyStatusDraftSeed(clientData, (d) => d, {
+      defaultTitle: (v) => `${v.project} (${v.from} - ${v.to})`,
+      deterministicBody: () => 'fallback-template',
+    });
+    expect(seededDet.aiUnedited).toBe(false);
+    expect(seededDet.body).toContain('đã sử dụng 45% ngân sách');
   });
 });
