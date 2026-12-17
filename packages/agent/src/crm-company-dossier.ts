@@ -165,7 +165,7 @@ export function prepareCompanyDossierInput(input: CompanyDossierInput): Prepared
   let total = 0;
   let truncated = false;
   for (const raw of ordered) {
-    if (seen.has(raw.page)) continue;
+    if (seen.has(raw.page) || raw.text.trim() === '') continue;
     seen.add(raw.page);
     if (pages.length >= COMPANY_DOSSIER_PAGES_MAX || total >= COMPANY_DOSSIER_TOTAL_CHARS_MAX) {
       truncated = true;
@@ -253,7 +253,7 @@ function topicOf(text: string): CompanyDossierTopic | null {
   return null;
 }
 
-const MOBILE_NUMBER = /^0[35789]\d{8}$/;
+const PHONE_LABEL_BEFORE = /(?:sdt|dt|tel|phone|mobile|hotline|zalo|fax|lien he|di dong)\s*[:.#-]?\s*$/;
 const TAX_CODE_IN_TEXT = /(?<![\d-])\d{10}(?:-\d{3})?(?![\d-])/g;
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])www\.[\p{L}\p{N}.-]+\.[a-z]{2,24}(?:\/[^\s<>"'`]*)?/giu;
 // Reserved names that never point at a real company (RFC 2606, RFC 6761, onion).
@@ -290,8 +290,9 @@ export function companyDossierIdentifiers(prepared: PreparedCompanyDossierInput)
       if (taxCodes.length >= COMPANY_DOSSIER_IDENTIFIERS_MAX) break;
       const info = parseTaxCode(m[0]);
       if (!info || info.kind === 'individual' || info.checksumValid !== true || seenTax.has(info.normalized)) continue;
-      // A Vietnamese mobile number (03, 05, 07, 08, 09 and eight digits) passes the check digit about one time in ten.
-      if (info.kind === 'enterprise' && MOBILE_NUMBER.test(info.normalized)) continue;
+      // A phone number passes the check digit about one time in ten, and 03 is also Ho Chi Minh City's MST prefix: skip only a
+      // number written after a phone label.
+      if (PHONE_LABEL_BEFORE.test(fold(p.text.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0)))) continue;
       seenTax.add(info.normalized);
       taxCodes.push({ value: info.normalized, kind: info.kind, page: p.page });
     }

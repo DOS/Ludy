@@ -171,9 +171,14 @@ describe('company dossier draft (#9552)', () => {
     expect(draft.gaps).toContainEqual({ kind: 'template', code: 'revenue_unverified' });
   });
 
-  it('does not read a mobile number as a tax code', () => {
-    const ids = companyDossierIdentifiers(prepareCompanyDossierInput({ locale: 'vi', pages: [{ page: 1, text: 'Hotline 0912345678' }] }));
-    expect(ids.taxCodes).toEqual([]);
+  it('keeps a 03 tax code but not a number written after a phone label', () => {
+    // 0300000000 has a valid check digit: kept as an MST (03 is Ho Chi Minh City), skipped after a phone label.
+    const ids = companyDossierIdentifiers(
+      prepareCompanyDossierInput({ locale: 'vi', pages: [{ page: 1, text: 'MST: 0300000000' }, { page: 2, text: 'Hotline: 0300000000' }] }),
+    );
+    expect(ids.taxCodes).toEqual([{ value: '0300000000', kind: 'enterprise', page: 1 }]);
+    const phoneOnly = companyDossierIdentifiers(prepareCompanyDossierInput({ locale: 'vi', pages: [{ page: 1, text: 'SĐT 0300000000' }] }));
+    expect(phoneOnly.taxCodes).toEqual([]);
   });
 
   it.each([
