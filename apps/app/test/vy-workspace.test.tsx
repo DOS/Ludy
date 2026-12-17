@@ -2,8 +2,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { en as enMessages } from '../src/i18n/messages/en.ts';
-import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
@@ -16,9 +14,51 @@ vi.mock('../src/lib/permissions.ts', () => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    children?: ReactNode;
+    [key: string]: unknown;
+  }) => {
+    const { activeOptions: _a, search: _s, hash: _h, ...anchor } = rest;
+    const href = to.replace(/\$(\w+)/g, (_m, key: string) => params?.[key] ?? '');
+    return (
+      <a href={href} {...anchor}>
+        {children}
+      </a>
+    );
+  },
   useNavigate: () => vi.fn(),
   useParams: () => ({ slug: 'test-org' }),
 }));
+
+vi.mock('../src/lib/coworker-chat.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/coworker-chat.ts')>();
+  return {
+    ...actual,
+    listCoworkers: vi.fn(async () => ({
+      enabled: true,
+      coworkers: [
+        {
+          id: 'ent-gm',
+          coworkerKey: 'gm' as const,
+          status: 'active' as const,
+          externalAgentId: 'ext-gm',
+          externalGrantId: 'grant-gm',
+          updatedAt: '2026-12-17T00:00:00Z',
+          updatedBy: null,
+        },
+      ],
+    })),
+    listThreads: vi.fn(async () => ({ threads: [] })),
+    listEvents: vi.fn(async () => ({ events: [] })),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -34,15 +74,32 @@ vi.mock('../src/lib/api.ts', async () => {
               return { queryKey: path, queryFn: () => Promise.resolve({ orgs: [{ slug: 'test-org', orgId: 'org-1' }] }) };
             }
             if (path[0] === 'ai' && path[1] === 'meter') {
-              return { queryKey: path, queryFn: () => Promise.resolve({ spent: '0', limit: '1000' }) };
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve({
+                    aiOn: true,
+                    percent: 25,
+                    state: 'ok',
+                    scope: 'org',
+                    resetAt: '2026-12-31T00:00:00Z',
+                  }),
+              };
+            }
+            if (path[0] === 'chart' && path[1] === 'get') {
+              return { queryKey: path, queryFn: () => Promise.resolve({ agents: [] }) };
+            }
+            if (path[0] === 'chart' && path[1] === 'templates') {
+              return { queryKey: path, queryFn: () => Promise.resolve([]) };
             }
             if (path[0] === 'tasks' && path[1] === 'list') {
-              return { 
-                queryKey: path, 
-                queryFn: () => Promise.resolve([
-                  { id: 't1', title: 'Task 1', status: 'in_progress', createdAt: '2026-12-17T08:00:00Z' },
-                  { id: 't2', title: 'Task 2', status: 'todo', createdAt: '2026-12-17T09:00:00Z' }
-                ]) 
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve([
+                    { id: 't1', title: 'Task 1', status: 'in_progress', createdAt: '2026-12-17T08:00:00Z' },
+                    { id: 't2', title: 'Task 2', status: 'todo', createdAt: '2026-12-17T09:00:00Z' },
+                  ]),
               };
             }
             return { queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) };
@@ -59,13 +116,15 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// Install a scoped DOM with `oninput` before loading react-dom/client so React 19 tracks input/change events.
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { VyWorkspacePage } = await import('../src/routes/vy-workspace.tsx');
-const { IntlProvider } = await import('use-intl');
+const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 describe('VyWorkspacePage', () => {
@@ -91,32 +150,41 @@ describe('VyWorkspacePage', () => {
     domHarness.setMountedRoot(root);
     const node: ReactNode = (
       <QueryClientProvider client={state.qc}>
-        <IntlProvider locale={locale} messages={locale === 'en' ? enMessages : viMessages} timeZone="Asia/Ho_Chi_Minh" now={new Date('2026-12-17T00:00:00Z')}>
+        <I18nProvider>
           <VyWorkspacePage />
-        </IntlProvider>
+        </I18nProvider>
       </QueryClientProvider>
     );
     await act(async () => {
       root.render(node);
-      await Promise.resolve();
     });
+    for (let i = 0; i < 30; i += 1) {
+      const chatSettled = state.canUseVy
+        ? container.querySelector('textarea') !== null
+        : container.querySelector('[data-testid="coworker-chat-status"]') !== null;
+      const tasksSettled = (container.textContent || '').includes('Task 1');
+      if (chatSettled && tasksSettled) break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
     return container;
   }
 
   it('renders key landmarks, Tasks rail, and prompt composer in Vietnamese', async () => {
     const container = await mountPage('vi');
     const text = container.textContent || '';
-    
+
     expect(text).toContain('Không gian làm việc Vy');
     expect(text).toContain('Vy (AI-Native Workspace) đang hoạt động.');
-    
+
     // Check that we have a textarea for input
-    const textarea = container.querySelector('textarea') as unknown as { getAttribute: (attr: string) => string | null };
+    const textarea = container.querySelector('textarea');
     expect(textarea).not.toBeNull();
-    expect(textarea.getAttribute('placeholder')).toContain('Nhập câu hỏi cho Vy');
+    expect(textarea?.getAttribute('placeholder')).toContain('Nhập câu hỏi cho Vy');
 
     expect(text).toContain('Công việc & Hoạt động');
-    
+
     expect(text).not.toContain('Ask Ly');
     expect(text).not.toContain('Hỏi Ly');
     expect(text).not.toContain('Ask Uy');
@@ -130,33 +198,33 @@ describe('VyWorkspacePage', () => {
   it('renders in English when locale is en', async () => {
     const container = await mountPage('en');
     const text = container.textContent || '';
-    
+
     expect(text).toContain('Vy Workspace');
     expect(text).toContain('Vy (AI-Native Workspace) is active.');
     expect(text).toContain('Tasks & Activity');
-    
-    const textarea = container.querySelector('textarea') as unknown as { getAttribute: (attr: string) => string | null };
+
+    const textarea = container.querySelector('textarea');
     expect(textarea).not.toBeNull();
-    expect(textarea.getAttribute('placeholder')).toContain('Ask Vy a question');
+    expect(textarea?.getAttribute('placeholder')).toContain('Ask Vy anything');
   });
 
   it('gates AI correctly when canUseVy is false', async () => {
     state.canUseVy = false;
     const container = await mountPage('vi');
     const text = container.textContent || '';
-    
-    // Check for AI Off state text
-    expect(text).toContain('Ludy AI đã bị tắt');
+
+    expect(text).toContain('Vai trò của bạn chưa được bật quyền làm việc với Vy');
+    expect(container.querySelector('textarea')).toBeNull();
   });
 
   it('renders tasks and maps status correctly', async () => {
     const container = await mountPage('vi');
     const text = container.textContent || '';
-    
+
     expect(text).toContain('Task 1');
     expect(text).toContain('Task 2');
     // Task 1 (in_progress) should map to inProgress and show the corresponding badge text (Đang làm or equivalent)
-    expect(text).toContain('Đang làm'); 
+    expect(text).toContain('Đang làm');
     // Task 2 (todo) should map to needsInput and show Cần ý kiến (or equivalent)
     expect(text).toContain('Cần ý kiến');
   });
