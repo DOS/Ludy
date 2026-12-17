@@ -51,7 +51,7 @@ BEGIN
 
   IF (p_val ? 'minLength') AND pg_catalog.jsonb_typeof(p_val->'minLength') <> 'null' THEN
     IF pg_catalog.jsonb_typeof(p_val->'minLength') <> 'number'
-       OR (p_val->>'minLength') !~ '^[0-9]+$' THEN
+       OR (p_val->>'minLength') !~ '^[0-9]{1,4}$' THEN
       RETURN false;
     END IF;
     v_min := (p_val->>'minLength')::integer;
@@ -62,7 +62,7 @@ BEGIN
 
   IF (p_val ? 'maxLength') AND pg_catalog.jsonb_typeof(p_val->'maxLength') <> 'null' THEN
     IF pg_catalog.jsonb_typeof(p_val->'maxLength') <> 'number'
-       OR (p_val->>'maxLength') !~ '^[0-9]+$' THEN
+       OR (p_val->>'maxLength') !~ '^[0-9]{1,4}$' THEN
       RETURN false;
     END IF;
     v_max := (p_val->>'maxLength')::integer;
@@ -157,6 +157,9 @@ DECLARE
   v_otp_verified boolean := false;
   v_in_person boolean := false;
   v_comments_enabled boolean := false;
+  v_is_sealed boolean := false;
+  v_has_sealed_pdf boolean := false;
+  v_has_certificate boolean := false;
   v_signer_identity_hash text;
   v_ip_hash text;
   v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
@@ -164,6 +167,7 @@ DECLARE
   v_fields jsonb := '[]'::jsonb;
   v_documents jsonb := '[]'::jsonb;
   v_comments jsonb := '[]'::jsonb;
+  v_signers_progress jsonb := '[]'::jsonb;
   v_deposit jsonb;
   v_deposit_preview jsonb := NULL;
   v_dep_values jsonb := '{}'::jsonb;
@@ -326,7 +330,10 @@ BEGIN
      AND v_env.status IN ('sent', 'in_progress', 'completed')
      AND v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
     v_deposit := ludy_sign.deposit_public_summary_json(v_lookup.org_id, v_env.id);
-    IF v_deposit IS NULL AND pg_catalog.jsonb_array_length(v_installments) = 0 THEN
+    v_is_sealed := (v_env.status = 'completed' AND v_env.seal_status IS NOT DISTINCT FROM 'sealed');
+    IF v_deposit IS NULL
+       AND pg_catalog.jsonb_array_length(v_installments) = 0
+       AND NOT v_is_sealed THEN
       RETURN NULL;
     END IF;
     IF v_signer.passcode_hash IS NOT NULL AND v_signer.passcode_verified_at IS NULL THEN
@@ -349,12 +356,55 @@ BEGIN
         'inPerson', false
       );
     END IF;
+
+    v_has_sealed_pdf := (
+      v_is_sealed
+      AND v_env.sealed_storage_key IS NOT NULL
+      AND v_env.sealed_generation IS NOT NULL
+      AND v_env.sealed_sha256 IS NOT NULL
+    );
+    v_has_certificate := (
+      v_is_sealed
+      AND v_env.certificate_storage_key IS NOT NULL
+      AND v_env.certificate_generation IS NOT NULL
+      AND v_env.certificate_sha256 IS NOT NULL
+    );
+
+    -- Safe signer completion progress (display name, role, status, timestamp only; no emails/phones).
+    SELECT COALESCE(
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'name', s2.name,
+          'roleLabel', s2.role_label,
+          'signerRole', CASE WHEN s2.signer_role = 'approver' THEN 'approver' ELSE 'signer' END,
+          'routingOrder', s2.routing_order,
+          'status', s2.status,
+          'signedAt', CASE WHEN s2.signed_at IS NOT NULL
+            THEN pg_catalog.to_char(s2.signed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            ELSE NULL END
+        )
+        ORDER BY s2.routing_order ASC, s2.created_at ASC, s2.id ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_signers_progress
+    FROM ludy_sign.signer s2
+    WHERE s2.org_id = v_lookup.org_id
+      AND s2.envelope_id = v_env.id
+      AND s2.signer_role <> 'cc';
+
     RETURN pg_catalog.jsonb_build_object(
       'state', 'already_completed',
       'orgName', v_tenant.name,
       'title', v_env.title,
       'status', v_env.status,
       'signerRole', CASE WHEN v_signer.signer_role = 'approver' THEN 'approver' ELSE 'signer' END,
+      'completedAt', CASE WHEN v_env.completed_at IS NOT NULL
+        THEN pg_catalog.to_char(v_env.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        ELSE NULL END,
+      'hasSealedPdf', v_has_sealed_pdf,
+      'hasCertificate', v_has_certificate,
+      'signers', v_signers_progress,
       'deposit', v_deposit,
       'installments', v_installments,
       'installmentBank', v_installment_bank

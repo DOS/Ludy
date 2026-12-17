@@ -3937,6 +3937,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         type="file"
                         accept="image/jpeg,image/png"
                         capture="environment"
+                        tabIndex={-1}
+                        aria-hidden="true"
                         className="sr-only"
                         data-testid={`ceremony-image-camera-input-${field.id}`}
                         onChange={(e) => {
@@ -3949,6 +3951,8 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                         id={`ceremony-image-file-${field.id}`}
                         type="file"
                         accept="image/jpeg,image/png"
+                        tabIndex={-1}
+                        aria-hidden="true"
                         className="sr-only"
                         data-testid={`ceremony-image-file-input-${field.id}`}
                         onChange={(e) => {
