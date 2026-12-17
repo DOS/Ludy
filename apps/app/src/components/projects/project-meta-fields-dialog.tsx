@@ -43,7 +43,6 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import * as apiModule from '../../lib/api.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import { isImeComposing } from '../../lib/ime.ts';
 import { isSameOrgContext, readLiveOrgSlug } from '../../lib/notes-cache-guard.ts';
 import {
@@ -261,7 +260,6 @@ function ProjectMetaFieldsDialogContent({
   const t = useTranslations('projects');
   const tc = useTranslations('common');
   const { locale } = useLocaleSetting();
-  const gmName = useCoworkerNames().gm;
   const formId = useId();
 
   const activeSlugRef = useRef(orgSlug);
@@ -336,6 +334,7 @@ function ProjectMetaFieldsDialogContent({
       payload: Parameters<typeof apiModule.client.projects.metaFields.create>[0];
     }) => metaClientCall(vars.ctx.originOrg).projects.metaFields.create(vars.payload),
     onSuccess: (_data, vars) => {
+      void invalidateForContext(vars.ctx);
       if (!mountedRef.current || !guardSameOrgEpoch(vars.ctx.originOrg, activeSlugRef, vars.ctx.originEpoch)) {
         return;
       }
@@ -343,7 +342,6 @@ function ProjectMetaFieldsDialogContent({
       setOptions([]);
       setCurrencyCode(PROJECT_META_FIELD_DEFAULT_CURRENCY);
       setFormError(null);
-      void invalidateForContext(vars.ctx);
     },
   });
 
@@ -353,12 +351,12 @@ function ProjectMetaFieldsDialogContent({
       payload: Parameters<typeof apiModule.client.projects.metaFields.update>[0];
     }) => metaClientCall(vars.ctx.originOrg).projects.metaFields.update(vars.payload),
     onSuccess: (_data, vars) => {
+      void invalidateForContext(vars.ctx);
       if (!mountedRef.current || !guardSameOrgEpoch(vars.ctx.originOrg, activeSlugRef, vars.ctx.originEpoch)) {
         return;
       }
       setEditingId(null);
       setFormError(null);
-      void invalidateForContext(vars.ctx);
     },
   });
 
@@ -368,11 +366,11 @@ function ProjectMetaFieldsDialogContent({
       payload: Parameters<typeof apiModule.client.projects.metaFields.archive>[0];
     }) => metaClientCall(vars.ctx.originOrg).projects.metaFields.archive(vars.payload),
     onSuccess: (_data, vars) => {
+      void invalidateForContext(vars.ctx);
       if (!mountedRef.current || !guardSameOrgEpoch(vars.ctx.originOrg, activeSlugRef, vars.ctx.originEpoch)) {
         return;
       }
       setArchiveTarget(null);
-      void invalidateForContext(vars.ctx);
     },
   });
 
@@ -382,9 +380,6 @@ function ProjectMetaFieldsDialogContent({
       payload: Parameters<typeof apiModule.client.projects.metaFields.reorder>[0];
     }) => metaClientCall(vars.ctx.originOrg).projects.metaFields.reorder(vars.payload),
     onSuccess: (_data, vars) => {
-      if (!mountedRef.current || !guardSameOrgEpoch(vars.ctx.originOrg, activeSlugRef, vars.ctx.originEpoch)) {
-        return;
-      }
       void invalidateForContext(vars.ctx);
     },
   });
@@ -610,13 +605,15 @@ function ProjectMetaFieldsDialogContent({
     });
   };
 
+  const visibleListError =
+    listQuery.error instanceof Error && listQuery.error.message === 'Stale org context' ? null : listQuery.error;
   const mutationError =
     createField.error ??
     updateField.error ??
     archiveField.error ??
     reorderFields.error ??
     suggestSchema.error ??
-    listQuery.error;
+    visibleListError;
 
   const packButtonLabel =
     packPlan.missingCount === 0
@@ -688,7 +685,7 @@ function ProjectMetaFieldsDialogContent({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-foreground">
-                    {t('metaFields.vySchema.heading', { gm: gmName })}
+                    {t('metaFields.vySchema.heading')}
                   </p>
                   <Button
                     type="button"
@@ -710,7 +707,7 @@ function ProjectMetaFieldsDialogContent({
                     <ProjectIcon name="sparkles" className="size-3.5" />
                     {suggestSchema.isPending
                       ? t('metaFields.vySchema.askingBtn')
-                      : t('metaFields.vySchema.askBtn', { gm: gmName })}
+                      : t('metaFields.vySchema.askBtn')}
                   </Button>
                 </div>
 
@@ -722,7 +719,7 @@ function ProjectMetaFieldsDialogContent({
                   >
                     <CoworkerAttribution
                       coworker="gm"
-                      title={t('metaFields.vySchema.heading', { gm: gmName })}
+                      title={t('metaFields.vySchema.heading')}
                       titleAs="h3"
                       badgeLabel={
                         vySchemaResult.mode === 'ai'
@@ -850,6 +847,7 @@ function ProjectMetaFieldsDialogContent({
                     <Label htmlFor={`${formId}-label`}>{t('metaFields.labelLabel')}</Label>
                     <Input
                       id={`${formId}-label`}
+                      type="text"
                       maxLength={PROJECT_META_FIELD_LABEL_MAX}
                       disabled={atLimit || busyMutating}
                       placeholder={t('metaFields.labelPlaceholder')}
@@ -945,6 +943,7 @@ function ProjectMetaFieldsDialogContent({
                             <Label htmlFor={`mf-edit-label-${field.id}`}>{t('metaFields.labelLabel')}</Label>
                             <Input
                               id={`mf-edit-label-${field.id}`}
+                              type="text"
                               maxLength={PROJECT_META_FIELD_LABEL_MAX}
                               value={editLabel}
                               onChange={(e) => setEditLabel(e.target.value)}

@@ -589,8 +589,10 @@ async function typeInto(node: FakeDomNode | null, next: string): Promise<void> {
   expect(node).not.toBeNull();
   await act(async () => {
     if (!node) return;
+    if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
     valueSetter.call(node, next);
     node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+    node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
   });
 }
 
@@ -1355,6 +1357,36 @@ describe('Wave 24 Slice 2: Project Meta Fields UI, VN SME Pack, Portfolio Totals
 
     expect(invalidateSpy).not.toHaveBeenCalled();
     expect(rpcState.toastCalls).toHaveLength(0);
+
+    // Same-org unmount mid-flight must still invalidate projects cache once mutation completes.
+    await domHarness.teardownScopedDom();
+    rpcState.currentOrg = 'org-a';
+    rpcState.activeSlug = 'org-a';
+    rpcState.queryClient.clear();
+    const deferredCreate = createDeferred<{ field: ProjectMetaField }>();
+    rpcState.createHandler = () => deferredCreate.promise;
+    const { container: dialogContainer, root: dialogRoot } = await mountNode(
+      wrap('vi', <ProjectMetaFieldsDialog open onOpenChange={() => undefined} orgSlug="org-a" canManage />),
+    );
+    await typeInto(byTestId(dialogContainer, 'meta-field-create-label'), 'Hạng mục mới');
+    const createForm = findNodes(dialogContainer, (n) => n.tagName === 'FORM')[0] ?? null;
+    await act(async () => {
+      createForm?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    expect(rpcState.createCalls).toHaveLength(1);
+
+    // Close dialog before create mutation settles while staying in org-a.
+    invalidateSpy.mockClear();
+    await act(async () => {
+      dialogRoot.render(
+        wrap('vi', <ProjectMetaFieldsDialog open={false} onOpenChange={() => undefined} orgSlug="org-a" canManage />),
+      );
+    });
+    await act(async () => {
+      deferredCreate.resolve({ field: { ...META_FIELDS[0]!, id: '52000000-0000-4000-8000-000000000099', label: 'Hạng mục mới' } });
+      await deferredCreate.promise;
+    });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
     invalidateSpy.mockRestore();
   });
 });
