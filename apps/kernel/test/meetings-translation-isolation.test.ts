@@ -380,6 +380,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_activity_log.sql',
       // #9546 (CRM batch B2B company enrichment): org_purge restates the full table list adding ludy_crm.enrichment_schedule and ludy_crm.enrichment_run ahead of ludy_crm.import_row.
       'ludy_crm_enrichment_batch.sql',
+      // #9532 (Tingee payment collection & VA foundation): org_purge restates the full table list adding ludy_finance.payment_collection_webhook_event, payment_collection_intent, and virtual_account_assignment.
+      'ludy_finance_payment_collection.sql',
       // #9580 (Phase 2A Ludy Messenger core, Refs #9274): org_purge restates the full table list adding the five ludy_messenger core tables in child-before-parent order.
       'ludy_kernel_org_purge_messenger.sql',
     ]);

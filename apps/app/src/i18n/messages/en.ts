@@ -37322,6 +37322,16 @@ export const en = {
         zalo_settle: 'Record the Zalo OA delivery outcome for a payment reminder',
         zalo_target: 'Look up the customer Zalo OA recipient for a payment reminder',
       },
+      payment_collection: {
+        assign_va: 'Assign a payment collection virtual account',
+        cancel_intent: 'Cancel a payment collection intent',
+        close_va: 'Close a payment collection virtual account',
+        create_intent: 'Create a payment collection intent',
+        list_intents: 'List payment collection intents',
+        list_vas: 'List payment collection virtual accounts',
+        prepare_receipt: 'Prepare a receipt voucher proposal from a payment webhook',
+        record_webhook_payment: 'Record an inbound payment collection webhook',
+      },
       payment_reminders: {
         list: 'List customers with overdue invoices',
       },

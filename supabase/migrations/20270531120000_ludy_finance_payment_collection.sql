@@ -94,6 +94,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS payment_collection_webhook_event_org_provider_
 CREATE INDEX IF NOT EXISTS payment_collection_webhook_event_org_ref_idx
   ON ludy_finance.payment_collection_webhook_event (org_id, reference_id);
 
+CREATE INDEX IF NOT EXISTS payment_collection_webhook_event_org_intent_idx
+  ON ludy_finance.payment_collection_webhook_event (org_id, intent_id);
+
+CREATE INDEX IF NOT EXISTS payment_collection_webhook_event_org_va_idx
+  ON ludy_finance.payment_collection_webhook_event (org_id, va_assignment_id);
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.payment_collection_webhook_event');
 
 -- migration-lint: cross-module #9532 restates org_purge to purge ludy_finance.payment_collection_webhook_event, payment_collection_intent, and virtual_account_assignment
@@ -134,6 +140,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_sign.api_key',

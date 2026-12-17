@@ -188,7 +188,6 @@ export const financeManifest = defineModule({
     { type: 'finance.payment_collection_intent', table: 'payment_collection_intent', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
-    { type: 'finance.virtual_account_assignment', table: 'virtual_account_assignment', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
@@ -202,6 +201,7 @@ export const financeManifest = defineModule({
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.tax_risk_explanation', table: 'tax_risk_explanation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.virtual_account_assignment', table: 'virtual_account_assignment', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.finance,

@@ -147,7 +147,7 @@ const createIntent = defineCommand({
   handler: async (ctx, input): Promise<PaymentCollectionIntentView> => {
     const normalizedAmount = money(input.amount);
     if (!normalizedAmount.gt(0)) {
-      throw new DomainError('INVALID_AMOUNT', 422, 'So tien thu phai lon hon 0');
+      throw new DomainError('VALIDATION', 422, 'So tien thu phai lon hon 0');
     }
     if (input.partyId) {
       const party = await ctx.trx
@@ -251,7 +251,7 @@ const assignVa = defineCommand({
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView> => {
     const expectedAmount = input.expectedAmount !== undefined ? money(input.expectedAmount) : null;
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
-      throw new DomainError('INVALID_AMOUNT', 422, 'So tien du kien phai lon hon 0');
+      throw new DomainError('VALIDATION', 422, 'So tien du kien phai lon hon 0');
     }
     if (input.partyId) {
       const party = await ctx.trx
@@ -312,7 +312,6 @@ const assignVa = defineCommand({
       provider: row.provider,
       scope_kind: row.scope_kind,
       reference_id: row.reference_id,
-      bank_code: row.bank_code,
     });
     return toVaView(row);
   },
@@ -381,7 +380,7 @@ const recordWebhookPayment = defineCommand({
     }
     const paidAmount = money(input.amount);
     if (!paidAmount.gt(0)) {
-      throw new DomainError('INVALID_AMOUNT', 422, 'So tien thanh toan phai lon hon 0');
+      throw new DomainError('VALIDATION', 422, 'So tien thanh toan phai lon hon 0');
     }
     const paidAt = new Date(input.paidAt);
     const eventId = randomUUID();
@@ -605,7 +604,7 @@ const listIntents = defineQuery({
   input: zListPaymentCollectionIntentsInput,
   access: ALL,
   handler: async (ctx, input): Promise<PaymentCollectionIntentView[]> => {
-    let q = ctx.db
+    let q = ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
       .selectAll()
       .where('org_id', '=', ctx.orgId);
@@ -621,7 +620,7 @@ const listVas = defineQuery({
   input: zListVirtualAccountsInput,
   access: ALL,
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView[]> => {
-    let q = ctx.db
+    let q = ctx.trx
       .selectFrom('ludy_finance.virtual_account_assignment')
       .selectAll()
       .where('org_id', '=', ctx.orgId);
