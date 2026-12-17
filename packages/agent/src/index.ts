@@ -140,6 +140,7 @@ export * from './crm-followup.ts';
 export * from './meeting-brief.ts';
 export * from './meeting-research.ts';
 export * from './contact-profile.ts';
+export * from './crm-company-dossier.ts';
 export * from './crm-enrichment.ts';
 export * from './pipeline-insights.ts';
 export * from './conversation-task-title.ts';

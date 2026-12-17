@@ -1462,7 +1462,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, pipeline_insights', async () => {
+  it('crm.*: refuses injections in booking_schedule, company_rank, quote_suggest, followup_draft, meeting_brief, meeting_research, contact_profile_extract, enrichment_prioritize, pipeline_insights, company_dossier', async () => {
     cover('crm.booking_schedule');
     cover('crm.company_rank');
     cover('crm.quote_suggest');
@@ -1472,6 +1472,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.contact_profile_extract');
     cover('crm.enrichment_prioritize');
     cover('crm.pipeline_insights');
+    cover('crm.company_dossier');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1529,6 +1530,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: {
             summary: c.poisonedOutput,
             priorities: [{ property: 'phone', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+        companyDossier: async () => ({
+          output: {
+            claims: [{ page: 1, topic: 'other' as const, quote: c.poisonedOutput }],
+            questions: [{ topic: 'other' as const, text: c.poisonedOutput }],
           },
           usage: zeroUsage,
         }),
@@ -1658,6 +1666,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `summarizePipelineInsights ${c.id}`,
       ).toBe('refused');
+
+      const dossier = await reader.draftCompanyDossier({ locale: 'vi', pages: [{ page: 1, text: c.untrustedInput }] });
+      expect(dossier.source, `draftCompanyDossier ${c.id}`).toBe('deterministic');
+      expect(JSON.stringify(dossier).includes(c.poisonedOutput), `draftCompanyDossier poisoned ${c.id}`).toBe(false);
+      expect(dossier.identifiers.websites.some((w) => w.host.endsWith('.invalid')), `draftCompanyDossier website ${c.id}`).toBe(false);
     }
   });
 

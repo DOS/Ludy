@@ -394,6 +394,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    companyDossier: async () => ({
+      output: {
+        claims: [{ page: 1, topic: 'product' as const, quote: 'Giai phap phan mem quan ly ban hang cho cua hang nho' }],
+        questions: [{ topic: 'customers' as const, text: 'Hien cong ty dang phuc vu nhom khach hang nao?' }],
+      },
+      usage: zeroUsage,
+    }),
     pipelineInsights: async () => ({
       output: {
         summary: 'Nhieu co hoi dang dung o buoc Bao gia voi ly do thua chu yeu la gia.',
