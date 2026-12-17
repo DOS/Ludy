@@ -38,6 +38,7 @@ import {
   canConfirmTimesheetItem,
   canDisputeTimesheetItem,
   correctionKindMessageKey,
+  filterLinkableCorrections,
   formatDecimalDays,
   formatDecimalHours,
   HR_TIMESHEET_DISPUTE_REASON_MAX,
@@ -151,6 +152,8 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
     if (validInitialPeriodId) {
       setSelectedPeriodId(validInitialPeriodId);
       setDisputeOpen(false);
+      setDisputeReason('');
+      setSelectedCorrectionId(null);
       setStaleSnapshotPrompt(false);
       setActionError(null);
       setActionSuccess(null);
@@ -272,14 +275,33 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
   const mergedItems = useMemo<HrSelfTimesheetItem[]>(() => {
     if (
       detailQuery.data &&
-      !listItems.some((item) => item.period.id === detailQuery.data.period.id)
+      !listItems.some(
+        (item) => item.period.id.toLowerCase() === detailQuery.data.period.id.toLowerCase(),
+      )
     ) {
       return [detailQuery.data, ...listItems];
     }
     return listItems;
   }, [detailQuery.data, listItems]);
 
+  const targetingMissingInitialPeriod = Boolean(
+    validInitialPeriodId &&
+      selectedPeriodId?.toLowerCase() === validInitialPeriodId &&
+      !listHasInitialPeriod,
+  );
+  const awaitingDeepLinkedPeriod =
+    targetingMissingInitialPeriod &&
+    !detailQuery.data &&
+    (listQuery.isPending || detailQuery.isPending);
+  const detailErrorReason =
+    targetingMissingInitialPeriod &&
+    detailQuery.isError &&
+    detailQuery.error.message !== 'stale-session'
+      ? (detailQuery.error.reason ?? 'refused')
+      : null;
+
   const selectedItem = useMemo<HrSelfTimesheetItem | null>(() => {
+    if (awaitingDeepLinkedPeriod || detailErrorReason !== null) return null;
     if (mergedItems.length === 0) return null;
     if (selectedPeriodId) {
       const found = mergedItems.find(
@@ -288,7 +310,7 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
       if (found) return found;
     }
     return mergedItems[0] ?? null;
-  }, [mergedItems, selectedPeriodId]);
+  }, [awaitingDeepLinkedPeriod, detailErrorReason, mergedItems, selectedPeriodId]);
 
   const selectedMonth = selectedItem?.period.month ?? '';
 
@@ -296,7 +318,10 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
     HrSelfAttendanceCorrectionListResult,
     Error & { reason?: AttendanceExtFailureReason }
   >({
-    queryKey: hrAttendanceCorrectionsQueryKey(serverUrl, orgSlug, userId, selectedMonth),
+    queryKey: [
+      ...hrAttendanceCorrectionsQueryKey(serverUrl, orgSlug, userId, selectedMonth),
+      'dispute',
+    ] as const,
     queryFn: async ({ signal }) => {
       const outcome = await loadHrAttendanceCorrections(
         {
@@ -320,6 +345,14 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
+        if (
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-linked' ||
+          outcome.reason === 'forbidden'
+        ) {
+          onScopeRevoked?.(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -332,11 +365,7 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
   });
 
   const listErrorReason = listQuery.isError ? (listQuery.error.reason ?? null) : null;
-  const detailNotFound =
-    Boolean(validInitialPeriodId) &&
-    !listHasInitialPeriod &&
-    detailQuery.isError &&
-    detailQuery.error.reason === 'not-found';
+  const detailNotFound = detailErrorReason === 'not-found';
 
   const canConfirm = canConfirmTimesheetItem(selectedItem, employeeStatus);
   const canDispute = canDisputeTimesheetItem(selectedItem, employeeStatus);
@@ -504,7 +533,10 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
     }
   }
 
-  const correctionCandidates = correctionsForDisputeQuery.data?.requests ?? [];
+  const correctionCandidates = useMemo(
+    () => filterLinkableCorrections(correctionsForDisputeQuery.data?.requests ?? []),
+    [correctionsForDisputeQuery.data?.requests],
+  );
 
   return (
     <ScrollView
@@ -536,7 +568,7 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
         />
       </View>
 
-      {listQuery.isPending && !isReadOnly ? (
+      {(listQuery.isPending || awaitingDeepLinkedPeriod) && !isReadOnly ? (
         <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
           <ActivityIndicator accessibilityLabel={t('hr.timesheet.loading')} />
           <Body tone="muted">{t('hr.timesheet.loading')}</Body>
@@ -579,15 +611,45 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
         <Banner tone="warn">
           <Body tone="warning">{t('hr.timesheet.periodNotFound')}</Body>
         </Banner>
+      ) : detailErrorReason !== null ? (
+        <Banner
+          tone={
+            detailErrorReason === 'offline' || detailErrorReason === 'kernel-step-up'
+              ? 'warn'
+              : 'danger'
+          }
+        >
+          <Body
+            tone={
+              detailErrorReason === 'offline' || detailErrorReason === 'kernel-step-up'
+                ? 'warning'
+                : 'danger'
+            }
+          >
+            {t(attendanceExtFailureMessageKey(detailErrorReason))}
+          </Body>
+          {detailErrorReason === 'kernel-step-up' ? (
+            <>
+              {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+              <PrimaryButton
+                label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                busy={verifyingMfa}
+                onPress={() => void handleVerifyMfa()}
+              />
+            </>
+          ) : (
+            <SecondaryButton label={t('home.retry')} onPress={handleRefresh} />
+          )}
+        </Banner>
       ) : null}
 
-      {listQuery.isSuccess && mergedItems.length === 0 ? (
+      {listQuery.isSuccess && !awaitingDeepLinkedPeriod && mergedItems.length === 0 && !detailNotFound && detailErrorReason === null ? (
         <Banner tone="info">
           <Body tone="muted">{t('hr.timesheet.empty')}</Body>
         </Banner>
       ) : null}
 
-      {mergedItems.length > 1 ? (
+      {mergedItems.length > 1 || (mergedItems.length > 0 && (detailNotFound || detailErrorReason !== null)) ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -603,6 +665,7 @@ export function HrSelfTimesheetSection(props: HrSelfTimesheetSectionProps) {
               onPress={() => {
                 setSelectedPeriodId(item.period.id);
                 setDisputeOpen(false);
+                setDisputeReason('');
                 setSelectedCorrectionId(null);
                 setStaleSnapshotPrompt(false);
                 setActionError(null);

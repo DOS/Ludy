@@ -103,6 +103,18 @@ describe('parseNativePushRoute for safe HR deep-links (issue #9617)', () => {
       tab: 'team',
     });
 
+    expect(
+      parseNativePushRoute({
+        path: `/acme-co/hr/attendance?tab=timesheet&timesheetPeriodId=${PERIOD_ID}`,
+      }),
+    ).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'attendance',
+      attendanceSection: 'timesheet',
+      timesheetPeriodId: PERIOD_ID,
+    });
+
     expect(parseNativePushRoute({ path: '/acme-co/hr/payroll' })).toEqual({
       kind: 'hr',
       orgSlug: 'acme-co',
@@ -143,6 +155,11 @@ describe('parseNativePushRoute for safe HR deep-links (issue #9617)', () => {
     expect(parseNativePushRoute({ path: '/acme/hr/attendance?tab=admin' })).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr/my?timesheetPeriodId=not-a-uuid' })).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr/my?timesheetPeriodId=' })).toBeNull();
+    expect(
+      parseNativePushRoute({
+        path: `/acme/hr/my?timesheetPeriodId=${PERIOD_ID}&timesheetPeriodId=bad`,
+      }),
+    ).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr/my?runId=12345' })).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr/payroll?runId=bad' })).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr/employees?employeeId=1' })).toBeNull();

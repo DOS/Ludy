@@ -67,17 +67,27 @@ function hasTraversalSegment(rawPath: string): boolean {
   return false;
 }
 
+function readSingleUuidParam(
+  searchParams: URLSearchParams,
+  key: string,
+): { present: false; value: null } | { present: true; value: string | null } {
+  const values = searchParams.getAll(key);
+  if (values.length === 0) return { present: false, value: null };
+  if (values.length > 1) return { present: true, value: null };
+  return { present: true, value: validUuid(values[0]) };
+}
+
 function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URLSearchParams): HrDeepLinkRoute | null {
   if (rest.length !== 2) return null;
   const section = rest[1];
   if (section === 'my') {
-    const hasTimesheetPeriodId = searchParams.has('timesheetPeriodId');
-    const timesheetPeriodId = hasTimesheetPeriodId ? validUuid(searchParams.get('timesheetPeriodId')) : null;
-    if (hasTimesheetPeriodId && !timesheetPeriodId) return null;
+    const periodParam = readSingleUuidParam(searchParams, 'timesheetPeriodId');
+    if (periodParam.present && !periodParam.value) return null;
+    const timesheetPeriodId = periodParam.value;
 
-    const hasRunId = searchParams.has('runId');
-    const runId = hasRunId ? validUuid(searchParams.get('runId')) : null;
-    if (hasRunId && !runId) return null;
+    const runParam = readSingleUuidParam(searchParams, 'runId');
+    if (runParam.present && !runParam.value) return null;
+    const runId = runParam.value;
 
     const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
     if (rawTab === 'corrections') {
@@ -107,6 +117,10 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
   }
 
   if (section === 'attendance') {
+    const periodParam = readSingleUuidParam(searchParams, 'timesheetPeriodId');
+    if (periodParam.present && !periodParam.value) return null;
+    const timesheetPeriodId = periodParam.value;
+
     const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
     if (rawTab === 'approvals') {
       return { kind: 'hr', orgSlug, tab: 'team' };
@@ -114,8 +128,14 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
     if (rawTab === 'corrections') {
       return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'corrections' };
     }
-    if (rawTab === 'timesheet') {
-      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'timesheet' };
+    if (rawTab === 'timesheet' || (rawTab === '' && timesheetPeriodId)) {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'attendance',
+        attendanceSection: 'timesheet',
+        ...(timesheetPeriodId ? { timesheetPeriodId } : {}),
+      };
     }
     if (rawTab === '' || rawTab === 'checkin' || rawTab === 'shifts') {
       return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };
@@ -124,16 +144,16 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
   }
 
   if (section === 'payroll') {
-    const hasRunId = searchParams.has('runId');
-    const runId = hasRunId ? validUuid(searchParams.get('runId')) : null;
-    if (hasRunId && !runId) return null;
+    const runParam = readSingleUuidParam(searchParams, 'runId');
+    if (runParam.present && !runParam.value) return null;
+    const runId = runParam.value;
     return { kind: 'hr', orgSlug, tab: 'payslips', ...(runId ? { runId } : {}) };
   }
 
   if (section === 'employees') {
-    const hasEmployeeId = searchParams.has('employeeId');
-    const employeeId = hasEmployeeId ? validUuid(searchParams.get('employeeId')) : null;
-    if (hasEmployeeId && !employeeId) return null;
+    const empParam = readSingleUuidParam(searchParams, 'employeeId');
+    if (empParam.present && !empParam.value) return null;
+    const employeeId = empParam.value;
     return {
       kind: 'hr',
       orgSlug,

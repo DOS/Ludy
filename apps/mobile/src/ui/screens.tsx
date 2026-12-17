@@ -185,6 +185,7 @@ export function HomeScreen(props: {
   const [pendingHrRoute, setPendingHrRoute] = useState<HrDeepLinkRoute | null>(() =>
     matchesActiveHrOrg(props.initialHrRoute, orgSlug) ? props.initialHrRoute : null,
   );
+  const lastHandledHrRouteRef = useRef<HrDeepLinkRoute | null>(props.initialHrRoute ?? null);
   const handleInitialMeetingConsumed = useCallback(() => setPendingMeetingId(null), []);
   const handleInitialHrRouteConsumed = useCallback(() => setPendingHrRoute(null), []);
 
@@ -212,13 +213,18 @@ export function HomeScreen(props: {
   }, [props.initialMeetingId]);
 
   useEffect(() => {
-    if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) {
-      setAccountOpen(false);
-      setActiveTab('hr');
-      setPendingHrRoute(props.initialHrRoute);
-    } else if (props.initialHrRoute) {
-      setPendingHrRoute(null);
+    if (props.initialHrRoute !== lastHandledHrRouteRef.current) {
+      lastHandledHrRouteRef.current = props.initialHrRoute ?? null;
+      if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) {
+        setAccountOpen(false);
+        setActiveTab('hr');
+        setPendingHrRoute(props.initialHrRoute);
+      } else {
+        setPendingHrRoute(null);
+      }
+      return;
     }
+    setPendingHrRoute((cur) => (matchesActiveHrOrg(cur, orgSlug) ? cur : null));
   }, [props.initialHrRoute, orgSlug]);
 
   const me = useQuery({

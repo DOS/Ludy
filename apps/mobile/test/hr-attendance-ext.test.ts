@@ -27,6 +27,7 @@ import {
   canConfirmTimesheetItem,
   canDisputeTimesheetItem,
   classifyAttendanceExtError,
+  filterLinkableCorrections,
   formatDecimalDays,
   formatDecimalHours,
   hrAttendanceCorrectionsQueryKey,
@@ -199,6 +200,7 @@ describe('Attendance corrections validation & VN (+07:00) overnight rules', () =
     expect(nextCalendarDate('2026-12-31')).toBe('2027-01-01');
     expect(vietnamDateOfIso('2026-12-16T18:30:00.000Z')).toBe('2026-12-17');
     expect(vietnamDateOfIso('2026-12-17T08:00:00+07:00')).toBe('2026-12-17');
+    expect(vietnamDateOfIso('2026-02-30T08:00:00+07:00')).toBeNull();
     expect(isOvernightCorrectionCheckOut('2026-12-16', '2026-12-17T06:00:00+07:00')).toBe(true);
     expect(isOvernightCorrectionCheckOut('2026-12-16', '2026-12-16T17:30:00+07:00')).toBe(false);
   });
@@ -377,6 +379,14 @@ describe('Attendance corrections validation & VN (+07:00) overnight rules', () =
     expect(isCancellableCorrectionStatus('approved')).toBe(false);
     expect(isCancellableCorrectionStatus('rejected')).toBe(false);
     expect(isCancellableCorrectionStatus('cancelled')).toBe(false);
+
+    const linkable = filterLinkableCorrections([
+      makeCorrection({ status: 'pending_l1' }),
+      makeCorrection({ status: 'approved' }),
+      makeCorrection({ status: 'rejected' }),
+      makeCorrection({ status: 'cancelled' }),
+    ]);
+    expect(linkable.map((r) => r.status)).toEqual(['pending_l1', 'approved']);
   });
 });
 
@@ -420,10 +430,12 @@ describe('Monthly timesheet decimal-string formatting, optimistic confirm, and e
     const cases: Array<[unknown, string]> = [
       [{ code: 'HR_SELF_NOT_LINKED', status: 403 }, 'not-linked'],
       [{ code: 'HR_EMPLOYEE_ENDED', status: 409 }, 'employee-ended'],
+      [{ code: 'HR_TIMESHEET_EMPLOYEE_INACTIVE', status: 409 }, 'employee-ended'],
       [{ code: 'HR_EMPLOYEE_ERASED', status: 409 }, 'employee-erased'],
       [{ code: 'HR_ATTENDANCE_TIME_INVALID', status: 400 }, 'time-invalid'],
       [{ code: 'HR_ATTENDANCE_CORRECTION_INVALID_STATE', status: 409 }, 'correction-invalid-state'],
       [{ code: 'HR_ATTENDANCE_CORRECTION_DUPLICATE', status: 409 }, 'correction-duplicate'],
+      [{ code: 'HR_TIMESHEET_PERIOD_NOT_FOUND', status: 404 }, 'not-found'],
       [{ code: 'HR_TIMESHEET_SNAPSHOT_STALE', status: 409 }, 'timesheet-snapshot-stale'],
       [{ code: 'HR_TIMESHEET_PERIOD_NOT_PUBLISHED', status: 409 }, 'timesheet-period-not-published'],
       [{ code: 'HR_TIMESHEET_ALREADY_CONFIRMED', status: 409 }, 'timesheet-already-confirmed'],

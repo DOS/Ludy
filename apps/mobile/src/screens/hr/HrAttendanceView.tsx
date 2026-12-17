@@ -661,19 +661,30 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           accessibilityRole="tab"
           label={t('hr.attendance.section.checkin')}
           selected={section === 'checkin'}
-          onPress={() => setSection('checkin')}
+          onPress={() => {
+            setSelectedTimesheetPeriodId(null);
+            setSection('checkin');
+          }}
         />
         <ChoiceChip
           accessibilityRole="tab"
           label={t('hr.attendance.section.corrections')}
           selected={section === 'corrections'}
-          onPress={() => setSection('corrections')}
+          onPress={() => {
+            setSelectedTimesheetPeriodId(null);
+            setSection('corrections');
+          }}
         />
         <ChoiceChip
           accessibilityRole="tab"
           label={t('hr.attendance.section.timesheet')}
           selected={section === 'timesheet'}
-          onPress={() => setSection('timesheet')}
+          onPress={() => {
+            if (section !== 'timesheet') {
+              setSelectedTimesheetPeriodId(null);
+            }
+            setSection('timesheet');
+          }}
         />
       </View>
     </View>

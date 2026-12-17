@@ -99,12 +99,15 @@ export function classifyAttendanceExtError(error: unknown): {
   switch (code) {
     case 'HR_EMPLOYEE_ERASED':
       return { reason: 'employee-erased', code, status, message };
+    case 'HR_TIMESHEET_EMPLOYEE_INACTIVE':
+      return { reason: 'employee-ended', code, status, message };
     case 'HR_ATTENDANCE_CORRECTION_INVALID_STATE':
       return { reason: 'correction-invalid-state', code, status, message };
     case 'HR_ATTENDANCE_CORRECTION_DUPLICATE':
       return { reason: 'correction-duplicate', code, status, message };
     case 'HR_ATTENDANCE_CORRECTION_NOT_FOUND':
     case 'HR_TIMESHEET_CONFIRMATION_NOT_FOUND':
+    case 'HR_TIMESHEET_PERIOD_NOT_FOUND':
       return { reason: 'not-found', code, status, message };
     case 'HR_TIMESHEET_SNAPSHOT_STALE':
       return { reason: 'timesheet-snapshot-stale', code, status, message };
@@ -239,6 +242,7 @@ export function vietnamDateOfIso(iso: string | null | undefined): string | null 
   if (!iso) return null;
   const trimmed = iso.trim();
   if (!ISO_OFFSET_RE.test(trimmed)) return null;
+  if (!isValidCalendarDate(trimmed.slice(0, 10))) return null;
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return null;
   return new Date(ms + VN_OFFSET_MS).toISOString().slice(0, 10);
@@ -268,7 +272,11 @@ function resolveCorrectionTimestamp(
   if (clock) {
     return { ok: true, value: `${targetDate}T${clock.hour}:${clock.minute}:00+07:00` };
   }
-  if (ISO_OFFSET_RE.test(trimmed) && Number.isFinite(Date.parse(trimmed))) {
+  if (
+    ISO_OFFSET_RE.test(trimmed) &&
+    isValidCalendarDate(trimmed.slice(0, 10)) &&
+    Number.isFinite(Date.parse(trimmed))
+  ) {
     return { ok: true, value: trimmed };
   }
   return { ok: false, reason: 'invalid-time-format' };
@@ -506,6 +514,12 @@ export function buildSelfTimesheetDisputeInput(input: {
 
 export function isCancellableCorrectionStatus(status: HrAttendanceCorrectionStatus): boolean {
   return status === 'pending' || status === 'pending_l1' || status === 'pending_final';
+}
+
+export function filterLinkableCorrections(
+  requests: readonly HrAttendanceCorrectionView[],
+): HrAttendanceCorrectionView[] {
+  return requests.filter((item) => item.status !== 'cancelled' && item.status !== 'rejected');
 }
 
 export function correctionKindMessageKey(kind: HrAttendanceCorrectionKind): MessageKey {
