@@ -84,14 +84,14 @@ function StageRow({
                 {...c}
                 className="w-20 tabular-nums"
                 inputMode="numeric"
+                aria-label={t('probabilityFor', { name: stage.name })}
                 aria-invalid={!probabilityValid || undefined}
-                maxLength={3}
-                value={probability}
-                onChange={(e) => setProbability(e.target.value.replace(/[^\d]/g, ''))}
+                                value={probability}
+                onChange={(e) => setProbability(e.target.value)}
               />
             )}
           </Field>
-          <Button type="submit" size="sm" variant="outline" loading={setStageProbability.isPending} disabled={!probabilityValid || wanted === stage.winProbability}>
+          <Button type="submit" size="sm" variant="outline" loading={setStageProbability.isPending} disabled={!probabilityValid || wanted === stage.winProbability} aria-label={t('saveProbabilityFor', { name: stage.name })}>
             {t('saveProbability')}
           </Button>
         </form>

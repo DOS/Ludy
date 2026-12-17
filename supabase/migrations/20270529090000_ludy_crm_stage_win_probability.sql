@@ -1,31 +1,29 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Win probability per pipeline stage (#9551, slice 1): ludy_crm.pipeline_stage.win_probability, a whole percent from 0
--- to 100 that owners and admins set on the open stages (crm.stage.set_probability). The weighted pipeline forecast on
--- the Deals board is each open stage's total times its probability. A won stage counts as 100 and a lost one as 0
--- whatever the column holds, so the code reads those two from the kind.
--- Existing stages: the column is added with 0, then the default stages a fresh org gets take the plan's defaults
--- (Mới 10, Đã liên hệ 25, Báo giá 50, Thương lượng 75, Thắng 100), once, in the same statement block that adds the
--- column, so a re-run never resets a probability a person set. Idempotent; strictly inside ludy_crm.
+-- to 100 that owners and admins set on an open stage (crm.stage.set_probability). The weighted pipeline forecast on the
+-- Deals board is each open stage's total times its probability.
+-- NULL means "not set": the code then counts the plan's default for the stage (Mới 10, Đã liên hệ 25, Báo giá 50,
+-- Thương lượng 75, any other open stage 0), and a won stage always 100, a lost one always 0. A stage is always born
+-- unset: the trigger below clears the column on every INSERT, so no insert path (the default pipeline an agent context
+-- may create under ludy_kernel.mcp_write_row_ok, which matches only name, kind and position, or an older app build
+-- running while this migration is already applied) can store a probability; only the owner/admin UPDATE sets one.
+-- Idempotent; strictly inside ludy_crm.
 SET LOCAL lock_timeout = '2s';
 
-DO $$
+ALTER TABLE ludy_crm.pipeline_stage ADD COLUMN IF NOT EXISTS win_probability smallint;
+ALTER TABLE ludy_crm.pipeline_stage DROP CONSTRAINT IF EXISTS pipeline_stage_win_probability_check;
+ALTER TABLE ludy_crm.pipeline_stage
+  ADD CONSTRAINT pipeline_stage_win_probability_check CHECK (win_probability IS NULL OR win_probability BETWEEN 0 AND 100);
+
+CREATE OR REPLACE FUNCTION ludy_crm.pipeline_stage_born_unset() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_attribute a
-    WHERE a.attrelid = 'ludy_crm.pipeline_stage'::regclass AND a.attname = 'win_probability' AND NOT a.attisdropped
-  ) THEN
-    ALTER TABLE ludy_crm.pipeline_stage
-      ADD COLUMN win_probability smallint NOT NULL DEFAULT 0
-      CONSTRAINT pipeline_stage_win_probability_check CHECK (win_probability BETWEEN 0 AND 100);
-    UPDATE ludy_crm.pipeline_stage SET win_probability = CASE
-        WHEN kind = 'won' THEN 100
-        WHEN kind = 'open' AND name = 'Mới' THEN 10
-        WHEN kind = 'open' AND name = 'Đã liên hệ' THEN 25
-        WHEN kind = 'open' AND name = 'Báo giá' THEN 50
-        WHEN kind = 'open' AND name = 'Thương lượng' THEN 75
-        ELSE 0
-      END
-    WHERE kind = 'won' OR (kind = 'open' AND name IN ('Mới', 'Đã liên hệ', 'Báo giá', 'Thương lượng'));
-  END IF;
-END
+  NEW.win_probability := NULL;
+  RETURN NEW;
+END;
 $$;
+REVOKE ALL ON FUNCTION ludy_crm.pipeline_stage_born_unset() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS pipeline_stage_born_unset ON ludy_crm.pipeline_stage;
+CREATE TRIGGER pipeline_stage_born_unset BEFORE INSERT ON ludy_crm.pipeline_stage
+  FOR EACH ROW EXECUTE FUNCTION ludy_crm.pipeline_stage_born_unset();

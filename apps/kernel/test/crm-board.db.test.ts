@@ -154,6 +154,13 @@ suite('crm stages and board on PostgreSQL (#2226)', () => {
     expect((await o.stages()).find((s) => s.id === quote.id)!.winProbability).toBe(60);
     // The database refuses a value out of range even from a superuser.
     await expect(admin((c) => c.query('UPDATE ludy_crm.pipeline_stage SET win_probability = 101 WHERE org_id = $1 AND id = $2', [o.orgId, quote.id]))).rejects.toThrow(/win_probability/);
+    // A stage is born unset whatever an insert says: only the owner/admin command stores a probability.
+    const born = await admin((c) =>
+      c.query<{ win_probability: number | null }>("INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position, win_probability) VALUES ($1, 'Mới', 'open', 50, 99) RETURNING win_probability", [p.orgId]),
+    );
+    expect(born.rows[0]!.win_probability).toBeNull();
+    // Unset, a stage named as a default one counts that default.
+    expect((await p.query<PipelineStage[]>(p.owner, 'crm.stage.list', {})).find((s) => s.position === 50)!.winProbability).toBe(10);
   });
 
   it('caps the pipeline at 12 stages and keeps one open stage', async () => {

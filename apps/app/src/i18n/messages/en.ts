@@ -17456,7 +17456,9 @@ export const en = {
       addLabel: 'Name of the new stage',
       add: 'Add stage',
       probability: 'Win probability (%)',
+      probabilityFor: 'Win probability (%), stage {name}',
       saveProbability: 'Save probability',
+      saveProbabilityFor: 'Save probability, stage {name}',
       probabilityFixed: 'The won stage counts as 100%, the lost stage as 0%.',
     },
     columns: {

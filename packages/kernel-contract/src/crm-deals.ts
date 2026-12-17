@@ -16,7 +16,8 @@ export const PIPELINE_STAGE_MAX = 12;
 export const DEAL_TITLE_MAX = 200;
 export const DEAL_LOST_REASON_MAX = 200;
 export const DEAL_PAGE_SIZE = 50;
-// The stages a fresh org gets (plan CRM-3): the open ones, then Won and Lost, each with its default win probability (#9551).
+// The stages a fresh org gets (plan CRM-3): the open ones, then Won and Lost, each with the win probability it counts
+// until an owner or admin sets one (#9551).
 export const DEFAULT_PIPELINE_STAGES: readonly { name: string; kind: DealStageKind; winProbability: number }[] = [
   { name: 'Mới', kind: 'open', winProbability: 10 },
   { name: 'Đã liên hệ', kind: 'open', winProbability: 25 },

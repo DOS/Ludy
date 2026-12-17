@@ -17477,7 +17477,9 @@ export const vi = {
       addLabel: 'Tên giai đoạn mới',
       add: 'Thêm giai đoạn',
       probability: 'Xác suất thắng (%)',
+      probabilityFor: 'Xác suất thắng (%), giai đoạn {name}',
       saveProbability: 'Lưu xác suất',
+      saveProbabilityFor: 'Lưu xác suất, giai đoạn {name}',
       probabilityFixed: 'Giai đoạn thắng tính 100%, giai đoạn thua tính 0%.',
     },
     columns: {
