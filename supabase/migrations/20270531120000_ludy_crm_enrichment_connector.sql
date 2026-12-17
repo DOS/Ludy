@@ -983,9 +983,9 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.mcp_write_row_ok(text, text, text, jsonb, jsonb, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- ============================================================================
--- 5. Restate ludy_kernel.org_purge whole from 20270530130000
+-- 5. Restate ludy_kernel.org_purge whole from 20270531110000
 -- ============================================================================
--- migration-lint: cross-module #9548 restates org_purge whole from 20270530130000 to preserve ludy_crm.activity_log, ludy_crm.enrichment_schedule, and ludy_crm.enrichment_run and include ludy_crm.enrichment_external_proposal, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_connector
+-- migration-lint: cross-module #9548 restates org_purge whole from 20270531110000 to preserve ludy_crm.activity_log, ludy_crm.enrichment_schedule, ludy_crm.enrichment_run, and the ludy_messenger core tables and include ludy_crm.enrichment_external_proposal, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_connector
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1023,6 +1023,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_sign.api_key',
