@@ -64,6 +64,7 @@ export function AppRail({
                 type="button"
                 onClick={onOpenVy}
                 aria-expanded={vyOpen}
+                aria-label={gmName}
                 className={cn(
                   "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
                   collapsed || false /* mobile */ ? "justify-center" : "gap-3",
@@ -94,6 +95,7 @@ export function AppRail({
                   params={{ slug }}
                   onClick={(e) => handleAppClick(a.home, e)}
                   aria-current={selected ? 'page' : undefined}
+                  aria-label={appSwitcherLabel(a.id)}
                   className={cn(
                     "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors",
                     collapsed ? "justify-center" : "gap-3",
@@ -132,6 +134,7 @@ export function AppRail({
             <button
               type="button"
               onClick={() => setCollapsed(c => !c)}
+              aria-label={collapsed ? t('expandSidebar') : t('collapseSidebar')}
               className="flex w-full items-center justify-center rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
               style={{ minHeight: '44px' }}
             >
