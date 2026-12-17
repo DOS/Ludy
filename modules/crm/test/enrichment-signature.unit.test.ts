@@ -225,4 +225,60 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
       )?.id,
     ).toBe('co-1');
   });
+
+  it('does not propose createCompany from a renamed personal buyer_name on quotes without corporate cue', () => {
+    const drafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-renamed', name: 'Anh An (Khach VIP)' }),
+      messages: [],
+      quotes: [
+        {
+          id: 'q-renamed',
+          number: 'BG-2026-0099',
+          status: 'sent',
+          buyerName: 'Nguyen Van An',
+          buyerTaxCode: null,
+          buyerAddress: null,
+          buyerEmail: null,
+          remarks: null,
+        },
+      ],
+      bookings: [],
+      orgCompanies: [],
+      takenTaxCodes: new Set(),
+      excludedEmails: [],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+
+    expect(drafts.some((d) => d.field === 'company')).toBe(false);
+
+    const corpDrafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-corp', name: 'Anh An (Khach VIP)' }),
+      messages: [],
+      quotes: [
+        {
+          id: 'q-corp',
+          number: 'BG-2026-0100',
+          status: 'sent',
+          buyerName: 'Cong ty Co phan Hoa Mai',
+          buyerTaxCode: null,
+          buyerAddress: null,
+          buyerEmail: null,
+          remarks: null,
+        },
+      ],
+      bookings: [],
+      orgCompanies: [],
+      takenTaxCodes: new Set(),
+      excludedEmails: [],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+
+    expect(corpDrafts.find((d) => d.field === 'company')).toMatchObject({
+      source: 'quote',
+      proposedValue: 'Cong ty Co phan Hoa Mai',
+      createCompany: true,
+    });
+  });
 });

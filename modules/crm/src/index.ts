@@ -163,6 +163,7 @@ export {
 } from './hygiene.ts';
 export {
   buildPartySignatureAiSnippets,
+  collectSourceEmailCandidates,
   coreCompanyKey,
   enrichmentSignatureAiSource,
   enrichmentSignatureAudit,
@@ -173,6 +174,8 @@ export {
   findSuppressedEmailSet,
   foldAsciiLower,
   foldCompanyKey,
+  hasCorporateNameCue,
+  loadAllOrgCompanies,
   matchOrgCompanyRef,
   SIGNATURE_EXCLUDED_WEB_HOSTS,
   stripEmailQuotedTail,

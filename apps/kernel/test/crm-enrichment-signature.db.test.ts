@@ -442,5 +442,95 @@ SUITE('crm.enrichment signature & document extractor over HTTP API on PostgreSQL
       expect(serialized).not.toContain('0912345678');
       expect(serialized).not.toContain('an@hoamai.test');
     }
+
+    // 11. preview(includeAiSignature: true, limit: 1) refines ONLY the selected batch party (open deal priority) without appending outside parties.
+    const dealPartyId = (
+      await rows<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, kind, name, updated_at) VALUES ($1, 'person', 'Khach Uu Tien Deal', now() - interval '1 hour') RETURNING id",
+        [org.orgId],
+      )
+    )[0]!.id;
+    const newerOtherPartyId = (
+      await rows<{ id: string }>(
+        "INSERT INTO ludy_kernel.party (org_id, kind, name, updated_at) VALUES ($1, 'person', 'Khach Moi Khong Deal', now()) RETURNING id",
+        [org.orgId],
+      )
+    )[0]!.id;
+    await worker.execute(
+      'kernel.conversation.email_ingest',
+      {
+        events: [
+          {
+            kind: 'email',
+            threadId: `<${randomUUID()}@uu-tien.test>`,
+            messageId: `<${randomUUID()}@uu-tien.test>`,
+            direction: 'in',
+            contact: { id: 'priority@uu-tien.test', name: 'Khach Uu Tien Deal' },
+            text: 'Tran trong,\nPhu trach Chuyen doi So\nHotline: 0900000006',
+            at: new Date(Date.now() - 120_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    await rows(
+      "UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'person' WHERE org_id = $1 AND party_id IS NULL",
+      [org.orgId, dealPartyId],
+    );
+    await worker.execute(
+      'kernel.conversation.email_ingest',
+      {
+        events: [
+          {
+            kind: 'email',
+            threadId: `<${randomUUID()}@khac-moi.test>`,
+            messageId: `<${randomUUID()}@khac-moi.test>`,
+            direction: 'in',
+            contact: { id: 'newer@khac-moi.test', name: 'Khach Moi Khong Deal' },
+            text: 'Tran trong,\nChuyen vien Ngoai batch\nHotline: 0900000008',
+            at: new Date(Date.now() - 30_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    await rows(
+      "UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'person' WHERE org_id = $1 AND party_id IS NULL",
+      [org.orgId, newerOtherPartyId],
+    );
+    const dealRes = await rpc(appOn, 'crm/deal/create', owner, {
+      partyId: dealPartyId,
+      title: 'Deal Uu Tien',
+      amount: '1000000',
+      expectedClose: null,
+    });
+    expect(dealRes.status).toBe(200);
+    nextReplyJson = JSON.stringify({
+      items: [
+        {
+          partyId: dealPartyId,
+          email: null,
+          phone: null,
+          companyName: null,
+          jobTitle: 'Phu trach Chuyen doi So',
+          taxCode: null,
+          address: null,
+          website: null,
+        },
+      ],
+    });
+    const scopedLimit1 = await rpc(appOn, 'crm/enrichment/preview', owner, {
+      kind: 'person',
+      limit: 1,
+      includeAiSignature: true,
+    });
+    expect(scopedLimit1.status).toBe(200);
+    const scopedBody = scopedLimit1.body as CrmEnrichmentPreviewOutput;
+    expect(scopedBody.partiesScanned).toBe(1);
+    expect(scopedBody.items.every((i) => i.partyId === dealPartyId)).toBe(true);
+    expect(scopedBody.items.some((i) => i.partyId === dealPartyId && i.field === 'job_title' && i.refinedByAi === true)).toBe(true);
+    expect(scopedBody.items.some((i) => i.partyId === newerOtherPartyId)).toBe(false);
   });
 });

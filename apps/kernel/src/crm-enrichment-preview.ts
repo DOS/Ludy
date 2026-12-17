@@ -258,15 +258,17 @@ export async function runCrmEnrichmentPreview({
         input: {
           kind: input.kind,
           limit: Math.min(input.limit, 10),
-          ...(input.partyId ? { partyId: input.partyId } : {}),
+          ...(input.partyId ? { partyId: input.partyId } : { partyIds: prepared.scannedPartyIds }),
         },
       });
       aiSignatureState = sigRes.ai;
+      const allowedPartyIds = input.partyId ? new Set([input.partyId]) : new Set(prepared.scannedPartyIds);
       const existingKeys = new Set(items.map((item) => `${item.partyId}:${item.field}`));
       const existingTaxCodes = new Set(
         items.filter((item) => item.field === 'tax_code').map((item) => item.proposedValue.trim()),
       );
       for (const candidate of sigRes.items) {
+        if (!allowedPartyIds.has(candidate.partyId)) continue;
         const key = `${candidate.partyId}:${candidate.field}`;
         if (existingKeys.has(key)) continue;
         if (candidate.field === 'tax_code') {

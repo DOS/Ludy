@@ -495,5 +495,35 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
         ],
       }),
     ).toMatchObject({ kind: 'none', code: 'NOT_VERBATIM' });
+
+    // More than 20 suppressed/excluded emails must NOT truncate verification beyond index 20.
+    const manyExcluded = Array.from({ length: 25 }, (_, i) => `sup-${i}@hoamai.test`);
+    const largeExcludedInput = prepareEnrichmentSignatureInput({
+      parties: [
+        {
+          partyId: PARTY_A,
+          partyKind: 'person',
+          missing: BASE_INPUT.parties[0]!.missing,
+          snippets: [{ id: 'm-many', sourceKind: 'email_signature', label: 'Sig', text: 'Email: sup-24@hoamai.test' }],
+        },
+      ],
+      excludedEmails: manyExcluded,
+    });
+    expect(
+      verifyEnrichmentSignatureOutput(largeExcludedInput, {
+        items: [
+          {
+            partyId: PARTY_A,
+            email: 'sup-24@hoamai.test',
+            phone: null,
+            companyName: null,
+            jobTitle: null,
+            taxCode: null,
+            address: null,
+            website: null,
+          },
+        ],
+      }),
+    ).toMatchObject({ kind: 'none', code: 'INVALID_FIELD' });
   });
 });

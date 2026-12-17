@@ -159,6 +159,7 @@ export const zCrmEnrichmentSignatureInput = z.strictObject({
   kind: z.enum(['all', 'person', 'organization']).default('all'),
   limit: z.number().int().min(1).max(10).default(5),
   partyId: zId.optional(),
+  partyIds: z.array(zId).max(ENRICHMENT_PREVIEW_MAX_PARTIES).optional(),
 });
 export type CrmEnrichmentSignatureInput = z.infer<typeof zCrmEnrichmentSignatureInput>;
 

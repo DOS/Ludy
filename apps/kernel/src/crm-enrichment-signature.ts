@@ -23,6 +23,7 @@ import {
   type EnrichmentSource,
 } from '@ludy/kernel-contract';
 import {
+  hasCorporateNameCue,
   matchOrgCompanyRef,
   type EnrichmentSignatureAiSourceOutput,
   type SignatureAiPartySource,
@@ -53,18 +54,6 @@ function cleanSourceLabel(raw: string): string {
     : cleaned.slice(0, ENRICHMENT_SOURCE_LABEL_MAX).trim();
 }
 
-const COMPANY_LEGAL_CUE_RE =
-  /\b(?:cong ty|cty|tnhh|co phan|doanh nghiep|tap doan|co\.,?\s*ltd|limited|jsc|inc\.?|corp\.?|corporation|llc)\b/i;
-
-function foldSimpleLower(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .replace(/[đĐ]/g, 'd')
-    .toLowerCase()
-    .trim();
-}
-
 function mapExtractedToCandidates(
   result: Extract<EnrichmentSignatureExtractResult, { kind: 'extracted' }>,
   source: EnrichmentSignatureAiSourceOutput,
@@ -74,6 +63,7 @@ function mapExtractedToCandidates(
     partyById.set(p.partyId, p);
   }
   const takenTaxSet = new Set(source.takenTaxCodes);
+  const excludedEmailSet = new Set(source.excludedEmails.map((e) => e.trim().toLowerCase()).filter(Boolean));
   const excludedDomainSet = new Set(source.excludedDomains);
   const candidates: CrmEnrichmentCandidate[] = [];
 
@@ -122,12 +112,15 @@ function mapExtractedToCandidates(
     };
 
     if (item.fields.email && item.citations.email) {
-      addField({
-        field: 'email',
-        source: item.citations.email.sourceKind,
-        sourceLabel: item.citations.email.excerpt || item.citations.email.sourceLabel,
-        proposedValue: item.fields.email,
-      });
+      const normalizedEmail = item.fields.email.trim().toLowerCase();
+      if (!excludedEmailSet.has(normalizedEmail)) {
+        addField({
+          field: 'email',
+          source: item.citations.email.sourceKind,
+          sourceLabel: item.citations.email.excerpt || item.citations.email.sourceLabel,
+          proposedValue: normalizedEmail,
+        });
+      }
     }
     if (item.fields.phone && item.citations.phone) {
       addField({
@@ -191,7 +184,12 @@ function mapExtractedToCandidates(
         });
       } else if (
         item.fields.companyName.length >= 3 &&
-        (/\s/.test(item.fields.companyName) || COMPANY_LEGAL_CUE_RE.test(foldSimpleLower(item.fields.companyName)))
+        (item.citations.companyName.sourceKind !== 'quote' ||
+          hasCorporateNameCue(item.fields.companyName) ||
+          /\b(?:công\s*ty|cong\s*ty|đơn\s*vị|don\s*vi|doanh\s*nghiệp|doanh\s*nghiep|tổ\s*chức|to\s*chuc|company|organization|organisation|firm)\s*[:#-]/i.test(
+            item.citations.companyName.excerpt,
+          )) &&
+        (/\s/.test(item.fields.companyName) || hasCorporateNameCue(item.fields.companyName))
       ) {
         addField({
           field: 'company',

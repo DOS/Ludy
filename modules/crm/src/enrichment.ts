@@ -38,9 +38,11 @@ import { isEnterpriseTaxCode, readTaxLookupCacheBatch, readTaxLookupSwitch } fro
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { emailDomainOf, taxCodesIn } from './company-suggest.ts';
 import {
+  collectSourceEmailCandidates,
   extractDeterministicSignatureCandidates,
   findSuppressedEmailSet,
   foldCompanyKey,
+  loadAllOrgCompanies,
   type SignatureBookingInput,
   type SignatureMessageInput,
   type SignatureOrgCompanyRef,
@@ -168,6 +170,7 @@ export interface UncachedTaxLookupParty {
 export interface EnrichmentPreviewQueryResult {
   items: CrmEnrichmentCandidate[];
   partiesScanned: number;
+  scannedPartyIds: string[];
   taxLookupEnabled: boolean;
   uncachedTaxLookupParties: UncachedTaxLookupParty[];
 }
@@ -283,6 +286,7 @@ async function computePreviewBatch(
     return {
       items: [],
       partiesScanned: 0,
+      scannedPartyIds: [],
       taxLookupEnabled,
       uncachedTaxLookupParties: [],
     };
@@ -336,6 +340,7 @@ async function computePreviewBatch(
     return {
       items: [],
       partiesScanned: 0,
+      scannedPartyIds: [],
       taxLookupEnabled,
       uncachedTaxLookupParties: [],
     };
@@ -638,41 +643,30 @@ async function computePreviewBatch(
   const hasPersonsMissingCompany = activeParties.some((p) => p.kind === 'person' && p.company_id === null);
   const companiesByDomain = new Map<string, OrgCompanyRef>();
   const companiesByTaxBase = new Map<string, OrgCompanyRef>();
-  const sigOrgCompanies: SignatureOrgCompanyRef[] = [];
+  let sigOrgCompanies: SignatureOrgCompanyRef[] = [];
   if (hasPersonsMissingCompany) {
-    const { rows: orgCompanies } = await sql<OrgCompanyRef>`
-      SELECT p.id, p.name, p.email, p.website, p.tax_code
-      FROM ludy_kernel.party p
-      WHERE p.org_id = ${ctx.orgId}::uuid
-        AND p.kind = 'organization'
-        AND p.duplicate_of IS NULL
-        AND p.erased_at IS NULL
-        AND p.name <> ${ERASED_PARTY_NAME}
-      ORDER BY p.name ASC, p.id ASC
-      LIMIT 500
-    `.execute(ctx.trx);
-
-    for (const company of orgCompanies) {
-      sigOrgCompanies.push({
+    sigOrgCompanies = await loadAllOrgCompanies(ctx);
+    for (const company of sigOrgCompanies) {
+      const ref: OrgCompanyRef = {
         id: company.id,
         name: company.name,
         email: company.email,
         website: company.website,
-        taxCode: company.tax_code,
-      });
+        tax_code: company.taxCode,
+      };
       const eDomain = emailDomainOf(company.email);
       if (eDomain && !companiesByDomain.has(eDomain)) {
-        companiesByDomain.set(eDomain, company);
+        companiesByDomain.set(eDomain, ref);
       }
       const wDomain = domainOfWebsite(company.website);
       if (wDomain && !companiesByDomain.has(wDomain)) {
-        companiesByDomain.set(wDomain, company);
+        companiesByDomain.set(wDomain, ref);
       }
-      const normTax = company.tax_code ? normalizeTaxCode(company.tax_code) : null;
+      const normTax = company.taxCode ? normalizeTaxCode(company.taxCode) : null;
       if (isEnterpriseTaxCode(normTax)) {
         const base = normTax.slice(0, 10);
         if (!companiesByTaxBase.has(base)) {
-          companiesByTaxBase.set(base, company);
+          companiesByTaxBase.set(base, ref);
         }
       }
     }
@@ -694,39 +688,17 @@ async function computePreviewBatch(
     }
   }
 
-  const candidateEmailsToCheck = new Set<string>();
-  const collectEmailsFromText = (text: string | null | undefined) => {
-    if (!text) return;
-    for (const match of text.matchAll(/[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
-      candidateEmailsToCheck.add(match[0].toLowerCase());
-    }
-  };
-  for (const ids of identitiesByParty.values()) {
-    for (const i of ids) {
-      if (i.sourceKind === 'email_sender') collectEmailsFromText(i.value);
-    }
-  }
-  for (const msgs of sigMessagesByParty.values()) {
-    for (const m of msgs) {
-      collectEmailsFromText(m.externalUserId);
-      collectEmailsFromText(m.body);
-    }
-  }
-  for (const quotes of sigQuotesByParty.values()) {
-    for (const q of quotes) {
-      collectEmailsFromText(q.buyerEmail);
-      collectEmailsFromText(q.remarks);
-    }
-  }
-  for (const bookings of sigBookingsByParty.values()) {
-    for (const b of bookings) {
-      collectEmailsFromText(b.email);
-      collectEmailsFromText(b.note);
-    }
-  }
+  const candidateEmailsToCheck = collectSourceEmailCandidates({
+    identities: [...identitiesByParty.values()].flatMap((ids) =>
+      ids.filter((i) => i.sourceKind === 'email_sender').map((i) => i.value),
+    ),
+    messages: [...sigMessagesByParty.values()].flat(),
+    quotes: [...sigQuotesByParty.values()].flat(),
+    bookings: [...sigBookingsByParty.values()].flat(),
+  });
   const suppressedEmails =
-    candidateEmailsToCheck.size > 0
-      ? await findSuppressedEmailSet(ctx, [...candidateEmailsToCheck])
+    candidateEmailsToCheck.length > 0
+      ? await findSuppressedEmailSet(ctx, candidateEmailsToCheck)
       : new Set<string>();
   const effectiveExcludedEmails = [...new Set([...excludedEmails, ...suppressedEmails])];
 
@@ -983,6 +955,7 @@ async function computePreviewBatch(
   return {
     items,
     partiesScanned: activeParties.length,
+    scannedPartyIds: activeParties.map((p) => p.id),
     taxLookupEnabled,
     uncachedTaxLookupParties,
   };
@@ -1171,11 +1144,11 @@ export async function loadEnrichmentCoverage(ctx: QueryContext): Promise<CrmEnri
   const contactPreview =
     agg.contacts_analyzed > 0
       ? await computePreviewBatch(ctx, { kind: 'person', limit: COVERAGE_KIND_BATCH_CAP, includeDriftCheck: false })
-      : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
+      : { items: [], partiesScanned: 0, scannedPartyIds: [], taxLookupEnabled, uncachedTaxLookupParties: [] };
   const companyPreview =
     agg.companies_analyzed > 0
       ? await computePreviewBatch(ctx, { kind: 'organization', limit: COVERAGE_KIND_BATCH_CAP, includeDriftCheck: false })
-      : { items: [], partiesScanned: 0, taxLookupEnabled, uncachedTaxLookupParties: [] };
+      : { items: [], partiesScanned: 0, scannedPartyIds: [], taxLookupEnabled, uncachedTaxLookupParties: [] };
 
   const contactEnrichableParties = new Set<string>();
   const companyEnrichableParties = new Set<string>();
@@ -1429,6 +1402,18 @@ export const enrichmentApply = defineCommand({
     const updatedParties: CrmEnrichmentApplyOutput['updatedParties'] = [];
     const auditFields = new Set<EnrichmentField>();
     const auditSources = new Set<EnrichmentSource>();
+    let orgCompanyFoldMap: Map<string, string> | null = null;
+    const resolveOrgCompanyFoldMap = async (): Promise<Map<string, string>> => {
+      if (orgCompanyFoldMap) return orgCompanyFoldMap;
+      const orgs = await loadAllOrgCompanies(ctx);
+      const map = new Map<string, string>();
+      for (const org of orgs) {
+        const key = foldCompanyKey(org.name);
+        if (key && !map.has(key)) map.set(key, org.id);
+      }
+      orgCompanyFoldMap = map;
+      return map;
+    };
 
     for (const partyId of partyIds) {
       const partyItems = byParty.get(partyId)!;
@@ -1571,30 +1556,19 @@ export const enrichmentApply = defineCommand({
           }
           if (item.createCompany === true) {
             const companyName = cleanOneLine(item.value, COMPANY_NAME_MAX_LENGTH);
-            if (!companyName || companyName.length < 2) {
+            const targetKey = companyName ? foldCompanyKey(companyName) : '';
+            if (!companyName || companyName.length < 2 || targetKey.length < 2) {
               throw new DomainError('INVALID_COMPANY_NAME', 422, 'Tên công ty không hợp lệ');
             }
-            const targetKey = foldCompanyKey(companyName);
-            const orgRows = await ctx.trx
-              .selectFrom('ludy_kernel.party')
-              .select(['id', 'name'])
-              .where('org_id', '=', ctx.orgId)
-              .where('kind', '=', 'organization')
-              .where('duplicate_of', 'is', null)
-              .where('erased_at', 'is', null)
-              .where('name', '<>', ERASED_PARTY_NAME)
-              .orderBy('name', 'asc')
-              .orderBy('id', 'asc')
-              .limit(500)
-              .execute();
-            const existingOrg = orgRows.find((r) => foldCompanyKey(r.name) === targetKey);
-            if (existingOrg) {
-              if (party.company_id !== null && party.company_id.toLowerCase() === existingOrg.id.toLowerCase()) {
+            const foldMap = await resolveOrgCompanyFoldMap();
+            const existingOrgId = foldMap.get(targetKey) ?? null;
+            if (existingOrgId) {
+              if (party.company_id !== null && party.company_id.toLowerCase() === existingOrgId.toLowerCase()) {
                 skippedCount += 1;
                 continue;
               }
-              guardVerifiedOverwrite(party.company_id, existingOrg.id);
-              patch.company_id = existingOrg.id;
+              guardVerifiedOverwrite(party.company_id, existingOrgId);
+              patch.company_id = existingOrgId;
             } else {
               guardVerifiedOverwrite(party.company_id, companyName);
               // Insert without RETURNING because party_link_new runs in a BEFORE/AFTER trigger (#1280/#1538).
@@ -1612,6 +1586,7 @@ export const enrichmentApply = defineCommand({
                 })
                 .execute();
               await ctx.activity('kernel.party', newCompanyId, 'party.created', 'Tạo công ty từ gợi ý làm giàu dữ liệu');
+              foldMap.set(targetKey, newCompanyId);
               patch.company_id = newCompanyId;
             }
             appliedFields.push('company');

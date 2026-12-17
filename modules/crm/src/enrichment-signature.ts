@@ -732,6 +732,11 @@ function cleanCompanyCandidate(raw: string, partyName: string): string | null {
   return cleaned;
 }
 
+/** Returns true when a company candidate carries explicit Vietnamese or English enterprise legal/structure cues. */
+export function hasCorporateNameCue(name: string): boolean {
+  return COMPANY_KEYWORDS_FOLDED_RE.test(foldAsciiLower(name));
+}
+
 function splitTitleCompanyPair(seg: string): { titlePart: string | null; companyPart: string | null } {
   const dashParts = seg.split(/\s+[-\u2013]\s+/);
   if (dashParts.length !== 2) return { titlePart: null, companyPart: null };
@@ -1004,7 +1009,12 @@ export function extractDeterministicSignatureCandidates(
   };
 
   // Track company signals found even when company matched or unlinked so we can match against orgCompanies.
-  let extractedCompanyHint: { name: string; source: 'quote' | 'booking' | 'email_signature'; label: string } | null = null;
+  let extractedCompanyHint: {
+    name: string;
+    source: 'quote' | 'booking' | 'email_signature';
+    label: string;
+    allowCreate: boolean;
+  } | null = null;
   let extractedTaxHint: string | null = party.taxCode;
   let extractedWebsiteHint: string | null = party.website;
   // Separate document/signature emails (for website derivation) from stored party.email (company match only).
@@ -1055,11 +1065,18 @@ export function extractDeterministicSignatureCandidates(
     if (party.kind === 'person' && quote.buyerName) {
       const buyerCo = cleanCompanyCandidate(quote.buyerName, party.name);
       if (buyerCo && !extractedCompanyHint) {
-        extractedCompanyHint = {
-          name: buyerCo,
-          source: 'quote',
-          label: `${labelBase}: ${buyerCo}`,
-        };
+        const hasCue = hasCorporateNameCue(buyerCo);
+        const targetFold = foldCompanyKey(buyerCo);
+        const matchesExistingByName =
+          !hasCue && targetFold.length >= 3 && input.orgCompanies.some((c) => foldCompanyKey(c.name) === targetFold);
+        if (hasCue || matchesExistingByName) {
+          extractedCompanyHint = {
+            name: buyerCo,
+            source: 'quote',
+            label: `${labelBase}: ${buyerCo}`,
+            allowCreate: hasCue,
+          };
+        }
       }
     }
 
@@ -1095,7 +1112,12 @@ export function extractDeterministicSignatureCandidates(
         }
         const remarkCo = extractCompanyNameFromLines(remarkLines, party.name, true);
         if (remarkCo && !extractedCompanyHint) {
-          extractedCompanyHint = { name: remarkCo.value, source: 'quote', label: `${labelBase}: ${remarkCo.excerpt}` };
+          extractedCompanyHint = {
+            name: remarkCo.value,
+            source: 'quote',
+            label: `${labelBase}: ${remarkCo.excerpt}`,
+            allowCreate: true,
+          };
         }
       }
     }
@@ -1162,7 +1184,7 @@ export function extractDeterministicSignatureCandidates(
         }
         const nCo = extractCompanyNameFromLines(noteLines, party.name, true);
         if (nCo && !extractedCompanyHint) {
-          extractedCompanyHint = { name: nCo.value, source: 'booking', label: nCo.excerpt };
+          extractedCompanyHint = { name: nCo.value, source: 'booking', label: nCo.excerpt, allowCreate: true };
         }
       }
     }
@@ -1216,7 +1238,7 @@ export function extractDeterministicSignatureCandidates(
       }
       const sCo = extractCompanyNameFromLines(sigLines, party.name, false);
       if (sCo && !extractedCompanyHint) {
-        extractedCompanyHint = { name: sCo.value, source: sourceKind, label: sCo.excerpt };
+        extractedCompanyHint = { name: sCo.value, source: sourceKind, label: sCo.excerpt, allowCreate: true };
       }
     } else if (isEmailMsg) {
       // Fall back to strictly labeled lines anywhere in an inbound email body (never unlabeled guesses).
@@ -1237,7 +1259,7 @@ export function extractDeterministicSignatureCandidates(
       }
       const lCo = extractCompanyNameFromLines(allLines, party.name, true);
       if (lCo && !extractedCompanyHint) {
-        extractedCompanyHint = { name: lCo.value, source: sourceKind, label: lCo.excerpt };
+        extractedCompanyHint = { name: lCo.value, source: sourceKind, label: lCo.excerpt, allowCreate: true };
       }
       const lSite = extractFirstWebsite(allLines, excludedDomains);
       if (lSite) {
@@ -1289,8 +1311,9 @@ export function extractDeterministicSignatureCandidates(
         proposedLabel: matched.name,
       });
     } else if (
+      extractedCompanyHint.allowCreate &&
       extractedCompanyHint.name.length >= 3 &&
-      (/\s/.test(extractedCompanyHint.name) || COMPANY_KEYWORDS_FOLDED_RE.test(foldAsciiLower(extractedCompanyHint.name)))
+      (/\s/.test(extractedCompanyHint.name) || hasCorporateNameCue(extractedCompanyHint.name))
     ) {
       record({
         field: 'company',
@@ -1340,7 +1363,7 @@ export function buildPartySignatureAiSnippets(params: {
     if (snippets.length >= SIGNATURE_AI_MAX_SNIPPETS) break;
     const lines = [
       q.number ? `Quote: ${q.number}` : 'Quote',
-      q.buyerName ? `Buyer: ${q.buyerName}` : '',
+      q.buyerName ? `Quote buyer (company only if corporate entity): ${q.buyerName}` : '',
       q.buyerTaxCode ? `MST: ${q.buyerTaxCode}` : '',
       q.buyerAddress ? `Address: ${q.buyerAddress}` : '',
       q.buyerEmail ? `Email: ${q.buyerEmail}` : '',
@@ -1446,11 +1469,37 @@ export const enrichmentSignatureAiSource = defineQuery({
     }
 
     const limit = Math.min(Math.max(1, input.limit), SIGNATURE_AI_MAX_PARTIES);
+    if (input.partyIds !== undefined && input.partyIds.length === 0) {
+      return emptyOut(0);
+    }
+
     const kindFilter =
       input.kind === 'all'
         ? sql`p.kind IN ('person', 'organization')`
         : sql`p.kind = ${input.kind}`;
-    const partyIdFilter = input.partyId ? sql`AND p.id = ${input.partyId}::uuid` : sql``;
+    const partyIdFilter = input.partyId
+      ? sql`AND p.id = ${input.partyId}::uuid`
+      : input.partyIds && input.partyIds.length > 0
+        ? sql`AND p.id = ANY(${input.partyIds}::uuid[])`
+        : sql``;
+    const orderClause =
+      input.partyIds && input.partyIds.length > 0
+        ? sql`ORDER BY pg_catalog.array_position(${input.partyIds}::uuid[], p.id) ASC`
+        : sql`ORDER BY
+            CASE WHEN EXISTS (
+              SELECT 1 FROM ludy_crm.deal d
+              JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+              WHERE d.org_id = p.org_id AND d.party_id = p.id AND s.kind = 'open'
+            ) OR EXISTS (
+              SELECT 1 FROM ludy_crm.quote q
+              WHERE q.org_id = p.org_id AND q.party_id = p.id AND q.status = 'sent'
+            ) THEN 0 ELSE 1 END,
+            p.updated_at DESC,
+            p.id DESC`;
+    const sqlLimit =
+      input.partyIds && input.partyIds.length > 0
+        ? input.partyIds.length
+        : Math.min(Math.max(limit * 4, 20), 50);
 
     const { rows: partyRows } = await sql<{
       id: string;
@@ -1501,8 +1550,8 @@ export const enrichmentSignatureAiSource = defineQuery({
             AND pg_catalog.btrim(p.email) <> ''
             AND ms.to_hash = ludy_kernel.mail_address_hash(p.email)
         )
-      ORDER BY p.updated_at DESC, p.id DESC
-      LIMIT ${limit}
+      ${orderClause}
+      LIMIT ${sqlLimit}
     `.execute(ctx.trx);
 
     if (partyRows.length === 0) {
@@ -1560,7 +1609,7 @@ export const enrichmentSignatureAiSource = defineQuery({
       .filter(([, canon]) => !erasedCanonicals.has(canon))
       .map(([memberId]) => memberId);
 
-    const [verifiedCpRes, msgRes, quoteRes, bookingRes, orgCompanyRes, taxRes] = await Promise.all([
+    const [verifiedCpRes, msgRes, quoteRes, bookingRes, orgCompanies, taxRes] = await Promise.all([
       sql<{ party_id: string; kind: string }>`
         SELECT cp.party_id, cp.kind
         FROM ludy_kernel.contact_point cp
@@ -1687,17 +1736,7 @@ export const enrichmentSignatureAiSource = defineQuery({
           WHERE ranked.rn <= 3
         `.execute(ctx.trx);
       })(),
-      sql<{ id: string; name: string; email: string | null; website: string | null; tax_code: string | null }>`
-        SELECT p.id, p.name, p.email, p.website, p.tax_code
-        FROM ludy_kernel.party p
-        WHERE p.org_id = ${ctx.orgId}::uuid
-          AND p.kind = 'organization'
-          AND p.duplicate_of IS NULL
-          AND p.erased_at IS NULL
-          AND p.name <> ${ERASED_PARTY_NAME}
-        ORDER BY p.name ASC, p.id ASC
-        LIMIT 500
-      `.execute(ctx.trx),
+      loadAllOrgCompanies(ctx),
       sql<{ tax_code: string }>`
         SELECT p.tax_code
         FROM ludy_kernel.party p
@@ -1765,48 +1804,22 @@ export const enrichmentSignatureAiSource = defineQuery({
       bookingsByCanon.set(canon, list);
     }
 
-    const orgCompanies: SignatureOrgCompanyRef[] = orgCompanyRes.rows.map((c) => ({
-      id: c.id,
-      name: c.name,
-      email: c.email,
-      website: c.website,
-      taxCode: c.tax_code,
-    }));
     const takenTaxCodes = new Set(
       taxRes.rows.map((r) => normalizeTaxCode(r.tax_code)).filter((c): c is string => c !== null),
     );
 
-    const rawEmailsInSources = new Set<string>();
-    const scanEmailsInText = (txt: string | null | undefined) => {
-      if (!txt) return;
-      for (const m of txt.matchAll(/[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
-        rawEmailsInSources.add(m[0].toLowerCase());
-      }
-    };
-    for (const msgs of messagesByCanon.values()) {
-      for (const m of msgs) {
-        scanEmailsInText(m.externalUserId);
-        scanEmailsInText(m.body);
-      }
-    }
-    for (const quotes of quotesByCanon.values()) {
-      for (const q of quotes) {
-        scanEmailsInText(q.buyerEmail);
-        scanEmailsInText(q.remarks);
-      }
-    }
-    for (const bookings of bookingsByCanon.values()) {
-      for (const b of bookings) {
-        scanEmailsInText(b.email);
-        scanEmailsInText(b.note);
-      }
-    }
+    const rawEmailsInSources = collectSourceEmailCandidates({
+      messages: [...messagesByCanon.values()].flat(),
+      quotes: [...quotesByCanon.values()].flat(),
+      bookings: [...bookingsByCanon.values()].flat(),
+    });
     const suppressedFound =
-      rawEmailsInSources.size > 0 ? await findSuppressedEmailSet(ctx, [...rawEmailsInSources]) : new Set<string>();
+      rawEmailsInSources.length > 0 ? await findSuppressedEmailSet(ctx, rawEmailsInSources) : new Set<string>();
     const allExcludedEmails = [...new Set([...excludedEmails, ...suppressedFound])];
 
     const parties: SignatureAiPartySource[] = [];
     for (const party of activeParties) {
+      if (parties.length >= limit) break;
       const msgs = messagesByCanon.get(party.id) ?? [];
       const quotes = quotesByCanon.get(party.id) ?? [];
       const bookings = bookingsByCanon.get(party.id) ?? [];
@@ -1946,6 +1959,88 @@ export const enrichmentSignatureAudit = defineCommand({
     return { ok: true };
   },
 });
+
+const SOURCE_EMAIL_RE = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const ORG_COMPANY_PAGE_SIZE = 1000;
+const ORG_COMPANY_MAX_PAGES = 100;
+
+/** Collects raw and HTML-entity-decoded email addresses across message, quote, and booking sources. */
+export function collectSourceEmailCandidates(sources: {
+  identities?: readonly (string | null | undefined)[];
+  messages?: readonly Pick<SignatureMessageInput, 'externalUserId' | 'body'>[];
+  quotes?: readonly Pick<SignatureQuoteInput, 'buyerEmail' | 'remarks'>[];
+  bookings?: readonly Pick<SignatureBookingInput, 'email' | 'note'>[];
+}): string[] {
+  const collected = new Set<string>();
+  const scan = (raw: string | null | undefined, stripHtml: boolean) => {
+    if (!raw) return;
+    for (const m of raw.matchAll(SOURCE_EMAIL_RE)) {
+      collected.add(m[0].toLowerCase());
+    }
+    if (stripHtml) {
+      const stripped = stripSignatureHtml(raw);
+      for (const m of stripped.matchAll(SOURCE_EMAIL_RE)) {
+        collected.add(m[0].toLowerCase());
+      }
+    }
+  };
+  for (const id of sources.identities ?? []) scan(id, false);
+  for (const msg of sources.messages ?? []) {
+    scan(msg.externalUserId, false);
+    scan(msg.body, true);
+  }
+  for (const q of sources.quotes ?? []) {
+    scan(q.buyerEmail, false);
+    scan(q.remarks, true);
+  }
+  for (const b of sources.bookings ?? []) {
+    scan(b.email, false);
+    scan(b.note, true);
+  }
+  return [...collected];
+}
+
+/** Loads all non-erased canonical organization parties in the org using keyset pagination on id. */
+export async function loadAllOrgCompanies(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<SignatureOrgCompanyRef[]> {
+  const out: SignatureOrgCompanyRef[] = [];
+  let lastId: string | null = null;
+  for (let page = 0; page < ORG_COMPANY_MAX_PAGES; page += 1) {
+    const cursorClause = lastId ? sql`AND p.id > ${lastId}::uuid` : sql``;
+    const { rows } = await sql<{
+      id: string;
+      name: string;
+      email: string | null;
+      website: string | null;
+      tax_code: string | null;
+    }>`
+      SELECT p.id, p.name, p.email, p.website, p.tax_code
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.kind = 'organization'
+        AND p.duplicate_of IS NULL
+        AND p.erased_at IS NULL
+        AND p.name <> ${ERASED_PARTY_NAME}
+        ${cursorClause}
+      ORDER BY p.id ASC
+      LIMIT ${ORG_COMPANY_PAGE_SIZE}
+    `.execute(ctx.trx);
+    for (const r of rows) {
+      out.push({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        website: r.website,
+        taxCode: r.tax_code,
+      });
+    }
+    if (rows.length < ORG_COMPANY_PAGE_SIZE) break;
+    lastId = rows[rows.length - 1]!.id;
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return out;
+}
 
 /** Filters out email candidates whose normalized addresses match active org mail suppressions. */
 export async function findSuppressedEmailSet(

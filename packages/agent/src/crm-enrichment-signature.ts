@@ -314,10 +314,14 @@ export function prepareEnrichmentSignatureInput(
     .map((d) => plainLine(d, 253).toLowerCase().replace(/^www\./, ''))
     .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))
     .slice(0, 20);
-  const excludedEmails = (input.excludedEmails ?? [])
-    .map((e) => plainLine(e, ENRICHMENT_SIGNATURE_EMAIL_MAX).toLowerCase())
-    .filter(Boolean)
-    .slice(0, 20);
+  // Preserve full suppressed/excluded email set for deterministic output verification (never sent in LLM prompt).
+  const excludedEmails = [
+    ...new Set(
+      (input.excludedEmails ?? [])
+        .map((e) => plainLine(e, ENRICHMENT_SIGNATURE_EMAIL_MAX).toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
   const excludedLocalTokens = (input.excludedLocalTokens ?? [])
     .map((t) => plainLine(t, 80).toLowerCase())
     .filter(Boolean)

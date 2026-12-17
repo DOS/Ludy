@@ -388,6 +388,26 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
     expect(clusterPrev.items.some((i) => i.field === 'address' && i.source === 'quote')).toBe(true);
     expect(clusterPrev.items.some((i) => i.field === 'job_title' && i.source === 'email_signature')).toBe(true);
 
+    // HTML entity-encoded suppressed email in email signature must still be caught and never suggested.
+    const htmlEntityPerson = await execute<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Khach Entity Email',
+    });
+    await insertConversation(o, {
+      partyId: htmlEntityPerson.partyId,
+      provider: 'email',
+      kind: 'email',
+      externalUserId: 'entity@cluster.test',
+      messages: [
+        {
+          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Hotline: 0900000007</p>',
+        },
+      ],
+    });
+    const htmlEntityPrev = await preview(o, { partyId: htmlEntityPerson.partyId }, o.owner);
+    expect(htmlEntityPrev.items.some((i) => i.field === 'email' && i.proposedValue === 'blocked@cluster.test')).toBe(false);
+    expect(htmlEntityPrev.items.some((i) => i.field === 'phone' && i.proposedValue === '0900000007')).toBe(true);
+
     // Party suppressed via reason = 'erasure' (direct or across duplicate cluster) is completely excluded.
     const erasedByMail = await execute<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
@@ -516,5 +536,65 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
     await insertQuote(o, { partyId: coContact2.partyId, number: 'BG-MST-2', buyerTaxCode: '0312345699' });
     const batchPrev = await preview(o, { kind: 'person' }, o.owner);
     expect(batchPrev.items.filter((i) => i.field === 'tax_code' && i.proposedValue === '0312345699')).toHaveLength(1);
+
+    // Existing org beyond row 500 is still matched by createCompany (no duplicate) and intra-batch new org creates once.
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.party (org_id, kind, name, source_trust)
+       SELECT $1, 'organization', 'AAA Filler Co ' || LPAD(g::text, 3, '0'), 'user'
+       FROM generate_series(1, 505) AS g`,
+      [o.orgId],
+    );
+    const existingBeyond500 = await execute<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'ZZZ Cong ty Vuot 500',
+    });
+    const over500PersonA = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Over 500 Contact A',
+    });
+    const over500PersonB = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Over 500 Contact B',
+    });
+    const over500PersonC = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Over 500 Contact C',
+    });
+    const batchOver500 = await execute<CrmEnrichmentApplyOutput>(o, 'crm.enrichment.apply', {
+      items: [
+        {
+          partyId: over500PersonA.partyId,
+          expectedVersion: over500PersonA.version,
+          field: 'company',
+          value: 'ZZZ Công ty Vượt 500',
+          source: 'email_signature',
+          createCompany: true,
+        },
+        {
+          partyId: over500PersonB.partyId,
+          expectedVersion: over500PersonB.version,
+          field: 'company',
+          value: 'ZZZ Cong ty Moi Cung Dot',
+          source: 'email_signature',
+          createCompany: true,
+        },
+        {
+          partyId: over500PersonC.partyId,
+          expectedVersion: over500PersonC.version,
+          field: 'company',
+          value: 'ZZZ Công ty Mới Cùng Đợt',
+          source: 'quote',
+          createCompany: true,
+        },
+      ],
+    });
+    expect(batchOver500.appliedCount).toBe(3);
+    const { rows: linkRows } = await adminPool.query<{ id: string; company_id: string }>(
+      'SELECT id, company_id FROM ludy_kernel.party WHERE org_id = $1 AND id = ANY($2::uuid[])',
+      [o.orgId, [over500PersonA.partyId, over500PersonB.partyId, over500PersonC.partyId]],
+    );
+    const byPid = Object.fromEntries(linkRows.map((r) => [r.id, r.company_id]));
+    expect(byPid[over500PersonA.partyId]).toBe(existingBeyond500.partyId);
+    expect(byPid[over500PersonB.partyId]).toBe(byPid[over500PersonC.partyId]);
   });
 });
