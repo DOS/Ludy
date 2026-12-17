@@ -60,6 +60,7 @@ import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
 import {
   checkDocxTranscriptSize,
   needsServerTranscriptExtract,
@@ -245,6 +246,7 @@ export function NewMeetingFormPanel({
   onCreated: (meetingId: string) => void;
 }) {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
@@ -476,16 +478,34 @@ export function NewMeetingFormPanel({
 
       <div className="space-y-1">
         <Label htmlFor="meeting-title">{t('form.title')}</Label>
-        <Input
-          id="meeting-title"
-          autoFocus
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder={t('form.titlePlaceholder')}
-          required
-          disabled={meetingCreated}
-          maxLength={200}
-        />
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+          <Input
+            id="meeting-title"
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={t('form.titlePlaceholder')}
+            required
+            disabled={meetingCreated || submitting}
+            maxLength={QUICK_TITLE_MAX_CHARS}
+            className="min-w-0 flex-1"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={meetingCreated || submitting}
+            aria-label={t('form.quickTitleAria')}
+            onClick={() => {
+              if (meetingCreated || submitting) return;
+              setTitle(formatQuickMeetingTitle(locale));
+            }}
+            data-testid="new-meeting-quick-title"
+          >
+            {t('form.quickTitle')}
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

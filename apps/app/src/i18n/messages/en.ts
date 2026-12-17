@@ -13255,6 +13255,8 @@ export const en = {
     form: {
       title: 'Meeting title',
       titlePlaceholder: 'e.g. Weekly sync, Planning review...',
+      quickTitle: 'Quick title',
+      quickTitleAria: 'Fill meeting title with current time',
       language: 'Primary language',
       langVi: 'Vietnamese',
       langEn: 'English',
@@ -13596,6 +13598,13 @@ export const en = {
       uploadSubmit: 'Create and upload',
       uploadSubmitting: 'Uploading…',
       uploadHint: 'Files are encrypted on upload. Uploads work with AI off.',
+      quickPick: {
+        title: 'Pick from upcoming calendar',
+        linked: 'Linked: {title}',
+        clear: 'Clear',
+        clearAria: 'Clear selected calendar event',
+        chipAria: 'Select {title} at {time}',
+      },
       context: {
         title: 'Meeting context',
         hint: 'Optional. Pre-tag to connect prior meetings; works with AI off.',

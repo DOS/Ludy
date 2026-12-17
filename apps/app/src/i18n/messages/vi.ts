@@ -13276,6 +13276,8 @@ export const vi = {
     form: {
       title: 'Tiêu đề cuộc họp',
       titlePlaceholder: 'Ví dụ: Họp giao ban tuần, Họp rà soát kế hoạch...',
+      quickTitle: 'Điền nhanh theo giờ',
+      quickTitleAria: 'Điền nhanh tên cuộc họp theo giờ hiện tại',
       language: 'Ngôn ngữ chính',
       langVi: 'Tiếng Việt',
       langEn: 'English',
@@ -13618,6 +13620,13 @@ export const vi = {
       uploadSubmit: 'Tạo và tải lên',
       uploadSubmitting: 'Đang tải lên…',
       uploadHint: 'Tệp được mã hóa khi tải lên. Tải tệp hoạt động bình thường khi tắt AI.',
+      quickPick: {
+        title: 'Chọn nhanh từ lịch sắp tới',
+        linked: 'Đã gắn lịch: {title}',
+        clear: 'Bỏ chọn',
+        clearAria: 'Bỏ chọn sự kiện lịch đang gắn',
+        chipAria: 'Chọn lịch {title} lúc {time}',
+      },
       context: {
         title: 'Ngữ cảnh cuộc họp',
         hint: 'Không bắt buộc. Gắn sẵn để nối lịch sử trao đổi, vẫn dùng khi tắt AI.',
