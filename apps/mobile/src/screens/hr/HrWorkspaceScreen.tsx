@@ -177,7 +177,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     void profileQuery.refetch();
   }
 
-  const profileErrorReason = profileQuery.isError ? (profileQuery.error.reason ?? 'refused') : null;
+  const isStaleProfileError = profileQuery.isError && profileQuery.error.message === 'stale-session';
+  const profileErrorReason =
+    profileQuery.isError && !isStaleProfileError ? (profileQuery.error.reason ?? 'refused') : null;
   const effectiveBlockedReason = childRevokedReason ?? profileErrorReason;
   const profile = profileQuery.data ?? null;
 

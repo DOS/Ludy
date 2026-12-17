@@ -201,6 +201,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const tapInFlightRef = useRef(false);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -228,6 +229,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }, []);
 
   useEffect(() => {
+    tapInFlightRef.current = false;
     setMonth(vietnamCurrentMonth());
     setNote('');
     setQrOpen(false);
@@ -401,23 +403,28 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }
 
   async function handleManualCaptureGps() {
-    if (pending || isReadOnly) return;
+    if (tapInFlightRef.current || pending || isReadOnly) return;
+    tapInFlightRef.current = true;
     setActionError(null);
     const callScope = scopeRef.current;
-    const coords = await captureOneShotCoords();
-    if (!mountedRef.current || scopeRef.current !== callScope) return;
-    if (coords) {
-      setTapReadinessNotice(null);
-    } else {
-      const readiness = evaluateTapGeofenceReadiness({
-        showGeofencePrompt: uiState.showGeofencePrompt,
-        geofencePolicy,
-        coords: null,
-        wifiSsid,
-        wifiBssid,
-        phase: uiState.canCheckOut ? 'checkout' : 'checkin',
-      });
-      setTapReadinessNotice(readiness.gpsNotice ?? 'advisory');
+    try {
+      const coords = await captureOneShotCoords();
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (coords) {
+        setTapReadinessNotice(null);
+      } else {
+        const readiness = evaluateTapGeofenceReadiness({
+          showGeofencePrompt: uiState.showGeofencePrompt,
+          geofencePolicy,
+          coords: null,
+          wifiSsid,
+          wifiBssid,
+          phase: uiState.canCheckOut ? 'checkout' : 'checkin',
+        });
+        setTapReadinessNotice(readiness.gpsNotice ?? 'advisory');
+      }
+    } finally {
+      if (scopeRef.current === callScope) tapInFlightRef.current = false;
     }
   }
 
@@ -492,23 +499,24 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }
 
   async function submitCheckIn(method: 'web' | 'qr') {
-    if (pending || isReadOnly) return;
-    setActionError(null);
-    setActionSuccess(null);
-    setNeedsMfaStepUp(false);
-    setMfaFeedback(null);
-
+    if (tapInFlightRef.current || pending || isReadOnly) return;
     if (method === 'qr' && !qrToken.trim()) {
       setActionError(t('hr.attendance.error.qrRequired'));
       return;
     }
 
-    const callScope = scopeRef.current;
-    const signal = await resolveSignalAtTap('checkin');
-    if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
+    tapInFlightRef.current = true;
+    setActionError(null);
+    setActionSuccess(null);
+    setNeedsMfaStepUp(false);
+    setMfaFeedback(null);
 
-    setSubmittingKind(method);
+    const callScope = scopeRef.current;
     try {
+      const signal = await resolveSignalAtTap('checkin');
+      if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
+
+      setSubmittingKind(method);
       const outcome = await submitHrCheckIn(
         {
           client,
@@ -532,12 +540,14 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       handleActionOutcome(outcome, 'checkin');
     } finally {
+      if (scopeRef.current === callScope) tapInFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
   }
 
   async function handleCheckOut() {
-    if (pending || isReadOnly || !uiState.activeOpenLog) return;
+    if (tapInFlightRef.current || pending || isReadOnly || !uiState.activeOpenLog) return;
+    tapInFlightRef.current = true;
     setActionError(null);
     setActionSuccess(null);
     setNeedsMfaStepUp(false);
@@ -545,11 +555,11 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
 
     const callScope = scopeRef.current;
     const targetWorkDate = uiState.activeOpenLog.workDate;
-    const signal = await resolveSignalAtTap('checkout');
-    if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
-
-    setSubmittingKind('checkout');
     try {
+      const signal = await resolveSignalAtTap('checkout');
+      if (!signal || !mountedRef.current || scopeRef.current !== callScope) return;
+
+      setSubmittingKind('checkout');
       const outcome = await submitHrCheckOut(
         {
           client,
@@ -572,6 +582,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       }
       handleActionOutcome(outcome, 'checkout');
     } finally {
+      if (scopeRef.current === callScope) tapInFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
   }
@@ -662,7 +673,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
         </View>
       ) : null}
 
-      {attendanceQuery.isError ? (
+      {attendanceQuery.isError && attendanceQuery.error.message !== 'stale-session' ? (
         <Banner tone={attendanceErrorReason === 'offline' || attendanceErrorReason === 'kernel-step-up' ? 'warn' : 'danger'}>
           <Body tone={attendanceErrorReason === 'offline' || attendanceErrorReason === 'kernel-step-up' ? 'warning' : 'danger'}>
             {t(hrFailureMessageKey(attendanceErrorReason ?? 'refused'))}
