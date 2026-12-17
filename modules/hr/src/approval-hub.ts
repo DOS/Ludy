@@ -26,6 +26,7 @@ import {
   type HrApprovalDelegationView,
   type HrApprovalHubKind,
   type HrApprovalInboxItem,
+  type HrApprovalManagedEntity,
   type HrApprovalMemberOption,
   type HrApprovalTriageAiState,
   type HrApprovalsBatchDecide,
@@ -1141,7 +1142,7 @@ export const approvalDelegationList = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrApprovalDelegationList): Promise<HrApprovalDelegationListResult> => {
     const parsed = zHrApprovalDelegationList.parse(input);
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const todayVn = vietnamToday(new Date());
 
     let q = ctx.trx
@@ -1169,13 +1170,27 @@ export const approvalDelegationList = defineQuery({
       q = q.where('status', '=', parsed.status);
     }
 
-    const [rows, members] = await Promise.all([
+    const [rows, members, managedEntityRows] = await Promise.all([
       q.execute(),
       ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
         .select(['user_id', 'role'])
         .where('org_id', '=', ctx.orgId)
         .where('role', 'in', ['owner', 'admin', 'member'])
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.department as d')
+        .innerJoin('ludy_kernel.legal_entity as le', (j) =>
+          j.onRef('le.org_id', '=', 'd.org_id').onRef('le.id', '=', 'd.legal_entity_id'),
+        )
+        .select(['le.id', 'le.name', 'le.is_default'])
+        .distinct()
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.manager_user_id', '=', callerUserId)
+        .where('d.archived_at', 'is', null)
+        .orderBy('le.is_default', 'desc')
+        .orderBy('le.name', 'asc')
+        .orderBy('le.id', 'asc')
         .execute(),
     ]);
 
@@ -1190,7 +1205,11 @@ export const approvalDelegationList = defineQuery({
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
     const items = await hydrateDelegationViews(ctx.trx, rows as RawDelegationRow[], todayVn);
-    return { todayVn, items, memberOptions };
+    const managedEntities: HrApprovalManagedEntity[] = managedEntityRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+    }));
+    return { todayVn, items, memberOptions, managedEntities };
   },
 });
 
@@ -1281,7 +1300,7 @@ export const approvalDelegationCreate = defineCommand({
       await assertLegalEntityAllowed(ctx, legalEntityId);
     } else if (managedEntityIds.length > 1) {
       throw new DomainError(
-        'HR_LEGAL_ENTITY_REQUIRED',
+        'HR_APPROVAL_DELEGATION_LEGAL_ENTITY_REQUIRED',
         422,
         'Người quản lý phụ trách nhiều pháp nhân, vui lòng chọn pháp nhân cho ủy quyền này',
       );

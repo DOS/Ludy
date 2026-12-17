@@ -24,6 +24,7 @@ import {
   vietnamToday,
   type HrApprovalsBatchDecideResult,
   type HrApprovalsInboxResult,
+  type HrApprovalDelegationListResult,
   type HrApprovalDelegationView,
   type HrAttendanceCorrectionActionResult,
   type HrDepartmentWritten,
@@ -1331,7 +1332,16 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
         startsOn: todayVn,
         endsOn: tomorrowVn,
       }),
-    ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_REQUIRED', status: 422 });
+    ).rejects.toMatchObject({ code: 'HR_APPROVAL_DELEGATION_LEGAL_ENTITY_REQUIRED', status: 422 });
+    const delListMgrA = await o.query<HrApprovalDelegationListResult>(
+      o.mgrA,
+      'hr.approvals.delegation.list',
+      {},
+    );
+    expect(delListMgrA.managedEntities?.map((e) => e.id)).toEqual(
+      expect.arrayContaining([leA, leB]),
+    );
+    expect(delListMgrA.managedEntities).toHaveLength(2);
     await expect(
       o.exec(o.mgrB, 'hr.approvals.delegation.create', {
         legalEntityId: leB,
