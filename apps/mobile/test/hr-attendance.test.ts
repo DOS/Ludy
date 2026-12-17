@@ -263,6 +263,16 @@ describe('LocationPort (PDPL 91/2025/QH15 one-shot tap location)', () => {
       getNavigatorGeolocation: () => null,
     });
     expect(await offPort.requestOneShotCoords()).toEqual({ status: 'unavailable' });
+
+    const timeoutPort = createLocationPort({
+      loadExpoLocation: async () => ({
+        requestForegroundPermissionsAsync: async () => ({ granted: true }),
+        getCurrentPositionAsync: () => new Promise(() => undefined),
+      }),
+      getNavigatorGeolocation: () => null,
+      timeoutMs: 120,
+    });
+    expect(await timeoutPort.requestOneShotCoords()).toEqual({ status: 'error' });
   });
 
   it('falls back to navigator.geolocation.getCurrentPosition when expo-location is unavailable', async () => {

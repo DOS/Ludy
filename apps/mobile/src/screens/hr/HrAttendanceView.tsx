@@ -72,6 +72,13 @@ interface HrAttendanceViewProps {
   locationPort?: LocationPort;
 }
 
+const CAPTURED_COORDS_MAX_AGE_MS = 60_000;
+
+interface CapturedCoordsFix {
+  coords: OneShotCoords;
+  capturedAtMs: number;
+}
+
 function RowSeparator() {
   return <View style={{ height: 10 }} />;
 }
@@ -180,7 +187,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const [note, setNote] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
   const [qrToken, setQrToken] = useState('');
-  const [capturedCoords, setCapturedCoords] = useState<OneShotCoords | null>(null);
+  const [capturedFix, setCapturedFix] = useState<CapturedCoordsFix | null>(null);
   const [capturingGps, setCapturingGps] = useState(false);
   const [gpsNoticeKey, setGpsNoticeKey] = useState<MessageKey | null>(null);
   const [tapReadinessNotice, setTapReadinessNotice] = useState<'advisory' | 'strict' | null>(null);
@@ -198,18 +205,19 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
 
-  function isScopeActive(expectedScope: string): boolean {
+  function isTenantScopeCurrent(): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
     return (
-      mountedRef.current &&
-      scopeRef.current === expectedScope &&
       cur.status === 'active' &&
-      !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
       (!userId || bound === null || bound === userId)
     );
+  }
+
+  function isScopeActive(expectedScope: string): boolean {
+    return mountedRef.current && scopeRef.current === expectedScope && isTenantScopeCurrent();
   }
 
   useEffect(() => {
@@ -224,7 +232,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setNote('');
     setQrOpen(false);
     setQrToken('');
-    setCapturedCoords(null);
+    setCapturedFix(null);
     setCapturingGps(false);
     setGpsNoticeKey(null);
     setTapReadinessNotice(null);
@@ -352,11 +360,16 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const summary = attendanceQuery.data?.summary ?? null;
   const geofencePolicy = uiState.geofencePolicy;
 
+  const capturedCoords =
+    capturedFix && Date.now() - capturedFix.capturedAtMs <= CAPTURED_COORDS_MAX_AGE_MS
+      ? capturedFix.coords
+      : null;
+
   function resetAfterTapSuccess() {
     setNote('');
     setQrToken('');
     setQrOpen(false);
-    setCapturedCoords(null);
+    setCapturedFix(null);
     setGpsNoticeKey(null);
     setTapReadinessNotice(null);
     setWifiBssid('');
@@ -370,9 +383,10 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       const result = await locationPort.requestOneShotCoords();
       if (!mountedRef.current || scopeRef.current !== callScope) return null;
       if (result.status === 'ok') {
-        setCapturedCoords(result.coords);
+        setCapturedFix({ coords: result.coords, capturedAtMs: Date.now() });
         return result.coords;
       }
+      setCapturedFix(null);
       if (result.status === 'permission-denied') {
         setGpsNoticeKey('hr.attendance.geofence.permissionDenied');
       } else if (result.status === 'unavailable') {
@@ -411,7 +425,12 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     phase: 'checkin' | 'checkout',
   ): Promise<{ coords: OneShotCoords | null } | null> {
     const callScope = scopeRef.current;
-    let coords = capturedCoords;
+    const isFreshFix =
+      capturedFix !== null && Date.now() - capturedFix.capturedAtMs <= CAPTURED_COORDS_MAX_AGE_MS;
+    let coords = isFreshFix ? capturedFix.coords : null;
+    if (!isFreshFix && capturedFix !== null) {
+      setCapturedFix(null);
+    }
     if (uiState.showGeofencePrompt && geofencePolicy?.requiresCoordinates && !coords) {
       coords = await captureOneShotCoords();
       if (!mountedRef.current || scopeRef.current !== callScope) return null;
@@ -505,12 +524,13 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           wifiBssid,
         },
       );
+      if (outcome.ok && isTenantScopeCurrent()) {
+        await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+      }
       if (!isScopeActive(callScope)) {
         return;
       }
-      if (handleActionOutcome(outcome, 'checkin')) {
-        await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
-      }
+      handleActionOutcome(outcome, 'checkin');
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
@@ -544,12 +564,13 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
           wifiBssid,
         },
       );
+      if (outcome.ok && isTenantScopeCurrent()) {
+        await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+      }
       if (!isScopeActive(callScope)) {
         return;
       }
-      if (handleActionOutcome(outcome, 'checkout')) {
-        await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
-      }
+      handleActionOutcome(outcome, 'checkout');
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
     }
@@ -826,7 +847,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                       <LinkButton
                         label={t('hr.attendance.geofence.clearGps')}
                         disabled={pending}
-                        onPress={() => setCapturedCoords(null)}
+                        onPress={() => setCapturedFix(null)}
                       />
                     ) : null}
                   </View>

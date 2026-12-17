@@ -2,6 +2,8 @@
 // One-shot tap-time device geolocation port for attendance check-in/out.
 // Strict Vietnam PDPL 91/2025/QH15 semantics: invoked solely on explicit user tap,
 // never in background tasks, lifecycle hooks, or continuous watch listeners.
+// Per #9479 (S33-1), apps/mobile/package.json adds no new npm dependencies: 'expo-location'
+// is probed via indirect dynamic import at runtime with navigator.geolocation fallback.
 
 export interface OneShotCoords {
   latitude: number;
@@ -77,6 +79,29 @@ function normalizeOneShotCoords(rawLat: unknown, rawLon: unknown): OneShotCoords
   };
 }
 
+async function runWithTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timerId = globalThis.setTimeout(() => {
+      resolve({ timedOut: true });
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      operation.then((value) => ({ timedOut: false as const, value })),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timerId !== null) {
+      globalThis.clearTimeout(timerId);
+      timerId = null;
+    }
+  }
+}
+
 export function createLocationPort(options?: {
   loadExpoLocation?: ExpoLocationLoader;
   getNavigatorGeolocation?: () => NavigatorGeolocationLike | null;
@@ -105,20 +130,26 @@ export function createLocationPort(options?: {
       const expoLoc = await resolveExpoLocation();
       if (expoLoc) {
         try {
-          const perm = await expoLoc.requestForegroundPermissionsAsync();
-          if (perm?.granted !== true && perm?.status !== 'granted') {
-            return { status: 'permission-denied' };
-          }
-          if (typeof expoLoc.hasServicesEnabledAsync === 'function') {
-            const enabled = await expoLoc.hasServicesEnabledAsync().catch(() => true);
-            if (!enabled) return { status: 'unavailable' };
-          }
-          const accuracy = expoLoc.Accuracy?.Balanced ?? expoLoc.Accuracy?.High;
-          const pos = await expoLoc.getCurrentPositionAsync(
-            accuracy !== undefined ? { accuracy } : undefined,
+          const race = await runWithTimeout<LocationCoordsResult>(
+            (async () => {
+              const perm = await expoLoc.requestForegroundPermissionsAsync();
+              if (perm?.granted !== true && perm?.status !== 'granted') {
+                return { status: 'permission-denied' };
+              }
+              if (typeof expoLoc.hasServicesEnabledAsync === 'function') {
+                const enabled = await expoLoc.hasServicesEnabledAsync().catch(() => true);
+                if (!enabled) return { status: 'unavailable' };
+              }
+              const accuracy = expoLoc.Accuracy?.Balanced ?? expoLoc.Accuracy?.High;
+              const pos = await expoLoc.getCurrentPositionAsync(
+                accuracy !== undefined ? { accuracy } : undefined,
+              );
+              const coords = normalizeOneShotCoords(pos?.coords?.latitude, pos?.coords?.longitude);
+              return coords ? { status: 'ok', coords } : { status: 'error' };
+            })(),
+            timeoutMs,
           );
-          const coords = normalizeOneShotCoords(pos?.coords?.latitude, pos?.coords?.longitude);
-          return coords ? { status: 'ok', coords } : { status: 'error' };
+          return race.timedOut ? { status: 'error' } : race.value;
         } catch {
           return { status: 'error' };
         }
