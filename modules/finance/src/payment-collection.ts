@@ -25,6 +25,8 @@ import type { FinanceCommandList, FinanceQueryList } from './intake.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+// Matches packages/kernel-runtime/src/event-payload.ts CODE pattern so free-text provider memos never fail ctx.emit.
+const EVENT_CODE_RE = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]{0,127}$/;
 const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
   'PERIOD_LOCKED',
   'UNKNOWN_ACCOUNT',
@@ -482,6 +484,7 @@ const recordWebhookPayment = defineCommand({
     let matchedVaId: string | null = null;
     let matchedPartyId: string | null = null;
     let matchedReferenceId: string | null = input.referenceId ?? null;
+    let matchedRowReferenceId: string | null = null;
     if (input.accountNumber) {
       const va = await ctx.trx
         .selectFrom('ludy_finance.virtual_account_assignment')
@@ -495,14 +498,16 @@ const recordWebhookPayment = defineCommand({
         matchedVaId = va.id;
         matchedPartyId = va.party_id;
         matchedReferenceId = matchedReferenceId ?? va.reference_id;
+        matchedRowReferenceId = va.reference_id;
       }
     }
 
     let matchedIntentId: string | null = null;
+    let matchedReferenceKind: 'invoice' | 'quote' | 'deposit' | 'manual' | null = null;
     if (matchedReferenceId || input.accountNumber) {
       const candidates = await ctx.trx
         .selectFrom('ludy_finance.payment_collection_intent')
-        .select(['id', 'amount', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
+        .select(['id', 'amount', 'reference_kind', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('status', '=', 'pending')
@@ -533,6 +538,9 @@ const recordWebhookPayment = defineCommand({
           .executeTakeFirst();
         if (updated) {
           matchedIntentId = exact.id;
+          matchedReferenceKind = exact.reference_kind;
+          matchedReferenceId = matchedReferenceId ?? exact.reference_id;
+          matchedRowReferenceId = exact.reference_id;
           matchedPartyId = matchedPartyId ?? exact.party_id;
         }
       }
@@ -576,12 +584,32 @@ const recordWebhookPayment = defineCommand({
       .where('id', '=', inserted.id)
       .execute();
 
+    // Only emit referenceId from a matched internal intent/VA row (never raw unmatched payer memo) so
+    // unverified payer PII like phone numbers or tax codes never enter the 400-day Object Lock outbox.
+    const eventReferenceId =
+      matchedRowReferenceId !== null && EVENT_CODE_RE.test(matchedRowReferenceId) ? matchedRowReferenceId : null;
+
+    await ctx.emit('finance.payment_collection.received', {
+      eventId: inserted.id,
+      provider: input.provider,
+      intentId: matchedIntentId,
+      vaAssignmentId: matchedVaId,
+      referenceKind: matchedReferenceKind,
+      referenceId: eventReferenceId,
+      amount: paidAmount.toFixed(4),
+      currency: input.currency,
+      paidAt: paidAt.toISOString(),
+      proposalId,
+      processingStatus,
+    });
+
     ctx.audit({
       webhook_event_id: inserted.id,
       provider: input.provider,
       external_tx_id: input.externalTxId,
       intent_id: matchedIntentId,
       va_assignment_id: matchedVaId,
+      reference_kind: matchedReferenceKind,
       proposal_id: proposalId,
       processing_status: processingStatus,
       ...(proposalSkippedReason ? { proposal_skipped_reason: proposalSkippedReason } : {}),
@@ -610,6 +638,9 @@ const listIntents = defineQuery({
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
+    if (input.referenceIds && input.referenceIds.length > 0) {
+      q = q.where('reference_id', 'in', input.referenceIds);
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
     return rows.map(toIntentView);
   },
@@ -626,6 +657,9 @@ const listVas = defineQuery({
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
+    if (input.referenceIds && input.referenceIds.length > 0) {
+      q = q.where('reference_id', 'in', input.referenceIds);
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
     return rows.map(toVaView);
   },

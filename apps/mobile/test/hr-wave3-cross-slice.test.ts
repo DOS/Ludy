@@ -58,11 +58,34 @@ describe('Wave 3 role gating matrix', () => {
     const gateFn = (mod.canOpenHrOpsSubTab ?? mod.canAccessHrOps) as
       | ((role: 'owner' | 'admin' | 'member' | 'viewer') => boolean)
       | undefined;
+    expect(typeof gateFn).toBe('function');
     if (typeof gateFn === 'function') {
       expect(gateFn('owner')).toBe(true);
       expect(gateFn('admin')).toBe(true);
       expect(gateFn('member')).toBe(false);
       expect(gateFn('viewer')).toBe(false);
+    }
+    const actionFeedScope = mod.hrOpsActionFeedScopeKey as
+      | ((serverUrl: string, orgSlug: string) => readonly string[])
+      | undefined;
+    const executiveScope = mod.hrOpsExecutiveScopeKey as
+      | ((serverUrl: string, orgSlug: string) => readonly string[])
+      | undefined;
+    if (typeof actionFeedScope === 'function') {
+      expect(actionFeedScope('https://a.vn', 'org1')).toEqual([
+        'hr',
+        'ops-action-feed',
+        'https://a.vn',
+        'org1',
+      ]);
+    }
+    if (typeof executiveScope === 'function') {
+      expect(executiveScope('https://a.vn', 'org1')).toEqual([
+        'hr',
+        'ops-executive',
+        'https://a.vn',
+        'org1',
+      ]);
     }
     const workspaceSrc = readHrFile('HrWorkspaceScreen.tsx');
     expect(workspaceSrc).toContain("'hr-ops'");
@@ -101,8 +124,8 @@ describe('Wave 3 cache purge & clearChildHrQueries registration', () => {
 
     // Sibling S36-1/2/3 query registrations when present on dev
     if (hrFileExists('ops-pulse-model.ts')) {
-      expect(clearBody).toContain('ops-action-feed');
-      expect(clearBody).toContain('ops-executive');
+      expect(clearBody).toMatch(/ops-action-feed|hrOpsActionFeedScopeKey/);
+      expect(clearBody).toMatch(/ops-executive|hrOpsExecutiveScopeKey/);
     }
     if (hrFileExists('payroll-close-model.ts')) {
       expect(clearBody).toContain('purgePayrollCloseQueries');

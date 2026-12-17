@@ -35,12 +35,18 @@ import {
 } from './attendance-ext-model.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
+import { HrOpsCommandView } from './HrOpsCommandView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
 import { HrPeopleDocsView } from './HrPeopleDocsView.tsx';
 import { HrSelfGrowthView } from './HrSelfGrowthView.tsx';
 import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
+import {
+  canOpenHrOpsSubTab,
+  hrOpsActionFeedScopeKey,
+  hrOpsExecutiveScopeKey,
+} from './ops-pulse-model.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
 import { canOpenSelfGrowthSubTab } from './self-growth-model.ts';
@@ -82,7 +88,8 @@ type HrSubTab =
   | 'payslips'
   | 'people-docs'
   | 'self-growth'
-  | 'team';
+  | 'team'
+  | 'hr-ops';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
@@ -93,6 +100,7 @@ const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'people-docs', labelKey: 'hr.tabs.peopleDocs' },
   { id: 'self-growth', labelKey: 'hr.tabs.selfGrowth' },
   { id: 'team', labelKey: 'hr.tabs.team' },
+  { id: 'hr-ops', labelKey: 'hr.tabs.hrOps' },
 ];
 
 export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
@@ -194,6 +202,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
+      qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -332,6 +342,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     managesTeam: managesTeamFromProbe,
   });
   const canOpenAttendance = Boolean(profile?.linked && childRevokedReason !== 'not-linked');
+  const canOpenHrOps = canOpenHrOpsSubTab(role);
   const canOpenPeopleDocs = canOpenPeopleDocsSubTab({
     role,
     profile,
@@ -341,6 +352,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   const canOpenSelfGrowth = canOpenSelfGrowthSubTab(role);
 
   useEffect(() => {
+    if (profile === null || profileErrorReason !== null) return;
     if (
       !isViewer &&
       !isReadOnly &&
@@ -358,6 +370,20 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
+      canOpenHrOps &&
+      autoSwitchedUnlinkedRef.current !== currentScope
+    ) {
+      autoSwitchedUnlinkedRef.current = currentScope;
+      setSubTab('hr-ops');
+      return;
+    }
+    if (
+      !isViewer &&
+      !isReadOnly &&
+      !isTeamProbePending &&
+      !canOpenAttendance &&
+      !canOpenTeam &&
+      !canOpenHrOps &&
       canOpenPeopleDocs &&
       autoSwitchedUnlinkedRef.current !== currentScope
     ) {
@@ -371,6 +397,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
+      !canOpenHrOps &&
       !canOpenPeopleDocs &&
       canOpenSelfGrowth &&
       autoSwitchedUnlinkedRef.current !== currentScope
@@ -379,16 +406,42 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setSubTab('self-growth');
     }
   }, [
+    profile,
+    profileErrorReason,
     isViewer,
     isReadOnly,
     isTeamProbePending,
     unlinkedManager,
     canOpenAttendance,
     canOpenTeam,
+    canOpenHrOps,
     canOpenPeopleDocs,
     canOpenSelfGrowth,
     currentScope,
   ]);
+
+  useEffect(() => {
+    if (subTab === 'hr-ops' && !canOpenHrOps) {
+      if (canOpenAttendance) {
+        setSubTab('attendance');
+      } else if (canOpenTeam) {
+        setSubTab('team');
+      } else if (canOpenPeopleDocs) {
+        setSubTab('people-docs');
+      } else if (canOpenSelfGrowth) {
+        setSubTab('self-growth');
+      }
+    }
+  }, [subTab, canOpenHrOps, canOpenAttendance, canOpenTeam, canOpenPeopleDocs, canOpenSelfGrowth]);
+
+  const handleNavigateFromOps = useCallback(
+    (tab: 'team') => {
+      if (tab === 'team' && canOpenTeam) {
+        setSubTab('team');
+      }
+    },
+    [canOpenTeam],
+  );
 
   const waitingForDeepLinkCapabilities =
     profileQuery.isPending || (shouldUseTeamProbe && teamProbeQuery.isPending);
@@ -520,7 +573,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     fatalBlockedReason === null &&
     profile !== null &&
     !isTeamProbePending &&
-    (canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenSelfGrowth)
+    (canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenSelfGrowth || canOpenHrOps)
   ) {
     const profileDetails = [profile.jobTitle, profile.departmentName, profile.legalEntityName]
       .filter((part): part is string => Boolean(part && part.trim().length > 0))
@@ -564,13 +617,15 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           contentContainerStyle={styles.actionsRow}
         >
           {HR_SUB_TABS.filter((tabItem) =>
-            tabItem.id === 'team'
-              ? canOpenTeam
-              : tabItem.id === 'people-docs'
-                ? canOpenPeopleDocs
-                : tabItem.id === 'self-growth'
-                  ? canOpenSelfGrowth
-                  : canOpenAttendance,
+            tabItem.id === 'hr-ops'
+              ? canOpenHrOps
+              : tabItem.id === 'team'
+                ? canOpenTeam
+                : tabItem.id === 'people-docs'
+                  ? canOpenPeopleDocs
+                  : tabItem.id === 'self-growth'
+                    ? canOpenSelfGrowth
+                    : canOpenAttendance,
           ).map((tabItem) => (
             <ChoiceChip
               key={tabItem.id}
@@ -638,6 +693,24 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isActiveTab={isActiveTab && subTab === 'self-growth'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'hr-ops' && canOpenHrOps) {
+      return (
+        <HrOpsCommandView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          canOpenTeam={canOpenTeam}
+          isActiveTab={isActiveTab && subTab === 'hr-ops'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onNavigateHrTab={handleNavigateFromOps}
           onScopeRevoked={handleChildScopeRevoked}
         />
       );
@@ -738,6 +811,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           <Body>{t('hr.unlinked.body')}</Body>
           {canOpenTeam ? (
             <PrimaryButton label={t('hr.team.unlinkedOpenTeamBtn')} onPress={() => setSubTab('team')} />
+          ) : canOpenHrOps ? (
+            <PrimaryButton label={t('hr.ops.openOpsBtn')} onPress={() => setSubTab('hr-ops')} />
           ) : canOpenPeopleDocs ? (
             <PrimaryButton
               label={t('hr.peopleDocs.openBtn')}
