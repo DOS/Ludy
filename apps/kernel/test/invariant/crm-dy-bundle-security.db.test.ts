@@ -1900,7 +1900,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: mRepubNp,
         sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-dismissed',
-        dealNote: { summary: 'V1_REMOVED_DISMISSED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_DISMISSED v1-repub-leak@khach.test mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1913,7 +1913,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: mRepubNp,
         sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-applied',
-        dealNote: { summary: 'V1_REMOVED_APPLIED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_APPLIED v1-applied-leak@khach.test mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1926,7 +1926,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: mRepubNp,
         sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-partial',
-        dealNote: { summary: 'V1_REMOVED_PARTIAL mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_PARTIAL v1-repub-leak@khach.test mật', nextStep: null, dueOn: null },
         proposedTask: { title: 'Việc công khai chuẩn', description: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
@@ -1940,7 +1940,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: mRepubNp,
         sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-expired',
-        dealNote: { summary: 'V1_REMOVED_EXPIRED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_EXPIRED v1-repub-leak@khach.test mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1964,12 +1964,48 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepubNp, confirmed: true });
 
-    // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V1 text across any status.
+    // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V1 text across any status,
+    // including via kernel.personal_data.find (owner or admin), while live V2-versioned bundles stay searchable.
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'dismissed' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'partially_applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'expired' })).bundles).toEqual([]);
+    for (const finderId of [o.owner, o.admin]) {
+      const staleFindV1 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+        finderId,
+        'kernel.personal_data.find',
+        { value: 'v1-repub-leak@khach.test' },
+      );
+      expect(staleFindV1.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+      const staleFindApplied = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+        finderId,
+        'kernel.personal_data.find',
+        { value: 'v1-applied-leak@khach.test' },
+      );
+      expect(staleFindApplied.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+    }
+    const npV2SnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepubNp);
+    const npCurrentV2 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npV2SnapToken,
+        idempotencyKey: 'inv-repub-np-current-v2',
+        dealNote: { summary: 'V2_CURRENT v2-valid-find@khach.test hợp lệ', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const liveFindV2 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+      o.admin,
+      'kernel.personal_data.find',
+      { value: 'v2-valid-find@khach.test' },
+    );
+    expect(liveFindV2.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items').map((m) => m.rowId)).toEqual([
+      npCurrentV2.id,
+    ]);
 
     const pubEventsNp = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event

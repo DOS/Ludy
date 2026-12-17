@@ -26,6 +26,7 @@ import {
   DY_BUNDLE_TTL_DAYS,
   dyBundleConversationAdvisoryKey,
   dyBundlePartyEraseAdvisoryKey,
+  isScrubbedDyBundleItems,
   zDyBundleApproveInput,
   zDyBundleApproveOutput,
   zDyBundleDismissInput,
@@ -1571,22 +1572,6 @@ const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
   replyDraft: null,
   proposedTask: null,
 });
-
-function isScrubbedDyBundleItems(raw: unknown): boolean {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const obj = raw as Record<string, unknown>;
-  if (!Object.keys(obj).every((k) => k === 'dealNote' || k === 'replyDraft' || k === 'proposedTask')) return false;
-  if (obj.replyDraft !== null || obj.proposedTask !== null) return false;
-  const note = obj.dealNote;
-  if (!note || typeof note !== 'object' || Array.isArray(note)) return false;
-  const noteObj = note as Record<string, unknown>;
-  return (
-    Object.keys(noteObj).every((k) => k === 'summary' || k === 'nextStep' || k === 'dueOn') &&
-    noteObj.summary === '[đã xóa]' &&
-    (noteObj.nextStep === null || noteObj.nextStep === undefined) &&
-    (noteObj.dueOn === null || noteObj.dueOn === undefined)
-  );
-}
 
 export const dyBundleInvalidateRepublished = defineCommand({
   name: 'crm.dy_bundle.invalidate_republished',

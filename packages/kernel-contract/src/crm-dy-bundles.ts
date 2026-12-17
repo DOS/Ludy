@@ -4,6 +4,7 @@
 // behind a zero-cost deterministic gate and waits for explicit human approval (`crm.dy_bundle.approve`). Dy NEVER
 // auto-writes CRM records or auto-sends customer messages/emails.
 import { z } from 'zod';
+import { holdsContactDetail } from './contact-detail.ts';
 import { zId } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -282,4 +283,49 @@ export function dyBundleConversationAdvisoryKey(orgId: string, conversationId: s
 /** Org-scoped advisory xact lock barrier serializing kernel.personal_data.erase (EXCLUSIVE) against multi-row party FOR SHARE readers (#9313). */
 export function dyBundlePartyEraseAdvisoryKey(orgId: string): string {
   return `crm.dy_bundle_party_erase:${orgId.toLowerCase()}`;
+}
+
+const cutMinutesField = (value: string, max: number): string =>
+  Array.from(value.replace(/\s+/gu, ' ').trim())
+    .slice(0, max)
+    .join('');
+
+/** Canonical JSON payload serialized prior to SHA-256 minutesVersion digesting across meetings & kernel (#9313). */
+export function serializeMeetingMinutesVersionPayload(params: {
+  meetingId: string;
+  meetingTitle: string;
+  meetingUpdatedAt: string;
+  resultId: string;
+  resultUpdatedAt: string;
+  publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
+}): string {
+  const items = [...params.publishedActionItems]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((a) => ({ id: a.id, title: cutMinutesField(a.title, 200) }))
+    .filter((a) => a.title !== '' && !holdsContactDetail(a.title));
+  return JSON.stringify({
+    meetingId: params.meetingId,
+    meetingTitle: cutMinutesField(params.meetingTitle, 200),
+    meetingUpdatedAt: params.meetingUpdatedAt,
+    resultId: params.resultId,
+    resultUpdatedAt: params.resultUpdatedAt,
+    items,
+  });
+}
+
+/** True iff `raw` matches the scrubbed zero-PII `[đã xóa]` sentinel tombstone structure (#9313). */
+export function isScrubbedDyBundleItems(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (!Object.keys(obj).every((k) => k === 'dealNote' || k === 'replyDraft' || k === 'proposedTask')) return false;
+  if (obj.replyDraft !== null || obj.proposedTask !== null) return false;
+  const note = obj.dealNote;
+  if (!note || typeof note !== 'object' || Array.isArray(note)) return false;
+  const noteObj = note as Record<string, unknown>;
+  return (
+    Object.keys(noteObj).every((k) => k === 'summary' || k === 'nextStep' || k === 'dueOn') &&
+    noteObj.summary === '[đã xóa]' &&
+    (noteObj.nextStep === null || noteObj.nextStep === undefined) &&
+    (noteObj.dueOn === null || noteObj.dueOn === undefined)
+  );
 }

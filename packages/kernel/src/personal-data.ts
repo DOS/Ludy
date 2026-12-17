@@ -14,6 +14,7 @@
 //   change; it goes with the org (offboarding), and crypto-shredding (ADR-0017) is the later answer.
 // - hashed: a keyed hash, not the value; kept so a suppression still holds after the address itself is gone.
 // - not_personal: the name matches the pattern but the column holds no data about a person.
+import { createHash } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -25,6 +26,8 @@ import {
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
   dyBundlePartyEraseAdvisoryKey,
+  isScrubbedDyBundleItems,
+  serializeMeetingMinutesVersionPayload,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -3611,6 +3614,145 @@ async function findPersonalData(
         : sql<boolean>`false`;
     if (includePendingNoteAttachments && schema === 'ludy_notes' && table === 'attachment') {
       attachmentSpecs.push({ key, entry, schema, table, match, shared, rowExpr });
+      continue;
+    }
+    if (key === 'ludy_crm.dy_action_bundle.items') {
+      const pageSize = PERSONAL_DATA_ROW_LIMIT;
+      const maxPages = 20;
+      const accepted: Array<{ row: Record<string, unknown> }> = [];
+      let cursor: { createdAt: string; id: string } | null = null;
+      for (let page = 0; page < maxPages && accepted.length <= PERSONAL_DATA_ROW_LIMIT; page += 1) {
+        const { rows: bundlePage } = await sql<{
+          row: Record<string, unknown>;
+          cursor_at: string;
+          bundle_id: string;
+          source_kind: string;
+          source_id: string;
+          source_version: string | null;
+        }>`
+          SELECT ${rowExpr} AS row,
+                 pg_catalog.to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
+                 t.id AS bundle_id,
+                 t.source_kind,
+                 t.source_id,
+                 t.source_version
+            FROM ludy_crm.dy_action_bundle AS t
+           WHERE t.org_id = ${orgId}::uuid
+             AND ${match}
+             AND (
+               t.source_kind <> 'meeting_published'
+               OR t.items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_meetings.meeting m
+                   JOIN ludy_meetings.meeting_result r
+                     ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+                  WHERE m.org_id = t.org_id
+                    AND m.id = t.source_id
+                    AND (m.text_retention_date IS NULL OR m.text_retention_date > (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date)
+               )
+             )
+             ${
+               cursor
+                 ? sql`AND (t.created_at, t.id) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+                 : sql``
+             }
+           ORDER BY t.created_at DESC, t.id DESC
+           LIMIT ${pageSize}`.execute(trx);
+        if (bundlePage.length === 0) break;
+
+        const meetingIds = [
+          ...new Set(
+            bundlePage
+              .filter((r) => r.source_kind === 'meeting_published' && !isScrubbedDyBundleItems(r.row.items))
+              .map((r) => r.source_id.toLowerCase()),
+          ),
+        ].sort();
+        const liveVersions = new Map<string, string>();
+        if (meetingIds.length > 0) {
+          const mRows = await meetingScan(trx, async () =>
+            (
+              await sql<{
+                meeting_id: string;
+                meeting_title: string;
+                meeting_updated_at: string;
+                result_id: string;
+                result_updated_at: string;
+                action_items: unknown;
+              }>`
+                SELECT m.id AS meeting_id,
+                       m.title AS meeting_title,
+                       pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
+                       r.id AS result_id,
+                       pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+                       COALESCE((
+                         SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+                           FROM ludy_meetings.action_item a
+                          WHERE a.org_id = m.org_id
+                            AND a.meeting_id = m.id
+                            AND a.stage = 'published'
+                            AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+                       ), '[]'::jsonb) AS action_items
+                  FROM ludy_meetings.meeting m
+                  JOIN ludy_meetings.meeting_result r
+                    ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+                 WHERE m.org_id = ${orgId}::uuid
+                   AND m.id = ANY(${meetingIds}::uuid[])
+                   AND (m.text_retention_date IS NULL OR m.text_retention_date > (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date)`.execute(trx)
+            ).rows,
+          );
+          if (mRows === null) {
+            meetingTextSkipped = true;
+          } else {
+            for (const mr of mRows) {
+              const pairs = Array.isArray(mr.action_items)
+                ? mr.action_items
+                    .filter((e): e is [string, string] => Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string')
+                    .map(([id, title]) => ({ id, title }))
+                : [];
+              liveVersions.set(
+                mr.meeting_id.toLowerCase(),
+                createHash('sha256')
+                  .update(
+                    serializeMeetingMinutesVersionPayload({
+                      meetingId: mr.meeting_id,
+                      meetingTitle: mr.meeting_title,
+                      meetingUpdatedAt: mr.meeting_updated_at,
+                      resultId: mr.result_id,
+                      resultUpdatedAt: mr.result_updated_at,
+                      publishedActionItems: pairs,
+                    }),
+                  )
+                  .digest('hex'),
+              );
+            }
+          }
+        }
+
+        for (const r of bundlePage) {
+          if (r.source_kind === 'meeting_published' && !isScrubbedDyBundleItems(r.row.items)) {
+            const liveVersion = liveVersions.get(r.source_id.toLowerCase());
+            if (!liveVersion || (r.source_version !== null && liveVersion !== r.source_version)) {
+              continue;
+            }
+          }
+          accepted.push({ row: r.row });
+          if (accepted.length > PERSONAL_DATA_ROW_LIMIT) break;
+        }
+        if (bundlePage.length < pageSize) break;
+        const last = bundlePage[bundlePage.length - 1]!;
+        cursor = { createdAt: last.cursor_at, id: last.bundle_id };
+      }
+      if (accepted.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+      for (const { row } of accepted.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+        matches.push({
+          column: key,
+          handling: entry.handling,
+          reason: entry.reason,
+          rowId: typeof row.id === 'string' ? row.id : null,
+          row,
+        });
+      }
       continue;
     }
     const { rows } = await sql<{ row: Record<string, unknown>; is_unsealed: boolean }>`

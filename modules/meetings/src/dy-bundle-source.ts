@@ -9,6 +9,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   holdsContactDetail,
   MINUTES_PUBLISHED_EVENT,
+  serializeMeetingMinutesVersionPayload,
   zDyBundleMeetingSourceInput,
   zDyBundleMeetingVisibleForUserInput,
   zMinutesPublishedEvent,
@@ -30,22 +31,7 @@ export function computeMeetingMinutesVersion(params: {
   resultUpdatedAt: string;
   publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
 }): string {
-  const items = [...params.publishedActionItems]
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((a) => ({ id: a.id, title: cut(a.title, 200) }))
-    .filter((a) => a.title !== '' && !holdsContactDetail(a.title));
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        meetingId: params.meetingId,
-        meetingTitle: cut(params.meetingTitle, 200),
-        meetingUpdatedAt: params.meetingUpdatedAt,
-        resultId: params.resultId,
-        resultUpdatedAt: params.resultUpdatedAt,
-        items,
-      }),
-    )
-    .digest('hex');
+  return createHash('sha256').update(serializeMeetingMinutesVersionPayload(params)).digest('hex');
 }
 
 export const dyBundleMeetingSourceQuery = defineQuery({
