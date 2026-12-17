@@ -138,20 +138,22 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
         `SELECT f AS fn, r AS role
          FROM unnest($1::text[]) f,
               unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader']) r
-         WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')
-         ORDER BY 1, 2`,
+         WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')`,
         [allFns],
       ),
     );
-    expect(privs).toEqual([
-      { fn: 'ludy_crm.enrichment_connector_secret_drop(uuid)', role: 'ludy_app' },
-      { fn: 'ludy_crm.enrichment_connector_secret_get(uuid)', role: 'ludy_app' },
-      { fn: 'ludy_crm.enrichment_connector_secret_put(uuid, text, bytea)', role: 'ludy_app' },
-      { fn: 'ludy_crm.enrichment_connector_secret_key_counts()', role: 'ludy_worker' },
-      { fn: 'ludy_crm.enrichment_connector_secret_reseal(uuid, uuid, text, text, text, bytea)', role: 'ludy_worker' },
-      { fn: 'ludy_crm.enrichment_connector_secret_reseal_due(text, integer, timestamp with time zone, uuid)', role: 'ludy_worker' },
-      { fn: 'ludy_crm.enrichment_connector_secret_reseal_get(uuid, uuid)', role: 'ludy_worker' },
-    ]);
+    const actualSorted = privs.map((p) => `${p.fn} ${p.role}`).sort();
+    expect(actualSorted).toEqual(
+      [
+        'ludy_crm.enrichment_connector_secret_drop(uuid) ludy_app',
+        'ludy_crm.enrichment_connector_secret_get(uuid) ludy_app',
+        'ludy_crm.enrichment_connector_secret_key_counts() ludy_worker',
+        'ludy_crm.enrichment_connector_secret_put(uuid, text, bytea) ludy_app',
+        'ludy_crm.enrichment_connector_secret_reseal(uuid, uuid, text, text, text, bytea) ludy_worker',
+        'ludy_crm.enrichment_connector_secret_reseal_due(text, integer, timestamp with time zone, uuid) ludy_worker',
+        'ludy_crm.enrichment_connector_secret_reseal_get(uuid, uuid) ludy_worker',
+      ].sort(),
+    );
   });
 
   it('refuses ludy_app and non-admin member calls on worker reseal helpers and admin secret mutations', async () => {
