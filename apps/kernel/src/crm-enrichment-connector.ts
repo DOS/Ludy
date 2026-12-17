@@ -227,10 +227,53 @@ function sanitizeCandidateValue(
   return desc;
 }
 
-const zFlatCandidateObject = z.looseObject({
+const zNameObject = z.looseObject({
+  fullName: z.string().nullish(),
+  full_name: z.string().nullish(),
+  givenName: z.string().nullish(),
+  given_name: z.string().nullish(),
+  firstName: z.string().nullish(),
+  first_name: z.string().nullish(),
+  familyName: z.string().nullish(),
+  family_name: z.string().nullish(),
+  lastName: z.string().nullish(),
+  last_name: z.string().nullish(),
+});
+
+const zPhoneObject = z.looseObject({
+  sanitized_number: z.string().nullish(),
+  raw_number: z.string().nullish(),
+  number: z.string().nullish(),
+  value: z.string().nullish(),
+});
+
+const zPhoneEntry = z.union([z.string(), zPhoneObject]);
+
+const zEmploymentObject = z.looseObject({
+  domain: z.string().nullish(),
   name: z.string().nullish(),
+  title: z.string().nullish(),
+  position: z.string().nullish(),
+});
+
+const zSiteObject = z.union([
+  z.string(),
+  z.looseObject({
+    url: z.string().nullish(),
+    website: z.string().nullish(),
+    domain: z.string().nullish(),
+    phoneNumbers: z.array(zPhoneEntry).max(10).nullish(),
+  }),
+]);
+
+const zFlatCandidateObject = z.looseObject({
+  name: z.union([z.string(), zNameObject]).nullish(),
   full_name: z.string().nullish(),
   fullName: z.string().nullish(),
+  first_name: z.string().nullish(),
+  firstName: z.string().nullish(),
+  last_name: z.string().nullish(),
+  lastName: z.string().nullish(),
   company_name: z.string().nullish(),
   companyName: z.string().nullish(),
   ten_cong_ty: z.string().nullish(),
@@ -238,11 +281,16 @@ const zFlatCandidateObject = z.looseObject({
   phone: z.string().nullish(),
   phone_number: z.string().nullish(),
   phoneNumber: z.string().nullish(),
+  sanitized_phone: z.string().nullish(),
+  primary_phone: zPhoneEntry.nullish(),
+  phone_numbers: z.array(zPhoneEntry).max(10).nullish(),
+  phoneNumbers: z.array(zPhoneEntry).max(10).nullish(),
   dien_thoai: z.string().nullish(),
   position: z.string().nullish(),
   title: z.string().nullish(),
   job_title: z.string().nullish(),
   jobTitle: z.string().nullish(),
+  employment: zEmploymentObject.nullish(),
   tax_code: z.string().nullish(),
   taxCode: z.string().nullish(),
   ma_so_thue: z.string().nullish(),
@@ -251,11 +299,15 @@ const zFlatCandidateObject = z.looseObject({
   raw_address: z.string().nullish(),
   street_address: z.string().nullish(),
   dia_chi: z.string().nullish(),
+  location: z.string().nullish(),
   website: z.string().nullish(),
   website_url: z.string().nullish(),
+  primary_domain: z.string().nullish(),
   domain: z.string().nullish(),
+  site: zSiteObject.nullish(),
   description: z.string().nullish(),
   short_description: z.string().nullish(),
+  seo_description: z.string().nullish(),
   logo: z.string().nullish(),
   logo_url: z.string().nullish(),
   logoUrl: z.string().nullish(),
@@ -277,18 +329,12 @@ const zCandidateEntry = z.strictObject({
   value: z.string().max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX),
 });
 
-const zApolloPhoneNumber = z.looseObject({
-  sanitized_number: z.string().nullish(),
-  raw_number: z.string().nullish(),
-});
-
 const zResponseEnvelope = z.looseObject({
   candidates: z.array(zCandidateEntry).max(30).nullish(),
   data: zFlatCandidateObject.nullish(),
   candidate: zFlatCandidateObject.nullish(),
   person: zFlatCandidateObject
     .extend({
-      phone_numbers: z.array(zApolloPhoneNumber).max(10).nullish(),
       organization: zFlatCandidateObject.nullish(),
     })
     .nullish(),
@@ -299,6 +345,10 @@ const RECOGNIZED_FLAT_KEYS = [
   'name',
   'full_name',
   'fullName',
+  'first_name',
+  'firstName',
+  'last_name',
+  'lastName',
   'company_name',
   'companyName',
   'ten_cong_ty',
@@ -306,11 +356,16 @@ const RECOGNIZED_FLAT_KEYS = [
   'phone',
   'phone_number',
   'phoneNumber',
+  'sanitized_phone',
+  'primary_phone',
+  'phone_numbers',
+  'phoneNumbers',
   'dien_thoai',
   'position',
   'title',
   'job_title',
   'jobTitle',
+  'employment',
   'tax_code',
   'taxCode',
   'ma_so_thue',
@@ -319,11 +374,15 @@ const RECOGNIZED_FLAT_KEYS = [
   'raw_address',
   'street_address',
   'dia_chi',
+  'location',
   'website',
   'website_url',
+  'primary_domain',
   'domain',
+  'site',
   'description',
   'short_description',
+  'seo_description',
   'logo',
   'logo_url',
   'logoUrl',
@@ -375,6 +434,75 @@ function addCandidateIfValid(
   out.push({ field, value: clean });
 }
 
+function asRecord(val: unknown): Record<string, unknown> | undefined {
+  return val !== null && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : undefined;
+}
+
+function extractPhoneEntryValue(entry: unknown): string | null {
+  if (typeof entry === 'string' && entry.trim() !== '') return entry;
+  return pickFirstString(asRecord(entry), ['sanitized_number', 'number', 'raw_number', 'value']);
+}
+
+function extractPhoneCandidate(obj: Record<string, unknown>, partyKind: 'person' | 'organization'): string | null {
+  const flatPhone = pickFirstString(obj, ['phone', 'phone_number', 'phoneNumber', 'sanitized_phone', 'dien_thoai']);
+  if (flatPhone) return flatPhone;
+  const primaryPhone = extractPhoneEntryValue(obj.primary_phone);
+  if (primaryPhone) return primaryPhone;
+  for (const list of [obj.phone_numbers, obj.phoneNumbers]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const val = extractPhoneEntryValue(item);
+      if (val) return val;
+    }
+  }
+  if (partyKind === 'organization') {
+    const siteObj = asRecord(obj.site);
+    if (siteObj && Array.isArray(siteObj.phoneNumbers)) {
+      for (const item of siteObj.phoneNumbers) {
+        const val = extractPhoneEntryValue(item);
+        if (val) return val;
+      }
+    }
+  }
+  return null;
+}
+
+function extractStructuredName(obj: Record<string, unknown>, partyKind: 'person' | 'organization'): string | null {
+  if (partyKind === 'organization') {
+    const orgStringName = pickFirstString(obj, [
+      'name',
+      'company_name',
+      'companyName',
+      'ten_cong_ty',
+      'full_name',
+      'fullName',
+    ]);
+    if (orgStringName) return orgStringName;
+    const nameObj = asRecord(obj.name);
+    return pickFirstString(nameObj, ['fullName', 'full_name']);
+  }
+
+  const directPersonName = pickFirstString(obj, ['full_name', 'fullName', 'name']);
+  if (directPersonName) return directPersonName;
+
+  const nameObj = asRecord(obj.name);
+  if (nameObj) {
+    const objFull = pickFirstString(nameObj, ['fullName', 'full_name']);
+    if (objFull) return objFull;
+    const given = pickFirstString(nameObj, ['givenName', 'given_name', 'firstName', 'first_name']);
+    const family = pickFirstString(nameObj, ['familyName', 'family_name', 'lastName', 'last_name']);
+    const combined = [given, family].filter(Boolean).join(' ').trim();
+    if (combined) return combined;
+  }
+
+  const first = pickFirstString(obj, ['first_name', 'firstName']);
+  const last = pickFirstString(obj, ['last_name', 'lastName']);
+  const full = [first, last].filter(Boolean).join(' ').trim();
+  return full || null;
+}
+
 function extractFlatObjectCandidates(
   out: EnrichmentExternalCandidatePreview[],
   seen: Set<string>,
@@ -382,26 +510,14 @@ function extractFlatObjectCandidates(
   obj: Record<string, unknown> | undefined,
 ): void {
   if (!obj) return;
-  const nameRaw =
-    partyKind === 'organization'
-      ? pickFirstString(obj, ['name', 'company_name', 'companyName', 'ten_cong_ty', 'full_name', 'fullName'])
-      : pickFirstString(obj, ['full_name', 'fullName', 'name']);
-  addCandidateIfValid(out, seen, partyKind, 'name', nameRaw);
+  addCandidateIfValid(out, seen, partyKind, 'name', extractStructuredName(obj, partyKind));
   addCandidateIfValid(out, seen, partyKind, 'email', pickFirstString(obj, ['email']));
-  addCandidateIfValid(
-    out,
-    seen,
-    partyKind,
-    'phone',
-    pickFirstString(obj, ['phone', 'phone_number', 'phoneNumber', 'dien_thoai']),
-  );
-  addCandidateIfValid(
-    out,
-    seen,
-    partyKind,
-    'job_title',
-    pickFirstString(obj, ['job_title', 'jobTitle', 'position', 'title']),
-  );
+  addCandidateIfValid(out, seen, partyKind, 'phone', extractPhoneCandidate(obj, partyKind));
+  const employmentObj = asRecord(obj.employment);
+  const jobTitle =
+    pickFirstString(obj, ['job_title', 'jobTitle', 'position', 'title']) ??
+    (partyKind === 'person' ? pickFirstString(employmentObj, ['title', 'position']) : null);
+  addCandidateIfValid(out, seen, partyKind, 'job_title', jobTitle);
   addCandidateIfValid(
     out,
     seen,
@@ -414,13 +530,23 @@ function extractFlatObjectCandidates(
     seen,
     partyKind,
     'address',
-    pickFirstString(obj, ['address', 'raw_address', 'street_address', 'dia_chi']),
+    pickFirstString(obj, ['address', 'raw_address', 'street_address', 'dia_chi', 'location']),
   );
-  const rawWebsite = pickFirstString(obj, ['website', 'website_url']);
+  const siteObj = partyKind === 'organization' ? asRecord(obj.site) : undefined;
+  const rawWebsite =
+    pickFirstString(obj, ['website', 'website_url']) ??
+    (partyKind === 'organization'
+      ? typeof obj.site === 'string'
+        ? obj.site
+        : pickFirstString(siteObj, ['url', 'website'])
+      : null);
   if (rawWebsite) {
     addCandidateIfValid(out, seen, partyKind, 'website', rawWebsite);
   } else {
-    const rawDomain = pickFirstString(obj, ['domain']);
+    const rawDomain =
+      pickFirstString(obj, ['primary_domain', 'domain']) ??
+      pickFirstString(siteObj, ['domain']) ??
+      (partyKind === 'organization' ? pickFirstString(employmentObj, ['domain']) : null);
     if (rawDomain && !rawDomain.includes('://') && rawDomain.includes('.')) {
       addCandidateIfValid(out, seen, partyKind, 'website', `https://${rawDomain.trim()}`);
     }
@@ -430,7 +556,7 @@ function extractFlatObjectCandidates(
     seen,
     partyKind,
     'description',
-    pickFirstString(obj, ['description', 'short_description']),
+    pickFirstString(obj, ['description', 'short_description', 'seo_description']),
   );
   addCandidateIfValid(
     out,
@@ -505,10 +631,7 @@ export function parseConnectorJsonCandidates(
   } else if (preset === 'apollo') {
     if (partyKind === 'person') {
       if (envelope.data.person) {
-        const p = envelope.data.person;
-        extractFlatObjectCandidates(out, seen, partyKind, p as Record<string, unknown>);
-        const apolloPhone = p.phone_numbers?.[0]?.sanitized_number ?? p.phone_numbers?.[0]?.raw_number;
-        addCandidateIfValid(out, seen, partyKind, 'phone', apolloPhone);
+        extractFlatObjectCandidates(out, seen, partyKind, envelope.data.person as Record<string, unknown>);
       }
       if (envelope.data.data) {
         extractFlatObjectCandidates(out, seen, partyKind, envelope.data.data as Record<string, unknown>);
@@ -549,7 +672,9 @@ export function parseConnectorJsonCandidates(
 function websiteHostOf(website: string | null): string | null {
   if (!website) return null;
   try {
-    return new URL(website).hostname.toLowerCase();
+    const host = new URL(website).hostname.toLowerCase();
+    const bare = /^www\.([^.]+\..+)$/i.exec(host);
+    return bare ? bare[1]! : host;
   } catch {
     return null;
   }
@@ -561,6 +686,16 @@ function emailDomainOf(email: string | null): string | null {
   if (at < 0) return null;
   const domain = email.slice(at + 1).trim().toLowerCase();
   return domain.includes('.') ? domain : null;
+}
+
+function deriveLookupDomain(party: ConnectorExecutionContextOutput['party']): string | null {
+  return party ? (websiteHostOf(party.website) ?? emailDomainOf(party.email)) : null;
+}
+
+function apolloEndpointKind(pathname: string): 'people_match' | 'organizations_enrich' | 'custom' {
+  if (/\/people\/match\/?$/i.test(pathname)) return 'people_match';
+  if (/\/organizations\/enrich\/?$/i.test(pathname)) return 'organizations_enrich';
+  return 'custom';
 }
 
 function buildConnectorRequest(
@@ -627,20 +762,48 @@ function buildConnectorRequest(
   }
 
   if (connector.preset === 'apollo') {
+    const originalOrigin = parsedUrl.origin;
+    const domain = deriveLookupDomain(party);
+    let kind = apolloEndpointKind(parsedUrl.pathname);
+
+    if (mode === 'lookup' && party) {
+      if (party.kind === 'organization' && kind === 'people_match') {
+        parsedUrl.pathname = parsedUrl.pathname.replace(/\/people\/match\/?$/i, '/organizations/enrich');
+        kind = 'organizations_enrich';
+      } else if (party.kind === 'person' && kind === 'organizations_enrich') {
+        parsedUrl.pathname = parsedUrl.pathname.replace(/\/organizations\/enrich\/?$/i, '/people/match');
+        kind = 'people_match';
+      }
+    }
+
+    if (kind === 'organizations_enrich') {
+      const queryDomain = mode === 'lookup' ? domain : 'example.com';
+      if (queryDomain && !parsedUrl.searchParams.has('domain')) {
+        parsedUrl.searchParams.set('domain', queryDomain);
+      }
+      const safeUrl = normalizePublicHttpsUrl(parsedUrl.toString());
+      if (!safeUrl || safeUrl.origin !== originalOrigin) return null;
+      return { url: safeUrl.toString(), init: { method: 'GET', headers } };
+    }
+
     headers['content-type'] = 'application/json';
-    const domain = party ? (websiteHostOf(party.website) ?? emailDomainOf(party.email)) : null;
     const body =
       mode === 'test'
         ? { ping: true }
-        : {
-            ...(party?.email ? { email: party.email } : {}),
-            ...(party?.name ? { name: party.name } : {}),
-            ...(party?.kind === 'organization' && party.name ? { organization_name: party.name } : {}),
-            ...(party?.companyName ? { organization_name: party.companyName } : {}),
-            ...(domain ? { domain } : {}),
-          };
+        : party?.kind === 'organization'
+          ? {
+              ...(domain ? { domain } : {}),
+              ...(party.name ? { organization_name: party.name } : {}),
+              ...(party.website ? { website: party.website } : {}),
+            }
+          : {
+              ...(party?.email ? { email: party.email } : {}),
+              ...(party?.name ? { name: party.name } : {}),
+              ...(party?.companyName ? { organization_name: party.companyName } : {}),
+              ...(domain ? { domain } : {}),
+            };
     const safeUrl = normalizePublicHttpsUrl(parsedUrl.toString());
-    if (!safeUrl) return null;
+    if (!safeUrl || safeUrl.origin !== originalOrigin) return null;
     return {
       url: safeUrl.toString(),
       init: { method: 'POST', headers, body: Buffer.from(JSON.stringify(body), 'utf8') },
@@ -766,6 +929,20 @@ export function createEnrichmentConnectorService(
         'VALIDATION',
         422,
         'Hồ sơ này chưa có mã số thuế để tra cứu theo mẫu URL đã cấu hình',
+      );
+    }
+    if (
+      connector.preset === 'apollo' &&
+      mode === 'lookup' &&
+      party?.kind === 'organization' &&
+      apolloEndpointKind(parsedBaseUrl.pathname) !== 'custom' &&
+      !deriveLookupDomain(party) &&
+      !parsedBaseUrl.searchParams.has('domain')
+    ) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Hồ sơ doanh nghiệp chưa có website hoặc email tên miền để tra cứu qua Apollo',
       );
     }
     if (!perUser.take(`${call.orgId}:${call.actor.userId}`).allowed || !perOrg.take(call.orgId).allowed) {

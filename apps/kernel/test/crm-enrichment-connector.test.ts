@@ -238,9 +238,258 @@ describe('crm-enrichment-connector service flows (#9548)', () => {
     // Invalid shapes & upstream error payloads must fail schema validation instead of returning empty 'ok'.
     expect(parseConnectorJsonCandidates('generic_https_json', { candidates: 'invalid' }, 'person').valid).toBe(false);
     expect(parseConnectorJsonCandidates('generic_https_json', { email: 123 }, 'person').valid).toBe(false);
+    expect(parseConnectorJsonCandidates('hunter', { data: { name: 123 } }, 'person').valid).toBe(false);
     expect(parseConnectorJsonCandidates('generic_https_json', { error: 'invalid credentials' }, 'person').valid).toBe(false);
     expect(parseConnectorJsonCandidates('generic_https_json', { message: 'Unauthorized' }, 'person').valid).toBe(false);
     expect(parseConnectorJsonCandidates('hunter', { data: null }, 'person')).toEqual({ valid: true, candidates: [] });
+
+    // Real Hunter /v2/people/find returns data.name as an object and nested employment/site/phoneNumbers.
+    const hunterNested = parseConnectorJsonCandidates(
+      'hunter',
+      {
+        data: {
+          id: 'b3ae14fb-6725-56d1-ac68-a76f8ce04dec',
+          name: {
+            fullName: 'Matthew Tharp',
+            givenName: 'Matthew',
+            familyName: 'Tharp',
+          },
+          email: 'matt@hunter.example',
+          location: 'Framingham, Massachusetts, United States',
+          employment: {
+            domain: 'hunter.example',
+            name: 'Hunter',
+            title: 'Chief Executive Officer',
+          },
+          site: {
+            url: 'https://hunter.example',
+            phoneNumbers: ['+1 555-0199'],
+          },
+          phoneNumbers: ['+1 555-0100'],
+        },
+        meta: { params: { email: 'matt@hunter.example' } },
+      },
+      'person',
+    );
+    expect(hunterNested.valid).toBe(true);
+    expect(hunterNested.candidates).toEqual([
+      { field: 'name', value: 'Matthew Tharp' },
+      { field: 'email', value: 'matt@hunter.example' },
+      { field: 'phone', value: '+1 555-0100' },
+      { field: 'job_title', value: 'Chief Executive Officer' },
+      { field: 'address', value: 'Framingham, Massachusetts, United States' },
+    ]);
+
+    // Hunter email-finder / partial given+family name fallback without exposing company site switchboard on a person.
+    const hunterSplitName = parseConnectorJsonCandidates(
+      'hunter',
+      {
+        data: {
+          name: { givenName: 'Lan', familyName: 'Pham' },
+          email: 'lan@acme.test',
+          site: { url: 'https://acme.test', phoneNumbers: ['+84 28 3800 0000'] },
+          phoneNumbers: [],
+        },
+      },
+      'person',
+    );
+    expect(hunterSplitName.valid).toBe(true);
+    expect(hunterSplitName.candidates).toEqual([
+      { field: 'name', value: 'Lan Pham' },
+      { field: 'email', value: 'lan@acme.test' },
+    ]);
+
+    const hunterFirstLast = parseConnectorJsonCandidates(
+      'hunter',
+      {
+        data: {
+          first_name: 'Minh',
+          last_name: 'Le',
+          email: 'minh@acme.test',
+          position: 'Head of Ops',
+        },
+      },
+      'person',
+    );
+    expect(hunterFirstLast.valid).toBe(true);
+    expect(hunterFirstLast.candidates).toEqual([
+      { field: 'name', value: 'Minh Le' },
+      { field: 'email', value: 'minh@acme.test' },
+      { field: 'job_title', value: 'Head of Ops' },
+    ]);
+  });
+
+  it('routes Apollo lookups between POST /people/match and GET /organizations/enrich by party.kind', async () => {
+    const vault = makeVault();
+    const apiKey = 'test-apollo-placeholder';
+    const sealed = vault.seal(apiKey, {
+      orgId: ORG_ID,
+      provider: 'crm.enrichment_connector',
+      externalAccountId: CONNECTOR_ID,
+    });
+
+    let currentEndpointUrl = 'https://api.apollo.io/api/v1/people/match';
+    let currentParty: {
+      id: string;
+      kind: 'person' | 'organization';
+      name: string;
+      email: string | null;
+      phone: string | null;
+      website: string | null;
+      taxCode: string | null;
+      companyName: string | null;
+    } = {
+      id: PARTY_ID,
+      kind: 'organization',
+      name: 'Cong ty Co phan Acme',
+      email: null,
+      phone: null,
+      website: 'https://www.acme.test/about',
+      taxCode: '0301234567',
+      companyName: null,
+    };
+
+    const requests: Array<{ url: string; method: string; body?: string; contentType?: string }> = [];
+    const req = vi.fn(async (url: string, init: GuardedRequest): Promise<EgressResponse> => {
+      requests.push({
+        url,
+        method: init.method ?? 'GET',
+        body: init.body ? Buffer.from(init.body).toString('utf8') : undefined,
+        contentType: init.headers?.['content-type'],
+      });
+      if (url.includes('/organizations/enrich')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          body: Buffer.from(
+            JSON.stringify({
+              success: true,
+              organization: {
+                name: 'Cong ty Co phan Acme',
+                primary_domain: 'acme.test',
+                primary_phone: { number: '+84 28 3800 1234', sanitized_number: '+842838001234' },
+                raw_address: '123 Nguyen Hue, Q1',
+                seo_description: 'B2B supplier in Vietnam',
+                logo_url: 'https://cdn.example.com/acme.png',
+              },
+            }),
+            'utf8',
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        body: Buffer.from(
+          JSON.stringify({
+            person: {
+              name: 'Nguyen Van An',
+              email: 'an@acme.test',
+              title: 'CEO',
+              phone_numbers: [{ sanitized_number: '+84901234567' }],
+            },
+          }),
+          'utf8',
+        ),
+        truncated: false,
+      };
+    });
+
+    const runtime = {
+      query: vi.fn(async () => ({
+        connector: {
+          id: CONNECTOR_ID,
+          preset: 'apollo' as const,
+          name: 'Apollo B2B',
+          endpointUrl: currentEndpointUrl,
+          authMode: 'header' as const,
+          authHeaderName: 'X-Api-Key',
+          maskedKeySuffix: '••••lder',
+          hasSecret: true,
+          enabled: true,
+          lastTestedAt: null,
+          lastTestStatus: 'untested' as const,
+          lastErrorCode: null,
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        },
+        sealedCredential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+        party: currentParty,
+      })),
+      execute: vi.fn(async (_name: string, input: Record<string, unknown>) => ({
+        stagedCount: (input.candidates as unknown[]).length,
+        deduplicatedCount: 0,
+        items: [],
+      })),
+    } as unknown as Runtime;
+
+    const service = createEnrichmentConnectorService({ request: req });
+
+    const orgRes = await service.lookup(
+      { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+      { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: true },
+    );
+    expect(orgRes.status).toBe('ok');
+    expect(orgRes.candidates).toEqual([
+      { field: 'phone', value: '+842838001234' },
+      { field: 'address', value: '123 Nguyen Hue, Q1' },
+      { field: 'website', value: 'https://acme.test' },
+      { field: 'description', value: 'B2B supplier in Vietnam' },
+      { field: 'logo_url', value: 'https://cdn.example.com/acme.png' },
+    ]);
+    expect(requests[0]).toEqual({
+      url: 'https://api.apollo.io/api/v1/organizations/enrich?domain=acme.test',
+      method: 'GET',
+      body: undefined,
+      contentType: undefined,
+    });
+
+    currentParty = {
+      id: PARTY_ID,
+      kind: 'person',
+      name: 'Nguyen Van An',
+      email: 'an@acme.test',
+      phone: null,
+      website: null,
+      taxCode: null,
+      companyName: 'Cong ty Co phan Acme',
+    };
+    const personRes = await service.lookup(
+      { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+      { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: false },
+    );
+    expect(personRes.status).toBe('ok');
+    expect(requests[1]?.url).toBe('https://api.apollo.io/api/v1/people/match');
+    expect(requests[1]?.method).toBe('POST');
+    expect(JSON.parse(requests[1]!.body!)).toEqual({
+      email: 'an@acme.test',
+      name: 'Nguyen Van An',
+      organization_name: 'Cong ty Co phan Acme',
+      domain: 'acme.test',
+    });
+
+    // If an organization lacks both website and email domain on standard Apollo endpoints, fail cleanly before egress.
+    currentEndpointUrl = 'https://api.apollo.io/api/v1/organizations/enrich';
+    currentParty = {
+      id: PARTY_ID,
+      kind: 'organization',
+      name: 'Cong ty Chua Co Domain',
+      email: null,
+      phone: null,
+      website: null,
+      taxCode: null,
+      companyName: null,
+    };
+    await expect(
+      service.lookup(
+        { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+        { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: true },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+    expect(requests).toHaveLength(2);
   });
 
   it('substitutes percent-encoded {taxCode} path templates in vn_registry_openapi test and lookup requests', async () => {
