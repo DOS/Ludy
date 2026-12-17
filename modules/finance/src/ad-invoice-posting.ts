@@ -58,7 +58,7 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
         .selectFrom('ludy_kernel.party')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where(sql<boolean>`lower(trim(name)) in (${sql.join(searchNames)})`)
+        .where(sql<boolean>`lower(trim(name)) in (${sql.join(searchNames.map((n) => n.toLowerCase()))})`)
         .limit(2)
         .execute();
       if (parties.length === 1 && parties[0]) {

@@ -83,7 +83,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       setPreparing(true);
       await client.inbox.request({
         command: 'finance.journal_voucher.record',
-        idempotencyKey: `ad-invoice-post:${invoice.id}:${confirmedRate ?? 'vnd'}`,
+        idempotencyKey: `ad-invoice-post:${invoice.id}`,
         input: { adInvoicePosting: { adInvoiceId: invoice.id, ...(confirmedRate !== undefined ? { rate: confirmedRate } : {}) } },
       });
       queryClient.invalidateQueries({ queryKey: orpc.adInvoicePosting.postingStatus.key() });
@@ -128,7 +128,10 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
           <label className="text-muted-foreground text-xs">{t('exchangeRate')}</label>
           <Input 
             value={rate} 
-            onChange={(e) => setRate(e.target.value)} 
+            onChange={(e) => {
+              setRate(e.target.value);
+              setPrepared(null);
+            }} 
             placeholder="25400" 
             className="w-32 h-8 pointer-coarse:min-h-11 text-xs" 
           />
