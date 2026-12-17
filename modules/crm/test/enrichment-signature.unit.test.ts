@@ -282,8 +282,10 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
     });
   });
 
-  it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named HTML entities', () => {
-    expect(stripSignatureHtml('<p>Email: erased&commat;cluster&period;test</p>')).toBe('Email: erased@cluster.test');
+  it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named and semicolonless HTML entities', () => {
+    expect(stripSignatureHtml('<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test</p>')).toBe(
+      'Email: erased@cluster.test | Bare: erased@cluster.test',
+    );
 
     const existingOrg = {
       id: 'co-acme',
@@ -321,5 +323,47 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
       proposedLabel: 'Cong ty TNHH Acme Viet Nam',
     });
     expect(byField.company?.createCompany).toBeUndefined();
+  });
+
+  it('ignores parenthesized fax area codes and never matches different companies via freemail domains', () => {
+    const gmailAlpha = {
+      id: 'co-alpha',
+      name: 'Cong ty TNHH Alpha',
+      email: ['alpha', 'gmail.com'].join('@'),
+      website: 'https://gmail.com',
+      taxCode: null,
+    };
+    const drafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-fax-gmail', name: 'Tran Thi Lan' }),
+      messages: [
+        {
+          id: 'm-fax-paren',
+          conversationId: 'c-fax',
+          conversationKind: 'email',
+          senderUnverified: true,
+          externalUserId: ['buyer', 'gmail.com'].join('@'),
+          body: [
+            'Tran trong,',
+            'Company: Beta Co., Ltd.',
+            'Fax: (028) 3822 1111',
+            'Tel: (028) 3822 2222',
+          ].join('\n'),
+        },
+      ],
+      quotes: [],
+      bookings: [],
+      orgCompanies: [gmailAlpha],
+      takenTaxCodes: new Set(),
+      excludedEmails: [],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+
+    const byField = Object.fromEntries(drafts.map((d) => [d.field, d]));
+    expect(byField.phone?.proposedValue).toBe('02838222222');
+    expect(byField.company).toMatchObject({
+      proposedValue: 'Beta Co., Ltd.',
+      createCompany: true,
+    });
   });
 });

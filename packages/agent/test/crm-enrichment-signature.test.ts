@@ -333,12 +333,12 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
                 id: 'm-redact',
                 sourceKind: 'email_signature',
                 label: 'Sig',
-                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Team: our@ourorg.test | Alt: public@hoamai.test',
+                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
               },
             ],
           },
         ],
-        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test'],
+        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test', 'nosemi@hoamai.test'],
         excludedDomains: ['ourorg.test'],
       }),
     );
@@ -348,6 +348,7 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     const wire = JSON.stringify(requests[0]);
     expect(wire).not.toContain('suppressed@hoamai.test');
     expect(wire).not.toContain('erased@hoamai.test');
+    expect(wire).not.toContain('nosemi@hoamai.test');
     expect(wire).not.toContain('our@ourorg.test');
     expect(wire).toContain('public@hoamai.test');
     expect(wire).toContain('[redacted-email]');
@@ -468,7 +469,7 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
               id: 'm-sup',
               sourceKind: 'quote',
               label: 'Báo giá',
-              text: 'Email: suppressed@hoamai.test | Meet: https://meet.google.com/abc-xyz | Internal: http://127.0.0.1:8080 | CCCD: 079099001234 | Fax: 028 3822 9999',
+              text: 'Email: suppressed@hoamai.test | Meet: https://meet.google.com/abc-xyz | Internal: http://127.0.0.1:8080 | CCCD: 079099001234 | Fax: (028) 3822 9999',
             },
           ],
         },

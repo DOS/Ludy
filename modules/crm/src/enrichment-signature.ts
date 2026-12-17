@@ -42,10 +42,10 @@ const PHONE_DIGITS_IN_TEXT =
   /(?<![\d+])(?<!\d[ .-])(?:\(\s*\+84\s*\)|(?:\+|00)?84|0)(?:[ .()-]{0,2}\d){8,10}(?!\d)/g;
 const VN_MOBILE_PREFIX = /^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9\d)/;
 const YEAR_GROUP_RE = /(?:^|[ .-])(?:19|20)\d{2}(?:[ .-]|$)/;
-const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?$/i;
+const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?\(?\s*$/i;
 const PHONE_CUE_BEFORE =
-  /(?:sđt|sdt|đt|tel|telephone|phone|hotline|zalo|mobile|cell|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?$/i;
-const FAX_CUE_BEFORE = /(?:^|[\s|/,;])fax\s*(?:[:#-]\s*)?$/i;
+  /(?:sđt|sdt|đt|tel|telephone|phone|hotline|zalo|mobile|cell|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?\(?\s*$/i;
+const FAX_CUE_BEFORE = /(?:^|[\s|/,;])fax\s*(?:[:#-]\s*)?\(?\s*$/i;
 
 export const SIGNATURE_EXCLUDED_WEB_HOSTS = new Set([
   'gmail.com',
@@ -282,7 +282,9 @@ const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 function decodeHtmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,23});/g, (whole, body: string) => {
+  return text.replace(/&(?:(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7});?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
+    const body = numBody ?? namedBody;
+    if (!body) return whole;
     if (body.startsWith('#x') || body.startsWith('#X')) {
       const code = Number.parseInt(body.slice(2), 16);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
@@ -655,12 +657,11 @@ function extractFirstEmail(
 }
 
 const LABELED_PHONE_RE =
-  /(?:sđt|sdt|đt|tel|telephone|phone|hotline|zalo|mobile|cell|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?(\+?[0-9][0-9 ().-]{6,22}\d)/gi;
+  /(?:sđt|sdt|đt|tel|telephone|phone|hotline|zalo|mobile|cell|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?\(?\s*(\+?[0-9][0-9 ().-]{6,22}\d)/gi;
 
 function extractFirstPhone(lines: readonly string[]): { value: string; excerpt: string } | null {
   for (const line of lines) {
     for (const seg of splitMultiFieldSegments(line)) {
-      if (FAX_CUE_BEFORE.test(seg) && !PHONE_CUE_BEFORE.test(seg)) continue;
       for (const match of seg.matchAll(PHONE_DIGITS_IN_TEXT)) {
         const raw = match[0];
         const idx = match.index ?? 0;
@@ -736,7 +737,7 @@ function extractFirstWebsite(
 }
 
 const LABELED_TITLE_RE =
-  /^(?:chức\s*danh|chức\s*vụ|vị\s*trí|job\s*title|title|position|role)\s*[:#-]\s*(.+)$/i;
+  /^(?:chức\s*danh|chuc\s*danh|chức\s*vụ|chuc\s*vu|vị\s*trí|vi\s*tri|job\s*title|title|position|role)\s*[:#-]\s*(.+)$/i;
 
 const TITLE_KEYWORDS_FOLDED_RE =
   /\b(?:tong giam doc|pho tong giam doc|pho giam doc|giam doc|truong phong|pho phong|truong nhom|pho nhom|truong ban|quan ly|chuyen vien|ke toan truong|ke toan|nhan vien|ky su|tu van vien|thu ky|tro ly|dieu hanh|sang lap|dong sang lap|chu tich|pho chu tich|ceo|cfo|cto|coo|cmo|vp|vice president|president|managing director|executive director|director|head of|manager|team lead|lead|supervisor|specialist|coordinator|consultant|engineer|accountant|executive|officer|representative|assistant|founder|co-founder)\b/i;
@@ -759,7 +760,7 @@ function normalizeJobTitleCandidate(raw: string, partyName: string): string | nu
 }
 
 const LABELED_COMPANY_RE =
-  /^(?:công\s*ty|đơn\s*vị|doanh\s*nghiệp|tổ\s*chức|organization|organisation|company|firm)\s*[:#-]\s*(.+)$/i;
+  /^(?:công\s*ty|cong\s*ty|đơn\s*vị|don\s*vi|doanh\s*nghiệp|doanh\s*nghiep|tổ\s*chức|to\s*chuc|organization|organisation|company|firm)\s*[:#-]\s*(.+)$/i;
 
 function cleanCompanyCandidate(raw: string, partyName: string): string | null {
   let cleaned = cleanOneLine(raw, COMPANY_NAME_MAX_LENGTH);
@@ -851,7 +852,7 @@ function extractCompanyNameFromLines(
 }
 
 const LABELED_ADDRESS_RE =
-  /^(?:địa\s*chỉ|đ\/c|trụ\s*sở(?:\s*chính)?|văn\s*phòng|vpgd|address|addr|office(?:\s*address)?|location)\s*[:#-]\s*(.+)$/i;
+  /^(?:địa\s*chỉ|dia\s*chi|đ\/c|d\/c|trụ\s*sở(?:\s*chính)?|tru\s*so(?:\s*chinh)?|văn\s*phòng|van\s*phong|vpgd|address|addr|office(?:\s*address)?|location)\s*[:#-]\s*(.+)$/i;
 
 const ADDRESS_ADMIN_MARKERS_RE =
   /\b(?:phuong|xa|thi tran|quan|huyen|thanh pho|tinh|viet nam|vietnam|ha noi|hanoi|ho chi minh|tphcm|tp\.?hcm|da nang|hai phong|can tho|binh duong|dong nai|ward|district|city|street|road|avenue|tower|building|floor|tang|lau|toa nha|duong|pho|so nha)\b/i;
@@ -989,17 +990,20 @@ export function matchOrgCompanyRef(
       // ignore invalid URL
     }
   }
-  const eDomain = emailDomainOf(params.email ?? null);
-  if (eDomain && !params.excludedDomains.has(eDomain)) {
+  const eDomain = domainOfEmail(params.email ?? null, params.excludedDomains);
+  if (eDomain) {
     candidateDomains.add(eDomain);
   }
   if (candidateDomains.size > 0) {
     const byDomain = orgCompanies.filter((c) => {
-      const ce = emailDomainOf(c.email);
+      const ce = domainOfEmail(c.email, params.excludedDomains);
       let cw: string | null = null;
       if (c.website) {
         try {
-          cw = new URL(c.website).hostname.toLowerCase().replace(/^www\./, '');
+          const host = new URL(c.website).hostname.toLowerCase().replace(/^www\./, '');
+          if (host && !params.excludedDomains.has(host) && !SIGNATURE_EXCLUDED_WEB_HOSTS.has(host)) {
+            cw = host;
+          }
         } catch {
           cw = null;
         }

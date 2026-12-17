@@ -219,9 +219,9 @@ const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const PHONE_IN_TEXT = /(?<![\d+])(?<!\d[ .-])(?:\(\s*\+84\s*\)|(?:\+|00)?84|0)(?:[ .()-]{0,2}\d){8,10}(?!\d)/g;
 const MAX_PHONE_SEPARATORS = 5;
 const YEAR_GROUP = /(?:^|[ .-])(?:19|20)\d{2}(?:[ .-]|$)/;
-const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?$/i;
-const PHONE_CUE_BEFORE = /(?:sđt|sdt|đt|tel|phone|hotline|zalo|mobile|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?$/i;
-const FAX_CUE_BEFORE = /(?:^|[\s|/,;])fax\s*(?:[:#-]\s*)?$/i;
+const TAX_CUE_BEFORE = /(?:mst|mã\s*số\s*thuế|ma\s*so\s*thue|tax\s*(?:code|id)|tin)\s*(?:[:#-]\s*)?\(?\s*$/i;
+const PHONE_CUE_BEFORE = /(?:sđt|sdt|đt|tel|phone|hotline|zalo|mobile|di\s*động|didong|call|lh|liên\s*hệ)\s*(?:[:#-]\s*)?\(?\s*$/i;
+const FAX_CUE_BEFORE = /(?:^|[\s|/,;])fax\s*(?:[:#-]\s*)?\(?\s*$/i;
 const EMAIL_STRICT_RE =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const OBFUSCATED_PHISHING_RE = /hxxps?:\/\/|\[\.\]|\(dot\)|\(at\)/i;
@@ -349,7 +349,9 @@ const SAFE_NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 function decodeSignatureEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,23});/g, (whole, body: string) => {
+  return text.replace(/&(?:(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7});?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
+    const body = numBody ?? namedBody;
+    if (!body) return whole;
     if (body.startsWith('#x') || body.startsWith('#X')) {
       const code = Number.parseInt(body.slice(2), 16);
       if (code === 0x3c || code === 0x3e) return whole;
