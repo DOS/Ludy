@@ -818,7 +818,7 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full outline-none print:max-w-none print:p-0 max-md:pb-20 max-md:[scroll-padding-bottom:5rem]',
+              'mx-auto w-full outline-none print:max-w-none print:p-0 max-md:pb-20',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
             )}
           >

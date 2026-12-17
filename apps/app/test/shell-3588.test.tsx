@@ -585,7 +585,7 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(html).toContain('Tổ chức');
   });
 
-  it('renders unified 240px single-column sidebar (w-60 -> w-0) with App Switcher, bottom Settings, and all 10 TAB_GROUPS submenus (#7972)', () => {
+  it('renders unified 208px single-column sidebar (w-52 -> w-0) with App Switcher, bottom Settings, and all 10 TAB_GROUPS submenus (#7972)', () => {
     const journalVi = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
     expect(journalVi).not.toContain('w-16 border-r');
     expect(journalVi).toContain('Tài chính');
@@ -632,10 +632,10 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-figures"');
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-campaigns"');
 
-    // Desktop sidebar width in org-layout uses unified 240px (w-60) collapsing cleanly to w-0 (DESIGN.md §3.8).
+    // Desktop sidebar width in org-layout uses unified 208px (w-52) collapsing cleanly to w-0 (DESIGN.md §3.8).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('overflow-hidden');
     expect(orgLayout).toContain('w-0 border-r-0');
-    expect(orgLayout).toContain('w-60 border-r border-sidebar-border');
+    expect(orgLayout).toContain('w-52 border-r border-sidebar-border');
   });
 });

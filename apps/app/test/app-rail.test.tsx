@@ -31,17 +31,17 @@ vi.mock('../src/lib/app-rail-prefs.ts', () => ({
 
 const mockApps: InstalledApp[] = [
   { 
-    id: 'tasks' as AppId, 
+    id: 'teamwork' as AppId, 
     home: '/$slug/tasks' as NavItem['to'], 
     groups: [
-      { id: 'group1' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'social' as any, module: 'kernel' } as NavItem] }
+      { id: 'group1' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem] }
     ] 
   },
   { 
-    id: 'accounting' as AppId, 
+    id: 'finance' as AppId, 
     home: '/$slug/accounting' as NavItem['to'], 
     groups: [
-      { id: 'group2' as AppGroupId, items: [{ to: '/$slug/accounting', label: 'finance_overview' as any, module: 'finance' } as NavItem] }
+      { id: 'group2' as AppGroupId, items: [{ to: '/$slug/accounting', label: 'accountingOverview' as any, module: 'finance' } as NavItem] }
     ] 
   }
 ];
@@ -53,9 +53,9 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'tasks' as AppId}
-        badges={{ social: 2 }}
-        appDots={{ tasks: true }}
+        currentAppId={'teamwork' as AppId}
+        badges={{ teamwork: 2 }}
+        appDots={{ finance: true }}
         vyOpen={false}
         onOpenVy={onOpenVy}
         canUseVy={true}
@@ -67,14 +67,14 @@ describe('AppRail', () => {
     expect(html).toContain('Vy');
     
     // Apps should be rendered
-    expect(html).toContain('apps.tasks');
-    expect(html).toContain('apps.accounting');
+    expect(html).toContain('apps.teamwork');
+    expect(html).toContain('apps.finance');
     
     // Badges mapped correctly
     expect(html).toContain('2');
 
     // aria-label mapped correctly
-    expect(html).toContain('aria-label="apps.tasks (2)"');
+    expect(html).toContain('aria-label="apps.teamwork (2)"');
     expect(html).toContain('aria-current="page"');
   });
 });

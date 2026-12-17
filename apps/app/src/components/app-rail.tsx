@@ -4,8 +4,8 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { type AppId, type InstalledApp } from '../lib/apps.ts';
-import { APP_ICON } from '../lib/menu-icons.ts';
+import { type AppId, type InstalledApp, TOP_ITEMS } from '../lib/apps.ts';
+import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 
 export interface AppRailProps {
@@ -89,6 +89,35 @@ export function AppRail({
             {collapsed && <TooltipContent side="right" className="max-md:hidden">{gmName}</TooltipContent>}
           </Tooltip>
         )}
+
+        {TOP_ITEMS.map((item) => {
+          const isSelected = item.to === (`/$slug` as typeof item.to); // currentAppId is null on home
+          return (
+            <Tooltip key={item.to}>
+              <TooltipTrigger render={
+                <Link
+                  to={item.to}
+                  params={{ slug }}
+                  onClick={(e) => handleAppClick(item.to, e)}
+                  aria-current={isSelected ? 'page' : undefined}
+                  aria-label={t(`screens.${item.label}`)}
+                  className={cn(
+                    "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
+                    collapsed ? "md:px-1 md:items-center max-md:justify-start" : "gap-3 max-md:justify-start md:p-2",
+                    isSelected ? "bg-sidebar-accent text-foreground" : "text-muted-foreground"
+                  )}
+                  style={{ minHeight: '44px', minWidth: '44px' }}
+                >
+                  <NavIcon name={menuIcon(item.label)} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", isSelected ? "text-primary" : "group-hover:text-foreground")} />
+                  {!collapsed && (
+                    <span className="font-medium max-md:hidden truncate">{t(`screens.${item.label}`)}</span>
+                  )}
+                </Link>}
+              />
+              {collapsed && <TooltipContent side="right" className="max-md:hidden">{t(`screens.${item.label}`)}</TooltipContent>}
+            </Tooltip>
+          );
+        })}
         
         {apps.map((a) => {
           const selected = a.id === currentAppId;
