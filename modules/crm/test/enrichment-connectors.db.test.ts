@@ -192,7 +192,7 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
     expect(created.hasSecret).toBe(true);
     expect(created.maskedKeySuffix).toBe('••••1234');
 
-    // Member can list (redacted to origin-only) and admin sees full endpointUrl; viewer cannot.
+    // Member can list with endpointUrl redacted and admin sees full endpointUrl; viewer cannot.
     const listedByMember = await query<{ items: EnrichmentConnectorSummary[] }>(
       orgA,
       'crm.enrichment.connectors.list',
@@ -200,7 +200,8 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
       asUser(orgA.member),
     );
     expect(listedByMember.items).toHaveLength(1);
-    expect(listedByMember.items[0]?.endpointUrl).toBe('https://api.hunter.io');
+    expect(listedByMember.items[0]?.endpointUrl).toBe('');
+    expect(JSON.stringify(listedByMember)).not.toContain('api.hunter.io');
     expect(JSON.stringify(listedByMember)).not.toContain(secret);
 
     const listedByAdmin = await query<{ items: EnrichmentConnectorSummary[] }>(

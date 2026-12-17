@@ -668,7 +668,7 @@ export function CrmEnrichmentConnectorsPanel({
                       </Badge>
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
-                      {connector.endpointUrl}
+                      {connector.endpointUrl || t('endpointHidden')}
                       {connector.lastTestedAt ? ` · ${f.dateTime(connector.lastTestedAt)}` : ''}
                     </p>
                   </div>

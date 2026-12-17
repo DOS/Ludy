@@ -698,6 +698,16 @@ function apolloEndpointKind(pathname: string): 'people_match' | 'organizations_e
   return 'custom';
 }
 
+function hunterEndpointKind(
+  pathname: string,
+): 'people_find' | 'companies_find' | 'domain_search' | 'account' | 'custom' {
+  if (/\/people\/find\/?$/i.test(pathname)) return 'people_find';
+  if (/\/companies\/find\/?$/i.test(pathname)) return 'companies_find';
+  if (/\/domain-search\/?$/i.test(pathname)) return 'domain_search';
+  if (/\/account\/?$/i.test(pathname)) return 'account';
+  return 'custom';
+}
+
 function buildConnectorRequest(
   connector: EnrichmentConnectorSummary,
   mode: 'test' | 'lookup',
@@ -724,18 +734,58 @@ function buildConnectorRequest(
   }
 
   if (connector.preset === 'hunter') {
+    const originalOrigin = parsedUrl.origin;
+    const domain = deriveLookupDomain(party);
+    let kind = hunterEndpointKind(parsedUrl.pathname);
+
     if (mode === 'test') {
-      if (!parsedUrl.searchParams.has('domain') && !parsedUrl.searchParams.has('email')) {
+      if (kind === 'people_find' || kind === 'companies_find' || kind === 'domain_search') {
+        parsedUrl.pathname = parsedUrl.pathname.replace(
+          /\/(?:people\/find|companies\/find|domain-search)\/?$/i,
+          '/account',
+        );
+        parsedUrl.searchParams.delete('domain');
+        parsedUrl.searchParams.delete('email');
+        parsedUrl.searchParams.delete('full_name');
+        kind = 'account';
+      } else if (kind === 'custom' && !parsedUrl.searchParams.has('domain') && !parsedUrl.searchParams.has('email')) {
         parsedUrl.searchParams.set('domain', 'example.com');
+        parsedUrl.searchParams.set('email', 'test@example.com');
       }
     } else if (party) {
-      if (party.email) parsedUrl.searchParams.set('email', party.email);
-      const domain = websiteHostOf(party.website) ?? emailDomainOf(party.email);
-      if (domain) parsedUrl.searchParams.set('domain', domain);
-      if (party.name) parsedUrl.searchParams.set('full_name', party.name.slice(0, 120));
+      if (party.kind === 'organization') {
+        if (kind === 'people_find' || kind === 'account') {
+          parsedUrl.pathname = parsedUrl.pathname.replace(/\/(?:people\/find|account)\/?$/i, '/companies/find');
+          kind = 'companies_find';
+        }
+        if (domain && !parsedUrl.searchParams.has('domain')) {
+          parsedUrl.searchParams.set('domain', domain);
+        }
+        if (kind === 'custom' && party.name && !parsedUrl.searchParams.has('company')) {
+          parsedUrl.searchParams.set('company', party.name.slice(0, 120));
+        }
+      } else {
+        if (kind === 'companies_find' || kind === 'domain_search' || kind === 'account') {
+          parsedUrl.pathname = parsedUrl.pathname.replace(
+            /\/(?:companies\/find|domain-search|account)\/?$/i,
+            '/people/find',
+          );
+          kind = 'people_find';
+        }
+        if (party.email && !parsedUrl.searchParams.has('email')) {
+          parsedUrl.searchParams.set('email', party.email);
+        }
+        if (domain && !parsedUrl.searchParams.has('domain')) {
+          parsedUrl.searchParams.set('domain', domain);
+        }
+        if (party.name && !parsedUrl.searchParams.has('full_name')) {
+          parsedUrl.searchParams.set('full_name', party.name.slice(0, 120));
+        }
+      }
     }
+
     const safeUrl = normalizePublicHttpsUrl(parsedUrl.toString());
-    if (!safeUrl) return null;
+    if (!safeUrl || safeUrl.origin !== originalOrigin) return null;
     return { url: safeUrl.toString(), init: { method: 'GET', headers } };
   }
 
@@ -943,6 +993,20 @@ export function createEnrichmentConnectorService(
         'VALIDATION',
         422,
         'Hồ sơ doanh nghiệp chưa có website hoặc email tên miền để tra cứu qua Apollo',
+      );
+    }
+    if (
+      connector.preset === 'hunter' &&
+      mode === 'lookup' &&
+      party?.kind === 'organization' &&
+      hunterEndpointKind(parsedBaseUrl.pathname) !== 'custom' &&
+      !deriveLookupDomain(party) &&
+      !parsedBaseUrl.searchParams.has('domain')
+    ) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Hồ sơ doanh nghiệp chưa có website hoặc email tên miền để tra cứu qua Hunter',
       );
     }
     if (!perUser.take(`${call.orgId}:${call.actor.userId}`).allowed || !perOrg.take(call.orgId).allowed) {

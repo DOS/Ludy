@@ -349,7 +349,7 @@ describe('crm-enrichment-connector service flows (#9548)', () => {
       companyName: null,
     };
 
-    const requests: Array<{ url: string; method: string; body?: string; contentType?: string }> = [];
+    const requests: Array<{ url: string; method: string; body?: string | undefined; contentType?: string | undefined }> = [];
     const req = vi.fn(async (url: string, init: GuardedRequest): Promise<EgressResponse> => {
       requests.push({
         url,
@@ -490,6 +490,194 @@ describe('crm-enrichment-connector service flows (#9548)', () => {
       ),
     ).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
     expect(requests).toHaveLength(2);
+  });
+
+  it('tests Hunter via /v2/account and branches lookups between /v2/companies/find and /v2/people/find', async () => {
+    const vault = makeVault();
+    const apiKey = 'test-hunter-placeholder';
+    const sealed = vault.seal(apiKey, {
+      orgId: ORG_ID,
+      provider: 'crm.enrichment_connector',
+      externalAccountId: CONNECTOR_ID,
+    });
+
+    let currentEndpointUrl = 'https://api.hunter.io/v2/people/find';
+    let currentParty: {
+      id: string;
+      kind: 'person' | 'organization';
+      name: string;
+      email: string | null;
+      phone: string | null;
+      website: string | null;
+      taxCode: string | null;
+      companyName: string | null;
+    } | null = null;
+
+    const requestedUrls: string[] = [];
+    const req = vi.fn(async (url: string): Promise<EgressResponse> => {
+      requestedUrls.push(url);
+      if (url.includes('/v2/account')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          body: Buffer.from(
+            JSON.stringify({
+              data: {
+                first_name: 'Owner',
+                last_name: 'Admin',
+                email: 'admin@acme.test',
+                plan_name: 'Starter',
+              },
+            }),
+            'utf8',
+          ),
+          truncated: false,
+        };
+      }
+      if (url.includes('/v2/companies/find')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          body: Buffer.from(
+            JSON.stringify({
+              data: {
+                name: 'Cong ty Co phan Acme',
+                domain: 'acme.test',
+                description: 'Enterprise B2B supplier',
+                logo: 'https://cdn.example.com/acme.png',
+                location: '123 Nguyen Hue, Q1',
+                site: { phoneNumbers: ['+84 28 3800 1234'] },
+              },
+            }),
+            'utf8',
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        body: Buffer.from(
+          JSON.stringify({
+            data: {
+              name: { fullName: 'Nguyen Van An' },
+              email: 'an@acme.test',
+              employment: { title: 'CEO' },
+            },
+          }),
+          'utf8',
+        ),
+        truncated: false,
+      };
+    });
+
+    const runtime = {
+      query: vi.fn(async () => ({
+        connector: {
+          id: CONNECTOR_ID,
+          preset: 'hunter' as const,
+          name: 'Hunter B2B',
+          endpointUrl: currentEndpointUrl,
+          authMode: 'header' as const,
+          authHeaderName: 'X-API-KEY',
+          maskedKeySuffix: '••••lder',
+          hasSecret: true,
+          enabled: true,
+          lastTestedAt: null,
+          lastTestStatus: 'untested' as const,
+          lastErrorCode: null,
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        },
+        sealedCredential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+        party: currentParty,
+      })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        if (name === 'crm.enrichment.connector.record_test') {
+          return { connectorId: CONNECTOR_ID, status: input.status, testedAt: '2026-12-17T01:00:00.000Z' };
+        }
+        return {
+          stagedCount: (input.candidates as unknown[]).length,
+          deduplicatedCount: 0,
+          items: [],
+        };
+      }),
+    } as unknown as Runtime;
+
+    const service = createEnrichmentConnectorService({ request: req });
+
+    // Default /v2/people/find test hits /v2/account with zero synthetic domain/email params.
+    const testRes = await service.test({ runtime, broker: vault, orgId: ORG_ID, actor: USER }, CONNECTOR_ID);
+    expect(testRes.status).toBe('ok');
+    expect(requestedUrls[0]).toBe('https://api.hunter.io/v2/account');
+
+    // Organization lookup routes to /v2/companies/find?domain=... on the exact same origin.
+    currentParty = {
+      id: PARTY_ID,
+      kind: 'organization',
+      name: 'Cong ty Co phan Acme',
+      email: null,
+      phone: null,
+      website: 'https://www.acme.test/about',
+      taxCode: '0301234567',
+      companyName: null,
+    };
+    const orgLookup = await service.lookup(
+      { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+      { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: true },
+    );
+    expect(orgLookup.status).toBe('ok');
+    expect(requestedUrls[1]).toBe('https://api.hunter.io/v2/companies/find?domain=acme.test');
+    expect(orgLookup.candidates).toEqual([
+      { field: 'phone', value: '+84 28 3800 1234' },
+      { field: 'address', value: '123 Nguyen Hue, Q1' },
+      { field: 'website', value: 'https://acme.test' },
+      { field: 'description', value: 'Enterprise B2B supplier' },
+      { field: 'logo_url', value: 'https://cdn.example.com/acme.png' },
+    ]);
+
+    // Person lookup starting from a /v2/companies/find connector switches to /v2/people/find.
+    currentEndpointUrl = 'https://api.hunter.io/v2/companies/find';
+    currentParty = {
+      id: PARTY_ID,
+      kind: 'person',
+      name: 'Nguyen Van An',
+      email: 'an@acme.test',
+      phone: null,
+      website: null,
+      taxCode: null,
+      companyName: 'Cong ty Co phan Acme',
+    };
+    const personLookup = await service.lookup(
+      { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+      { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: false },
+    );
+    expect(personLookup.status).toBe('ok');
+    expect(requestedUrls[2]).toBe(
+      'https://api.hunter.io/v2/people/find?email=an%40acme.test&domain=acme.test&full_name=Nguyen+Van+An',
+    );
+
+    // Organization missing both website and email domain fails cleanly before egress.
+    currentParty = {
+      id: PARTY_ID,
+      kind: 'organization',
+      name: 'Cong ty Chua Co Domain',
+      email: null,
+      phone: null,
+      website: null,
+      taxCode: null,
+      companyName: null,
+    };
+    await expect(
+      service.lookup(
+        { runtime, broker: vault, orgId: ORG_ID, actor: USER },
+        { connectorId: CONNECTOR_ID, partyId: PARTY_ID, stageProposals: true },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+    expect(requestedUrls).toHaveLength(3);
   });
 
   it('substitutes percent-encoded {taxCode} path templates in vn_registry_openapi test and lookup requests', async () => {

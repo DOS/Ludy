@@ -15986,6 +15986,7 @@ export const en = {
         emptyTitle: 'No BYO connectors configured',
         emptyHint: 'Add a generic HTTPS JSON webhook, Hunter, Apollo, or Vietnam business registry endpoint.',
         adminOnlyHint: 'Only owners or admins can configure API keys. Members can run lookups with enabled connectors.',
+        endpointHidden: 'Endpoint URL hidden from members',
         enabledBadge: 'Active',
         disabledBadge: 'Paused',
         secretMasked: 'Key {suffix}',

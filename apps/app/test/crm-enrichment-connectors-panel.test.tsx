@@ -261,10 +261,16 @@ describe('CrmEnrichmentConnectorsPanel (#9548)', () => {
     expect(htmlVi).toContain('Gợi ý dữ liệu từ nguồn ngoài');
     expect(htmlVi).toContain('an.nguyen@example.com');
 
-    // Non-admin member cannot see admin config buttons, still sees lookup & proposal review queue.
+    // Non-admin member cannot see admin config buttons or endpoint URL, still sees lookup & proposal review queue.
+    testState.connectors = {
+      sealingAvailable: true,
+      items: [sampleConnector({ endpointUrl: '' })],
+    };
     const htmlMember = renderSsr('en', true, false);
     expect(htmlMember).toContain('External enrichment connectors &amp; pending suggestions');
     expect(htmlMember).not.toContain('enrichment-connector-add');
+    expect(htmlMember).not.toContain('https://api.hunter.io');
+    expect(htmlMember).toContain('Endpoint URL hidden from members');
     expect(htmlMember).toContain('enrichment-connector-lookup-');
     expect(htmlMember).toContain('External enrichment suggestions');
 

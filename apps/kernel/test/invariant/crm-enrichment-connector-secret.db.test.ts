@@ -6,8 +6,8 @@
 //   from ludy_app or tenant roles fails, and put/drop refuse plain members or viewers inside an org;
 // - Anti-credential-redirection: crm.enrichment.connector.upsert refuses URL host/path/query changes, authMode changes, or
 //   authHeaderName changes without re-supplying a sealed apiKey, and authMode='none' drops any stored secret row;
-// - Member URL redaction: crm.enrichment.connectors.list returns only the endpoint origin to plain members so capability
-//   paths or unrecognized query parameters stay owner/admin-only;
+// - Member URL redaction: crm.enrichment.connectors.list redacts endpointUrl to '' for plain members so capability
+//   hostnames, subdomains, paths, and unrecognized query parameters stay owner/admin-only;
 // - PDPL erasure on ludy_crm.enrichment_external_proposal: personal_data.erase redacts proposed_value (and mcp_external
 //   source_label) to '[đã xóa]', forces pending rows to 'dismissed', covers retained documented accounting persons, and
 //   blocks later apply with 409 ENRICHMENT_PROPOSAL_ERASED.
@@ -446,7 +446,7 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
     ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
   });
 
-  it('redacts connector paths and query strings from non-admin members in crm.enrichment.connectors.list', async () => {
+  it('redacts connector hostnames, paths, and query strings from non-admin members in crm.enrichment.connectors.list', async () => {
     const owner = await person('url-redact-owner');
     const adminUser = await person('url-redact-admin');
     const member = await person('url-redact-member');
@@ -460,7 +460,8 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
     );
 
     const connectorId = randomUUID();
-    const capabilityUrl = 'https://api.example.com/capability/cap-secret-999?format=json&custom=cap-query';
+    const capabilityUrl =
+      'https://host-cap-secret-888.vendor.example/capability/cap-secret-999?format=json&custom=cap-query';
     await api.execute(
       'crm.enrichment.connector.upsert',
       {
@@ -493,7 +494,9 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
 
     expect(ownerView.items[0]?.endpointUrl).toBe(capabilityUrl);
     expect(adminView.items[0]?.endpointUrl).toBe(capabilityUrl);
-    expect(memberView.items[0]?.endpointUrl).toBe('https://api.example.com');
+    expect(memberView.items[0]?.endpointUrl).toBe('');
+    expect(JSON.stringify(memberView)).not.toContain('host-cap-secret-888');
+    expect(JSON.stringify(memberView)).not.toContain('vendor.example');
     expect(JSON.stringify(memberView)).not.toContain('cap-secret-999');
     expect(JSON.stringify(memberView)).not.toContain('cap-query');
 

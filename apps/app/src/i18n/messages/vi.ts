@@ -16007,6 +16007,7 @@ export const vi = {
         emptyTitle: 'Chưa có trình kết nối nguồn ngoài',
         emptyHint: 'Thêm nguồn HTTPS JSON riêng, Hunter, Apollo hoặc API tra cứu doanh nghiệp Việt Nam.',
         adminOnlyHint: 'Chỉ chủ sở hữu hoặc quản trị viên được cấu hình khóa. Thành viên dùng các nguồn đã bật để tra cứu.',
+        endpointHidden: 'Địa chỉ nguồn được ẩn với thành viên',
         enabledBadge: 'Đang bật',
         disabledBadge: 'Đang tắt',
         secretMasked: 'Khóa {suffix}',

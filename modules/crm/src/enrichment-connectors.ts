@@ -122,13 +122,10 @@ export interface ConnectorExecutionContextOutput {
   } | null;
 }
 
-function redactConnectorEndpointOrigin(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.origin && parsed.origin !== 'null' ? parsed.origin : 'https://redacted.invalid';
-  } catch {
-    return 'https://redacted.invalid';
-  }
+function redactConnectorEndpointForMember(): string {
+  // Never expose configured hostnames, subdomains, paths, or query strings to non-admins
+  // because capability URLs may embed secret tokens inside the host label.
+  return '';
 }
 
 function connectorRowToSummary(row: ConnectorRow, redactEndpointUrl = false): EnrichmentConnectorSummary {
@@ -137,7 +134,7 @@ function connectorRowToSummary(row: ConnectorRow, redactEndpointUrl = false): En
     id: row.id,
     preset: row.preset as EnrichmentConnectorPreset,
     name: row.name,
-    endpointUrl: redactEndpointUrl ? redactConnectorEndpointOrigin(row.endpoint_url) : row.endpoint_url,
+    endpointUrl: redactEndpointUrl ? redactConnectorEndpointForMember() : row.endpoint_url,
     authMode: row.auth_mode as EnrichmentConnectorAuthMode,
     authHeaderName: row.auth_mode === 'header' ? row.auth_header_name : null,
     maskedKeySuffix,
