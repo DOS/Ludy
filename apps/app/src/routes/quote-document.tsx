@@ -5,7 +5,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslations } from 'use-intl';
-import { vietnamToday, type QuoteDocument } from '@ludy/kernel-contract';
+import { isSafeHttpsUrl, vietnamToday, type QuoteDocument } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { ErrorText, isEmailAddress, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -13,7 +14,9 @@ import { apiUrl } from '../lib/api-base.ts';
 import { errorMessage } from '../lib/api.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
 import { usePrintInLight } from '../lib/print.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { quoteTokenOfHash, subscribeToHash } from '../lib/quote-hash.ts';
+import { copyTextToClipboard } from '../lib/sign-hash.ts';
 
 async function load(token: string): Promise<QuoteDocument | null> {
   const res = await fetch(apiUrl('/api/quote/view'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }), credentials: 'omit', referrerPolicy: 'no-referrer' });
@@ -83,7 +86,16 @@ export function QuoteDocumentPage() {
   const doc = page.data;
   const logoUrl = useLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
+  const [vaCopyStatus, setVaCopyStatus] = useState('');
   const money = (value: string) => f.money(value, 'VND');
+  const pc = doc?.paymentCollection ?? null;
+  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid'));
+  const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
+  const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+  const handleCopyVa = async (va: string) => {
+    const ok = await copyTextToClipboard(va);
+    setVaCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+  };
   // Discount and tax columns only when some line has one (#3644); the text lines span what is left.
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
@@ -280,6 +292,95 @@ export function QuoteDocumentPage() {
             <section className="space-y-1 print:break-inside-avoid">
               <h3 className="text-xs font-medium uppercase text-muted-foreground">{t('terms')}</h3>
               <p className="break-words whitespace-pre-line">{doc.terms}</p>
+            </section>
+          )}
+          {showPaymentCollection && pc && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:break-inside-avoid"
+              aria-labelledby="quote-payment-collection-title"
+              data-testid="quote-payment-collection"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="quote-payment-collection-title" className="text-sm font-medium text-foreground">
+                  {t('paymentCollection.title')}
+                </h3>
+                <Badge
+                  variant={pc.status === 'paid' ? 'default' : 'secondary'}
+                  data-testid="quote-payment-collection-status"
+                >
+                  {pc.status === 'paid' ? t('paymentCollection.paidBadge') : t('paymentCollection.pendingBadge')}
+                </Badge>
+              </div>
+              {pc.status === 'paid' && pc.paidAt && (
+                <p className="text-xs text-muted-foreground" data-testid="quote-payment-collection-paid-at">
+                  {t('paymentCollection.paidOn', { date: f.date(vietnamToday(new Date(pc.paidAt))) })}
+                </p>
+              )}
+              {pcQrSvg && pcQrSvg.ok && (
+                <div className="flex flex-col items-center gap-1.5 pt-1">
+                  <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                    <svg
+                      viewBox={pcQrSvg.viewBox}
+                      className="h-48 w-48"
+                      role="img"
+                      aria-label={t('paymentCollection.qrAlt', { number: doc.number })}
+                      shapeRendering="crispEdges"
+                      data-testid="quote-payment-collection-qr"
+                    >
+                      <path d={pcQrSvg.d} fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">{t('paymentCollection.scanHint')}</p>
+                </div>
+              )}
+              <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('paymentCollection.amountLabel')}</dt>
+                  <dd className="font-semibold tabular-nums text-foreground">{money(pc.amount)}</dd>
+                </div>
+                {pc.bankCode && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('paymentCollection.bankCodeLabel')}</dt>
+                    <dd className="font-medium text-foreground">{pc.bankCode}</dd>
+                  </div>
+                )}
+                {pc.virtualAccountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('paymentCollection.vaLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-payment-collection-va">
+                        {pc.virtualAccountNumber}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('paymentCollection.copyVaAria')}
+                        onClick={() => void handleCopyVa(pc.virtualAccountNumber as string)}
+                      >
+                        {t('paymentCollection.copyVaButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {pcPayUrl && (
+                <div className="print:hidden">
+                  <a
+                    href={pcPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${buttonVariants({ size: 'sm' })} min-h-11 sm:min-h-9 motion-reduce:transition-none`}
+                    data-testid="quote-payment-collection-link"
+                  >
+                    {t('paymentCollection.payOnlineButton')}
+                  </a>
+                </div>
+              )}
+              <div role="status" aria-live="polite" className="sr-only" data-testid="quote-payment-collection-copy-status">
+                {vaCopyStatus}
+              </div>
             </section>
           )}
           {doc.seller.bankNote && (

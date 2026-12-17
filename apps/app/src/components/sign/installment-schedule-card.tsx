@@ -5,9 +5,10 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { isSafeHttpsUrl, type PaymentCollectionIntentView } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -158,6 +159,34 @@ export function InstallmentScheduleCard({
     retry: false,
   });
 
+  const paymentCollectionEnabled =
+    hasFinance &&
+    !isConfidential &&
+    typeof orpc.paymentCollection?.listIntents?.queryOptions === 'function';
+  const paymentCollectionQuery = useQuery({
+    ...(paymentCollectionEnabled
+      ? orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } })
+      : {
+          queryKey: ['paymentCollection', 'listIntents', 'disabled'] as const,
+          queryFn: async () => [] as PaymentCollectionIntentView[],
+        }),
+    enabled: paymentCollectionEnabled,
+    retry: false,
+  });
+
+  const collectionIntentByCode = useMemo(() => {
+    const map = new Map<string, PaymentCollectionIntentView>();
+    for (const intent of paymentCollectionQuery.data ?? []) {
+      if (intent.referenceKind !== 'deposit') continue;
+      if (intent.status !== 'pending' && intent.status !== 'paid') continue;
+      const existing = map.get(intent.referenceId);
+      if (!existing || (intent.status === 'paid' && existing.status !== 'paid')) {
+        map.set(intent.referenceId, intent);
+      }
+    }
+    return map;
+  }, [paymentCollectionQuery.data]);
+
   const defaultSeriesId = useMemo(() => {
     const all = seriesQuery.data ?? [];
     const filtered = entityId ? all.filter((s) => s.legalEntityId === entityId) : all;
@@ -181,6 +210,7 @@ export function InstallmentScheduleCard({
   const [remindingItem, setRemindingItem] = useState<SignEnvelopeInstallmentRecordContract | null>(null);
   const [createdDraftIdsByInstallment, setCreatedDraftIdsByInstallment] = useState<Record<string, string>>({});
   const [creatingDraftForId, setCreatingDraftForId] = useState<string | null>(null);
+  const [creatingPaymentLinkForId, setCreatingPaymentLinkForId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [combinedDraftId, setCombinedDraftId] = useState<string | null>(null);
 
@@ -320,6 +350,36 @@ export function InstallmentScheduleCard({
     },
   });
 
+  const createPaymentLinkMutation = useMutation({
+    mutationFn: async (item: SignEnvelopeInstallmentRecordContract) => {
+      setCreatingPaymentLinkForId(item.id);
+      const bankCode = data?.bank?.bankCode?.trim() || undefined;
+      return client.paymentCollection.createIntent({
+        provider: 'sandbox',
+        referenceKind: 'deposit',
+        referenceId: item.paymentCode,
+        ...(resolvedBuyerPartyId ? { partyId: resolvedBuyerPartyId } : {}),
+        amount: item.amount,
+        currency: 'VND',
+        ...(bankCode ? { bankCode } : {}),
+        ...(item.emvcoPayload ? { qrData: item.emvcoPayload } : {}),
+        description: `${item.label} (${item.paymentCode})`.slice(0, 500),
+      });
+    },
+    onSuccess: async () => {
+      toast(t('paymentLinkCreatedToast'), 'success');
+      if (typeof orpc.paymentCollection?.listIntents?.key === 'function') {
+        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listIntents.key() });
+      }
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: () => {
+      setCreatingPaymentLinkForId(null);
+    },
+  });
+
   const vyExtractMutation = useMutation({
     mutationFn: () => {
       const cleanedTotal = effectiveTotalInput.replace(/[,\s._]/g, '').trim();
@@ -438,7 +498,8 @@ export function InstallmentScheduleCard({
     waiveMutation.isPending ||
     setAutoRemindMutation.isPending ||
     createDraftInvoiceMutation.isPending ||
-    createCombinedDraftInvoiceMutation.isPending;
+    createCombinedDraftInvoiceMutation.isPending ||
+    createPaymentLinkMutation.isPending;
 
   const presetLabel = (preset: SignInstallmentPreset): string =>
     preset === '50_50' ? t('preset5050') : preset === '30_40_30' ? t('preset304030') : t('preset3070');
@@ -779,9 +840,11 @@ export function InstallmentScheduleCard({
             ) : null}
 
             {items.map((item) => {
+              const linkedIntent = collectionIntentByCode.get(item.paymentCode) ?? null;
+              const effectiveQr = linkedIntent?.qrData ?? item.emvcoPayload;
               const qrSvg =
-                expandedQrId === item.id && item.emvcoPayload
-                  ? safeQrSvgPath(item.emvcoPayload, SIGN_QR_QUIET_ZONE)
+                expandedQrId === item.id && effectiveQr
+                  ? safeQrSvgPath(effectiveQr, SIGN_QR_QUIET_ZONE)
                   : null;
               const isSelected = selectedIdSet.has(item.id);
               return (
@@ -856,6 +919,15 @@ export function InstallmentScheduleCard({
                           : t('remindedCount', { count: String(item.reminderCount) })}
                       </Badge>
                     ) : null}
+                    {linkedIntent ? (
+                      <Badge
+                        variant={linkedIntent.status === 'paid' ? 'default' : 'secondary'}
+                        className="text-xs font-normal"
+                        data-testid={`sign-installment-collection-badge-${item.seq}`}
+                      >
+                        {linkedIntent.status === 'paid' ? t('collectionPaidBadge') : t('collectionPendingBadge')}
+                      </Badge>
+                    ) : null}
                   </div>
 
                   {canEdit && !isClosed && item.status === 'pending' ? (
@@ -891,16 +963,31 @@ export function InstallmentScheduleCard({
                     >
                       {t('copyCode')}
                     </Button>
-                    {item.emvcoPayload ? (
+                    {effectiveQr ? (
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="min-h-11 sm:min-h-9 text-xs"
+                        className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
                         onClick={() => setExpandedQrId(expandedQrId === item.id ? null : item.id)}
                         data-testid={`sign-installment-qr-toggle-${item.seq}`}
                       >
                         {expandedQrId === item.id ? t('hideQr') : t('showQr')}
+                      </Button>
+                    ) : null}
+                    {hasFinance && canEdit && !isClosed && item.status === 'pending' && !linkedIntent ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
+                        disabled={busy || creatingPaymentLinkForId === item.id}
+                        onClick={() => createPaymentLinkMutation.mutate(item)}
+                        data-testid={`sign-installment-create-payment-link-${item.seq}`}
+                      >
+                        {creatingPaymentLinkForId === item.id
+                          ? t('creatingPaymentLink')
+                          : t('createPaymentLinkButton')}
                       </Button>
                     ) : null}
                     {hasFinance && canEdit && !isClosed && item.status !== 'waived' ? (
@@ -1057,9 +1144,13 @@ export function PublicInstallmentScheduleCard({
           </p>
         ) : null}
         {installments.map((item) => {
+          const pc = item.paymentCollection ?? null;
+          const effectiveQrPayload = (pc && pc.status === 'pending' && pc.qrData) || item.emvcoPayload || null;
+          const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+          const isPaid = item.status === 'paid' || pc?.status === 'paid';
           const qrSvg =
-            expandedSeq === item.seq && item.emvcoPayload
-              ? safeQrSvgPath(item.emvcoPayload, SIGN_QR_QUIET_ZONE)
+            expandedSeq === item.seq && effectiveQrPayload
+              ? safeQrSvgPath(effectiveQrPayload, SIGN_QR_QUIET_ZONE)
               : null;
           return (
             <div
@@ -1079,10 +1170,10 @@ export function PublicInstallmentScheduleCard({
                 </div>
                 <Badge
                   variant={
-                    item.status === 'paid' ? 'default' : item.status === 'waived' ? 'secondary' : 'outline'
+                    isPaid ? 'default' : item.status === 'waived' ? 'secondary' : 'outline'
                   }
                 >
-                  {item.status === 'paid'
+                  {isPaid
                     ? t('statusPaid')
                     : item.status === 'waived'
                       ? t('statusWaived')
@@ -1093,6 +1184,14 @@ export function PublicInstallmentScheduleCard({
                 <span>
                   {t('paymentCodeLabel')}: <span className="font-mono text-foreground">{item.paymentCode}</span>
                 </span>
+                {pc?.virtualAccountNumber ? (
+                  <span>
+                    {t('collectionVaLabel')}:{' '}
+                    <span className="font-mono text-foreground" data-testid={`sign-ceremony-installment-va-${item.seq}`}>
+                      {pc.virtualAccountNumber}
+                    </span>
+                  </span>
+                ) : null}
                 {item.dueDate ? <span>{item.dueDate}</span> : null}
                 {item.dueTrigger ? <span>{item.dueTrigger}</span> : null}
               </div>
@@ -1101,21 +1200,47 @@ export function PublicInstallmentScheduleCard({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9 text-xs"
+                  className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
                   onClick={() => void handleCopy(item.paymentCode)}
                 >
                   {t('copyCode')}
                 </Button>
-                {item.emvcoPayload ? (
+                {pc?.virtualAccountNumber ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="min-h-11 sm:min-h-9 text-xs"
+                    className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
+                    onClick={() => {
+                      void copyTextToClipboard(pc.virtualAccountNumber as string).then((ok) => {
+                        if (ok) toast(t('copiedVaToast'));
+                      });
+                    }}
+                  >
+                    {t('copyVaButton')}
+                  </Button>
+                ) : null}
+                {effectiveQrPayload ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
                     onClick={() => setExpandedSeq(expandedSeq === item.seq ? null : item.seq)}
                   >
                     {expandedSeq === item.seq ? t('hideQr') : t('showQr')}
                   </Button>
+                ) : null}
+                {pcPayUrl ? (
+                  <a
+                    href={pcPayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${buttonVariants({ size: 'sm' })} min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none`}
+                    data-testid={`sign-ceremony-installment-pay-online-${item.seq}`}
+                  >
+                    {t('payOnlineButton')}
+                  </a>
                 ) : null}
               </div>
               {qrSvg && qrSvg.ok ? (

@@ -3,7 +3,13 @@
 // login role; the token is the only credential, a bad, expired or revoked token gets the same answer as an unknown one, and nothing else of the org comes back.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { QUOTE_LOGO_MAX_BYTES, QUOTE_LOGO_TYPES, QUOTE_TOKEN_PATTERN, type QuoteDocument } from '@ludy/kernel-contract';
+import {
+  QUOTE_LOGO_MAX_BYTES,
+  QUOTE_LOGO_TYPES,
+  QUOTE_TOKEN_PATTERN,
+  sanitizePublicPaymentCollection,
+  type QuoteDocument,
+} from '@ludy/kernel-contract';
 import { readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed } from './public-page-gate.ts';
 import { sniffType } from './sniff.ts';
@@ -21,7 +27,13 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
   return runtime.orgless(async (db) => {
     const { rows } = await sql<{ page: QuoteDocument | null }>`SELECT ludy_crm.quote_link_view(${input.data.token}) AS page`.execute(db);
-    return rows[0]?.page ?? null;
+    const page = rows[0]?.page ?? null;
+    if (!page) return null;
+    const { rows: pcRows } = await sql<{ pc: unknown }>`
+      SELECT ludy_crm.quote_link_payment_collection(${input.data.token}) AS pc
+    `.execute(db);
+    const paymentCollection = sanitizePublicPaymentCollection(pcRows[0]?.pc ?? null);
+    return paymentCollection ? { ...page, paymentCollection } : page;
   });
 }
 

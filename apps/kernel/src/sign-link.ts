@@ -24,6 +24,7 @@ import {
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
   parseSignPricingTableComputed,
+  sanitizePublicPaymentCollection,
   serializeSignPricingTableComputed,
   validateSignTextFieldValue,
   zSignPublicCommentInput,
@@ -38,6 +39,7 @@ import {
   zSignPublicViewInput,
   zSignPublicBranding,
   zSignToken,
+  type PublicPaymentCollectionView,
   type SignAttachmentContentType,
   type SignDependencyFieldValue,
   type SignDepositProofContentType,
@@ -427,6 +429,7 @@ function parsePublicInstallmentBank(raw: unknown): SignPublicInstallmentBank | n
 function parsePublicInstallments(
   raw: unknown,
   bank: SignPublicInstallmentBank | null,
+  paymentCollections?: Readonly<Record<string, PublicPaymentCollectionView>>,
 ): SignPublicInstallmentItem[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const items: SignPublicInstallmentItem[] = [];
@@ -451,6 +454,7 @@ function parsePublicInstallments(
             memoToken: e.paymentCode,
           })
         : null;
+    const paymentCollection = paymentCollections?.[e.paymentCode] ?? null;
     items.push({
       seq: e.seq,
       label: e.label,
@@ -463,9 +467,34 @@ function parsePublicInstallments(
       status: e.status,
       paidAt: typeof e.paidAt === 'string' ? e.paidAt : null,
       emvcoPayload,
+      ...(paymentCollection ? { paymentCollection } : {}),
     });
   }
   return items.length > 0 ? items : undefined;
+}
+
+async function loadSignPublicPaymentCollections(
+  runtime: Runtime,
+  tokenHash: string,
+  referenceIds: readonly string[],
+): Promise<Record<string, PublicPaymentCollectionView>> {
+  const uniqueRefs = [...new Set(referenceIds.map((r) => r.trim()).filter((r) => r.length > 0))].slice(0, 50);
+  if (uniqueRefs.length === 0) return {};
+  const rawMap = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ pcs: Record<string, unknown> | null }>`
+      SELECT ludy_sign.public_deposit_payment_collection(${tokenHash}, ${uniqueRefs}::text[]) AS pcs
+    `.execute(db);
+    return rows[0]?.pcs ?? null;
+  });
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const result: Record<string, PublicPaymentCollectionView> = {};
+  for (const [refId, val] of Object.entries(rawMap)) {
+    const clean = sanitizePublicPaymentCollection(val);
+    if (clean) {
+      result[refId] = clean;
+    }
+  }
+  return result;
 }
 
 export async function runSignView(
@@ -505,7 +534,16 @@ export async function runSignView(
   if (view.state === 'ready') {
     const sharedSummary = parseSharedSummary(view.sharedSummary ?? null, view.pageCount);
     const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
-    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
+    const rawInstallments = (view as { installments?: unknown }).installments ?? null;
+    const baseInstallments = parsePublicInstallments(rawInstallments, installmentBank);
+    const paymentCollections = baseInstallments
+      ? await loadSignPublicPaymentCollections(
+          runtime,
+          tokenHash,
+          baseInstallments.map((item) => item.paymentCode),
+        )
+      : {};
+    const installments = parsePublicInstallments(rawInstallments, installmentBank, paymentCollections);
     const normalizedDocs = Array.isArray(view.documents)
       ? view.documents.map((doc) => ({
           ...doc,
@@ -565,9 +603,23 @@ export async function runSignView(
       installmentBank?: unknown;
       installments?: unknown;
     };
-    const deposit = parsePublicDepositSummary(rawCompleted.deposit ?? null);
+    const baseDeposit = parsePublicDepositSummary(rawCompleted.deposit ?? null);
     const installmentBank = parsePublicInstallmentBank(rawCompleted.installmentBank ?? null);
-    const installments = parsePublicInstallments(rawCompleted.installments ?? null, installmentBank);
+    const baseInstallments = parsePublicInstallments(rawCompleted.installments ?? null, installmentBank);
+    const refIds: string[] = [];
+    if (baseDeposit) refIds.push(baseDeposit.memoToken);
+    if (baseInstallments) {
+      for (const item of baseInstallments) refIds.push(item.paymentCode);
+    }
+    const paymentCollections =
+      refIds.length > 0 ? await loadSignPublicPaymentCollections(runtime, tokenHash, refIds) : {};
+    const depositPc = baseDeposit ? paymentCollections[baseDeposit.memoToken] ?? null : null;
+    const deposit = baseDeposit
+      ? depositPc
+        ? { ...baseDeposit, paymentCollection: depositPc }
+        : baseDeposit
+      : null;
+    const installments = parsePublicInstallments(rawCompleted.installments ?? null, installmentBank, paymentCollections);
     const signers = parsePublicSignerProgress(rawCompleted.signers ?? null);
     const completedAt = typeof rawCompleted.completedAt === 'string' ? rawCompleted.completedAt : null;
     const hasSealedPdf = rawCompleted.hasSealedPdf === true;
@@ -1213,7 +1265,15 @@ export async function runSignSubmit(
   if (res.status === 'already_used') return { status: 'already_used' };
   if (res.status === 'error') throwSqlDomainError(res);
 
-  const deposit = parsePublicDepositSummary((res as { deposit?: unknown }).deposit ?? null);
+  const baseDeposit = parsePublicDepositSummary((res as { deposit?: unknown }).deposit ?? null);
+  let deposit = baseDeposit;
+  if (baseDeposit) {
+    const paymentCollections = await loadSignPublicPaymentCollections(runtime, tokenHash, [baseDeposit.memoToken]);
+    const depositPc = paymentCollections[baseDeposit.memoToken] ?? null;
+    if (depositPc) {
+      deposit = { ...baseDeposit, paymentCollection: depositPc };
+    }
+  }
 
   return {
     status: 'ok',
@@ -2237,6 +2297,9 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     signerNoticeNote: typeof obj.signerNoticeNote === 'string' ? obj.signerNoticeNote : null,
     signerProofFilename: typeof obj.signerProofFilename === 'string' ? obj.signerProofFilename : null,
     signerProofSha256: typeof obj.signerProofSha256 === 'string' ? obj.signerProofSha256 : null,
+    ...(sanitizePublicPaymentCollection(obj.paymentCollection)
+      ? { paymentCollection: sanitizePublicPaymentCollection(obj.paymentCollection) }
+      : {}),
   };
 }
 

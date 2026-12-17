@@ -3,6 +3,7 @@
 // quantity is a decimal string, never a number; the totals are computed by the command from the lines (the rule of @ludy/l10n-vn, the one an e-invoice draft
 // uses), never taken from the caller.
 import { z } from 'zod';
+import type { PublicPaymentCollectionView } from './payment-collection.ts';
 import { zId } from './schemas.ts';
 
 // The sets are the product's: the CHECK constraints of ludy_crm.quote say the same (packages/db/test/check-unions.db.test.ts compares them).
@@ -251,6 +252,8 @@ export interface QuoteDocument {
   hasLogo: boolean;
   buyer: { name: string; taxCode: string | null; address: string | null };
   lines: { lineNo: number; kind: QuoteLineKind; description: string; unit: string | null; quantity: string | null; unitPrice: string | null; discountPercent: string; vatRate: string | null; amount: string; vatAmount: string }[];
+  // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
+  paymentCollection?: PublicPaymentCollectionView | null;
 }
 // The token of a public link: 32 random bytes in base64url, 43 characters.
 export const QUOTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;

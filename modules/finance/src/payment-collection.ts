@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
+  PAYMENT_COLLECTION_RECEIVED_EVENT,
   VOUCHER_COMMAND,
   zAssignVirtualAccountInput,
   zCancelPaymentCollectionIntentInput,
@@ -499,10 +500,11 @@ const recordWebhookPayment = defineCommand({
     }
 
     let matchedIntentId: string | null = null;
+    let matchedReferenceKind: 'invoice' | 'quote' | 'deposit' | 'manual' | null = null;
     if (matchedReferenceId || input.accountNumber) {
       const candidates = await ctx.trx
         .selectFrom('ludy_finance.payment_collection_intent')
-        .select(['id', 'amount', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
+        .select(['id', 'amount', 'reference_kind', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('status', '=', 'pending')
@@ -533,6 +535,8 @@ const recordWebhookPayment = defineCommand({
           .executeTakeFirst();
         if (updated) {
           matchedIntentId = exact.id;
+          matchedReferenceKind = exact.reference_kind;
+          matchedReferenceId = matchedReferenceId ?? exact.reference_id;
           matchedPartyId = matchedPartyId ?? exact.party_id;
         }
       }
@@ -576,12 +580,27 @@ const recordWebhookPayment = defineCommand({
       .where('id', '=', inserted.id)
       .execute();
 
+    await ctx.emit(PAYMENT_COLLECTION_RECEIVED_EVENT, {
+      eventId: inserted.id,
+      provider: input.provider,
+      intentId: matchedIntentId,
+      vaAssignmentId: matchedVaId,
+      referenceKind: matchedReferenceKind,
+      referenceId: matchedReferenceId,
+      amount: paidAmount.toFixed(4),
+      currency: input.currency,
+      paidAt: paidAt.toISOString(),
+      proposalId,
+      processingStatus,
+    });
+
     ctx.audit({
       webhook_event_id: inserted.id,
       provider: input.provider,
       external_tx_id: input.externalTxId,
       intent_id: matchedIntentId,
       va_assignment_id: matchedVaId,
+      reference_kind: matchedReferenceKind,
       proposal_id: proposalId,
       processing_status: processingStatus,
       ...(proposalSkippedReason ? { proposal_skipped_reason: proposalSkippedReason } : {}),
