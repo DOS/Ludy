@@ -339,7 +339,7 @@ describe('Meetings URL filter/sort parse, sanitize, serialize, and org reset (#9
 
     // Malformed values are ignored strictly against allowlists.
     const malformed = parseMeetingsFilterUrl(
-      '?q=ok\u0000bad&status=hacked&vis=public&media=pdf&platform=skype&label=bad@email.com&party=not-uuid&deal=123&project=abc&mine=true&open=yes&range=999d&sort=random',
+      '?q=ok\u0000bad&status=hacked&vis=public&media=pdf&platform=skype&label=bad@example.com&party=not-uuid&deal=123&project=abc&mine=true&open=yes&range=999d&sort=random',
     );
     expect(malformed).toEqual({
       filter: { ...EMPTY_MEETING_FILTER, search: 'okbad' },
@@ -775,7 +775,7 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
       expect(copiedTexts).toHaveLength(1);
       expect(copiedTexts[0]).toContain('[15/12/2026] Họp chốt giá Q4: Chốt chiết khấu 5% cho hợp đồng năm.');
       expect(copiedTexts[0]).toContain('[12/12/2026] Họp triển khai: Bàn giao bản beta vào thứ Sáu.');
-      expect(statusEl?.textContent).toBe(viMessages.meetings.decisions.copyListStatus.replace('{count}', '2'));
+      expect(statusEl?.textContent).toBe('Đã sao chép 2 quyết định vào bộ nhớ tạm.');
 
       // Graceful failure handling when clipboard write rejects.
       shouldFailCopy = true;

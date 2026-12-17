@@ -12471,7 +12471,7 @@ export const vi = {
       },
       copyList: 'Sao chép danh sách quyết định',
       copiedList: 'Đã sao chép danh sách quyết định',
-      copyListStatus: 'Đã sao chép {count} quyết định vào bộ nhớ tạm.',
+      copyListStatus: 'Đã sao chép {count, number} quyết định vào bộ nhớ tạm.',
       copyListFailed: 'Không thể sao chép vào bộ nhớ tạm. Hãy thử lại.',
       clear: 'Bỏ các bộ lọc',
       none: 'Chưa có quyết định nào',
