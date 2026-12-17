@@ -24,16 +24,46 @@ interface SideBucket {
   memo: string | null;
 }
 
+function isVatAccount(code: string): boolean {
+  return code.startsWith('133') || code.startsWith('333');
+}
+
+function preferredSettlementPrefixes(vatCode: string): readonly string[] {
+  if (vatCode.startsWith('133')) return ['331', '111', '112', '131'];
+  return ['131', '111', '112', '331'];
+}
+
 function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: number, creditCount: number): string | null {
   if (!debit.memo) return credit.memo;
   if (!credit.memo) return debit.memo;
   if (debit.memo === credit.memo) return debit.memo;
-  const debitIsVat = debit.accountCode.startsWith('133') || debit.accountCode.startsWith('333');
-  const creditIsVat = credit.accountCode.startsWith('133') || credit.accountCode.startsWith('333');
+  const debitIsVat = isVatAccount(debit.accountCode);
+  const creditIsVat = isVatAccount(credit.accountCode);
   if (debitIsVat && !creditIsVat) return debit.memo;
   if (creditIsVat && !debitIsVat) return credit.memo;
   if (debitCount === 1 && creditCount > 1) return credit.memo;
   return debit.memo;
+}
+
+function pairBuckets(
+  d: SideBucket,
+  c: SideBucket,
+  debitCount: number,
+  creditCount: number,
+  currency: string,
+  target: FinanceVoucherPrintPayloadLine[],
+): void {
+  const paired = d.remaining.lessThan(c.remaining) ? d.remaining : c.remaining;
+  if (!paired.greaterThan(0)) return;
+  target.push({
+    debitAccount: d.accountCode,
+    creditAccount: c.accountCode,
+    amount: toMoney(paired),
+    currency,
+    memo: pickPairedMemo(d, c, debitCount, creditCount),
+  });
+  d.remaining = d.remaining.minus(paired);
+  c.remaining = c.remaining.minus(paired);
 }
 
 export function buildVoucherPrintLinesFromJournal(
@@ -55,30 +85,51 @@ export function buildVoucherPrintLinesFromJournal(
     }
   }
 
-  const result: FinanceVoucherPrintPayloadLine[] = [];
+  // Pair VAT lines (133* / 333*) with their settlement/receivable/payable control accounts first
+  // so M-to-N journals with discounts or TT99 521 deductions never pair VAT against deduction accounts.
+  const vatLines: FinanceVoucherPrintPayloadLine[] = [];
+  for (const d of debits) {
+    if (!isVatAccount(d.accountCode) || d.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredSettlementPrefixes(d.accountCode)) {
+      for (const c of credits) {
+        if (d.remaining.lessThanOrEqualTo(0)) break;
+        if (c.remaining.lessThanOrEqualTo(0) || !c.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, vatLines);
+      }
+    }
+  }
+  for (const c of credits) {
+    if (!isVatAccount(c.accountCode) || c.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredSettlementPrefixes(c.accountCode)) {
+      for (const d of debits) {
+        if (c.remaining.lessThanOrEqualTo(0)) break;
+        if (d.remaining.lessThanOrEqualTo(0) || !d.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, vatLines);
+      }
+    }
+  }
+
+  const mainLines: FinanceVoucherPrintPayloadLine[] = [];
   let di = 0;
   let ci = 0;
 
   while (di < debits.length && ci < credits.length) {
     const d = debits[di]!;
     const c = credits[ci]!;
-    const paired = d.remaining.lessThan(c.remaining) ? d.remaining : c.remaining;
-
-    if (paired.greaterThan(0)) {
-      result.push({
-        debitAccount: d.accountCode,
-        creditAccount: c.accountCode,
-        amount: toMoney(paired),
-        currency,
-        memo: pickPairedMemo(d, c, debits.length, credits.length),
-      });
-      d.remaining = d.remaining.minus(paired);
-      c.remaining = c.remaining.minus(paired);
+    if (d.remaining.lessThanOrEqualTo(0)) {
+      di++;
+      continue;
     }
-
+    if (c.remaining.lessThanOrEqualTo(0)) {
+      ci++;
+      continue;
+    }
+    pairBuckets(d, c, debits.length, credits.length, currency, mainLines);
     if (d.remaining.lessThanOrEqualTo(0)) di++;
     if (c.remaining.lessThanOrEqualTo(0)) ci++;
   }
+
+  const result = [...mainLines, ...vatLines];
 
   while (di < debits.length) {
     const d = debits[di++]!;

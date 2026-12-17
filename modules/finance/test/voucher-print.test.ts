@@ -103,9 +103,11 @@ describe('buildVoucherPrintLinesFromJournal', () => {
     const rows = toPrintRows(drafts);
     const lines = buildVoucherPrintLinesFromJournal(rows);
 
-    expect(lines.some((l) => l.debitAccount === '1331' && l.amount === '10')).toBe(true);
-    expect(lines.some((l) => l.creditAccount === '6422' && l.amount === '50')).toBe(true);
-    expect(lines.every((l) => l.debitAccount !== null && l.creditAccount !== null)).toBe(true);
+    expect(lines).toEqual([
+      { debitAccount: '156', creditAccount: '6422', amount: '50', currency: 'VND', memo: 'HĐ mua có chiết khấu' },
+      { debitAccount: '156', creditAccount: '331', amount: '100', currency: 'VND', memo: 'HĐ mua có chiết khấu' },
+      { debitAccount: '1331', creditAccount: '331', amount: '10', currency: 'VND', memo: 'Thuế GTGT HĐ mua có chiết khấu' },
+    ]);
     assertExactAccountTotals(rows, lines);
   });
 
@@ -170,9 +172,11 @@ describe('buildVoucherPrintLinesFromJournal', () => {
     );
     const lines = buildVoucherPrintLinesFromJournal(rows);
 
-    expect(lines.some((l) => l.creditAccount === '3331' && l.amount === '6')).toBe(true);
-    expect(lines.some((l) => l.debitAccount === '521' && l.amount === '40')).toBe(true);
-    expect(lines.every((l) => l.debitAccount !== null && l.creditAccount !== null)).toBe(true);
+    expect(lines).toEqual([
+      { debitAccount: '131', creditAccount: '5111', amount: '60', currency: 'VND', memo: 'HĐ bán có giảm trừ' },
+      { debitAccount: '521', creditAccount: '5111', amount: '40', currency: 'VND', memo: 'HĐ bán có giảm trừ' },
+      { debitAccount: '131', creditAccount: '3331', amount: '6', currency: 'VND', memo: 'Thuế GTGT HĐ bán có giảm trừ' },
+    ]);
     assertExactAccountTotals(rows, lines);
   });
 

@@ -85,7 +85,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             {data.amountInWords && <p><span className="font-medium">{t('inWords')}:</span> {data.amountInWords}</p>}
           </div>
           
-          <Table className="mb-8 border-collapse border border-border w-full text-sm">
+          <Table container={{ className: 'print:overflow-visible' }} className="mb-8 border-collapse border border-border w-full text-sm">
             <TableHeader>
               <TableRow>
                 <TableHead className="text-center border border-border p-2">{t('debit')}</TableHead>
@@ -102,7 +102,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
                   <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
                   <TableCell className="text-right tabular-nums border border-border p-2">{f.money(l.amount, l.currency)}</TableCell>
                   <TableCell className="text-center border border-border p-2">{l.currency}</TableCell>
-                  <TableCell className="border border-border p-2">{l.memo}</TableCell>
+                  <TableCell className="border border-border p-2 whitespace-normal break-words">{l.memo}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
