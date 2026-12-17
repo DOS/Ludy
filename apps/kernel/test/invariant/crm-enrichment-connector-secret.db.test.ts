@@ -9,8 +9,10 @@
 // - Member URL redaction: crm.enrichment.connectors.list redacts endpointUrl to '' for plain members so capability
 //   hostnames, subdomains, paths, and unrecognized query parameters stay owner/admin-only;
 // - PDPL erasure on ludy_crm.enrichment_external_proposal: personal_data.erase redacts proposed_value (and mcp_external
-//   source_label) to '[đã xóa]', forces pending rows to 'dismissed', covers retained documented accounting persons, and
-//   blocks later apply with 409 ENRICHMENT_PROPOSAL_ERASED.
+//   source_label) to '[đã xóa]', forces pending rows to 'dismissed', covers forgotten, retained documented accounting, and
+//   retained contact-point-only persons, and blocks later apply/stage with 409 ENRICHMENT_PROPOSAL_ERASED / PARTY_ERASED;
+// - Human-verified overwrite guard: crm.enrichment.external_proposal.decide refuses overwriting party.verified_at or verified
+//   contact_point fields without explicit confirmOverwriteVerified: true (409 VERIFIED_VALUE_PROTECTED) and checks version.
 // - Worker reseal CAS guard: enrichment_connector_secret_reseal refuses mismatched from_key_id, stale from_sha256, or same-key rewrites.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -505,7 +507,7 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
     ).rejects.toMatchObject({ status: 403 });
   });
 
-  it('redacts external enrichment proposals on PDPL erasure for forgotten and documented accounting persons', async () => {
+  it('redacts external enrichment proposals on PDPL erasure for forgotten, documented accounting, and retained contact-point persons', async () => {
     const owner = await person('pdpl-owner');
     const { orgId } = await createOrg(api, asUser(owner), `PdplInv ${randomUUID().slice(0, 6)}`);
 
@@ -519,8 +521,14 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
       { kind: 'person', name: 'Tran Documented', email: 'documented-pdpl@inv.test' },
       { actor: asUser(owner), orgId },
     );
+    const { partyId: retainedCpPersonId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Le Retained CP', phone: '0901112233' },
+      { actor: asUser(owner), orgId },
+    );
 
-    // Link a purchase document under replica trigger mode so documentedPersonId is retained on books.
+    // Link a purchase document under replica trigger mode so documentedPersonId is retained on books,
+    // and attach a contact_point-only email to retainedCpPersonId (whose party row keeps phone).
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query("SET LOCAL session_replication_role = 'replica'");
@@ -531,6 +539,11 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
         [orgId, randomUUID(), documentedPersonId],
       );
       await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, source_trust)
+         VALUES ($1, $2, $3, 'email', 'retained-cp-pdpl@inv.test', 'external')`,
+        [orgId, randomUUID(), retainedCpPersonId],
+      );
     });
 
     const grantId = randomUUID();
@@ -583,10 +596,25 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
       { partyId: documentedPersonId, field: 'phone', proposedValue: '0900000009', sourceLabel: 'Doc Check' },
       { actor: mcpActor, orgId },
     );
+    const mcpRetainedCp = await api.execute<{ proposalId: string }>(
+      'crm.mcp.enrichment_propose_external',
+      { partyId: retainedCpPersonId, field: 'email', proposedValue: 'retained-cp-pdpl@inv.test', sourceLabel: 'CP Check' },
+      { actor: mcpActor, orgId },
+    );
+    const byoRetainedCpTitle = await api.execute<{ items: Array<{ id: string }> }>(
+      'crm.enrichment.external_proposal.stage',
+      {
+        partyId: retainedCpPersonId,
+        sourceLabel: 'Vendor Directory',
+        candidates: [{ field: 'job_title', proposedValue: 'Operations Lead' }],
+      },
+      { actor: asUser(owner), orgId },
+    );
 
-    // Erase both persons via MFA R3 command and verify both pending & applied proposals are redacted.
+    // Erase all three persons via MFA R3 command and verify both pending & applied proposals are redacted.
     await api.execute('kernel.personal_data.erase', { value: 'regular-pdpl@inv.test' }, { actor: asMfa(owner), orgId });
     await api.execute('kernel.personal_data.erase', { value: 'documented-pdpl@inv.test' }, { actor: asMfa(owner), orgId });
+    await api.execute('kernel.personal_data.erase', { value: 'retained-cp-pdpl@inv.test' }, { actor: asMfa(owner), orgId });
 
     const { rows } = await admin((c) =>
       c.query<{ id: string; source: string; proposed_value: string; source_label: string; status: string }>(
@@ -597,11 +625,13 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
         [orgId],
       ),
     );
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(5);
     expect(rows.every((r) => r.proposed_value === '[đã xóa]' && r.status !== 'pending')).toBe(true);
     expect(rows.filter((r) => r.source === 'mcp_external').every((r) => r.source_label === '[đã xóa]')).toBe(true);
     expect(rows.find((r) => r.id === mcpRegular.proposalId)?.status).toBe('dismissed');
     expect(rows.find((r) => r.id === mcpDoc.proposalId)?.status).toBe('dismissed');
+    expect(rows.find((r) => r.id === mcpRetainedCp.proposalId)?.status).toBe('dismissed');
+    expect(rows.find((r) => r.id === byoRetainedCpTitle.items[0]!.id)?.status).toBe('dismissed');
 
     await expect(
       api.execute(
@@ -610,5 +640,149 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ code: 'ENRICHMENT_PROPOSAL_ERASED', status: 409 });
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.decide',
+        { proposalId: mcpRetainedCp.proposalId, decision: 'apply', expectedPartyVersion: 1 },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ENRICHMENT_PROPOSAL_ERASED', status: 409 });
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.stage',
+        {
+          partyId: retainedCpPersonId,
+          sourceLabel: 'Vendor Directory',
+          candidates: [{ field: 'email', proposedValue: 'retained-cp-pdpl@inv.test' }],
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_ERASED', status: 409 });
+
+    await expect(
+      api.execute(
+        'crm.mcp.enrichment_propose_external',
+        { partyId: retainedCpPersonId, field: 'email', proposedValue: 'retained-cp-pdpl@inv.test', sourceLabel: 'CP Retry' },
+        { actor: mcpActor, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_ERASED', status: 409 });
+  });
+
+  it('refuses overwriting human-verified party or contact-point fields via crm.enrichment.external_proposal.decide without confirmOverwriteVerified', async () => {
+    const owner = await person('verified-owner');
+    const member = await person('verified-member');
+    const { orgId } = await createOrg(api, asUser(owner), `VerifiedInv ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]),
+    );
+
+    // Case 1: party.verified_at set directly on ludy_kernel.party.
+    const { partyId: verifiedPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Pham Verified', email: 'verified-party@inv.test' },
+      { actor: asUser(owner), orgId },
+    );
+    await admin((c) =>
+      c.query('UPDATE ludy_kernel.party SET verified_at = now() WHERE org_id = $1 AND id = $2', [orgId, verifiedPartyId]),
+    );
+
+    const stagedParty = await api.execute<{ items: Array<{ id: string; partyVersion: number }> }>(
+      'crm.enrichment.external_proposal.stage',
+      {
+        partyId: verifiedPartyId,
+        sourceLabel: 'External Directory',
+        candidates: [{ field: 'email', proposedValue: 'new-party@inv.test' }],
+      },
+      { actor: asUser(member), orgId },
+    );
+    const partyProposalId = stagedParty.items[0]!.id;
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.decide',
+        { proposalId: partyProposalId, decision: 'apply', expectedPartyVersion: 1 },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VERIFIED_VALUE_PROTECTED', status: 409 });
+
+    const unchangedParty = await admin((c) =>
+      c.query<{ email: string; version: number }>(
+        'SELECT email, version FROM ludy_kernel.party WHERE org_id = $1 AND id = $2',
+        [orgId, verifiedPartyId],
+      ),
+    );
+    expect(unchangedParty.rows[0]).toEqual({ email: 'verified-party@inv.test', version: 1 });
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.decide',
+        {
+          proposalId: partyProposalId,
+          decision: 'apply',
+          expectedPartyVersion: 99,
+          confirmOverwriteVerified: true,
+        },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_CHANGED', status: 409 });
+
+    const appliedParty = await api.execute<{ status: string; appliedToParty: boolean; partyVersion: number }>(
+      'crm.enrichment.external_proposal.decide',
+      {
+        proposalId: partyProposalId,
+        decision: 'apply',
+        expectedPartyVersion: 1,
+        confirmOverwriteVerified: true,
+      },
+      { actor: asUser(member), orgId },
+    );
+    expect(appliedParty).toMatchObject({ status: 'applied', appliedToParty: true, partyVersion: 2 });
+
+    // Case 2: party.verified_at is NULL, but ludy_kernel.contact_point carries verified_at for email.
+    const { partyId: verifiedCpPartyId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Do Verified CP', email: 'verified-cp@inv.test' },
+      { actor: asUser(owner), orgId },
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.contact_point (org_id, id, party_id, kind, value_norm, verified_at, source_trust)
+         VALUES ($1, $2, $3, 'email', 'verified-cp@inv.test', now(), 'user')`,
+        [orgId, randomUUID(), verifiedCpPartyId],
+      ),
+    );
+
+    const stagedCp = await api.execute<{ items: Array<{ id: string }> }>(
+      'crm.enrichment.external_proposal.stage',
+      {
+        partyId: verifiedCpPartyId,
+        sourceLabel: 'External Directory',
+        candidates: [{ field: 'email', proposedValue: 'override-cp@inv.test' }],
+      },
+      { actor: asUser(member), orgId },
+    );
+    const cpProposalId = stagedCp.items[0]!.id;
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.decide',
+        { proposalId: cpProposalId, decision: 'apply', expectedPartyVersion: 1 },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VERIFIED_VALUE_PROTECTED', status: 409 });
+
+    const appliedCp = await api.execute<{ status: string; appliedToParty: boolean; partyVersion: number }>(
+      'crm.enrichment.external_proposal.decide',
+      {
+        proposalId: cpProposalId,
+        decision: 'apply',
+        expectedPartyVersion: 1,
+        confirmOverwriteVerified: true,
+      },
+      { actor: asUser(member), orgId },
+    );
+    expect(appliedCp).toMatchObject({ status: 'applied', appliedToParty: true, partyVersion: 2 });
   });
 });

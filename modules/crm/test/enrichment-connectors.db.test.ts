@@ -6,8 +6,9 @@
 // - Anti-credential-redirection & egress blocking security invariants live in apps/kernel/test/invariant/;
 // - MCP crm.mcp.enrichment_propose_external runs under sealed mcp_engage_write, stages tainted proposals
 //   WITHOUT .returning(), deduplicates duplicates, leaves party untouched until explicit human decision;
-// - Approval updates ludy_kernel.party cleanly via applyPartyEnrichmentField/commitPartyEnrichmentPatch, respects
-//   verified_at overwrite guard, prevents double decision, avoids copying derived description text onto activity.summary;
+// - Approval updates ludy_kernel.party cleanly via applyPartyEnrichmentField/commitPartyEnrichmentPatch, enforces
+//   optimistic party version checks, prevents double decision, avoids copying derived description text onto
+//   activity.summary (verified_at overwrite guard is pinned in apps/kernel/test/invariant/crm-enrichment-connector-secret.db.test.ts);
 // - PDPL personalDataErase redacts pending/decided proposals to '[đã xóa]' and blocks later apply; org_purge cleans up.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -350,18 +351,13 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
     expect(leakedText).not.toContain(rotatedSecret);
   });
 
-  it('stages MCP external proposals without mutating party, guards verified overwrites, and obeys PDPL erasure & org purge', async () => {
+  it('stages MCP external proposals without mutating party, enforces optimistic version checks, and obeys PDPL erasure & org purge', async () => {
     const o = await orgWithRoles();
     const { partyId } = await execute<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Nguyen Van Minh',
       email: 'old@example.com',
     });
-    // Mark contact as human-verified so overwrite requires explicit confirmOverwriteVerified.
-    await adminPool.query('UPDATE ludy_kernel.party SET verified_at = now() WHERE org_id = $1 AND id = $2', [
-      o.orgId,
-      partyId,
-    ]);
 
     const companyGrant = await insertCompanyGrant(o, ['ludy.read', 'ludy.engage.write'], 'company');
     const readOnlyCompanyGrant = await insertCompanyGrant(o, ['ludy.read'], 'company');
@@ -421,21 +417,12 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
     );
     expect(partyBefore.rows[0]).toEqual({ email: 'old@example.com', version: 1 });
 
-    // Verified overwrite fails without confirmOverwriteVerified: true, enforces optimistic version check, then succeeds.
-    await expect(
-      execute(o, 'crm.enrichment.external_proposal.decide', {
-        proposalId: stagedMcp.proposalId,
-        decision: 'apply',
-        expectedPartyVersion: 1,
-      }),
-    ).rejects.toMatchObject({ code: 'VERIFIED_VALUE_PROTECTED', status: 409 });
-
+    // Approval enforces optimistic version check, then applies cleanly (human-verified overwrite guard is pinned in invariant suite).
     await expect(
       execute(o, 'crm.enrichment.external_proposal.decide', {
         proposalId: stagedMcp.proposalId,
         decision: 'apply',
         expectedPartyVersion: 99,
-        confirmOverwriteVerified: true,
       }),
     ).rejects.toMatchObject({ code: 'PARTY_CHANGED', status: 409 });
 
@@ -446,7 +433,6 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
         proposalId: stagedMcp.proposalId,
         decision: 'apply',
         expectedPartyVersion: 1,
-        confirmOverwriteVerified: true,
       },
       asUser(o.member),
     );
