@@ -102,6 +102,8 @@ vi.mock('../src/lib/api.ts', async () => {
                 );
               }
               if (route === 'meetings.ask.status') return { enabled: false, reason: 'off', estimate: null };
+              if (route === 'meetings.digest.facts') return { days: 7, meetings: [], cut: false, empty: true };
+              if (route === 'meetings.digest.status') return { enabled: false, reason: 'off', estimate: null };
               if (route === 'ai.meter') return { aiOn: false, state: 'none', percent: null, scope: null, resetAt: '2026-12-31T00:00:00.000Z' };
               if (route === 'meetingPlatform.recordings') return [];
               if (route === 'calendar.providers') return [];
@@ -374,19 +376,19 @@ describe('Meetings URL filter/sort parse, sanitize, serialize, and org reset (#9
   });
 
   it('syncMeetingsFilterUrl calls history.replaceState only when URL changes', () => {
-    const savedHistory = (globalThis as { history?: unknown }).history;
-    const savedLocation = (globalThis as { location?: unknown }).location;
     const calls: string[] = [];
     const loc = { pathname: '/acme/meetings', search: '?tool=digest', hash: '' };
-    (globalThis as unknown as { location: typeof loc }).location = loc;
-    (globalThis as unknown as { history: { state: unknown; replaceState: (_s: unknown, _t: string, u: string) => void } }).history = {
-      state: { k: 1 },
-      replaceState: (_s, _t, u) => {
-        calls.push(u);
-        const q = u.indexOf('?');
-        loc.search = q >= 0 ? u.slice(q) : '';
+    vi.stubGlobal('window', {
+      location: loc,
+      history: {
+        state: { k: 1 },
+        replaceState: (_s: unknown, _t: string, u: string) => {
+          calls.push(u);
+          const q = u.indexOf('?');
+          loc.search = q >= 0 ? u.slice(q) : '';
+        },
       },
-    };
+    });
     try {
       syncMeetingsFilterUrl({ filter: { ...EMPTY_MEETING_FILTER, mineOnly: true, dateRange: '7d' }, sort: 'started_desc' });
       expect(calls).toEqual(['/acme/meetings?tool=digest&mine=1&range=7d']);
@@ -394,10 +396,7 @@ describe('Meetings URL filter/sort parse, sanitize, serialize, and org reset (#9
       syncMeetingsFilterUrl({ filter: { ...EMPTY_MEETING_FILTER, mineOnly: true, dateRange: '7d' }, sort: 'started_desc' });
       expect(calls).toHaveLength(1);
     } finally {
-      if (savedHistory !== undefined) (globalThis as { history?: unknown }).history = savedHistory;
-      else delete (globalThis as { history?: unknown }).history;
-      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
-      else delete (globalThis as { location?: unknown }).location;
+      vi.unstubAllGlobals();
     }
   });
 });
@@ -560,7 +559,7 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
       });
       expect(replaceCalls.length).toBe(beforeSearchCalls);
       await act(async () => {
-        searchInput?.dispatchEvent({ type: 'blur', bubbles: false, cancelable: false });
+        searchInput?.dispatchEvent({ type: 'focusout', bubbles: true, cancelable: false });
       });
       expect(loc.search).toContain('q=');
       expect(loc.search).toContain('tool=digest');
@@ -697,17 +696,20 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
 
   it('applies quick date presets to from/to inputs and copies visible decisions with aria-live confirmation and failure handling', async () => {
     const body = domHarness.installScopedDom();
-    const savedNavigator = (globalThis as { navigator?: unknown }).navigator;
+    const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const copiedTexts: string[] = [];
     let shouldFailCopy = false;
-    (globalThis as unknown as { navigator: { clipboard: { writeText: (t: string) => Promise<void> } } }).navigator = {
-      clipboard: {
-        writeText: async (text: string) => {
-          if (shouldFailCopy) throw new Error('clipboard blocked');
-          copiedTexts.push(text);
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: async (text: string) => {
+            if (shouldFailCopy) throw new Error('clipboard blocked');
+            copiedTexts.push(text);
+          },
         },
       },
-    };
+    });
 
     try {
       const container = new FakeDomNode(1, 'div');
@@ -798,7 +800,7 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
       await flushMicrotasks();
       expect(container.querySelector('[data-testid="decisions-copy-list"]')?.textContent).toBe(en.meetings.decisions.copyList);
     } finally {
-      if (savedNavigator !== undefined) (globalThis as { navigator?: unknown }).navigator = savedNavigator;
+      if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator);
       else delete (globalThis as { navigator?: unknown }).navigator;
     }
   });
