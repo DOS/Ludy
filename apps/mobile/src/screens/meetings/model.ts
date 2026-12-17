@@ -1430,6 +1430,9 @@ export type MeetingFailureReasonKey =
   | 'chapters-already-copied'
   | 'chapters-stale'
   | 'draft-chapters-exist'
+  | 'highlight-limit'
+  | 'highlight-not-anchored'
+  | 'highlight-not-found'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1517,6 +1520,9 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.chapters.error.alreadyCopied'
   | 'meetings.detail.chapters.error.stale'
   | 'meetings.detail.chapters.error.draftExists'
+  | 'meetings.detail.highlights.error.limit'
+  | 'meetings.detail.highlights.error.notAnchored'
+  | 'meetings.detail.highlights.error.notFound'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1671,6 +1677,12 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.chapters.error.stale';
     case 'draft-chapters-exist':
       return 'meetings.detail.chapters.error.draftExists';
+    case 'highlight-limit':
+      return 'meetings.detail.highlights.error.limit';
+    case 'highlight-not-anchored':
+      return 'meetings.detail.highlights.error.notAnchored';
+    case 'highlight-not-found':
+      return 'meetings.detail.highlights.error.notFound';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1788,6 +1800,7 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'notes-enhance-preview',
   'chapters',
   'chapters-status',
+  'highlights',
   'context-history',
 ]);
 

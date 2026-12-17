@@ -43,13 +43,16 @@ import { isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
+  addMeetingHighlight,
   createMeetingActionItem,
   deleteMeetingActionItem,
   downloadMeetingTranscriptExport,
   editMeetingActionItem,
   loadMeetingDetail,
+  loadMeetingHighlights,
   loadMeetingOrgMembers,
   loadMeetingTranscript,
+  removeMeetingHighlight,
   renameMeetingTitle,
   type LoadedMeetingDetail,
   type MeetingActionFailureReason,
@@ -59,20 +62,35 @@ import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
+import {
+  canMarkTranscriptLine,
+  covers,
+  ownSingleAt,
+  secondOf,
+  type MeetingHighlights,
+} from './highlights.ts';
 import { MeetingChaptersCard } from './MeetingChaptersCard.tsx';
 import { MeetingContextHistoryCard } from './MeetingContextHistoryCard.tsx';
+import { MeetingHighlightsCard } from './MeetingHighlightsCard.tsx';
 import { MeetingLabelsCard } from './MeetingLabelsCard.tsx';
 import { MeetingLinksCard } from './MeetingLinksCard.tsx';
 import { MeetingNotesCard } from './MeetingNotesCard.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
+import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
-  filterCounts,
-  filterTranscriptSegments,
-  LINE_FILTERS,
-  type LineFilter,
-} from './transcript-filters.ts';
+  aggregateSpeakers,
+  clampMatchIndex,
+  copyOrShareQuoteText,
+  filterTranscriptSegmentsCombined,
+  foldSegmentWords,
+  formatTranscriptQuote,
+  hasActiveTranscriptFilters,
+  markTranscriptMatches,
+  parseSearchTerms,
+  stepMatchIndex,
+} from './transcript-search.ts';
 import {
   actionItemAssigneeSignature,
   attendeeOptionIds,
@@ -117,7 +135,6 @@ import {
   safeMeetingErrorKey,
   selectCleanActionItems,
   shouldCloseMeetingEditors,
-  splitMatchedSnippetParts,
   TRANSCRIPT_WINDOW_STEP,
   updateMeetingTitleInCaches,
   updateTranscriptSearchSpeakerCache,
@@ -728,6 +745,20 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [actionSectionNotice, setActionSectionNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [editorForceCloseSeq, setEditorForceCloseSeq] = useState(0);
   const [activeTranscriptFilter, setActiveTranscriptFilter] = useState<LineFilter | null>(null);
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const [transcriptSearchQuery, setTranscriptSearchQuery] = useState('');
+  const [activeSearchMatchIndex, setActiveSearchMatchIndex] = useState(0);
+  const [searchNavToken, setSearchNavToken] = useState(0);
+  const [copiedSegmentId, setCopiedSegmentId] = useState<string | null>(null);
+  const [transcriptQuoteFeedback, setTranscriptQuoteFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+  const [togglingHighlightSecond, setTogglingHighlightSecond] = useState<number | null>(null);
+  const [highlightFeedback, setHighlightFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
   const [contextJumpSegmentId, setContextJumpSegmentId] = useState<string | null>(null);
   const [exportingTranscriptFormat, setExportingTranscriptFormat] =
     useState<MobileTranscriptExportFormat | null>(null);
@@ -737,6 +768,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   } | null>(null);
   const lastUnavailableCitationRef = useRef<AskVyCitationTarget | null>(null);
   const transcriptExportActingRef = useRef(false);
+  const highlightActingRef = useRef(false);
+  const copiedQuoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeAudioPort = props.audioPlayerPort ?? deviceAudioPlayer;
   const audioSnapshot = useSyncExternalStore(activeAudioPort.subscribe, activeAudioPort.snapshot);
@@ -801,6 +834,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (copiedQuoteTimerRef.current !== null) {
+        clearTimeout(copiedQuoteTimerRef.current);
+        copiedQuoteTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -846,7 +883,20 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setRenameSuccessNotice(null);
     setActionSectionNotice(null);
     transcriptExportActingRef.current = false;
+    highlightActingRef.current = false;
+    if (copiedQuoteTimerRef.current !== null) {
+      clearTimeout(copiedQuoteTimerRef.current);
+      copiedQuoteTimerRef.current = null;
+    }
     setActiveTranscriptFilter(null);
+    setSelectedSpeaker(null);
+    setTranscriptSearchQuery('');
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
+    setCopiedSegmentId(null);
+    setTranscriptQuoteFeedback(null);
+    setTogglingHighlightSecond(null);
+    setHighlightFeedback(null);
     setContextJumpSegmentId(null);
     setExportingTranscriptFormat(null);
     setTranscriptExportFeedback(null);
@@ -1172,14 +1222,111 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const accessRevoked = isModuleDisabled || isNotFound || isAuthError;
 
   const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
+  const highlightsQueryKey = useMemo(
+    () => ['meetings', 'highlights', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+  const shouldLoadHighlights =
+    role !== 'viewer' &&
+    !effectiveReadOnly &&
+    !accessRevoked &&
+    Boolean(liveData?.meeting) &&
+    Boolean(meeting?.hasTranscript || transcriptSegments.length > 0);
+  const highlightsQuery = useQuery<
+    MeetingHighlights,
+    Error & { reason?: MeetingActionFailureReason; retryAfterSeconds?: number | null }
+  >({
+    queryKey: highlightsQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadMeetingHighlights(
+        {
+          client,
+          isOffline: effectiveReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { meetingId, role },
+      );
+
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+
+      return outcome.value;
+    },
+    enabled: shouldLoadHighlights,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const meetingHighlights = useMemo(
+    () => highlightsQuery.data?.highlights ?? [],
+    [highlightsQuery.data],
+  );
+
+  const preFoldedSegmentWords = useMemo(
+    () => transcriptSegments.map((seg) => foldSegmentWords(seg.text)),
+    [transcriptSegments],
+  );
   const transcriptFilterCounts = useMemo(
     () => filterCounts(transcriptSegments),
     [transcriptSegments],
   );
-  const filteredTranscriptSegments = useMemo(
-    () => filterTranscriptSegments(transcriptSegments, activeTranscriptFilter),
-    [transcriptSegments, activeTranscriptFilter],
+  const transcriptSpeakers = useMemo(
+    () => aggregateSpeakers(transcriptSegments),
+    [transcriptSegments],
   );
+  const effectiveSpeaker = useMemo(
+    () =>
+      selectedSpeaker !== null && transcriptSpeakers.some((s) => s.label === selectedSpeaker)
+        ? selectedSpeaker
+        : null,
+    [selectedSpeaker, transcriptSpeakers],
+  );
+  const searchTerms = useMemo(
+    () => parseSearchTerms(transcriptSearchQuery),
+    [transcriptSearchQuery],
+  );
+  const hasSearchQuery = searchTerms.length > 0;
+  const isAnyTranscriptFilterActive = hasActiveTranscriptFilters({
+    lineFilter: activeTranscriptFilter,
+    speaker: effectiveSpeaker,
+    query: transcriptSearchQuery,
+  });
+  const filteredTranscriptSegments = useMemo(
+    () =>
+      filterTranscriptSegmentsCombined(
+        transcriptSegments,
+        {
+          lineFilter: activeTranscriptFilter,
+          speaker: effectiveSpeaker,
+          query: transcriptSearchQuery,
+        },
+        preFoldedSegmentWords,
+      ),
+    [
+      transcriptSegments,
+      activeTranscriptFilter,
+      effectiveSpeaker,
+      transcriptSearchQuery,
+      preFoldedSegmentWords,
+    ],
+  );
+  const clampedMatchIndex = clampMatchIndex(
+    activeSearchMatchIndex,
+    filteredTranscriptSegments.length,
+  );
+  const activeSearchMatchSegmentId =
+    hasSearchQuery && filteredTranscriptSegments.length > 0
+      ? (filteredTranscriptSegments[clampedMatchIndex]?.id ?? null)
+      : null;
   const transcriptSignature = useMemo(
     () => buildTranscriptContentSignature(transcript),
     [transcript],
@@ -1364,17 +1511,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const transcriptWindow = useMemo(
     () =>
       buildTranscriptWindow(filteredTranscriptSegments, {
-        focusedSegmentId:
-          activeTranscriptFilter === null
-            ? (resolvedContextJumpSegmentId ?? resolvedFocusedSegmentId)
-            : null,
-        activeSegmentId: activeTranscriptFilter === null ? windowAnchorSegmentId : null,
+        focusedSegmentId: !isAnyTranscriptFilterActive
+          ? (resolvedContextJumpSegmentId ?? resolvedFocusedSegmentId)
+          : null,
+        activeSegmentId: windowAnchorSegmentId,
         extraBefore,
         extraAfter,
       }),
     [
       filteredTranscriptSegments,
-      activeTranscriptFilter,
+      isAnyTranscriptFilterActive,
       resolvedContextJumpSegmentId,
       resolvedFocusedSegmentId,
       windowAnchorSegmentId,
@@ -1419,7 +1565,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   useEffect(() => {
     if (
-      activeTranscriptFilter !== null ||
+      isAnyTranscriptFilterActive ||
       !autoFollow ||
       audioSnapshot.status !== 'playing' ||
       activeSegmentIndex < 0 ||
@@ -1435,7 +1581,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       maybeScrollToSegmentId(activeSegmentId);
     }
   }, [
-    activeTranscriptFilter,
+    isAnyTranscriptFilterActive,
     autoFollow,
     audioSnapshot.status,
     activeSegmentIndex,
@@ -1444,17 +1590,47 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     transcriptWindow.endIndex,
   ]);
 
-  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameReadableTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
     return (
       mountedRef.current &&
       scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
-      !cur.readOnly &&
       cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
     );
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      isSameTenantSessionEpoch(startEpoch)
+    );
+  }
+
+  function clearAllTranscriptFilters() {
+    setActiveTranscriptFilter(null);
+    setSelectedSpeaker(null);
+    setTranscriptSearchQuery('');
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
   }
 
   function handleAudioActionOutcome(
@@ -1498,16 +1674,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const targetSeg = targetIdx >= 0 ? transcriptSegments[targetIdx] : undefined;
       if (targetSeg) {
         setContextJumpSegmentId(null);
-        if (activeTranscriptFilter !== null) {
+        if (isAnyTranscriptFilterActive) {
           segmentYMapRef.current = {};
-          setActiveTranscriptFilter(null);
+          clearAllTranscriptFilters();
           setExtraBefore(0);
           setExtraAfter(0);
         }
         setAutoFollow(true);
         lastAutoScrolledIdRef.current = null;
         if (
-          activeTranscriptFilter !== null ||
+          isAnyTranscriptFilterActive ||
           targetIdx < transcriptWindow.startIndex ||
           targetIdx >= transcriptWindow.endIndex
         ) {
@@ -1533,13 +1709,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       if (targetSeg) {
         setCitedSegmentId(targetSeg.id);
         setContextJumpSegmentId(null);
-        if (activeTranscriptFilter !== null) {
+        if (isAnyTranscriptFilterActive) {
           const preservedTopY =
             targetIdx === 0 && segmentYMapRef.current[targetSeg.id] === 0
               ? { [targetSeg.id]: 0 }
               : {};
           segmentYMapRef.current = preservedTopY;
-          setActiveTranscriptFilter(null);
+          clearAllTranscriptFilters();
           setExtraBefore(0);
           setExtraAfter(0);
         }
@@ -1551,7 +1727,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           setAutoFollow(false);
         }
         if (
-          activeTranscriptFilter !== null ||
+          isAnyTranscriptFilterActive ||
           targetIdx < transcriptWindow.startIndex ||
           targetIdx >= transcriptWindow.endIndex
         ) {
@@ -1634,7 +1810,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
-    setActiveTranscriptFilter(null);
+    clearAllTranscriptFilters();
     setContextJumpSegmentId(null);
     setAutoFollow(false);
     setWindowAnchorSegmentId(null);
@@ -1644,25 +1820,81 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleToggleTranscriptFilter(filter: LineFilter) {
-    segmentYMapRef.current = {};
     pendingScrollSegmentIdRef.current = null;
     setContextJumpSegmentId(null);
     setExtraBefore(0);
     setExtraAfter(0);
     setWindowAnchorSegmentId(null);
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
     setActiveTranscriptFilter((prev) => (prev === filter ? null : filter));
   }
 
+  function handleSelectTranscriptSpeaker(speakerLabel: string | null) {
+    if (speakerLabel === null && selectedSpeaker === null) return;
+    pendingScrollSegmentIdRef.current = null;
+    setContextJumpSegmentId(null);
+    setExtraBefore(0);
+    setExtraAfter(0);
+    setWindowAnchorSegmentId(null);
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
+    setSelectedSpeaker((prev) => (prev === speakerLabel ? null : speakerLabel));
+  }
+
+  function handleChangeTranscriptSearch(nextQuery: string) {
+    pendingScrollSegmentIdRef.current = null;
+    setContextJumpSegmentId(null);
+    setExtraBefore(0);
+    setExtraAfter(0);
+    setWindowAnchorSegmentId(null);
+    setTranscriptSearchQuery(nextQuery);
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
+  }
+
+  function handleClearTranscriptSearch() {
+    pendingScrollSegmentIdRef.current = null;
+    setTranscriptSearchQuery('');
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
+    setWindowAnchorSegmentId(null);
+    setExtraBefore(0);
+    setExtraAfter(0);
+  }
+
+  function handleStepTranscriptSearchMatch(delta: -1 | 1) {
+    if (!hasSearchQuery || filteredTranscriptSegments.length === 0) return;
+    const nextIdx = stepMatchIndex(clampedMatchIndex, delta, filteredTranscriptSegments.length);
+    const targetSeg = filteredTranscriptSegments[nextIdx];
+    setActiveSearchMatchIndex(nextIdx);
+    setSearchNavToken((n) => n + 1);
+    setAutoFollow(false);
+    userScrolledRef.current = false;
+    if (targetSeg) {
+      if (nextIdx < transcriptWindow.startIndex || nextIdx >= transcriptWindow.endIndex) {
+        segmentYMapRef.current = {};
+        setExtraBefore(0);
+        setExtraAfter(0);
+        pendingScrollSegmentIdRef.current = targetSeg.id;
+        setWindowAnchorSegmentId(targetSeg.id);
+      } else if (!maybeScrollToSegmentId(targetSeg.id)) {
+        pendingScrollSegmentIdRef.current = targetSeg.id;
+      }
+    }
+  }
+
   function handleClearTranscriptFilter() {
-    segmentYMapRef.current = {};
-    setActiveTranscriptFilter(null);
+    pendingScrollSegmentIdRef.current = null;
+    clearAllTranscriptFilters();
+    setWindowAnchorSegmentId(null);
     setExtraBefore(0);
     setExtraAfter(0);
   }
 
   function handleViewSegmentInContext(segmentId: string) {
     segmentYMapRef.current = {};
-    setActiveTranscriptFilter(null);
+    clearAllTranscriptFilters();
     setContextJumpSegmentId(segmentId);
     setAutoFollow(false);
     setExtraBefore(0);
@@ -1673,25 +1905,183 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setWindowAnchorSegmentId(segmentId);
   }
 
+  async function handleCopyTranscriptQuote(segment: MeetingTranscriptSegment) {
+    if (!mountedRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const quote = formatTranscriptQuote(segment);
+    const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
+    const outcome = await copyOrShareQuoteText(quote, activeSharePort, meeting?.title ?? undefined);
+    if (!isSameReadableTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    if (outcome === 'copied') {
+      setCopiedSegmentId(segment.id);
+      setTranscriptQuoteFeedback({
+        tone: 'info',
+        text: t('meetings.detail.transcript.quoteCopiedAt', { time: timeLabel }),
+      });
+      if (copiedQuoteTimerRef.current !== null) {
+        clearTimeout(copiedQuoteTimerRef.current);
+      }
+      copiedQuoteTimerRef.current = setTimeout(() => {
+        copiedQuoteTimerRef.current = null;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setCopiedSegmentId((prev) => (prev === segment.id ? null : prev));
+        }
+      }, 2000);
+    } else if (outcome === 'shared') {
+      setTranscriptQuoteFeedback({
+        tone: 'info',
+        text: t('meetings.detail.transcript.quoteSharedAt', { time: timeLabel }),
+      });
+    } else if (outcome === 'dismissed') {
+      setTranscriptQuoteFeedback(null);
+    } else {
+      setTranscriptQuoteFeedback({
+        tone: 'danger',
+        text: t('meetings.detail.transcript.quoteCopyFailed'),
+      });
+    }
+  }
+
+  async function handleToggleLineHighlight(segment: MeetingTranscriptSegment) {
+    if (!mountedRef.current || highlightActingRef.current || effectiveReadOnly || accessRevoked) {
+      return;
+    }
+    if (
+      !canMarkTranscriptLine({
+        role,
+        segmentStage: segment.stage,
+        startSeconds: segment.startSeconds,
+        isReadOnly: effectiveReadOnly,
+        accessRevoked,
+      })
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const targetSecond = secondOf(segment.startSeconds);
+    const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
+    const existing = ownSingleAt(meetingHighlights, segment.startSeconds);
+    highlightActingRef.current = true;
+    setTogglingHighlightSecond(targetSecond);
+    setHighlightFeedback(null);
+
+    try {
+      const outcome = existing
+        ? await removeMeetingHighlight(
+            {
+              client,
+              isOffline: effectiveReadOnly,
+              onKernelError: (err) => void session.reportKernelError(err),
+            },
+            {
+              meetingId,
+              highlightId: existing.id,
+              role,
+              isRecorder: effectiveIsRecorder,
+              mine: true,
+            },
+          )
+        : await addMeetingHighlight(
+            {
+              client,
+              isOffline: effectiveReadOnly,
+              onKernelError: (err) => void session.reportKernelError(err),
+            },
+            {
+              meetingId,
+              startSeconds: targetSecond,
+              endSeconds: targetSecond,
+              role,
+            },
+          );
+
+      if (!isSameTenantSessionEpoch(startEpoch)) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'highlight-not-found') {
+          await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
+        }
+        if (!isSameTenantEpoch(activeScope, startEpoch)) {
+          return;
+        }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        setHighlightFeedback({
+          tone: 'danger',
+          text: formatMeetingOutcomeMessage(outcome),
+        });
+        return;
+      }
+
+      await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      if (existing) {
+        setHighlightFeedback({
+          tone: 'info',
+          text: t('meetings.detail.highlights.removedSuccess'),
+        });
+      } else {
+        const created = 'created' in outcome.value ? outcome.value.created : true;
+        setHighlightFeedback({
+          tone: 'info',
+          text: created
+            ? t('meetings.detail.highlights.markedSuccess', { time: timeLabel })
+            : t('meetings.detail.highlights.alreadyMarked', { time: timeLabel }),
+        });
+      }
+    } finally {
+      if (scopeRef.current === activeScope) {
+        highlightActingRef.current = false;
+        if (mountedRef.current) {
+          setTogglingHighlightSecond(null);
+        }
+      }
+    }
+  }
+
   useEffect(() => {
-    if (activeTranscriptFilter !== null || !resolvedContextJumpSegmentId) return;
+    if (!hasSearchQuery || searchNavToken === 0 || !activeSearchMatchSegmentId) return;
+    if (
+      pendingScrollSegmentIdRef.current === activeSearchMatchSegmentId &&
+      maybeScrollToSegmentId(activeSearchMatchSegmentId)
+    ) {
+      pendingScrollSegmentIdRef.current = null;
+    }
+  }, [hasSearchQuery, searchNavToken, activeSearchMatchSegmentId, transcriptWindow.items]);
+
+  useEffect(() => {
+    if (isAnyTranscriptFilterActive || !resolvedContextJumpSegmentId) return;
     if (
       pendingScrollSegmentIdRef.current === resolvedContextJumpSegmentId &&
       maybeScrollToSegmentId(resolvedContextJumpSegmentId)
     ) {
       pendingScrollSegmentIdRef.current = null;
     }
-  }, [activeTranscriptFilter, resolvedContextJumpSegmentId, transcriptWindow.items]);
+  }, [isAnyTranscriptFilterActive, resolvedContextJumpSegmentId, transcriptWindow.items]);
 
   useEffect(() => {
-    if (activeTranscriptFilter !== null || !citedSegmentId) return;
+    if (isAnyTranscriptFilterActive || !citedSegmentId) return;
     if (
       pendingScrollSegmentIdRef.current === citedSegmentId &&
       maybeScrollToSegmentId(citedSegmentId)
     ) {
       pendingScrollSegmentIdRef.current = null;
     }
-  }, [activeTranscriptFilter, citedSegmentId, transcriptWindow.items]);
+  }, [isAnyTranscriptFilterActive, citedSegmentId, transcriptWindow.items]);
 
   async function handleExportTranscript(format: MobileTranscriptExportFormat) {
     if (!mountedRef.current || transcriptExportActingRef.current || !canExportTranscript) return;
@@ -1780,9 +2170,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
     setContextJumpSegmentId(null);
     if (resolved.segmentId) {
-      if (activeTranscriptFilter !== null) {
+      if (isAnyTranscriptFilterActive) {
         segmentYMapRef.current = {};
-        setActiveTranscriptFilter(null);
+        clearAllTranscriptFilters();
         setExtraBefore(0);
         setExtraAfter(0);
       }
@@ -1793,7 +2183,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
       if (targetIdx >= 0) {
         if (
-          activeTranscriptFilter !== null ||
+          isAnyTranscriptFilterActive ||
           targetIdx < transcriptWindow.startIndex ||
           targetIdx >= transcriptWindow.endIndex
         ) {
@@ -2054,6 +2444,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
         exact: true,
       }),
+      qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true }),
     ]);
   }
 
@@ -2108,6 +2499,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    void qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
   }
 
   const minutesView = useMemo(
@@ -3408,6 +3800,28 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             />
           ) : null}
 
+          {role !== 'viewer' ? (
+            <MeetingHighlightsCard
+              key={`highlights:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              isRecorder={effectiveIsRecorder}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              transcriptSegments={transcriptSegments}
+              transcriptHasError={transcriptQuery.isError}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              sharePort={activeSharePort}
+              onJumpToHighlight={handleJumpToChapter}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
           <View
             onLayout={(event) => {
               transcriptCardYRef.current = event.nativeEvent.layout.y;
@@ -3495,6 +3909,67 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   <Body tone="muted">{t('meetings.detail.speaker.tapHint')}</Body>
                 ) : null}
 
+                <View style={{ gap: 8 }}>
+                  <TextInput
+                    accessibilityLabel={t('meetings.detail.transcript.search.label')}
+                    placeholder={t('meetings.detail.transcript.search.placeholder')}
+                    placeholderTextColor={palette.muted}
+                    value={transcriptSearchQuery}
+                    onChangeText={handleChangeTranscriptSearch}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    returnKeyType="search"
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: palette.border,
+                        backgroundColor: palette.background,
+                      },
+                    ]}
+                  />
+                  {transcriptSearchQuery !== '' ? (
+                    <View style={[styles.actionsRow, { alignItems: 'center' }]}>
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={[styles.meta, { color: palette.text, fontWeight: '600' }]}
+                      >
+                        {hasSearchQuery
+                          ? filteredTranscriptSegments.length > 0
+                            ? t('meetings.detail.transcript.search.matchCount', {
+                                current: String(clampedMatchIndex + 1),
+                                total: String(filteredTranscriptSegments.length),
+                              })
+                            : t('meetings.detail.transcript.search.noMatches')
+                          : t('meetings.detail.transcript.filter.matchCount', {
+                              count: String(filteredTranscriptSegments.length),
+                            })}
+                      </Text>
+                      {hasSearchQuery ? (
+                        <>
+                          <SecondaryButton
+                            label={t('meetings.detail.transcript.search.prev')}
+                            accessibilityLabel={t('meetings.detail.transcript.search.prevA11y')}
+                            disabled={filteredTranscriptSegments.length === 0}
+                            onPress={() => handleStepTranscriptSearchMatch(-1)}
+                          />
+                          <SecondaryButton
+                            label={t('meetings.detail.transcript.search.next')}
+                            accessibilityLabel={t('meetings.detail.transcript.search.nextA11y')}
+                            disabled={filteredTranscriptSegments.length === 0}
+                            onPress={() => handleStepTranscriptSearchMatch(1)}
+                          />
+                        </>
+                      ) : null}
+                      <SecondaryButton
+                        label={t('meetings.detail.transcript.search.clear')}
+                        accessibilityLabel={t('meetings.detail.transcript.search.clearA11y')}
+                        onPress={handleClearTranscriptSearch}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+
                 <View
                   accessibilityLabel={t('meetings.detail.transcript.filter.groupLabel')}
                   style={{ gap: 6 }}
@@ -3525,19 +4000,58 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       );
                     })}
                   </View>
+
+                  {transcriptSpeakers.length >= 2 ? (
+                    <View
+                      accessibilityLabel={t('meetings.detail.transcript.speakerFilter.groupLabel')}
+                      style={styles.actionsRow}
+                    >
+                      <ChoiceChip
+                        label={t('meetings.detail.transcript.speakerFilter.all', {
+                          count: String(transcriptSegments.length),
+                        })}
+                        accessibilityLabel={t('meetings.detail.transcript.speakerFilter.allA11y', {
+                          count: String(transcriptSegments.length),
+                        })}
+                        selected={effectiveSpeaker === null}
+                        onPress={() => handleSelectTranscriptSpeaker(null)}
+                      />
+                      {transcriptSpeakers.map((speaker) => (
+                        <ChoiceChip
+                          key={speaker.label}
+                          label={t('meetings.detail.transcript.speakerFilter.chip', {
+                            label: speaker.label,
+                            count: String(speaker.count),
+                          })}
+                          accessibilityLabel={t('meetings.detail.transcript.speakerFilter.chipA11y', {
+                            label: speaker.label,
+                            count: String(speaker.count),
+                          })}
+                          selected={effectiveSpeaker === speaker.label}
+                          onPress={() => handleSelectTranscriptSpeaker(speaker.label)}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
+
                   <Text
                     accessibilityLiveRegion="polite"
                     style={[styles.meta, { color: palette.muted }]}
                   >
-                    {activeTranscriptFilter !== null
+                    {isAnyTranscriptFilterActive
                       ? filteredTranscriptSegments.length === 0
                         ? t('meetings.detail.transcript.filter.noMatches')
-                        : t('meetings.detail.transcript.filter.matchCount', {
-                            count: String(filteredTranscriptSegments.length),
-                          })
+                        : effectiveSpeaker !== null && activeTranscriptFilter === null && !hasSearchQuery
+                          ? t('meetings.detail.transcript.speakerFilter.showing', {
+                              speaker: effectiveSpeaker,
+                              count: String(filteredTranscriptSegments.length),
+                            })
+                          : t('meetings.detail.transcript.filter.matchCount', {
+                              count: String(filteredTranscriptSegments.length),
+                            })
                       : t('meetings.detail.transcript.filter.localNote')}
                   </Text>
-                  {activeTranscriptFilter !== null ? (
+                  {isAnyTranscriptFilterActive ? (
                     <View style={{ alignSelf: 'flex-start' }}>
                       <SecondaryButton
                         label={t('meetings.detail.transcript.filter.clearFilter')}
@@ -3546,6 +4060,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     </View>
                   ) : null}
                 </View>
+
+                {transcriptQuoteFeedback ? (
+                  <Banner tone={transcriptQuoteFeedback.tone}>
+                    <Body tone={transcriptQuoteFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                      {transcriptQuoteFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {highlightFeedback ? (
+                  <Banner tone={highlightFeedback.tone}>
+                    <Body tone={highlightFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                      {highlightFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
 
                 {canExportTranscript ? (
                   <View
@@ -3624,11 +4154,34 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 {transcriptWindow.items.map((segment) => {
                   const isFocused = resolvedFocusedSegmentId === segment.id;
                   const isContextJump =
-                    activeTranscriptFilter === null && resolvedContextJumpSegmentId === segment.id;
+                    !isAnyTranscriptFilterActive && resolvedContextJumpSegmentId === segment.id;
                   const isActiveSegment = activeSegmentId === segment.id;
                   const isCitedSegment = citedSegmentId !== null && citedSegmentId === segment.id;
+                  const isActiveSearchMatch =
+                    activeSearchMatchSegmentId !== null && activeSearchMatchSegmentId === segment.id;
+                  const isHighlightedLine =
+                    segment.stage === 'published' &&
+                    meetingHighlights.some((h) => covers(h, segment.startSeconds));
+                  const ownSingleMark =
+                    segment.stage === 'published'
+                      ? ownSingleAt(meetingHighlights, segment.startSeconds)
+                      : undefined;
+                  const canBookmarkLine = canMarkTranscriptLine({
+                    role,
+                    segmentStage: segment.stage,
+                    startSeconds: segment.startSeconds,
+                    isReadOnly: effectiveReadOnly,
+                    accessRevoked,
+                  });
+                  const lineSecond = secondOf(segment.startSeconds);
+                  const isTogglingThisLine = togglingHighlightSecond === lineSecond;
+                  const isCopiedLine = copiedSegmentId === segment.id;
                   const highlighted =
-                    isFocused || isContextJump || isActiveSegment || isCitedSegment;
+                    isFocused ||
+                    isContextJump ||
+                    isActiveSegment ||
+                    isCitedSegment ||
+                    isActiveSearchMatch;
                   const canRenameRowSpeaker = canRenameMeetingSpeaker({
                     role,
                     isRecorder: effectiveIsRecorder,
@@ -3637,10 +4190,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     isReadOnly: effectiveReadOnly,
                   });
                   const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
-                  const textParts =
-                    isFocused && initialSearchQuery
-                      ? splitMatchedSnippetParts(segment.text, initialSearchQuery)
+                  const activeHighlightQuery = hasSearchQuery
+                    ? transcriptSearchQuery
+                    : isFocused && initialSearchQuery
+                      ? initialSearchQuery
                       : null;
+                  const textParts = activeHighlightQuery
+                    ? markTranscriptMatches(segment.text, activeHighlightQuery)
+                    : null;
 
                   return (
                     <View
@@ -3719,6 +4276,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         {isCitedSegment && !isFocused && !isContextJump ? (
                           <Badge label={t('meetings.detail.ask.citedBadge')} tone="info" />
                         ) : null}
+                        {isActiveSearchMatch && !isFocused ? (
+                          <Badge
+                            label={t('meetings.detail.transcript.search.activeMatchBadge')}
+                            tone="warn"
+                          />
+                        ) : null}
+                        {isHighlightedLine ? (
+                          <Badge label={t('meetings.detail.highlights.badge')} tone="warn" />
+                        ) : null}
                         {segment.corrected ? (
                           <Badge label={t('meetings.detail.transcriptCorrectedBadge')} tone="info" />
                         ) : null}
@@ -3784,8 +4350,76 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                             : segment.text}
                         </Text>
                       </View>
-                      {activeTranscriptFilter !== null ? (
-                        <View style={{ alignSelf: 'flex-start', marginTop: 4 }}>
+                      <View style={[styles.actionsRow, { marginTop: 4 }]}>
+                        <SecondaryButton
+                          label={
+                            isCopiedLine
+                              ? t('meetings.detail.transcript.copiedQuote')
+                              : t('meetings.detail.transcript.copyQuote')
+                          }
+                          accessibilityLabel={
+                            isCopiedLine
+                              ? t('meetings.detail.transcript.copiedQuoteLineA11y', {
+                                  time: timeLabel,
+                                })
+                              : t('meetings.detail.transcript.copyQuoteLineA11y', {
+                                  time: timeLabel,
+                                })
+                          }
+                          onPress={() => void handleCopyTranscriptQuote(segment)}
+                        />
+                        {canBookmarkLine ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={
+                              ownSingleMark
+                                ? t('meetings.detail.highlights.unmarkLineA11y', {
+                                    time: timeLabel,
+                                  })
+                                : t('meetings.detail.highlights.markLineA11y', {
+                                    time: timeLabel,
+                                  })
+                            }
+                            accessibilityState={{
+                              selected: Boolean(ownSingleMark),
+                              disabled: togglingHighlightSecond !== null,
+                              busy: isTogglingThisLine,
+                            }}
+                            disabled={togglingHighlightSecond !== null}
+                            onPress={() => void handleToggleLineHighlight(segment)}
+                            style={[
+                              styles.secondaryButton,
+                              {
+                                backgroundColor: ownSingleMark
+                                  ? palette.primary
+                                  : palette.surface,
+                                borderColor: ownSingleMark ? palette.primary : palette.border,
+                                opacity: togglingHighlightSecond !== null ? 0.55 : 1,
+                              },
+                            ]}
+                          >
+                            {isTogglingThisLine ? (
+                              <ActivityIndicator
+                                accessibilityLabel={t('meetings.detail.highlights.marking')}
+                                color={ownSingleMark ? palette.primaryText : palette.text}
+                              />
+                            ) : (
+                              <Text
+                                style={[
+                                  styles.buttonText,
+                                  {
+                                    color: ownSingleMark ? palette.primaryText : palette.text,
+                                  },
+                                ]}
+                              >
+                                {ownSingleMark
+                                  ? t('meetings.detail.highlights.marked')
+                                  : t('meetings.detail.highlights.mark')}
+                              </Text>
+                            )}
+                          </Pressable>
+                        ) : null}
+                        {isAnyTranscriptFilterActive ? (
                           <SecondaryButton
                             label={t('meetings.detail.transcript.filter.viewInContext')}
                             accessibilityLabel={t(
@@ -3794,8 +4428,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                             )}
                             onPress={() => handleViewSegmentInContext(segment.id)}
                           />
-                        </View>
-                      ) : null}
+                        ) : null}
+                      </View>
                     </View>
                   );
                 })}

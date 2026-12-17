@@ -8,6 +8,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import {
+  buildHighlightAddPayload,
+  buildHighlightRemovePayload,
+  HIGHLIGHT_SECOND_MAX,
+  HIGHLIGHTS_PER_MEMBER_MAX,
+} from '../src/screens/meetings/highlights.ts';
+import {
   ACTION_ITEM_TEXT_MAX,
   ACTION_ITEM_TITLE_MAX,
   AGENDA_LIST_MAX,
@@ -93,6 +99,8 @@ interface ContractExports {
   cleanTemplateText: (raw: string) => string;
   CONSENT_NOTICE_VERSION: string;
   DIRECT_UPLOAD_MAX_BYTES: number;
+  HIGHLIGHT_SECOND_MAX: number;
+  HIGHLIGHTS_PER_MEMBER_MAX: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
   ITEM_TEXT_MAX: number;
   ITEM_TITLE_MAX: number;
@@ -136,6 +144,9 @@ interface ContractExports {
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
   zDraftReview: ContractSchema;
+  zHighlightAdd: ContractSchema;
+  zHighlightRemove: ContractSchema;
+  zHighlights: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
@@ -977,6 +988,48 @@ describe('mobile meetings.create request body matches contract schema', () => {
       contract.zMeetingCreate.safeParse({
         title: longPrefill.title,
         consentMethod: 'told_at_start',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps highlight constants and payloads synced with @ludy/kernel-contract (Slice 3o)', async () => {
+    const contract = await loadContract();
+    const HIGHLIGHT_ID = '00000000-0000-4000-8000-000000000e01';
+
+    expect(HIGHLIGHTS_PER_MEMBER_MAX).toBe(contract.HIGHLIGHTS_PER_MEMBER_MAX);
+    expect(HIGHLIGHT_SECOND_MAX).toBe(contract.HIGHLIGHT_SECOND_MAX);
+
+    const addBuilt = buildHighlightAddPayload({
+      meetingId: MEETING_ID,
+      startSeconds: 15,
+      endSeconds: 45,
+    });
+    expect(addBuilt.ok).toBe(true);
+    if (addBuilt.ok) {
+      expect(contract.zHighlightAdd.safeParse(addBuilt.payload).success).toBe(true);
+    }
+
+    const removeBuilt = buildHighlightRemovePayload({
+      meetingId: MEETING_ID,
+      highlightId: HIGHLIGHT_ID,
+    });
+    expect(removeBuilt.ok).toBe(true);
+    if (removeBuilt.ok) {
+      expect(contract.zHighlightRemove.safeParse(removeBuilt.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zHighlights.safeParse({
+        meetingId: MEETING_ID,
+        highlights: [
+          {
+            id: HIGHLIGHT_ID,
+            startSeconds: 15,
+            endSeconds: 45,
+            mine: true,
+            markedBy: null,
+          },
+        ],
       }).success,
     ).toBe(true);
   });
