@@ -41,6 +41,7 @@
     "@ludy/mod-projects": "workspace:*",
     "@ludy/mod-sign": "workspace:*",
     "@ludy/mod-social": "workspace:*",
+    "@ludy/payment-collection": "workspace:*",
     "@ludy/sign": "workspace:*",
     "@hono/node-server": "catalog:",
     "@orpc/server": "catalog:",

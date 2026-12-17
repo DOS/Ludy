@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { TingeePaymentCollection, TINGEE_HOSTS } from '@ludy/payment-collection/tingee';
+import { TingeePaymentCollection, TINGEE_HOSTS } from '@ludy/payment-collection';
 import { allowlistedFetch } from '@ludy/channel';
 
 export async function handlePaymentCollectionWebhook(req: Request, secret: string) {
