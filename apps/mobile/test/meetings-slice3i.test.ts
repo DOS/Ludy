@@ -1021,16 +1021,32 @@ describe('Mobile Meetings Slice 3i safety guards, concurrency, and cache updates
       results: makeResults([makeItem()]),
       expectedEpoch: startEpoch,
     });
-    await cache.upsertList({
-      serverUrl: SERVER,
-      orgSlug: ORG_B,
-      userId: USER_1,
-      savedAt: initialSavedAt,
-      items: [makeMeetingListItem()],
-      expectedEpoch: startEpoch,
-    });
 
     now += 1000;
+    // Different org or different user cannot rename ORG_A's persisted snapshot.
+    expect(
+      await cache.renameMeeting({
+        serverUrl: SERVER,
+        orgSlug: ORG_B,
+        userId: USER_1,
+        savedAt: now,
+        meetingId: MEETING_1,
+        title: 'Sai tổ chức',
+        expectedEpoch: startEpoch,
+      }),
+    ).toBeNull();
+    expect(
+      await cache.renameMeeting({
+        serverUrl: SERVER,
+        orgSlug: ORG_A,
+        userId: USER_2,
+        savedAt: now,
+        meetingId: MEETING_1,
+        title: 'Sai người dùng',
+        expectedEpoch: startEpoch,
+      }),
+    ).toBeNull();
+
     const renamedSnap = await cache.renameMeeting({
       serverUrl: SERVER,
       orgSlug: ORG_A,
@@ -1044,7 +1060,8 @@ describe('Mobile Meetings Slice 3i safety guards, concurrency, and cache updates
     expect(renamedSnap?.details[MEETING_1]?.meeting.title).toBe('Họp tổng kết Q4');
     // Title-only cache patch must preserve the existing detail retention timestamp.
     expect(renamedSnap?.details[MEETING_1]?.cachedAt).toBe(initialSavedAt);
-    expect((await cache.load(SERVER, ORG_B, USER_1))?.meetings[0]?.title).toBe('Họp giao ban tuần');
+    expect(await cache.load(SERVER, ORG_B, USER_1)).toBeNull();
+    expect((await cache.load(SERVER, ORG_A, USER_1))?.meetings[0]?.title).toBe('Họp tổng kết Q4');
 
     await cache.clearScope({ serverUrl: SERVER, orgSlug: ORG_A, userId: USER_1 });
     const staleWrite = await cache.renameMeeting({
