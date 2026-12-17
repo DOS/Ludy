@@ -143,17 +143,17 @@ async function assertMinTargetSize(locator: Locator, label: string, minPx = 44):
 
 async function measureSidebarChromeY(page: Page): Promise<{ switcherY: number; settingsY: number }> {
   const sidebar = page.getByTestId('desktop-sidebar');
-  const switcher = sidebar.getByTestId('app-switcher-trigger');
-  const settings = sidebar.getByTestId('rail-settings-link');
-  await expect(switcher).toBeVisible();
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  const settings = page.getByTestId('rail-settings-link');
+  await expect(appRail).toBeVisible();
   await expect(settings).toBeVisible();
-  const switcherBox = await switcher.boundingBox();
+  const railBox = await appRail.boundingBox();
   const settingsBox = await settings.boundingBox();
   const result = {
-    switcherY: Math.round(switcherBox?.y ?? -1),
+    switcherY: Math.round(railBox?.y ?? -1),
     settingsY: Math.round(settingsBox?.y ?? -1),
   };
-  expect(result.switcherY, 'app-switcher-trigger y').toBeGreaterThanOrEqual(0);
+  expect(result.switcherY, 'app rail y').toBeGreaterThanOrEqual(0);
   expect(result.settingsY, 'rail-settings-link y').toBeGreaterThanOrEqual(0);
   return result;
 }

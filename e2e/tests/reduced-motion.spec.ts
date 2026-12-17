@@ -98,20 +98,16 @@ test('nothing on the sidebar screens slides, zooms, fades or pulses when the sys
   await createOrg(page, 'Công ty Giảm chuyển động');
   const topBar = page.getByRole('banner');
   const sidebar = page.getByRole('complementary');
-  const switcherTrigger = sidebar.getByTestId('app-switcher-trigger');
-  const switcherPopover = page.getByTestId('app-switcher-popover');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const links = new Set<string>();
-  // The switcher fills role-filtered apps once org.apps and me.get finish: wait for both before counting.
-  await switcherTrigger.click();
-  await expect(switcherPopover.getByRole('link').nth(1)).toBeVisible();
+  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
   await expect(topBar.getByRole('button', { name: /^Tài khoản: .*@/ })).toBeVisible();
-  const appCount = await switcherPopover.getByRole('link').count();
+  const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
-  await page.keyboard.press('Escape');
   for (let i = 0; i < appCount; i++) {
-    await switcherTrigger.click();
-    await expect(switcherPopover).toBeVisible();
-    await switcherPopover.getByRole('link').nth(i).click();
+    
+    
+    await appRail.getByRole('link').nth(i).click();
     await page.waitForLoadState('networkidle');
     for (const container of [topBar, sidebar]) {
       const paths = await container

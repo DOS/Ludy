@@ -38,20 +38,20 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-  await expect(sidebar.getByTestId('app-switcher-trigger')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Cộng tác' })).toBeVisible();
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('list', { name: 'Ứng dụng' }).locator('[aria-current="true"]')).toHaveCount(0);
 
-  const switcherY = Math.round((await desktopSidebar.getByTestId('app-switcher-trigger').boundingBox())?.y ?? -1);
+  const switcherY = Math.round((await page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1);
   const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
   const railSettingsY = Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected in the App Switcher, keeping the exact 240px sidebar width and 0px chrome shift.
   await page.goto(`/${slug}/journal`);
-  await expect(desktopSidebar.getByTestId('app-switcher-trigger')).toContainText('Tài chính');
+  await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' })).toContainText('Tài chính');
   await expect.poll(sidebarWidth).toBe(240);
-  expect(Math.round((await desktopSidebar.getByTestId('app-switcher-trigger').boundingBox())?.y ?? -1)).toBe(switcherY);
+  expect(Math.round((await page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
   expect(Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
@@ -96,17 +96,12 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
 
   // Every screen of every app, each opened from a fresh document so the listener sees its first render.
   const links = new Set<string>();
-  const switcherTrigger = desktopSidebar.getByTestId('app-switcher-trigger');
-  await switcherTrigger.click();
-  const switcherPopover = page.getByTestId('app-switcher-popover');
-  await expect(switcherPopover).toBeVisible();
-  const appCount = await switcherPopover.getByRole('link').count();
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await expect(appRail).toBeVisible();
+  const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
-  await page.keyboard.press('Escape');
   for (let i = 0; i < appCount; i++) {
-    await switcherTrigger.click();
-    await expect(switcherPopover).toBeVisible();
-    const link = switcherPopover.getByRole('link').nth(i);
+    const link = appRail.getByRole('link').nth(i);
     await link.click();
     await page.waitForLoadState('networkidle');
     await expect.poll(sidebarWidth).toBe(240);
@@ -178,8 +173,8 @@ test.describe('at phone width', () => {
     await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
     await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
     await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-    await drawer.getByTestId('app-switcher-trigger').click();
-    await page.getByTestId('app-switcher-popover').getByRole('link', { name: 'Tài chính', exact: true }).click();
+    await drawer.getByRole('link', { name: 'Tài chính' }).click();
+    
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
     const jobs = drawer.getByRole('region', { name: 'Ludy Tài chính' });
