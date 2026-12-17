@@ -3,6 +3,7 @@
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
+import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -983,6 +984,7 @@ const vi = {
   'meetings.detail.speaker.error.redactionForged': 'Tên người nói không được chứa ký hiệu che dữ liệu.',
   ...HR_MESSAGES_VI,
   ...HR_LEAVE_OT_MESSAGES.vi,
+  ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_TEAM_MESSAGES.vi,
 } as const;
 
@@ -1962,6 +1964,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.speaker.error.redactionForged': 'Speaker name cannot contain redaction markers.',
   ...HR_MESSAGES_EN,
   ...HR_LEAVE_OT_MESSAGES.en,
+  ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_TEAM_MESSAGES.en,
 };
 

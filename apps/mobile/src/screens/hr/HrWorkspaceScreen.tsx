@@ -29,7 +29,9 @@ import type { OrgRole } from '../conversations/model.ts';
 import { loadHrSelfProfile } from './attendance-actions.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
+import { HrPayslipsView } from './HrPayslipsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
+import { purgePayslipQueries } from './payslip-gate.ts';
 import {
   canAccessHrSelfService,
   hrFailureMessageKey,
@@ -57,11 +59,12 @@ interface HrWorkspaceScreenProps {
   isReadOnly?: boolean;
 }
 
-type HrSubTab = 'attendance' | 'requests' | 'team';
+type HrSubTab = 'attendance' | 'requests' | 'payslips' | 'team';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
   { id: 'requests', labelKey: 'hr.tabs.requests' },
+  { id: 'payslips', labelKey: 'hr.tabs.payslips' },
   { id: 'team', labelKey: 'hr.tabs.team' },
 ];
 
@@ -121,6 +124,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
+    purgePayslipQueries(qc);
     if (includeTeam) {
       qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
@@ -400,6 +404,21 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         </ScrollView>
       </View>
     );
+
+    if (subTab === 'payslips' && canOpenAttendance) {
+      return (
+        <HrPayslipsView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          isActive={isActiveTab && subTab === 'payslips'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
 
     if (subTab === 'team' && canOpenTeam) {
       return (
