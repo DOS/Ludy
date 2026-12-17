@@ -100,7 +100,7 @@ import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsS
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
 import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
-import { ensureWorkspaceWindow, setupWorkspaceHandlers, getWorkspaceWindow } from './workspace-window.ts';
+import { ensureWorkspaceWindow, getWorkspaceWindow } from './workspace-window.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 
@@ -197,7 +197,6 @@ async function main(): Promise<void> {
   });
   for (const problem of config.problems) log(problem);
 
-  setupWorkspaceHandlers(config);
 
   const box: SecretBox = {
     isAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
@@ -1704,7 +1703,6 @@ async function main(): Promise<void> {
   }
   // Show the Workspace control window on normal interactive startup
   if (interactiveLaunch) {
-    setupWorkspaceHandlers(config);
     void ensureWorkspaceWindow(config);
   }
 }
