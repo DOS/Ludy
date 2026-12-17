@@ -29134,6 +29134,7 @@ export const vi = {
         actionTaskColumnDefault: 'Cột đầu tiên',
         actionTaskAssigneeNone: 'Không giao cho ai',
         actionTaskAssigneeNoPosition: 'chưa có vị trí',
+        budgetCreateTaskVisibilityNote: 'Lưu ý: Việc tạo trên bảng hiển thị với mọi thành viên xem dự án (không gồm số liệu chi phí, nhưng cho thấy sự kiện vượt ngưỡng).',
         actionsHeading: 'Chuỗi hành động',
         addActionBtn: 'Thêm hành động',
         removeActionAria: 'Xóa hành động {index}',

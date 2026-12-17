@@ -223,5 +223,53 @@ describe('Wave 25 Slice 2 UI: @Vy Margin Brief Dialog & Budget Threshold Automat
     expect(html).toContain('Khi vượt ngưỡng ngân sách / biên lợi nhuận âm');
     expect(html).toContain('data-testid="automation-template-card-budget_threshold_alert"');
     expect(html).toContain('Cảnh báo vượt 80% ngân sách / biên lợi nhuận âm');
+    // Default starter template must stay manager-private (notify_member project_owner only, no pre-filled create_task).
+    const sliceTemplateCard = (markup: string, templateId: string): string => {
+      const marker = `data-testid="automation-template-card-${templateId}"`;
+      const start = markup.indexOf(marker);
+      expect(start).toBeGreaterThan(-1);
+      const nextCard = markup.indexOf('data-testid="automation-template-card-', start + marker.length);
+      const sectionEnd = markup.indexOf('</section>', start);
+      const end = nextCard > -1 && nextCard < sectionEnd ? nextCard : sectionEnd;
+      expect(end).toBeGreaterThan(start);
+      return markup.slice(start, end);
+    };
+
+    const cardHtml = sliceTemplateCard(html, 'budget_threshold_alert');
+    expect(cardHtml).toContain('báo riêng cho chủ dự án');
+    expect(cardHtml).toContain('báo chủ dự án');
+    expect(cardHtml).not.toContain('Rà soát chi phí vượt ngưỡng');
+    expect(cardHtml).not.toContain('tạo việc');
+
+    // Verify EN template card and both vi/en budget create_task visibility notes are present and em-dash free.
+    const enHtml = renderToStaticMarkup(
+      wrap(
+        'en',
+        <ProjectAutomationStudio
+          orgSlug="acme"
+          projectId={PROJECT_ID}
+          canManage
+          canWrite
+          columns={[]}
+          labels={[]}
+          members={[]}
+          cycles={[]}
+          customFields={[]}
+          milestones={[]}
+        />,
+      ),
+    );
+    const enCardHtml = sliceTemplateCard(enHtml, 'budget_threshold_alert');
+    expect(enCardHtml).toContain('privately notify the project owner');
+    expect(enCardHtml).toContain('notify project owner');
+    expect(enCardHtml).not.toContain('create task');
+    expect(enCardHtml).not.toContain('\u2014');
+
+    for (const locale of ['vi', 'en'] as const) {
+      const note = catalog(locale).projects.automations.form.budgetCreateTaskVisibilityNote;
+      expect(typeof note).toBe('string');
+      expect(note.length).toBeGreaterThan(0);
+      expect(note).not.toContain('\u2014');
+    }
   });
 });

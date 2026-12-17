@@ -29111,6 +29111,7 @@ export const en = {
         actionTaskColumnDefault: 'First column',
         actionTaskAssigneeNone: 'Nobody',
         actionTaskAssigneeNoPosition: 'no position yet',
+        budgetCreateTaskVisibilityNote: 'Note: Created tasks are visible to all project readers (no cost amounts included, though it reveals that a threshold was crossed).',
         actionsHeading: 'Chained actions',
         addActionBtn: 'Add action',
         removeActionAria: 'Remove action {index}',
