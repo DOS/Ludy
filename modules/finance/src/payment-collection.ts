@@ -26,6 +26,8 @@ import type { FinanceCommandList, FinanceQueryList } from './intake.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+// Matches packages/kernel-runtime/src/event-payload.ts CODE pattern so free-text provider memos never fail ctx.emit.
+const EVENT_CODE_RE = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]{0,127}$/;
 const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
   'PERIOD_LOCKED',
   'UNKNOWN_ACCOUNT',
@@ -580,13 +582,16 @@ const recordWebhookPayment = defineCommand({
       .where('id', '=', inserted.id)
       .execute();
 
+    const eventReferenceId =
+      matchedReferenceId !== null && EVENT_CODE_RE.test(matchedReferenceId) ? matchedReferenceId : null;
+
     await ctx.emit(PAYMENT_COLLECTION_RECEIVED_EVENT, {
       eventId: inserted.id,
       provider: input.provider,
       intentId: matchedIntentId,
       vaAssignmentId: matchedVaId,
       referenceKind: matchedReferenceKind,
-      referenceId: matchedReferenceId,
+      referenceId: eventReferenceId,
       amount: paidAmount.toFixed(4),
       currency: input.currency,
       paidAt: paidAt.toISOString(),
@@ -629,6 +634,9 @@ const listIntents = defineQuery({
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
+    if (input.referenceIds && input.referenceIds.length > 0) {
+      q = q.where('reference_id', 'in', input.referenceIds);
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
     return rows.map(toIntentView);
   },
@@ -645,6 +653,9 @@ const listVas = defineQuery({
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
+    if (input.referenceIds && input.referenceIds.length > 0) {
+      q = q.where('reference_id', 'in', input.referenceIds);
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
     return rows.map(toVaView);
   },

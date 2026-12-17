@@ -159,13 +159,20 @@ export function InstallmentScheduleCard({
     retry: false,
   });
 
+  const installmentCodes = useMemo(
+    () => (listQuery.data?.items ?? []).map((item) => item.paymentCode).slice(0, 50),
+    [listQuery.data?.items],
+  );
   const paymentCollectionEnabled =
     hasFinance &&
     !isConfidential &&
+    installmentCodes.length > 0 &&
     typeof orpc.paymentCollection?.listIntents?.queryOptions === 'function';
   const paymentCollectionQuery = useQuery({
     ...(paymentCollectionEnabled
-      ? orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } })
+      ? orpc.paymentCollection.listIntents.queryOptions({
+          input: { referenceIds: installmentCodes, limit: 50 },
+        })
       : {
           queryKey: ['paymentCollection', 'listIntents', 'disabled'] as const,
           queryFn: async () => [] as PaymentCollectionIntentView[],
@@ -212,7 +219,6 @@ export function InstallmentScheduleCard({
   const [remindingItem, setRemindingItem] = useState<SignEnvelopeInstallmentRecordContract | null>(null);
   const [createdDraftIdsByInstallment, setCreatedDraftIdsByInstallment] = useState<Record<string, string>>({});
   const [creatingDraftForId, setCreatingDraftForId] = useState<string | null>(null);
-  const [creatingPaymentLinkForId, setCreatingPaymentLinkForId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [combinedDraftId, setCombinedDraftId] = useState<string | null>(null);
 
@@ -352,36 +358,6 @@ export function InstallmentScheduleCard({
     },
   });
 
-  const createPaymentLinkMutation = useMutation({
-    mutationFn: async (item: SignEnvelopeInstallmentRecordContract) => {
-      setCreatingPaymentLinkForId(item.id);
-      const bankCode = data?.bank?.bankCode?.trim() || undefined;
-      return client.paymentCollection.createIntent({
-        provider: 'sandbox',
-        referenceKind: 'deposit',
-        referenceId: item.paymentCode,
-        ...(resolvedBuyerPartyId ? { partyId: resolvedBuyerPartyId } : {}),
-        amount: item.amount,
-        currency: 'VND',
-        ...(bankCode ? { bankCode } : {}),
-        ...(item.emvcoPayload ? { qrData: item.emvcoPayload } : {}),
-        description: `${item.label} (${item.paymentCode})`.slice(0, 500),
-      });
-    },
-    onSuccess: async () => {
-      toast(t('paymentLinkCreatedToast'), 'success');
-      if (typeof orpc.paymentCollection?.listIntents?.key === 'function') {
-        await queryClient.invalidateQueries({ queryKey: orpc.paymentCollection.listIntents.key() });
-      }
-    },
-    onError: (err) => {
-      toast(errorMessage(err), 'error');
-    },
-    onSettled: () => {
-      setCreatingPaymentLinkForId(null);
-    },
-  });
-
   const vyExtractMutation = useMutation({
     mutationFn: () => {
       const cleanedTotal = effectiveTotalInput.replace(/[,\s._]/g, '').trim();
@@ -500,8 +476,7 @@ export function InstallmentScheduleCard({
     waiveMutation.isPending ||
     setAutoRemindMutation.isPending ||
     createDraftInvoiceMutation.isPending ||
-    createCombinedDraftInvoiceMutation.isPending ||
-    createPaymentLinkMutation.isPending;
+    createCombinedDraftInvoiceMutation.isPending;
 
   const presetLabel = (preset: SignInstallmentPreset): string =>
     preset === '50_50' ? t('preset5050') : preset === '30_40_30' ? t('preset304030') : t('preset3070');
@@ -975,21 +950,6 @@ export function InstallmentScheduleCard({
                         data-testid={`sign-installment-qr-toggle-${item.seq}`}
                       >
                         {expandedQrId === item.id ? t('hideQr') : t('showQr')}
-                      </Button>
-                    ) : null}
-                    {hasFinance && canEdit && !isClosed && item.status === 'pending' && !linkedIntent ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 sm:min-h-9 text-xs motion-reduce:transition-none"
-                        disabled={busy || creatingPaymentLinkForId === item.id}
-                        onClick={() => createPaymentLinkMutation.mutate(item)}
-                        data-testid={`sign-installment-create-payment-link-${item.seq}`}
-                      >
-                        {creatingPaymentLinkForId === item.id
-                          ? t('creatingPaymentLink')
-                          : t('createPaymentLinkButton')}
                       </Button>
                     ) : null}
                     {hasFinance && canEdit && !isClosed && item.status !== 'waived' ? (

@@ -562,5 +562,40 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
       c.query<{ id: string }>('SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId]),
     );
     expect(journals.rows).toHaveLength(0);
+
+    // 6. Free-text webhook referenceId (with spaces/Vietnamese text) must NEVER fail ctx.emit or return 500.
+    const freeTextBody = new TextEncoder().encode(
+      JSON.stringify({
+        clientId: parsedSecret.clientId,
+        transactionId: 'TX-FREETEXT-9534-002',
+        amount: '150000.00',
+        referenceId: 'CK-ABC thanh toan hop dong',
+        paidAt: now.toISOString(),
+      }),
+    );
+    const freeTextSig = signSandboxCollectionWebhook(parsedSecret.secretToken, ts, freeTextBody);
+    const freeTextOutcome = await acceptPaymentCollectionWebhook(
+      workerRt,
+      provider,
+      SANDBOX_COLLECTION_SECRET,
+      {
+        orgId: orgA.orgId,
+        headers: { 'x-request-timestamp': ts, 'x-signature': freeTextSig },
+        body: freeTextBody,
+      },
+      now.getTime(),
+    );
+    expect(freeTextOutcome.status).toBe(200);
+    if (freeTextOutcome.status !== 200) return;
+    expect(freeTextOutcome.result.proposalId).toBeTruthy();
+
+    const freeTextOutbox = await admin((c) =>
+      c.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_pending WHERE org_id = $1 AND topic = $2 AND payload->>'eventId' = $3`,
+        [orgA.orgId, PAYMENT_COLLECTION_RECEIVED_EVENT, freeTextOutcome.result.eventId],
+      ),
+    );
+    expect(freeTextOutbox.rows).toHaveLength(1);
+    expect(freeTextOutbox.rows[0]?.payload.referenceId).toBeNull();
   });
 });

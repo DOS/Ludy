@@ -144,6 +144,7 @@ export type RecordWebhookPaymentResult = z.infer<typeof zRecordWebhookPaymentRes
 export const zListPaymentCollectionIntentsInput = z.strictObject({
   status: zPaymentCollectionIntentStatus.optional(),
   referenceId: z.string().trim().min(1).max(128).optional(),
+  referenceIds: z.array(z.string().trim().min(1).max(128)).min(1).max(50).optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });
 

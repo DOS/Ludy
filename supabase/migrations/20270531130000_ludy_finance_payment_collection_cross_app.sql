@@ -16,6 +16,7 @@ DECLARE
   v_link ludy_crm.quote_link;
   v_quote ludy_crm.quote;
   v_intent record;
+  v_today date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
 BEGIN
   IF p_token IS NULL OR p_token !~ '^[A-Za-z0-9_-]{43}$' THEN
     RETURN NULL;
@@ -68,13 +69,14 @@ BEGIN
   FROM ludy_finance.payment_collection_intent i
   WHERE i.org_id = v_quote.org_id
     AND i.reference_kind = 'quote'
-    AND (
-      i.reference_id = v_quote.id::text
-      OR (v_quote.number IS NOT NULL AND i.reference_id = v_quote.number)
-    )
+    AND i.reference_id = v_quote.id::text
     AND (
       i.status = 'paid'
-      OR (i.status = 'pending' AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now()))
+      OR (
+        i.status = 'pending'
+        AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
+        AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
+      )
     )
   ORDER BY (i.status = 'paid') DESC, i.created_at DESC
   LIMIT 1;
