@@ -3,6 +3,7 @@
 import { useMutation } from '@tanstack/react-query';
 import {
   isCalendarDate,
+  PROJECT_META_FIELD_DEFAULT_CURRENCY,
   type ProjectHealthStatus,
   type ProjectPortfolioItem,
   type ProjectPortfolioOverviewResult,
@@ -24,6 +25,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -38,7 +40,16 @@ import {
   downloadPortfolioCsv,
   resolveEffectiveProjectSpan,
 } from '../../lib/project-portfolio.ts';
-import { projectHealthVariant, projectStatusVariant } from '../../lib/projects.ts';
+import {
+  formatMetaFieldDisplayValue,
+  resolvePortfolioFieldRollups,
+} from '../../lib/project-meta-fields.ts';
+import {
+  PROJECT_LABEL_SWATCH,
+  PROJECT_LABEL_TONE,
+  projectHealthVariant,
+  projectStatusVariant,
+} from '../../lib/projects.ts';
 import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
@@ -298,6 +309,7 @@ export function ProjectPortfolioView({
 }: ProjectPortfolioViewProps) {
   const t = useTranslations('projects');
   const tp = useTranslations('projects.portfolio');
+  const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
@@ -362,42 +374,46 @@ export function ProjectPortfolioView({
 
   const handleExportCsv = () => {
     if (!data || data.projects.length === 0) return;
-    const csv = buildPortfolioCsv(data.projects, {
-      headers: {
-        project: tp('columns.project'),
-        status: tp('csv.status'),
-        visibility: tp('csv.visibility'),
-        health: tp('columns.health'),
-        startOn: tp('startOnLabel'),
-        targetOn: tp('targetOnLabel'),
-        scheduleSource: tp('csv.scheduleSource'),
-        progress: tp('columns.progress'),
-        tasks: tp('csv.tasks'),
-        overdue: tp('columns.overdue'),
-        budgetBurn: tp('columns.budget'),
-        owner: tp('columns.owner'),
+    const csv = buildPortfolioCsv(
+      data.projects,
+      {
+        headers: {
+          project: tp('columns.project'),
+          status: tp('csv.status'),
+          visibility: tp('csv.visibility'),
+          health: tp('columns.health'),
+          startOn: tp('startOnLabel'),
+          targetOn: tp('targetOnLabel'),
+          scheduleSource: tp('csv.scheduleSource'),
+          progress: tp('columns.progress'),
+          tasks: tp('csv.tasks'),
+          overdue: tp('columns.overdue'),
+          budgetBurn: tp('columns.budget'),
+          owner: tp('columns.owner'),
+        },
+        statusLabels: {
+          active: t('status.active'),
+          on_hold: t('status.on_hold'),
+          done: t('status.done'),
+          archived: t('status.archived'),
+        },
+        visibilityLabels: {
+          org: t('visibility.org'),
+          private: t('visibility.privateBadge'),
+        },
+        healthLabels: {
+          on_track: tp('health.on_track'),
+          at_risk: tp('health.at_risk'),
+          off_track: tp('health.off_track'),
+          unset: tp('health.unset'),
+        },
+        scheduleSourceExplicit: tp('csv.sourceExplicit'),
+        scheduleSourceDerived: tp('csv.sourceDerived'),
+        scheduleSourceUnset: tp('csv.sourceUnset'),
+        unassignedOwner: tp('unassigned'),
       },
-      statusLabels: {
-        active: t('status.active'),
-        on_hold: t('status.on_hold'),
-        done: t('status.done'),
-        archived: t('status.archived'),
-      },
-      visibilityLabels: {
-        org: t('visibility.org'),
-        private: t('visibility.privateBadge'),
-      },
-      healthLabels: {
-        on_track: tp('health.on_track'),
-        at_risk: tp('health.at_risk'),
-        off_track: tp('health.off_track'),
-        unset: tp('health.unset'),
-      },
-      scheduleSourceExplicit: tp('csv.sourceExplicit'),
-      scheduleSourceDerived: tp('csv.sourceDerived'),
-      scheduleSourceUnset: tp('csv.sourceUnset'),
-      unassignedOwner: tp('unassigned'),
-    });
+      activeMetaFields,
+    );
     downloadPortfolioCsv(csv, data.asOfDate);
   };
 
@@ -405,6 +421,14 @@ export function ProjectPortfolioView({
   const owners = data?.owners ?? [];
   const workload = data?.workload ?? [];
   const totals = data?.totals;
+  const activeMetaFields = (data?.metaFields ?? []).filter((mf) => mf.archivedAt === null);
+  const hasNumericMetaFields = activeMetaFields.some(
+    (mf) => mf.fieldType === 'money' || mf.fieldType === 'number',
+  );
+  const metaRollups = hasNumericMetaFields
+    ? resolvePortfolioFieldRollups(activeMetaFields, projects, data?.metaFieldRollups)
+    : [];
+  const metaRollupByFieldId = new Map(metaRollups.map((r) => [r.fieldId, r]));
   const hasSummaryContent = Boolean((totals && totals.projectCount > 0) || workload.length > 0);
 
   return (
@@ -622,6 +646,18 @@ export function ProjectPortfolioView({
                       <TableHead className="w-24 text-right">{tp('columns.overdue')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.budget')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.owner')}</TableHead>
+                      {activeMetaFields.map((mf) => (
+                        <TableHead
+                          key={mf.id}
+                          className={cn(
+                            'min-w-36',
+                            (mf.fieldType === 'money' || mf.fieldType === 'number') && 'text-right',
+                          )}
+                          data-testid={`portfolio-meta-head-${mf.id}`}
+                        >
+                          {mf.label}
+                        </TableHead>
+                      ))}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -629,6 +665,9 @@ export function ProjectPortfolioView({
                       const canEdit = project.canManage && project.status !== 'archived';
                       const isRowBusy = savingProjectId === project.id && updateProject.isPending;
                       const budgetCell = formatBudgetCellText(project, locale, tp('hoursUnit'));
+                      const metaValueByFieldId = new Map(
+                        (project.metaFieldValues ?? []).map((v) => [v.fieldId, v]),
+                      );
 
                       return (
                         <TableRow key={project.id} data-testid={`portfolio-row-${project.id}`}>
@@ -749,10 +788,113 @@ export function ProjectPortfolioView({
                               {project.ownerName ?? tp('unassigned')}
                             </span>
                           </TableCell>
+                          {activeMetaFields.map((mf) => {
+                            const formatted = formatMetaFieldDisplayValue(mf, metaValueByFieldId.get(mf.id), {
+                              money: f.money,
+                              number: f.number,
+                              date: f.date,
+                            });
+                            const isNumeric = mf.fieldType === 'money' || mf.fieldType === 'number';
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className={isNumeric ? 'text-right tabular-nums' : undefined}
+                                data-testid={`portfolio-meta-cell-${project.id}-${mf.id}`}
+                              >
+                                {formatted === null ? (
+                                  <span className="text-xs text-muted-foreground">-</span>
+                                ) : mf.fieldType === 'select' && formatted.option ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn('gap-1 text-xs', PROJECT_LABEL_TONE[formatted.option.colorToken])}
+                                  >
+                                    <span
+                                      className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[formatted.option.colorToken]}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="max-w-36 truncate">{formatted.text}</span>
+                                  </Badge>
+                                ) : (
+                                  <span className="inline-block max-w-48 truncate align-middle text-xs text-foreground">
+                                    {formatted.text}
+                                  </span>
+                                )}
+                              </TableCell>
+                            );
+                          })}
                         </TableRow>
                       );
                     })}
                   </TableBody>
+                  {hasNumericMetaFields && projects.length > 0 && (
+                    <TableFooter data-testid="portfolio-totals-footer">
+                      <TableRow data-testid="portfolio-totals-row">
+                        <TableCell className="text-xs font-semibold text-foreground">
+                          {data?.truncated
+                            ? `${tp('totalsRowLabel')} (${tp('totalsTruncatedShort')})`
+                            : tp('totalsRowLabel')}
+                        </TableCell>
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        <TableCell />
+                        {activeMetaFields.map((mf) => {
+                          if (mf.fieldType !== 'money' && mf.fieldType !== 'number') {
+                            return <TableCell key={mf.id} />;
+                          }
+                          const rollup = metaRollupByFieldId.get(mf.id);
+                          if (!rollup || rollup.totalsByCurrency.length === 0) {
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className="text-right text-xs text-muted-foreground tabular-nums"
+                                data-testid={`portfolio-totals-cell-${mf.id}`}
+                              >
+                                -
+                              </TableCell>
+                            );
+                          }
+                          if (mf.fieldType === 'number') {
+                            const entry = rollup.totalsByCurrency[0];
+                            return (
+                              <TableCell
+                                key={mf.id}
+                                className="text-right text-xs font-semibold text-foreground tabular-nums"
+                                data-testid={`portfolio-totals-cell-${mf.id}`}
+                              >
+                                {entry ? f.number(entry.sum) : '-'}
+                              </TableCell>
+                            );
+                          }
+                          return (
+                            <TableCell
+                              key={mf.id}
+                              className="text-right tabular-nums"
+                              data-testid={`portfolio-totals-cell-${mf.id}`}
+                            >
+                              <div className="flex flex-col items-end gap-0.5">
+                                {rollup.totalsByCurrency.map((entry) => {
+                                  const code =
+                                    entry.currencyCode ?? mf.currencyCode ?? PROJECT_META_FIELD_DEFAULT_CURRENCY;
+                                  return (
+                                    <span
+                                      key={code}
+                                      className="text-xs font-semibold text-foreground"
+                                      data-testid={`portfolio-totals-currency-${mf.id}-${code}`}
+                                    >
+                                      {`${f.money(entry.sum, code)} (${tp('totalsCountHint', { count: String(entry.count) })})`}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                    </TableFooter>
+                  )}
                 </Table>
               </Card>
             </>

@@ -25,7 +25,13 @@ function liveDefaultQueryClient(): QueryClient | undefined {
 
 /** Reads the live org slug across production runtime and api.ts-mocked unit tests. */
 export function captureCurrentOrg(): string | null {
-  const apiOrg = (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg;
+  let apiOrg: (() => string | null) | undefined;
+  try {
+    // Partial vi.mock namespace proxies throw when reading omitted optional exports (#9331).
+    apiOrg = (apiModule as { getCurrentOrg?: () => string | null }).getCurrentOrg;
+  } catch {
+    apiOrg = undefined;
+  }
   if (typeof apiOrg === 'function') {
     return apiOrg();
   }
