@@ -573,7 +573,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     fatalBlockedReason === null &&
     profile !== null &&
     !isTeamProbePending &&
-    (canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenSelfGrowth || canOpenHrOps)
+    ((canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenHrOps) || canOpenSelfGrowth)
   ) {
     const profileDetails = [profile.jobTitle, profile.departmentName, profile.legalEntityName]
       .filter((part): part is string => Boolean(part && part.trim().length > 0))
