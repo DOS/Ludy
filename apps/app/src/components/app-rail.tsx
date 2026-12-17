@@ -59,7 +59,7 @@ export function AppRail({
       className={cn(
         "flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-300 ease-out z-40 print:hidden motion-reduce:transition-none",
         "md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:shrink-0",
-        collapsed ? "w-[60px]" : "w-[240px]",
+        collapsed ? "w-14" : "w-[240px]",
         // Mobile layout: bottom bar
         "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-start max-md:border-t max-md:border-r-0 max-md:z-50"
       )}

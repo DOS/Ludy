@@ -34,14 +34,14 @@ const mockApps: InstalledApp[] = [
     id: 'tasks' as AppId, 
     home: '/$slug/tasks' as NavItem['to'], 
     groups: [
-      { id: 'group1' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'social' as any, module: 'teamwork_tasks' } as NavItem] }
+      { id: 'group1' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'social' as any, module: 'kernel' } as NavItem] }
     ] 
   },
   { 
     id: 'accounting' as AppId, 
     home: '/$slug/accounting' as NavItem['to'], 
     groups: [
-      { id: 'group2' as AppGroupId, items: [{ to: '/$slug/accounting', label: 'finance_overview' as any, module: 'finance_dashboard' } as NavItem] }
+      { id: 'group2' as AppGroupId, items: [{ to: '/$slug/accounting', label: 'finance_overview' as any, module: 'finance' } as NavItem] }
     ] 
   }
 ];

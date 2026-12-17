@@ -800,10 +800,10 @@ export function OrgLayout() {
             'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
             sidebarCollapsed
               ? 'pointer-events-none w-0 border-r-0 opacity-0'
-              : 'w-60 border-r border-sidebar-border opacity-100',
+              : 'w-52 border-r border-sidebar-border opacity-100',
           )}
         >
-          <div className="flex min-h-0 w-60 flex-1 flex-col">
+          <div className="flex min-h-0 w-52 flex-1 flex-col">
             {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
           </div>
         </aside>
