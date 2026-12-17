@@ -115,11 +115,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_meetings.org_minutes_version_sha256(uuid,uuid)',
-    'sealed-context STABLE read-only zero-text bytea SHA-256 scalar definer (requires ctx_org_id, ctx_actor_type = agent, whole-org scope *, grantor, org_app_on meetings, visibility org, published stage, unexpired text_retention_date); returns only a 32-byte digest of published minutes, never meeting text or PII; reachable only from Runtime-gated meetings.mcp.visible_ids which acquires lockDyBundleMeeting (#9313)',
-    { reason: '#9313 (locked in-tx zero-text bytea SHA-256 minutesVersion digest for MCP bundle staging, Step 1 PR #9445)', expires: '2027-06-30' },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -599,6 +594,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.morning_brief_lines_erase(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.org_busy_reasons(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.org_minutes_version_sha256(uuid,uuid)', 'sealed-context STABLE read-only zero-text bytea SHA-256 scalar definer (requires ctx_org_id, ctx_actor_type = agent, whole-org scope *, grantor, org_app_on meetings, visibility org, published stage, unexpired text_retention_date); returns only a 32-byte digest of published minutes, never meeting text or PII; reachable only from Runtime-gated meetings.mcp.visible_ids which acquires lockDyBundleMeeting (#9313)'],
   ['ludy_meetings.personal_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.personal_matches(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_note_counts(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
