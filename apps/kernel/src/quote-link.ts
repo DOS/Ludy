@@ -26,18 +26,14 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
   if (!input.success) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
   return runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: QuoteDocument | null }>`SELECT ludy_crm.quote_link_view(${input.data.token}) AS page`.execute(db);
-    const page = rows[0]?.page ?? null;
-    if (!page) return null;
-    try {
-      const { rows: pcRows } = await sql<{ pc: unknown }>`
-        SELECT ludy_crm.quote_link_payment_collection(${input.data.token}) AS pc
-      `.execute(db);
-      const paymentCollection = sanitizePublicPaymentCollection(pcRows[0]?.pc ?? null);
-      return paymentCollection ? { ...page, paymentCollection } : page;
-    } catch {
-      return page;
-    }
+    const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown }) | null }>`
+      SELECT ludy_crm.quote_link_view(${input.data.token}) AS page
+    `.execute(db);
+    const raw = rows[0]?.page ?? null;
+    if (!raw) return null;
+    const { paymentCollection: rawPc, ...rest } = raw;
+    const paymentCollection = sanitizePublicPaymentCollection(rawPc);
+    return paymentCollection ? { ...rest, paymentCollection } : rest;
   });
 }
 

@@ -37,6 +37,7 @@ import {
 } from '@ludy/payment-collection';
 import { acceptPaymentCollectionWebhook } from '../../src/payment-collection-hook.ts';
 import { quoteView } from '../../src/quote-link.ts';
+import { runSignView, type SignBilling } from '../../src/sign-link.ts';
 import {
   createDbClient,
   createDbPool,
@@ -107,20 +108,6 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const query = <T>(q: string, input: unknown) =>
       rt.query(q, input, { orgId, actor: asUser(ownerId) }) as Promise<T>;
 
-    // Ensure CRM, Finance, and eSign apps are enabled for this org.
-    await admin(async (c) => {
-      await c.query(
-        `UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app IN ('crm', 'finance', 'sign')`,
-        [orgId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app, enabled)
-         VALUES ($1, 'crm', true), ($1, 'finance', true), ($1, 'sign', true)
-         ON CONFLICT (org_id, app) DO UPDATE SET enabled = true`,
-        [orgId],
-      );
-    });
-
     const party = await exec<{ id: string }>('kernel.party.create', {
       kind: 'customer',
       name: `Customer ${label}`,
@@ -160,7 +147,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     sourceKind: 'standalone' | 'hr_contract';
     memoToken: string;
     amount: string;
-  }): Promise<{ envelopeId: string; tokenHash: string }> {
+  }): Promise<{ envelopeId: string; rawToken: string }> {
     const fileId = randomUUID();
     const fileSha256 = sha256Hex(`pdf-${fileId}`);
     const storageKey = `org/${params.orgId}/sign/${fileId}.pdf`;
@@ -219,7 +206,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
       }
     });
 
-    return { envelopeId, tokenHash };
+    return { envelopeId, rawToken };
   }
 
   beforeAll(async () => {
@@ -483,20 +470,17 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
       { orgId: orgA.orgId, actor: asUser(orgA.ownerId) },
     );
 
-    const resolveSignPcs = async (tokenHash: string, refs: string[]) =>
-      rt.orgless(async (conn) => {
-        const res = await conn.executeQuery<{ pcs: Record<string, unknown> }>({
-          sql: 'SELECT ludy_sign.public_deposit_payment_collection($1::text, $2::text[]) AS pcs',
-          parameters: [tokenHash, refs],
-          query: { kind: 'RawNode' } as never,
-        });
-        return res.rows[0]?.pcs ?? {};
-      });
+    const signBilling: SignBilling = { entitlements: async () => ['sign'] };
+    const loadCompletedDeposit = async (rawToken: string) => {
+      const res = await runSignView(rt, signBilling, { token: rawToken }, { ip: null, userAgent: null });
+      if (res.status !== 'ok' || res.view.state !== 'already_completed') return null;
+      return res.view.deposit;
+    };
 
-    // 1. Token for Envelope A1 resolves ONLY CK-ENVA1111 even when probing CK-ENVA2222 (same org) and CK-ENVB3333 (other org).
-    const pcsA1 = await resolveSignPcs(envA1.tokenHash, ['CK-ENVA1111', 'CK-ENVA2222', 'CK-ENVB3333']);
-    expect(Object.keys(pcsA1)).toEqual(['CK-ENVA1111']);
-    expect(pcsA1['CK-ENVA1111']).toMatchObject({
+    // 1. Token for Envelope A1 resolves ONLY its own deposit paymentCollection (never Envelope A2 or Org B).
+    const depA1 = await loadCompletedDeposit(envA1.rawToken);
+    expect(depA1?.memoToken).toBe('CK-ENVA1111');
+    expect(depA1?.paymentCollection).toMatchObject({
       provider: 'sandbox',
       status: 'pending',
       amount: '5000000',
@@ -504,13 +488,14 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
       virtualAccountNumber: '9999000011',
     });
 
-    // 2. Confidential hr_contract token returns {} even for its own memo token.
-    const pcsHr = await resolveSignPcs(envHr.tokenHash, ['CK-HRSECRET']);
-    expect(pcsHr).toEqual({});
+    // 2. Confidential hr_contract token returns null deposit / not_found.
+    const depHr = await loadCompletedDeposit(envHr.rawToken);
+    expect(depHr).toBeNull();
 
-    // 3. Org B token cannot probe Org A's memo tokens.
-    const pcsB = await resolveSignPcs(envB.tokenHash, ['CK-ENVA1111', 'CK-ENVB3333']);
-    expect(pcsB).toEqual({});
+    // 3. Org B token sees zero paymentCollection from Org A.
+    const depB = await loadCompletedDeposit(envB.rawToken);
+    expect(depB?.memoToken).toBe('CK-ENVB3333');
+    expect(depB?.paymentCollection).toBeUndefined();
 
     // 4. Non-https paymentUrl stored directly in DB is stripped to null by the SQL resolver,
     //    and a deposit intent whose amount does not match envelope_deposit.amount is excluded.
@@ -520,8 +505,8 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
         [orgA.orgId],
       );
     });
-    const pcsA2 = await resolveSignPcs(envA2.tokenHash, ['CK-ENVA2222']);
-    expect((pcsA2['CK-ENVA2222'] as Record<string, unknown>)?.paymentUrl).toBeNull();
+    const depA2 = await loadCompletedDeposit(envA2.rawToken);
+    expect(depA2?.paymentCollection?.paymentUrl).toBeNull();
 
     await admin(async (c) => {
       await c.query(
@@ -529,8 +514,8 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
         [orgA.orgId],
       );
     });
-    const pcsA2Mismatch = await resolveSignPcs(envA2.tokenHash, ['CK-ENVA2222']);
-    expect(pcsA2Mismatch).toEqual({});
+    const depA2Mismatch = await loadCompletedDeposit(envA2.rawToken);
+    expect(depA2Mismatch?.paymentCollection).toBeUndefined();
 
     // 5. Verified webhook for CK-ENVA1111 transitions deposit paymentCollection to paid with zero auto-posted journals.
     const now = new Date('2026-12-17T09:00:00.000Z');
@@ -564,9 +549,9 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     expect(outcome.result.matched).toBe(true);
     expect(outcome.result.proposalId).toBeTruthy();
 
-    const pcsA1Paid = await resolveSignPcs(envA1.tokenHash, ['CK-ENVA1111']);
-    expect((pcsA1Paid['CK-ENVA1111'] as Record<string, unknown>)?.status).toBe('paid');
-    expect((pcsA1Paid['CK-ENVA1111'] as Record<string, unknown>)?.paidAt).toBeTruthy();
+    const depA1Paid = await loadCompletedDeposit(envA1.rawToken);
+    expect(depA1Paid?.paymentCollection?.status).toBe('paid');
+    expect(depA1Paid?.paymentCollection?.paidAt).toBeTruthy();
 
     const journals = await admin((c) =>
       c.query<{ id: string }>('SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId]),

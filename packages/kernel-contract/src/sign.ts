@@ -344,7 +344,7 @@ export interface SignPublicDepositSummary {
   signerNoticeNote: string | null;
   signerProofFilename: string | null;
   signerProofSha256: string | null;
-  paymentCollection?: PublicPaymentCollectionView | null;
+  paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
 
 export interface SignPublicCommentItem {
@@ -589,7 +589,7 @@ export interface SignPublicInstallmentItem {
   status: 'pending' | 'paid' | 'waived';
   paidAt: string | null;
   emvcoPayload?: string | null;
-  paymentCollection?: PublicPaymentCollectionView | null;
+  paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
 
 export interface SignPublicInstallmentBank {

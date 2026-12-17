@@ -253,7 +253,7 @@ export interface QuoteDocument {
   buyer: { name: string; taxCode: string | null; address: string | null };
   lines: { lineNo: number; kind: QuoteLineKind; description: string; unit: string | null; quantity: string | null; unitPrice: string | null; discountPercent: string; vatRate: string | null; amount: string; vatAmount: string }[];
   // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
-  paymentCollection?: PublicPaymentCollectionView | null;
+  paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
 // The token of a public link: 32 random bytes in base64url, 43 characters.
 export const QUOTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
