@@ -32,6 +32,9 @@
       "path": "../../packages/bank-feed/tsconfig.dts.json"
     },
     {
+      "path": "../../packages/payment-collection/tsconfig.dts.json"
+    },
+    {
       "path": "../../packages/channel/tsconfig.dts.json"
     },
     {

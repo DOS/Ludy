@@ -103,6 +103,9 @@ export const financeManifest = defineModule({
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Append-only 1-page owner tax confirmation brief sign-offs (#8732, BRIEF-1): PII-free snapshot + SHA-256 fingerprints kept with the books.
       owner_tax_confirmation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'ledger_fingerprint', 'brief_sha256', 'brief_snapshot', 'confirmed_by', 'confirmed_at', 'risk_level']),
+      // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log.
+      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at'], { virtual_account_number: 'payment', description: 'pii' }),
+      payment_collection_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'intent_id', 'va_assignment_id', 'reference_id', 'amount', 'currency', 'paid_at', 'signature_sha512', 'processing_status', 'proposal_id', 'received_at'], { account_number: 'payment', raw_payload: 'pii' }),
       payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
       // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
       period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
@@ -141,6 +144,7 @@ export const financeManifest = defineModule({
       tax_risk_explanation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'finding_key', 'finding_code', 'version', 'supersedes_id', 'disposition', 'evidence_fingerprint', 'evidence_snapshot', 'attachment_file_id', 'recorded_by', 'created_at'], { explanation: 'pii' }),
       vat_return_filed: columns(['org_id', 'id', 'period', 'status', 'source', 'carried_in_amount', 'deductible_amount', 'carried_out_amount', 'marked_by', 'created_at', 'legal_entity_id']),
       vendor_account_rule: columns(['org_id', 'party_id', 'debit_account', 'confirmed_by', 'updated_at']),
+      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at'], { account_number: 'payment', account_name: 'pii' }),
     },
   },
   permissions: [
@@ -181,6 +185,8 @@ export const financeManifest = defineModule({
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.owner_tax_confirmation', table: 'owner_tax_confirmation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.payment_collection_intent', table: 'payment_collection_intent', legalEntityScoped: false, audit: 'command' },
+    { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
@@ -195,6 +201,7 @@ export const financeManifest = defineModule({
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.tax_risk_explanation', table: 'tax_risk_explanation', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.virtual_account_assignment', table: 'virtual_account_assignment', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.finance,

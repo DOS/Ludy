@@ -376,6 +376,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_meta_fields.sql',
       // #9415 (Wave 4B Step 1 document requests): org_purge restates the full table list adding ludy_finance.document_request_item and ludy_finance.document_request.
       'ludy_finance_document_request.sql',
+      // #9550 (CRM manual activity log & unified deal timeline): org_purge restates the full table list adding ludy_crm.activity_log ahead of ludy_crm.deal.
+      'ludy_crm_activity_log.sql',
+      // #9546 (CRM batch B2B company enrichment): org_purge restates the full table list adding ludy_crm.enrichment_schedule and ludy_crm.enrichment_run ahead of ludy_crm.import_row.
+      'ludy_crm_enrichment_batch.sql',
+      // #9580 (Phase 2A Ludy Messenger core, Refs #9274): org_purge restates the full table list adding the five ludy_messenger core tables in child-before-parent order.
+      'ludy_kernel_org_purge_messenger.sql',
+      // #9532 (Tingee payment collection & VA foundation): org_purge restates the full table list adding ludy_finance.payment_collection_webhook_event, payment_collection_intent, and virtual_account_assignment.
+      'ludy_finance_payment_collection.sql',
     ]);
   });
 });

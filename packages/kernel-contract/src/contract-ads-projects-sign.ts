@@ -201,6 +201,15 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectExpenseCreateInput,
+  zProjectExpenseDeleteInput,
+  zProjectExpenseDeleteResult,
+  zProjectExpenseListInput,
+  zProjectExpenseListResult,
+  zProjectExpenseMutateResult,
+  zProjectExpenseUpdateFields,
+  validProjectExpenseUpdateInput,
+  PROJECT_EXPENSE_UPDATE_ISSUE,
   zProjectRetainerRolloverInput,
   zProjectRetainerRolloverResult,
   zProjectBudgetHealthBriefInput,
@@ -1304,6 +1313,22 @@ export const projectsContract = {
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  expenses: {
+    list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),
+    create: oc
+      .input(zProjectExpenseCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseMutateResult),
+    update: oc
+      .input(
+        zProjectExpenseUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectExpenseUpdateInput, PROJECT_EXPENSE_UPDATE_ISSUE),
+      )
+      .output(zProjectExpenseMutateResult),
+    delete: oc
+      .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseDeleteResult),
+  },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
   triage: {

@@ -35,6 +35,7 @@ const TIME_BOUND_EVENTS: ReadonlySet<string> = new Set(['social.comment.retry_re
 export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'projects.recurring.advanced',
   'sign.envelope.inspect_queued',
+  'sign.envelope.prep_pages_queued',
   'sign.envelope.document_inspect_queued',
   'sign.template.inspect_queued',
   'sign.template.document_inspect_queued',
@@ -64,6 +65,7 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   // Projects GitHub link hydration (#5158) and automation engine (#6621): park while Projects is off.
   'projects.github.': 'projects',
   'projects.automation.': 'projects',
+  'projects.budget.': 'projects',
   'projects.task.': 'projects',
   'projects.triage.': 'projects',
   'projects.cycle.': 'projects',

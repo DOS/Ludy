@@ -5,7 +5,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeMonthClose } from './month-close.ts';
-import { vatMarkPeriod } from './domain/month-close.ts';
+import { portalPeriods } from './domain/month-close.ts';
 import type { MemberRole } from '@ludy/db';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -19,7 +19,7 @@ export interface BooksHealthSignals {
   monthCloseReadiness: number;
 }
 
-export function computeBooksHealth(signals: BooksHealthSignals): FinanceBooksHealthResult {
+export function computeBooksHealth(signals: BooksHealthSignals, locale: 'en' | 'vi' = 'vi'): FinanceBooksHealthResult {
   let score = 100;
   const items: FinanceBooksHealthResult['items'] = [];
 
@@ -73,12 +73,12 @@ export function computeBooksHealth(signals: BooksHealthSignals): FinanceBooksHea
     }
   }
 
-  let text = 'Mọi chỉ số đều tốt.';
-  if (topKey === 'missing_purchase_invoices') text = 'Cần ưu tiên bổ sung hóa đơn đầu vào.';
-  else if (topKey === 'unmatched_bank_lines') text = 'Cần ưu tiên khớp sổ phụ ngân hàng.';
-  else if (topKey === 'tax_risk_blockers') text = 'Cần giải quyết rủi ro thuế.';
-  else if (topKey === 'month_close_readiness') text = 'Cần hoàn thành các bước khóa sổ.';
-  else if (topKey === 'pending_proposals') text = 'Cần duyệt các đề xuất đang chờ.';
+  let text = locale === 'en' ? 'All indicators are healthy.' : 'Mọi chỉ số đều tốt.';
+  if (topKey === 'missing_purchase_invoices') text = locale === 'en' ? 'Prioritize adding missing purchase invoices.' : 'Cần ưu tiên bổ sung hóa đơn đầu vào.';
+  else if (topKey === 'unmatched_bank_lines') text = locale === 'en' ? 'Prioritize matching bank statements.' : 'Cần ưu tiên khớp sổ phụ ngân hàng.';
+  else if (topKey === 'tax_risk_blockers') text = locale === 'en' ? 'Prioritize resolving tax risks.' : 'Cần giải quyết rủi ro thuế.';
+  else if (topKey === 'month_close_readiness') text = locale === 'en' ? 'Prioritize completing month-close steps.' : 'Cần hoàn thành các bước khóa sổ.';
+  else if (topKey === 'pending_proposals') text = locale === 'en' ? 'Prioritize reviewing pending proposals.' : 'Cần duyệt các đề xuất đang chờ.';
 
   return {
     month: '',
@@ -125,10 +125,23 @@ export const financeBooksHealthSummary = defineQuery({
     // Get missing purchase invoices
     const orgRow = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
     const kind = (orgRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-    const vPeriod = vatMarkPeriod(currentMonth, kind);
+    const preference = portalPeriods(currentMonth, kind);
+    const lists = await ctx.trx
+      .selectFrom('ludy_finance.portal_invoice_list')
+      .select('period')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('period', 'in', preference)
+      .where('direction', '=', 'purchase')
+      .where('status', '=', 'done')
+      .where('removed_at', 'is', null)
+      .execute();
+
     let missingPurchaseInvoices = 0;
-    if (vPeriod) {
-      const { reconciliation } = await reconcilePeriod(ctx, vPeriod, legalEntityId, 'purchase');
+    const purchasePeriod = preference.find((p) => lists.some((l) => l.period === p));
+    if (purchasePeriod) {
+      const { reconciliation } = await reconcilePeriod(ctx, purchasePeriod, legalEntityId, 'purchase');
       missingPurchaseInvoices = reconciliation.summary.missing;
     }
 

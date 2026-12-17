@@ -51,6 +51,8 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
+  // #9548 (Step 0): definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_crm.enrichment_connector_secret',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
@@ -156,8 +158,19 @@ const PENDING_TABLES = new Set<string>([
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
+  // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
+  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE appending tainted mcpResearch). Lands before its migration.
+  'ludy_crm.company_dossier',
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
+  // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
+  'ludy_crm.enrichment_connector',
+  'ludy_crm.enrichment_connector_secret',
+  'ludy_crm.enrichment_external_proposal',
+  // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
+  // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, REVOKE DELETE, owner/admin/member write) and monthly/quarterly Sales Revenue Targets (owner/admin write, org/member scope). Land before their tables.
+  'ludy_crm.party_profile',
+  'ludy_crm.sales_target',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -168,6 +181,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
@@ -203,6 +217,7 @@ const PENDING_TABLES = new Set<string>([
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -217,6 +232,7 @@ const PENDING_TABLES = new Set<string>([
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
+  // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -272,6 +288,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
+  ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
+  ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
@@ -405,6 +423,11 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
   ['ludy_meetings.translation', () => 'false'], // A machine translation, read by the member who asked for it, a user (meetings integrations E1, #3184).
   ['ludy_meetings.weekly_notice', () => 'false'], // A member's own opt-in to the weekly digest of their meetings (counts and a link), read by that member, a user (meetings weekly digest, #4967); an agent context reads none.
+  ['ludy_messenger.channel', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.channel_member', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message_reaction', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.read_cursor', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   // Catalog 'read': the notes its member could read, own private and shared (the factory's private notes are the first owner's, not the member's, so only the shared ones).
   ['ludy_notes.attachment', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   [
@@ -440,6 +463,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_comms_read', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_thread', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
@@ -481,14 +505,19 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
 // Each entry is pinned: an entry whose statements stop running with 0 rows fails as stale. Sorted, one table per line (#2822).
 const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>([
   ['ludy_ads.ad_flag_setting', ['update', 'delete']],
+  ['ludy_crm.activity_log', ['update']],
   ['ludy_crm.deal_next_step', ['update', 'delete']],
   ['ludy_crm.deal_setting', ['update', 'delete']],
+  ['ludy_crm.enrichment_run', ['update']],
+  ['ludy_crm.enrichment_schedule', ['update']],
+  ['ludy_crm.party_profile', ['update']],
   ['ludy_crm.quote', ['update', 'delete']],
   ['ludy_crm.quote_line', ['update', 'delete']],
   ['ludy_crm.quote_link', ['update']],
   ['ludy_crm.quote_preset', ['update']],
   ['ludy_crm.quote_setting', ['update', 'delete']],
   ['ludy_crm.sales_order', ['update']],
+  ['ludy_crm.sales_target', ['update', 'delete']],
   ['ludy_finance.channel_order_line', ['update']],
   ['ludy_finance.collection_setting', ['update']],
   ['ludy_finance.customer_collection', ['update']],
@@ -812,12 +841,15 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
+  'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
   'ludy_social.occasion_off',
 ]);
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
+  'ludy_crm.enrichment_connector',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
@@ -825,6 +857,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_comms_read',
   'ludy_projects.project_comms_thread',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
@@ -841,6 +874,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_meta_field_value',
@@ -853,10 +887,12 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
+  'ludy_crm.enrichment_connector',
   'ludy_projects.project_meta_field',
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
+  ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -864,6 +900,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_comms_read', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_thread', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -964,6 +1001,16 @@ const expenseBudgetMonth = () => {
   const n = expenseBudgetMonthSeq++;
   return `${2030 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
 };
+// A sales revenue target (#9551 Slice 2) is unique per (org_id, period_kind, period_start) for org scope: each seeded row takes the next month from 2032-01.
+let salesTargetMonthSeq = 0;
+const salesTargetMonth = () => {
+  const n = salesTargetMonthSeq++;
+  const year = 2032 + Math.floor(n / 12);
+  const monthIndex = n % 12;
+  const month = String(monthIndex + 1).padStart(2, '0');
+  const lastDay = String(new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate()).padStart(2, '0');
+  return { start: `${year}-${month}-01`, end: `${year}-${month}-${lastDay}` };
+};
 // A warehouse (#7040, Refs #2525) has a unique case-insensitive code per legal entity.
 let stockWarehouseSeq = 0;
 const stockWarehouseCode = () => `WH-${++stockWarehouseSeq}`;
@@ -1059,6 +1106,18 @@ const hrChatChannelRow = (o: { id: string; owner: string }) => ({
   kind: 'telegram',
   label: `RLS matrix HR chat ${tag()}`,
   saved_by: o.owner,
+});
+const crmEnrichmentConnectorRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  preset: 'generic_https_json',
+  name: `RLS BYO Connector ${tag()}`,
+  endpoint_url: 'https://api.example.com/enrich',
+  auth_mode: 'bearer',
+  masked_key_suffix: '1234',
+  enabled: 'true',
+  created_by: o.owner,
+  updated_by: o.owner,
 });
 const hrContractorEntityRow = (o: { id: string; owner: string }, entityId: string) => ({
   org_id: o.id,
@@ -2039,6 +2098,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9550 (step 0): CRM manual meeting, call, and note activity log (deal_id nullable, REVOKE DELETE soft-deleted via deleted_at, column-level GRANT UPDATE, RESTRICTIVE insert/update). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.activity_log': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        kind: 'call',
+        channel: 'phone',
+        party_id: o.party,
+        title: `RLS activity ${tag()}`,
+        summary: 'RLS test activity summary',
+        created_by_user_id: o.owner,
+      },
+    }),
+    update: { set: 'title = title' },
+  },
   // #1318: a visitor's booking of an event type, holding an event on the host's calendar.
   'ludy_crm.booking': {
     make: (o) => {
@@ -2147,6 +2222,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE for tainted mcpResearch). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.company_dossier': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        source_filename: `deck-${tag()}.pdf`,
+        status: 'ready',
+        created_by_user_id: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -2216,6 +2305,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'updated_at = updated_at' },
   },
+  // #9548 (Step 0): org-scoped BYO external enrichment connector (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_connector': {
+    make: (o) => ({ row: crmEnrichmentConnectorRow(o) }),
+  },
+  // #9548 (Step 0): definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_connector_secret': {
+    make: (o) => {
+      const connector = crmEnrichmentConnectorRow(o);
+      return {
+        setup: [{ table: 'ludy_crm.enrichment_connector', values: connector }],
+        row: { org_id: o.id, id: randomUUID(), connector_id: connector.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #9548 (Step 0): human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_external_proposal': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        source: 'byo_connector',
+        source_label: 'BYO CRM connector',
+        field: 'website',
+        proposed_value: `https://rls-${tag()}.example.com`,
+        tainted: 'true',
+        actor_origin: 'user',
+        status: 'pending',
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #9546 (Step 0): CRM batch company enrichment run log (owner/admin/member or system inserts; only system worker settles status/counts/results via crm.enrichment.batch_scan.record; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_run': {
+    updatesBySystemOnly: 'only the system worker settles batch enrichment runs via crm.enrichment.batch_scan.record; a user context updates no row',
+    update: { set: 'scanned_count = scanned_count' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        trigger_kind: 'manual',
+        status: 'queued',
+        requested_limit: 25,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #9546 (Step 0): CRM recurring B2B company enrichment schedule per org (UNIQUE (org_id); owner/admin or system writes cadence; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_schedule': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner, admin, or system writes it, through crm.enrichment.batch_schedule.set',
+    update: { set: 'cadence = cadence' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        cadence: 'off',
+        updated_by: o.owner,
+      },
+    }),
+  },
   // #1314: a booking page's event type, hosted by a member; slugs are unique per org.
   'ludy_crm.event_type': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } }),
@@ -2269,6 +2419,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'seen_event_at = seen_event_at' },
+  },
+  // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, DELETE revoked, column update grant, owner/admin/member write). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_profile': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'organization', name: `RLS target account ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          lifecycle_stage: 'target',
+          target_tier: 'a',
+          target_owner_user_id: o.owner,
+          target_notes: 'RLS matrix target account',
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'lifecycle_stage = lifecycle_stage' },
   },
   // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_zns_consent': {
@@ -2525,6 +2695,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #9551 (Slice 2, step 0): Monthly/quarterly org or member Sales Revenue Target in VND (owner/admin write, column update grant on target_amount/currency/updated_*). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_target': {
+    make: (o) => {
+      const period = salesTargetMonth();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_kind: 'month',
+          period_start: period.start,
+          period_end: period.end,
+          scope_kind: 'org',
+          target_amount: '500000000.00',
+          currency: 'VND',
+          created_by_user_id: o.owner,
+        },
+      };
+    },
+    update: { set: 'target_amount = target_amount' },
   },
   // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.shipping_carrier_config': {
@@ -4044,6 +4234,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intent (dynamic QR / payment link / VA) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_intent': {
+    update: { set: 'status = status', blindSet: "status = 'pending'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        reference_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        status: 'pending',
+        description: `RLS payment intent ${tag()}`,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): idempotent inbound webhook event log (UNIQUE (org_id, provider, external_tx_id)) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_webhook_event': {
+    update: { set: 'processing_status = processing_status', blindSet: "processing_status = 'received'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        external_tx_id: `tx-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        paid_at: '2026-12-17T00:00:00.000Z',
+        signature_sha512: 'a'.repeat(128),
+        processing_status: 'received',
+      },
+    }),
+  },
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_reminder_log': {
@@ -4580,6 +4805,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, party_id: party, debit_account: '6422' },
       };
     },
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): per-partner or per-invoice Virtual Account (VA) assignment with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.virtual_account_assignment': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        scope_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        account_number: `VA-${tag()}`,
+        account_name: `RLS VA ${tag()}`,
+        bank_code: 'MB',
+        currency: 'VND',
+        status: 'active',
+        created_by: o.owner,
+      },
+    }),
   },
   // #6671 (Stage 12B, Step 0): out-of-office date-bounded operational approval delegation (owner/admin management and delegator/delegate linked-member read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
   'ludy_hr.approval_delegation': {
@@ -7366,6 +7610,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 480, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
   },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): public/private/DM channel with optional object link.
+  'ludy_messenger.channel': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner },
+    }),
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel membership row.
+  'ludy_messenger.channel_member': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel or thread message with optional object link and inline approval card ref.
+  'ludy_messenger.message': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS message ${tag()}` },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user emoji reaction (NO_UPDATE).
+  'ludy_messenger.message_reaction': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, message_id: messageId, user_id: o.owner, emoji: 'thumbs_up' },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user per-channel read cursor.
+  'ludy_messenger.read_cursor': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, last_read_message_id: messageId },
+      };
+    },
+  },
   // Notes and personal to-dos (ADR-0037, notes plan §3.4), in AUTHOR_ONLY. The matrix seeds as the superuser with no
   // context, so each factory names its author or owner: the org's owner, the user every member-context actor enters
   // as. Each also seeds a private row beside the one it probes, so the system context's read count (AUTHOR_ONLY) fails
@@ -8054,6 +8359,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           project_id: project.id,
           cycle_id: cycle.id,
           task_id: task.id,
+        },
+      };
+    },
+  },
+  // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
+  'ludy_projects.project_expense': {
+    update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          category: 'software',
+          title: `RLS matrix expense ${tag()}`,
+          vendor_name: 'RLS Vendor',
+          incurred_on: '2026-12-01',
+          amount: '500000.0000',
+          currency: 'VND',
+          billable: 'false',
+          note: 'RLS matrix expense',
+          created_by: o.owner,
         },
       };
     },

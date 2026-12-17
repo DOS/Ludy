@@ -19,6 +19,7 @@ import {
   type ProjectTaskPriority,
   type ProjectTaskProjectEntry,
   type ProjectTaskRef,
+  type ProjectWeeklyStatusAudience,
 } from '@ludy/kernel-contract';
 import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
@@ -124,8 +125,9 @@ export function projectWeeklyStatusQueryKey(
   slug: string,
   projectId: string,
   language: 'vi' | 'en',
-): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en'] {
-  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language];
+  audience: ProjectWeeklyStatusAudience = 'executive',
+): readonly ['projects', 'weeklyStatus', string, string, 'vi' | 'en', ProjectWeeklyStatusAudience] {
+  return [...PROJECT_WEEKLY_STATUS_QUERY_PREFIX, slug, projectId, language, audience];
 }
 
 export function projectCycleSummaryQueryKey(

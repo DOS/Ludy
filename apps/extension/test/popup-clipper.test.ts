@@ -1485,6 +1485,8 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       };
       const listeners: Array<(raw: unknown, sender: unknown, respond: (res: unknown) => void) => boolean | undefined> = [];
       let createdOffscreen = 0;
+      let closedOffscreen = 0;
+      const sentMessages: unknown[] = [];
       vi.stubGlobal('navigator', { language: 'vi-VN' });
       vi.stubGlobal('fetch', async (url: string) => {
         if (url.endsWith('/api/config')) return new Response(JSON.stringify({ uploads: 'direct' }), { status: 200 });
@@ -1509,7 +1511,10 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
         runtime: {
           id: 'test-ext-id',
           getContexts: async () => [],
-          sendMessage: async () => ({ ok: true, meetingId: 'mtg-start-1', startedAt: 1_700_000_000_000, micMissing: false }),
+          sendMessage: async (msg: unknown) => {
+            sentMessages.push(msg);
+            return { ok: true, meetingId: 'mtg-start-1', startedAt: 1_700_000_000_000, micMissing: false };
+          },
           onMessage: {
             addListener: (fn: (raw: unknown, sender: unknown, respond: (res: unknown) => void) => boolean | undefined) => {
               listeners.push(fn);
@@ -1520,7 +1525,9 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           createDocument: async () => {
             createdOffscreen += 1;
           },
-          closeDocument: async () => undefined,
+          closeDocument: async () => {
+            closedOffscreen += 1;
+          },
         },
         storage: {
           local: {
@@ -1557,7 +1564,7 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
           );
           expect(asyncReply).toBe(true);
         });
-        return { reply, storageData, createdOffscreen };
+        return { reply, storageData, createdOffscreen, closedOffscreen, sentMessages };
       } finally {
         vi.unstubAllGlobals();
       }
@@ -1565,7 +1572,8 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
 
     const refused = await runStart(false);
     expect(refused.reply).toEqual({ ok: false, reason: 'setup' });
-    expect(refused.createdOffscreen).toBe(0);
+    expect(refused.closedOffscreen).toBe(1);
+    expect(refused.sentMessages).toEqual([]);
     expect(refused.storageData[RECORDING_KEY]).toBeUndefined();
 
     const started = await runStart(true);

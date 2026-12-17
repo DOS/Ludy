@@ -378,6 +378,8 @@ function triggerTranslation(
       return t('automations.triggers.cycle_started');
     case 'milestone.completed':
       return t('automations.triggers.milestone_completed');
+    case 'budget.threshold_crossed':
+      return t('automations.triggers.budget_threshold_crossed');
   }
 }
 
@@ -682,9 +684,21 @@ export function ProjectAutomationStudio({
     }
     const toNoWakeTask = next === 'task.due_soon' || next === 'custom_field.changed';
     const wasNoWakeTask = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
-    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule || toNoWakeTask !== wasNoWakeTask) {
+    if (
+      toMeeting !== isMeetingRule ||
+      toProjectLevel !== isProjectLevelRule ||
+      toNoWakeTask !== wasNoWakeTask ||
+      next === 'budget.threshold_crossed'
+    ) {
       setActionRows((prev) =>
-        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
+        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)).map(
+          (row) =>
+            next === 'budget.threshold_crossed' &&
+            row.type === 'notify_member' &&
+            (row.notifyTarget === 'assignee' || row.notifyTarget === 'creator')
+              ? { ...row, notifyTarget: 'project_owner' }
+              : row,
+        ),
       );
     }
   };
@@ -2081,8 +2095,22 @@ export function ProjectAutomationStudio({
                               placeholder={t('automations.form.actionTaskTitlePlaceholder')}
                               maxLength={PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX}
                               required
+                              aria-describedby={
+                                triggerEvent === 'budget.threshold_crossed'
+                                  ? `${formId}-act-task-budget-note-${idx}`
+                                  : undefined
+                              }
                               data-testid={`automation-create-task-title-${idx}`}
                             />
+                            {triggerEvent === 'budget.threshold_crossed' && (
+                              <p
+                                id={`${formId}-act-task-budget-note-${idx}`}
+                                className="text-xs text-muted-foreground"
+                                data-testid={`automation-budget-create-task-note-${idx}`}
+                              >
+                                {t('automations.form.budgetCreateTaskVisibilityNote')}
+                              </p>
+                            )}
                             <div className="grid gap-2 sm:grid-cols-3">
                               <div className="space-y-1">
                                 <Label htmlFor={`${formId}-act-task-priority-${idx}`}>{t('automations.form.actionPriorityLabel')}</Label>
@@ -2238,7 +2266,11 @@ export function ProjectAutomationStudio({
                                 updateActionRow(row.id, { notifyTarget: e.target.value as ProjectAutomationNotifyTarget })
                               }
                             >
-                              {(['assignee', 'creator', 'project_owner', 'specific_member'] as const).map((nt) => (
+                              {(
+                                triggerEvent === 'budget.threshold_crossed'
+                                  ? (['project_owner', 'specific_member'] as const)
+                                  : (['assignee', 'creator', 'project_owner', 'specific_member'] as const)
+                              ).map((nt) => (
                                 <NativeSelectOption key={nt} value={nt}>
                                   {t(`automations.notifyTargets.${nt}`)}
                                 </NativeSelectOption>

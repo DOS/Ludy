@@ -51,6 +51,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CrmEnrichmentBatchCard } from './crm-enrichment-batch-card.tsx';
 import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
@@ -155,13 +156,15 @@ function PreviewEnrichSheet({
   const f = useFormat();
   const [kind, setKind] = useState<'all' | 'person' | 'organization'>('all');
   const [includeTaxLookup, setIncludeTaxLookup] = useState(false);
+  const [includeAiSignature, setIncludeAiSignature] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [confirmedVerifiedIds, setConfirmedVerifiedIds] = useState<Record<string, boolean>>({});
   const [applyError, setApplyError] = useState<string | null>(null);
+  const aiEnabled = isCrmAiEnabled();
 
   const preview = useQuery({
     ...orpc.crm.enrichment.preview.queryOptions({
-      input: { kind, limit: 25, includeTaxLookup },
+      input: { kind, limit: 25, includeTaxLookup, includeAiSignature },
     }),
     enabled: open && canEdit,
     retry: false,
@@ -228,6 +231,7 @@ function PreviewEnrichSheet({
         field: item.field,
         value: item.proposedValue,
         source: item.source,
+        ...(item.createCompany === true ? { createCompany: true } : {}),
         ...(item.isHumanVerified && item.currentValue !== null && confirmedVerifiedIds[item.id]
           ? { confirmOverwriteVerified: true }
           : {}),
@@ -300,6 +304,17 @@ function PreviewEnrichSheet({
                   <span>{t('preview.includeMst')}</span>
                 </label>
               )}
+              {aiEnabled && (
+                <label className={`inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground ${PHONE_TARGET}`}>
+                  <Checkbox
+                    checked={includeAiSignature}
+                    onCheckedChange={(checked) => setIncludeAiSignature(Boolean(checked))}
+                    aria-label={t('preview.includeAiSignature')}
+                    data-testid="enrichment-include-ai-signature"
+                  />
+                  <span>{t('preview.includeAiSignature')}</span>
+                </label>
+              )}
               {selectableItems.length > 0 && (
                 <Button
                   type="button"
@@ -318,6 +333,15 @@ function PreviewEnrichSheet({
           {preview.data?.taxLookupStopReason && (
             <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
               {t(`preview.mstStop.${preview.data.taxLookupStopReason}`)}
+            </p>
+          )}
+          {preview.data?.aiSignatureState && preview.data.aiSignatureState !== 'ok' && (
+            <p
+              className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              role="status"
+              data-testid="enrichment-ai-signature-status"
+            >
+              {t(`preview.aiSignatureState.${preview.data.aiSignatureState}`)}
             </p>
           )}
 
@@ -358,7 +382,19 @@ function PreviewEnrichSheet({
                             {item.partyKind === 'person' ? t('scope.contactSingle') : t('scope.companySingle')}
                           </Badge>
                           <Badge variant="secondary">{t(`properties.${item.field}`)}</Badge>
-                          <Badge variant="outline">{t(`sources.${item.source}`)}</Badge>
+                          <Badge variant="outline" data-testid={`enrichment-source-${item.source}`}>
+                            {t(`sources.${item.source}`)}
+                          </Badge>
+                          {item.createCompany === true && (
+                            <Badge variant="secondary" data-testid="enrichment-new-company-badge">
+                              {t('preview.newCompanyBadge')}
+                            </Badge>
+                          )}
+                          {item.refinedByAi === true && (
+                            <Badge variant="outline" data-testid="enrichment-ai-badge">
+                              {t('preview.aiBadge')}
+                            </Badge>
+                          )}
                           {item.isHumanVerified && (
                             <Badge variant="secondary" className="gap-1">
                               <NavIcon name="signVerify" className="size-3" />
@@ -1156,6 +1192,11 @@ export function CrmEnrichmentPanel({
           )}
         </CardContent>
       </Card>
+
+      <CrmEnrichmentBatchCard
+        canEdit={canEdit}
+        onApplied={(count) => setStatusNotice(t('appliedNotice', { count: f.number(count) }))}
+      />
 
       <HygieneShieldCard
         canEdit={canEdit}

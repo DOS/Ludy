@@ -9,7 +9,157 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-import { dongInWords, money } from '@ludy/l10n-vn';
+import { dongInWords, money, toMoney } from '@ludy/l10n-vn';
+import { latestRevision } from './source-entry.ts';
+
+export interface JournalLineForPrint {
+  account_code: string;
+  debit: string;
+  credit: string;
+  memo?: string | null;
+}
+
+interface SideBucket {
+  accountCode: string;
+  remaining: ReturnType<typeof money>;
+  memo: string | null;
+}
+
+function isVatAccount(code: string): boolean {
+  return code.startsWith('133') || code.startsWith('333');
+}
+
+function preferredSettlementPrefixes(vatCode: string): readonly string[] {
+  if (vatCode.startsWith('133')) return ['331', '111', '112', '131'];
+  return ['131', '111', '112', '331'];
+}
+
+function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: number, creditCount: number): string | null {
+  if (!debit.memo) return credit.memo;
+  if (!credit.memo) return debit.memo;
+  if (debit.memo === credit.memo) return debit.memo;
+  const debitIsVat = isVatAccount(debit.accountCode);
+  const creditIsVat = isVatAccount(credit.accountCode);
+  if (debitIsVat && !creditIsVat) return debit.memo;
+  if (creditIsVat && !debitIsVat) return credit.memo;
+  if (debitCount === 1 && creditCount > 1) return credit.memo;
+  return debit.memo;
+}
+
+function pairBuckets(
+  d: SideBucket,
+  c: SideBucket,
+  debitCount: number,
+  creditCount: number,
+  currency: string,
+  target: FinanceVoucherPrintPayloadLine[],
+): void {
+  const paired = d.remaining.lessThan(c.remaining) ? d.remaining : c.remaining;
+  if (!paired.greaterThan(0)) return;
+  target.push({
+    debitAccount: d.accountCode,
+    creditAccount: c.accountCode,
+    amount: toMoney(paired),
+    currency,
+    memo: pickPairedMemo(d, c, debitCount, creditCount),
+  });
+  d.remaining = d.remaining.minus(paired);
+  c.remaining = c.remaining.minus(paired);
+}
+
+export function buildVoucherPrintLinesFromJournal(
+  jlines: readonly JournalLineForPrint[],
+  currency = 'VND',
+): FinanceVoucherPrintPayloadLine[] {
+  const debits: SideBucket[] = [];
+  const credits: SideBucket[] = [];
+
+  for (const jl of jlines) {
+    const d = money(jl.debit);
+    const c = money(jl.credit);
+    const memo = jl.memo ?? null;
+    if (d.greaterThan(0)) {
+      debits.push({ accountCode: jl.account_code, remaining: d, memo });
+    }
+    if (c.greaterThan(0)) {
+      credits.push({ accountCode: jl.account_code, remaining: c, memo });
+    }
+  }
+
+  // Pair VAT lines (133* / 333*) with their settlement/receivable/payable control accounts first
+  // so M-to-N journals with discounts or TT99 521 deductions never pair VAT against deduction accounts.
+  const vatLines: FinanceVoucherPrintPayloadLine[] = [];
+  for (const d of debits) {
+    if (!isVatAccount(d.accountCode) || d.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredSettlementPrefixes(d.accountCode)) {
+      for (const c of credits) {
+        if (d.remaining.lessThanOrEqualTo(0)) break;
+        if (c.remaining.lessThanOrEqualTo(0) || !c.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, vatLines);
+      }
+    }
+  }
+  for (const c of credits) {
+    if (!isVatAccount(c.accountCode) || c.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredSettlementPrefixes(c.accountCode)) {
+      for (const d of debits) {
+        if (c.remaining.lessThanOrEqualTo(0)) break;
+        if (d.remaining.lessThanOrEqualTo(0) || !d.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, vatLines);
+      }
+    }
+  }
+
+  const mainLines: FinanceVoucherPrintPayloadLine[] = [];
+  let di = 0;
+  let ci = 0;
+
+  while (di < debits.length && ci < credits.length) {
+    const d = debits[di]!;
+    const c = credits[ci]!;
+    if (d.remaining.lessThanOrEqualTo(0)) {
+      di++;
+      continue;
+    }
+    if (c.remaining.lessThanOrEqualTo(0)) {
+      ci++;
+      continue;
+    }
+    pairBuckets(d, c, debits.length, credits.length, currency, mainLines);
+    if (d.remaining.lessThanOrEqualTo(0)) di++;
+    if (c.remaining.lessThanOrEqualTo(0)) ci++;
+  }
+
+  const result = [...mainLines, ...vatLines];
+
+  while (di < debits.length) {
+    const d = debits[di++]!;
+    if (d.remaining.greaterThan(0)) {
+      result.push({
+        debitAccount: d.accountCode,
+        creditAccount: null,
+        amount: toMoney(d.remaining),
+        currency,
+        memo: d.memo,
+      });
+    }
+  }
+
+  while (ci < credits.length) {
+    const c = credits[ci++]!;
+    if (c.remaining.greaterThan(0)) {
+      result.push({
+        debitAccount: null,
+        creditAccount: c.accountCode,
+        amount: toMoney(c.remaining),
+        currency,
+        memo: c.memo,
+      });
+    }
+  }
+
+  return result;
+}
 
 export const printPayload = defineQuery({
   name: 'finance.voucher.print_payload',
@@ -27,6 +177,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'v.id')
           .on('j.source_type', '=', 'finance.cash_voucher')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join
@@ -53,18 +204,7 @@ export const printPayload = defineQuery({
           .orderBy('line_no')
           .execute();
         
-        for (const jl of jlines) {
-          if (jl.account_code === cv.cash_account) continue;
-          if (money(jl.debit).greaterThan(0)) {
-            lines.push({
-              debitAccount: jl.account_code, creditAccount: cv.cash_account, amount: jl.debit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          } else if (money(jl.credit).greaterThan(0)) {
-            lines.push({
-              debitAccount: cv.cash_account, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          }
-        }
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
       }
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -111,6 +251,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'd.id')
           .on('j.source_type', '=', 'finance.purchase_document')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join
@@ -132,41 +273,23 @@ export const printPayload = defineQuery({
 
     if (pd) {
       const lines: FinanceVoucherPrintPayloadLine[] = [];
-      const plines = await ctx.trx
-        .selectFrom('ludy_finance.purchase_line')
-        .select(['debit_account', 'credit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
-        .where('org_id', '=', ctx.orgId)
-        .where('document_id', '=', input.id)
-        .orderBy('line_no')
-        .execute();
-
-      let opposingAccount: string | null = null;
       if (pd.entry_id) {
         const jlines = await ctx.trx
           .selectFrom('ludy_finance.journal_line')
-          .select(['account_code', 'debit', 'credit'])
+          .select(['account_code', 'debit', 'credit', 'memo'])
           .where('org_id', '=', ctx.orgId)
           .where('entry_id', '=', pd.entry_id)
+          .orderBy('line_no')
           .execute();
-        
-        for (const jl of jlines) {
-          if (money(jl.debit).greaterThan(0) && money(jl.credit).greaterThan(0)) continue;
-          if (pd.direction === 'purchase' && money(jl.credit).greaterThan(0) && !jl.account_code.startsWith('133')) opposingAccount = jl.account_code;
-          if (pd.direction === 'sale' && money(jl.debit).greaterThan(0) && !jl.account_code.startsWith('333')) opposingAccount = jl.account_code;
-        }
-
-        for (const jl of jlines) {
-          if (pd.direction === 'purchase') {
-            if (money(jl.debit).greaterThan(0)) {
-              lines.push({ debitAccount: jl.account_code, creditAccount: opposingAccount, amount: jl.debit, currency: 'VND', memo: null });
-            }
-          } else {
-            if (money(jl.credit).greaterThan(0)) {
-              lines.push({ debitAccount: opposingAccount, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: null });
-            }
-          }
-        }
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
       } else {
+        const plines = await ctx.trx
+          .selectFrom('ludy_finance.purchase_line')
+          .select(['debit_account', 'credit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
+          .where('org_id', '=', ctx.orgId)
+          .where('document_id', '=', input.id)
+          .orderBy('line_no')
+          .execute();
         for (const pl of plines) {
           lines.push({
             debitAccount: pd.direction === 'purchase' ? pl.debit_account : pl.credit_account,

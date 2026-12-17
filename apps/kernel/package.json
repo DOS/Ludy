@@ -10,7 +10,7 @@
     "start": "node src/main.ts all",
     "migrate": "node --env-file-if-exists=../../.env src/main.ts migrate",
     "auth-grants": "node --env-file-if-exists=../../.env src/main.ts auth-grants",
-    "typecheck": "node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../packages/kernel/tsconfig.dts.json ../../packages/agent/tsconfig.dts.json ../../apps/extract/tsconfig.dts.json ../../packages/media-contract/tsconfig.dts.json ../../packages/mail/tsconfig.dts.json ../../packages/bank-feed/tsconfig.dts.json ../../packages/channel/tsconfig.dts.json ../../packages/einvoice/tsconfig.dts.json ../../packages/github/tsconfig.dts.json ../../packages/misa-amis/tsconfig.dts.json ../../packages/sign/tsconfig.dts.json ../../packages/ad-platform/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../modules/ads/tsconfig.dts.json ../../modules/crm/tsconfig.dts.json ../../modules/hr/tsconfig.dts.json ../../modules/meetings/tsconfig.dts.json ../../modules/notes/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../modules/projects/tsconfig.dts.json ../../modules/sign/tsconfig.dts.json ../../modules/social/tsconfig.dts.json ../../modules/finance/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.src.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.load.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-invariant.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-db.json",
+    "typecheck": "node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../packages/kernel/tsconfig.dts.json ../../packages/agent/tsconfig.dts.json ../../apps/extract/tsconfig.dts.json ../../packages/media-contract/tsconfig.dts.json ../../packages/mail/tsconfig.dts.json ../../packages/bank-feed/tsconfig.dts.json ../../packages/payment-collection/tsconfig.dts.json ../../packages/channel/tsconfig.dts.json ../../packages/einvoice/tsconfig.dts.json ../../packages/github/tsconfig.dts.json ../../packages/misa-amis/tsconfig.dts.json ../../packages/sign/tsconfig.dts.json ../../packages/ad-platform/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../modules/ads/tsconfig.dts.json ../../modules/crm/tsconfig.dts.json ../../modules/hr/tsconfig.dts.json ../../modules/meetings/tsconfig.dts.json ../../modules/notes/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b ../../modules/projects/tsconfig.dts.json ../../modules/sign/tsconfig.dts.json ../../modules/social/tsconfig.dts.json ../../modules/finance/tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- -b tsconfig.dts.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.src.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.load.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-invariant.json && node ../../tools/ci/tsc-rss.mjs --max-rss-kb=5242880 -- --noEmit -p tsconfig.test-db.json",
     "vendor:pgboss": "node src/vendor-pgboss.ts"
   },
   "dependencies": {
@@ -18,6 +18,7 @@
     "@ludy/ad-platform": "workspace:*",
     "@ludy/agent": "workspace:*",
     "@ludy/bank-feed": "workspace:*",
+    "@ludy/payment-collection": "workspace:*",
     "@ludy/channel": "workspace:*",
     "@ludy/db": "workspace:*",
     "@ludy/einvoice": "workspace:*",
@@ -32,6 +33,7 @@
     "@ludy/misa-amis": "workspace:*",
     "@ludy/mod-ads": "workspace:*",
     "@ludy/mod-analytics": "workspace:*",
+    "@ludy/mod-messenger": "workspace:*",
     "@ludy/mod-crm": "workspace:*",
     "@ludy/mod-email": "workspace:*",
     "@ludy/mod-finance": "workspace:*",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shared finite arrival highlight + focus + smooth scroll helper for /hr/my and /hr/payroll jumps (#9204).
+// Shared finite arrival highlight + focus + reduced-motion-safe scroll helper for /hr/my and /hr/payroll jumps (#9204, #9015).
+import { scrollBehavior } from '../../lib/media.ts';
 
 const ARRIVAL_HIGHLIGHT_CLASSES = [
   'ring-2',
@@ -55,7 +56,7 @@ export function scrollAndHighlightTarget(
   options: { focus?: boolean } = {},
 ): void {
   if (!target) return;
-  target.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  target.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
   if (options.focus && typeof (target as HTMLElement).focus === 'function') {
     (target as HTMLElement).focus({ preventScroll: true });
   }

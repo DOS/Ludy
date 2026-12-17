@@ -78,6 +78,7 @@ describe('which events wait', () => {
     expect(heldAppOf('kernel.file.reextract_requested')).toBe('finance');
     expect(heldAppOf('kernel.task.github_transitioned')).toBe('projects');
     expect(heldAppOf('kernel.task.status_changed')).toBe('projects');
+    expect(heldAppOf('projects.budget.threshold_crossed')).toBe('projects');
   });
 
   it('never parks the keeping events, a takedown, a kernel event, a Meetings event (bound to its time) or a public act a person asked for then', () => {

@@ -9,7 +9,7 @@ export const APP_IDS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign',
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
-export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics'] as const;
+export const MODULE_IDS = ['kernel', 'finance', 'social', 'ads', 'crm', 'notes', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'] as const;
 export type ModuleId = (typeof MODULE_IDS)[number];
 
 export type SwitchableModuleId = Exclude<ModuleId, 'kernel'>;
@@ -26,6 +26,7 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   notes: { app: 'teamwork', switchable: true },
   projects: { app: 'teamwork', switchable: true },
   meetings: { app: 'teamwork', switchable: true },
+  messenger: { app: 'teamwork', switchable: true },
   finance: { app: 'finance', switchable: true },
   social: { app: 'marketing', switchable: true },
   crm: { app: 'crm', switchable: true },
@@ -37,7 +38,7 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
 };
 
 // Switchable modules ordered by App (APP_IDS) and menu placement within each App.
-export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'] as const satisfies readonly SwitchableModuleId[];
+export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'messenger', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'] as const satisfies readonly SwitchableModuleId[];
 
 // Guard against catalog flags and SWITCHABLE_MODULE_IDS drifting out of lockstep at runtime.
 if (new Set(SWITCHABLE_MODULE_IDS).size !== SWITCHABLE_MODULE_IDS.length) {

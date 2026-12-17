@@ -64,6 +64,7 @@ export async function preparePortalStatusDraft(
     projectName: source.projectName,
     periodLabel: periodLabel?.trim() || source.todayVn,
     today: source.todayVn,
+    ...(source.budgetHealth ? { budgetHealth: source.budgetHealth } : {}),
     tasks: safeTasks,
     feedback: source.feedback,
   };

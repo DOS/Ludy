@@ -19,7 +19,15 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, computeProjectBudgetSummaryFromTotals, money } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { READERS, formatBudgetDecimalOutput, loadProject, userOf, type Trx } from './shared.ts';
+import {
+  READERS,
+  canManageProject,
+  formatBudgetDecimalOutput,
+  loadProject,
+  loadProjectMarginSummary,
+  userOf,
+  type Trx,
+} from './shared.ts';
 
 const ZERO = new Decimal(0);
 const SIXTY = new Decimal(60);
@@ -27,6 +35,18 @@ const HUNDRED = new Decimal(100);
 const THIRTY = new Decimal(30);
 const EIGHTY = new Decimal(80);
 const MILESTONE_CONTEXT_LIMIT = 5;
+
+const LEGACY_IANA_TIMEZONES: Readonly<Record<string, string>> = {
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+};
+
+function canonicalTimeZone(tz: string | null | undefined): string {
+  const raw = tz ?? DEFAULT_TIME_ZONE;
+  return LEGACY_IANA_TIMEZONES[raw] ?? raw;
+}
 
 export interface MonthlyTimeBucket {
   billableMinutes: number;
@@ -294,7 +314,7 @@ export const projectBudgetRetainerRollover = defineQuery({
     userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     const months = input.months ?? PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT;
-    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const timeZone = canonicalTimeZone(input.timeZone);
 
     const { rows: clockRows } = await sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(ctx.trx);
     const nowDate = clockRows[0]?.now_ts ? new Date(clockRows[0].now_ts) : new Date();
@@ -342,10 +362,11 @@ export const projectBudgetHealthInputs = defineQuery({
   input: zProjectBudgetHealthInputsQueryInput,
   access: READERS,
   handler: async (ctx, input): Promise<ProjectBudgetHealthInputsSource> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const months = input.months ?? PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT;
-    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const timeZone = canonicalTimeZone(input.timeZone);
 
     const { rows: metaRows } = await sql<{
       now_ts: Date | string;
@@ -370,7 +391,7 @@ export const projectBudgetHealthInputs = defineQuery({
     const todayDate = zonedDate(timeZone, nowDate.getTime());
     const { monthKeys, windowStartIso, windowEndExclusiveIso } = buildRetainerMonthWindow(todayDate, months, timeZone);
 
-    const [totalsRes, buckets, taskCountsRes, milestoneRes] = await Promise.all([
+    const [totalsRes, buckets, taskCountsRes, milestoneRes, marginSummary] = await Promise.all([
       sql<{
         billable_minutes: number;
         non_billable_minutes: number;
@@ -437,6 +458,7 @@ export const projectBudgetHealthInputs = defineQuery({
            AND pm.status <> 'completed'
          ORDER BY pm.sort_key ASC, pm.id ASC
          LIMIT ${MILESTONE_CONTEXT_LIMIT}`.execute(ctx.trx),
+      isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(undefined),
     ]);
 
     const agg = totalsRes.rows[0];
@@ -530,6 +552,18 @@ export const projectBudgetHealthInputs = defineQuery({
       openTaskCount,
       scopeCreepSignal: scopeCreepReasons.length > 0,
       scopeCreepReasons,
+      ...(marginSummary !== undefined
+        ? {
+            totalActualCostAmount: marginSummary.totalActualCostAmount,
+            laborCostAmount: marginSummary.laborCostAmount,
+            expenseTotalAmount: marginSummary.expenseTotalAmount,
+            grossMarginAmount: marginSummary.grossMarginAmount,
+            grossMarginPct: marginSummary.grossMarginPct,
+            weeklyBurnRateAmount: marginSummary.weeklyBurnRateAmount,
+            estimatedRunwayWeeks: marginSummary.estimatedRunwayWeeks,
+            marginStatus: marginSummary.marginStatus,
+          }
+        : {}),
     };
 
     return {

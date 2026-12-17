@@ -806,28 +806,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(fakeDoc.activeElement).toBe(openBtn);
   });
 
-  it('handles macOS app activate and guards all home IPC handlers with isHomeSender and allowlists', () => {
-    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
-    const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
-    expect(mainSrc).toContain("app.on('activate'");
-    expect(mainSrc).toContain('isWindowMainFrameSender(ev, homeWindow, CAPTURE_UI_SPECS.origin)');
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-init'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-action'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-agenda'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-record-event'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-recent-meeting'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-permissions'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-request-mac-mic'");
-    expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-mac-settings'");
-    expect(mainSrc).toContain('macPrivacySettingsUrl(target)');
-    expect(mainSrc).toContain('createMeetingReminderPoller({');
-    expect(mainSrc).toContain('isEnabled: () => interactiveLaunch');
-    expect(mainSrc).toContain('if (openingConsent === tracked) openingConsent = null;');
-    expect(mainSrc).toContain('refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key');
-    expect(mainSrc).toContain('await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`)');
-    expect(controllerSrc).toContain('preselectedEventId');
-    expect(controllerSrc).toContain('onUploadComplete');
-  });
+  
 
   it('enforces DESIGN.md v4.3 styles, .hidden precedence, heading focus outline suppression, and clean Home status lines (#8612)', () => {
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
@@ -845,5 +824,26 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(visibleHomeStatusLines(['Tự cập nhật: tắt (chưa có địa chỉ cập nhật)'])).toEqual([
       'Tự cập nhật: tắt (chưa có địa chỉ cập nhật)',
     ]);
+  });
+  it('handles macOS app activate and guards all home IPC handlers with isHomeSender and allowlists', () => {
+    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
+    const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
+    expect(mainSrc).toContain("app.on('activate'");
+    expect(mainSrc).toContain('isWindowMainFrameSender(ev, getWorkspaceWindow(), allowedOrigin)');
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-init'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-action'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-agenda'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-record-event'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-recent-meeting'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-permissions'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-request-mac-mic'");
+    expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-mac-settings'");
+    expect(mainSrc).toContain('macPrivacySettingsUrl(target)');
+    expect(mainSrc).toContain('createMeetingReminderPoller({');
+    expect(mainSrc).toContain('isEnabled: () => interactiveLaunch');
+    expect(mainSrc).toContain('if (openingConsent === tracked) openingConsent = null;');
+    expect(mainSrc).toContain('refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key');
+    expect(controllerSrc).toContain('preselectedEventId');
+    expect(controllerSrc).toContain('onUploadComplete');
   });
 });

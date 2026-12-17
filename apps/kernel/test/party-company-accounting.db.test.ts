@@ -295,6 +295,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.project.client_party_id',
       // A deal's optional referrer (#8184) can be a person or an organization; nothing reads party.kind from it, and party deletion sets it NULL.
       'ludy_crm.deal.referred_by_party_id',
+      // Manual CRM activity logs (#9550) attach meetings, calls, and notes to a customer party (person or company) without reading party.kind.
+      'ludy_crm.activity_log.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(
