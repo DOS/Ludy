@@ -16,7 +16,7 @@ test('composes, reviews and schedules a post on the sandbox channel', async ({ p
   await createOrg(page, 'Công ty Social');
 
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await expect(page.getByText('Soạn, lên lịch và đăng bài từ một chỗ')).toBeVisible();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
 
@@ -68,7 +68,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
   await signInNewUser(page, newEmail('social-media'));
   await createOrg(page, 'Công ty Ảnh');
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Ảnh');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
@@ -88,7 +88,7 @@ test('attaches images to a post, shows them in the preview and keeps them out of
 
   // An image for a post is not a document: the Inbox stays empty.
   await openApp(page, 'Tài chính');
-  await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await expect(page.getByText('mat-tien.png')).toHaveCount(0);
 });
 
@@ -96,7 +96,7 @@ test('keeps unsaved edits when another tab approves the post', async ({ page, co
   await signInNewUser(page, newEmail('social-edit'));
   await createOrg(page, 'Công ty Hai Tab');
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Hai Tab');
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();

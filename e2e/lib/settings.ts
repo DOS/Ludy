@@ -15,7 +15,7 @@ export const SETTINGS_TAB = {
 
 // Clicks a Settings sub-page link in the left sidebar (on desktop after opening Settings, or inside an open mobile drawer).
 export async function openSettingsTab(page: Page, tab: keyof typeof SETTINGS_TAB): Promise<void> {
-  await page.getByRole('navigation').getByRole('region', { name: 'Cài đặt', exact: true }).getByRole('link', { name: SETTINGS_TAB[tab], exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('region', { name: 'Cài đặt', exact: true }).getByRole('link', { name: SETTINGS_TAB[tab], exact: true }).click();
 }
 
 // A collapsible section of a merged page (lean nav F9, #4799): Bán hàng holds `sales`, `quotes` and `bookings`; Tài khoản của tôi holds `security` and `notifications`. Opens the section when it is closed (the first one of a page

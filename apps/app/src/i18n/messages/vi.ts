@@ -416,6 +416,9 @@ export const vi = {
       analytics: '{brand} Phân tích',
       ai: '{brand} AI',
     },
+    expandAppRail: 'Mở rộng thanh ứng dụng',
+    collapseAppRail: 'Thu gọn thanh ứng dụng',
+    unreadBadge: 'Chưa đọc',
     appsLabel: 'Ứng dụng',
     appSwitcherLabel: 'Chuyển ứng dụng',
     // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).

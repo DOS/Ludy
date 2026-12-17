@@ -19,13 +19,13 @@ const BRANCH = 'Chi nhánh Cần Thơ';
 test('an invoice uploaded in an entity stays there and posts in its books', async ({ page }) => {
   await signInNewUser(page, newEmail('proposal-entity'));
   const slug = await createOrg(page, ORG);
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const switcher = page.getByRole('complementary').getByLabel('Pháp nhân', { exact: true });
   // The proposal's row in the Inbox list.
   const row = page.getByRole('main').getByRole('row').filter({ has: page.getByRole('link', { name: SELLER }) });
 
   await test.step('add a second entity and work in it', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
     const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
     await add.getByLabel('Tên pháp nhân').fill(BRANCH);

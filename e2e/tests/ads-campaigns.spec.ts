@@ -26,7 +26,7 @@ test('an owner starts a campaign from a post, sees the most it can spend, and wh
   test.setTimeout(420_000);
   await signInNewUser(page, newEmail('ads-campaigns'));
   const slug = await createOrg(page, 'Công ty Chiến dịch');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const builder = page.getByTestId('campaign-builder');
   let postId = '';
 

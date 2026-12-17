@@ -395,6 +395,9 @@ export const en = {
       analytics: '{brand} Analytics',
       ai: '{brand} AI',
     },
+    expandAppRail: 'Expand app rail',
+    collapseAppRail: 'Collapse app rail',
+    unreadBadge: 'Unread',
     appsLabel: 'Apps',
     appSwitcherLabel: 'Switch app',
     // The headings of a menu's groups: the three areas of work of the Engage app (#2435) and the foot group. Tài chính has one group, its headings are retired (lean nav F2, #4792).

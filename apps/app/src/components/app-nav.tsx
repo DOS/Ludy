@@ -303,8 +303,6 @@ export function ShellNav({
   const tmw = useTranslations('myWork');
   const navigate = useNavigate();
   const groupIdBase = useId();
-  const switcherHost = useRef<HTMLDivElement>(null);
-  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [treeOverrides, setTreeOverrides] = useState<Record<string, boolean>>({});
   const hasBadge = (items: readonly NavItem[]) => items.some((item) => Boolean(badges[item.label]));
   // Exactly one item is marked current: the one of the longest path that holds the screen, a tab keeping its menu item (#3225).
@@ -1475,8 +1473,6 @@ export function ShellNav({
   const settingsPersonalItems = resolvedSettingsItems.filter((item) => item.group === 'personal');
   const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
-  const activeSwitcherIcon: NavIconName = current ? APP_ICON[current.id] : settingsSelected ? 'settings' : 'overview';
-  const activeSwitcherName = current ? appSwitcherLabel(current.id) : settingsSelected ? t('settings') : t('overview');
   const menuGroups: ReadonlyArray<{ id: string; heading: HeadedGroupId | null; ariaLabel?: string; items: readonly (NavItem | SettingsNavItem)[] }> = current
     ? current.groups.map((group) => {
         const heading = isHeadedGroup(group.id) ? group.id : null;
@@ -1491,93 +1487,12 @@ export function ShellNav({
 
   if (mode === 'sidebar' && secondaryCollapsed) return null;
 
-  const renderAppSwitcher = () => (
-    <div ref={switcherHost} className="shrink-0">
-      <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
-        <PopoverTrigger
-          data-testid="app-switcher-trigger"
-          className="group/switcher flex min-h-11 w-full items-center gap-2.5 rounded-lg border border-sidebar-border/80 bg-card/80 px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:bg-sidebar-accent md:min-h-9 md:py-1.5"
-        >
-          <span className="sr-only">{t('appSwitcherLabel')}: </span>
-          <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
-            <NavIcon name={activeSwitcherIcon} className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1 truncate">{activeSwitcherName}</span>
-          <NavIcon
-            name="expand"
-            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/switcher:rotate-180 motion-reduce:transition-none"
-          />
-        </PopoverTrigger>
-        <PopoverContent
-          container={switcherHost}
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          aria-label={t('appsLabel')}
-          data-testid="app-switcher-popover"
-          className="w-54 p-1.5"
-        >
-          <ul aria-label={t('appsLabel')} aria-hidden={!switcherOpen || undefined} className="flex flex-col gap-0.5">
-            {TOP_ITEMS.map((item) => {
-              const isOverviewCurrent = item.to === currentTo;
-              return (
-                <li key={item.to}>
-                  <Link
-                    to={item.to}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(item.to), event);
-                      setSwitcherOpen(false);
-                      onNavigate?.();
-                    }}
-                    activeOptions={{ exact: true }}
-                    {...(isOverviewCurrent ? { 'aria-current': 'page' as const } : {})}
-                    className={sidebarRowClass(isOverviewCurrent)}
-                  >
-                    <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isOverviewCurrent && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                    {isOverviewCurrent && <ProjectIcon name="check" className="size-3.5 shrink-0 text-primary" />}
-                  </Link>
-                </li>
-              );
-            })}
-            <li aria-hidden="true" className="my-1 border-t border-sidebar-border/60" />
-            {apps.map((a) => {
-              const selected = a.id === current?.id;
-              const showDot = hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true;
-              return (
-                <li key={a.id}>
-                  <Link
-                    to={a.home}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(a.home), event);
-                      setSwitcherOpen(false);
-                    }}
-                    aria-current={selected ? 'true' : undefined}
-                    className={sidebarRowClass(selected)}
-                  >
-                    <NavIcon name={APP_ICON[a.id]} className={cn('size-4 shrink-0', selected && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{appSwitcherLabel(a.id)}</span>
-                    {showDot && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />}
-                    {selected && <ProjectIcon name="check" className="size-3.5 shrink-0 text-primary" />}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </PopoverContent>
-      </Popover>
-    </div>
-  );
-
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
     // On a phone the whole column scrolls as one (#3588); on desktop the unified 240px column scrolls its middle section
     // while keeping the App Switcher pinned at top and Settings pinned at bottom-left (#7958, #7972).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 max-md:min-h-full md:py-3">
-        {renderAppSwitcher()}
         {isDrawer && (
           <div className="flex items-center gap-1.5">
             <button
@@ -1824,7 +1739,7 @@ export function ShellNav({
                 </>
               )}
             </>
-          ) : (
+          ) : !isDrawer ? (
             <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
               {TOP_ITEMS.map((item) => {
                 const isOverviewCurrent = item.to === currentTo;
@@ -1868,7 +1783,7 @@ export function ShellNav({
                 );
               })}
             </ul>
-          )}
+          ) : null}
         </div>
         {showProjectsCustomize && (
           <div className="border-t border-sidebar-border pt-2">

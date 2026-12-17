@@ -276,7 +276,7 @@ async function createPdfEnvelopeAndWaitInspect(
   filename: string,
   pdfBytes: Buffer,
 ): Promise<string> {
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   await openApp(page, 'eSign');
   await nav.getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
@@ -346,8 +346,8 @@ test.describe('eSign Slice 7c E2E', () => {
     const slug = await createOrg(page, 'E2E eSign S7c1');
 
     // 1. Configure org VietQR deposit profile in Settings.
-    const nav = page.getByRole('navigation');
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await nav.getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));
@@ -590,7 +590,7 @@ test.describe('eSign Slice 7c E2E', () => {
     });
 
     // 3. Slice 7c-4: verify ContractVaultBar portfolio rollup, Page 2 search, and AI-off Vy notice.
-    await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes$`));
     await page.reload();
 
