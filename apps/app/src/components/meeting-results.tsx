@@ -4,9 +4,9 @@
 // date and the seat. Nothing here needs AI; the work Vy does for this screen arrives in a later step and lands in these same drafts.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { useTranslations } from 'use-intl';
-import { DEFAULT_TIME_ZONE, ITEM_TEXT_MAX, ITEM_TITLE_MAX, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingResults as MeetingResultsData, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { DEFAULT_TIME_ZONE, ITEM_TEXT_MAX, ITEM_TITLE_MAX, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, vietnamToday, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingResults as MeetingResultsData, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -37,8 +37,21 @@ import { MeetingCatchUp } from './meeting-catch-up.tsx';
 import { MeetingChatRecap } from './meeting-chat-recap.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
+import {
+  MeetingResultsCopyMinutesButton,
+  MeetingResultsTriageBar,
+  MeetingResultsTriageEmpty,
+} from './meeting-results-triage-bar.tsx';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
 import { isImeComposing } from '../lib/ime.ts';
+import {
+  buildResultsMinutesPlainText,
+  filterActionItems,
+  formatActionChecklistPlainText,
+  selectCopyableChecklistItems,
+  summarizeActionItems,
+  type ActionItemTriageBucket,
+} from '../lib/meeting-results-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -59,6 +72,8 @@ export function memberLabel(members: ReadonlyArray<{ userId: string; displayName
 
 // Reading the results is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const EMPTY_ORG_MEMBERS: ReadonlyArray<{ userId: string; displayName: string | null; email: string }> = [];
+const EMPTY_ACTION_ITEMS: readonly ActionItemView[] = [];
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
@@ -1795,13 +1810,15 @@ export function MeetingResults({
 }) {
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
+  const locale = useLocale();
+  const copyLanguage: MeetingLanguage = language ?? (locale === 'en' ? 'en' : 'vi');
   const minutesEsignOn = useMinutesEsign();
   const notesOn = hasNotesModule();
   const me = useQuery(orpc.me.get.queryOptions());
   const currentUserId = me.data?.userId ?? null;
   const org = useQuery(orpc.org.get.queryOptions());
   const orgRole = org.data?.role;
-  const orgMembers = org.data?.members ?? signInfo?.orgMembers ?? [];
+  const orgMembers = org.data?.members ?? signInfo?.orgMembers ?? EMPTY_ORG_MEMBERS;
   const query = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const handoffQuery = useQuery({
     ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId } }),
@@ -1821,6 +1838,7 @@ export function MeetingResults({
   const localDoneRef = useRef<HTMLDivElement | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
   const [editingItemIds, setEditingItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [actionFilter, setActionFilter] = useState<ActionItemTriageBucket>('all');
   const [handoffOnPublish, setHandoffOnPublish] = useState(true);
   const [handoffNotebookId, setHandoffNotebookId] = useState('');
   const publishHandoffHintId = useId();
@@ -1839,9 +1857,62 @@ export function MeetingResults({
   useEffect(() => {
     setHasUnsavedDraft(false);
     setEditingItemIds(new Set());
+    setActionFilter('all');
     setHandoffOnPublish(true);
     setHandoffNotebookId('');
   }, [meetingId]);
+  const today = vietnamToday();
+  const loadedItems = query.data?.items ?? EMPTY_ACTION_ITEMS;
+  const loadedIsRecorder = query.data?.isRecorder ?? false;
+  const loadedPublished = query.data?.published ?? null;
+  const loadedDraft = query.data?.draft ?? null;
+  const resolveMember = useCallback(
+    (userId: string, fallback: string) => memberLabel(orgMembers, userId, fallback),
+    [orgMembers],
+  );
+  const triageCounts = useMemo(
+    () => summarizeActionItems(loadedItems, currentUserId, today),
+    [loadedItems, currentUserId, today],
+  );
+  const visibleItems = useMemo(
+    () =>
+      filterActionItems(loadedItems, {
+        bucket: actionFilter,
+        currentUserId,
+        editingItemIds,
+        today,
+      }),
+    [loadedItems, actionFilter, currentUserId, editingItemIds, today],
+  );
+  const copyableChecklistItems = useMemo(
+    () => selectCopyableChecklistItems(visibleItems, { isRecorder: loadedIsRecorder }),
+    [visibleItems, loadedIsRecorder],
+  );
+  const checklistPlainText = useMemo(
+    () =>
+      formatActionChecklistPlainText(copyableChecklistItems, {
+        language: copyLanguage,
+        isRecorder: loadedIsRecorder,
+        members: orgMembers,
+        resolveMemberLabel: resolveMember,
+      }),
+    [copyableChecklistItems, copyLanguage, loadedIsRecorder, orgMembers, resolveMember],
+  );
+  const checklistItemCount = copyableChecklistItems.length;
+  const minutesPlainText = useMemo(
+    () =>
+      buildResultsMinutesPlainText({
+        title,
+        language: copyLanguage,
+        isRecorder: loadedIsRecorder,
+        published: loadedPublished,
+        draft: loadedDraft,
+        items: loadedItems,
+        members: orgMembers,
+        resolveMemberLabel: resolveMember,
+      }),
+    [title, copyLanguage, loadedIsRecorder, loadedPublished, loadedDraft, loadedItems, orgMembers, resolveMember],
+  );
   const accessRevoked = query.error ? isMeetingResultsAccessRevokedError(query.error) : false;
   const redactEnabled =
     !accessRevoked &&
@@ -1944,7 +2015,10 @@ export function MeetingResults({
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle role="heading" aria-level={2} className="text-base font-medium">{t('title')}</CardTitle>
-          {minutesLink}
+          <div className="flex flex-wrap items-center gap-2">
+            <MeetingResultsCopyMinutesButton meetingId={meetingId} minutesPlainText={minutesPlainText} />
+            {minutesLink}
+          </div>
         </div>
         <CardDescription className="text-xs text-muted-foreground">{isRecorder ? t('recorderNote') : t('readerNote')}</CardDescription>
       </CardHeader>
@@ -2081,7 +2155,7 @@ export function MeetingResults({
         )}
         {items.length > 0 && (
           <section>
-              <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between">
               <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
               {cleanCount > 0 && (
                 <Button
@@ -2099,32 +2173,44 @@ export function MeetingResults({
                 </Button>
               )}
             </div>
+            <MeetingResultsTriageBar
+              meetingId={meetingId}
+              counts={triageCounts}
+              activeBucket={actionFilter}
+              onSelectBucket={setActionFilter}
+              checklistPlainText={checklistPlainText}
+              checklistItemCount={checklistItemCount}
+            />
             {hasActiveItemEdit && (
               <p id={itemEditGuardId} role="status" className="mt-1 text-xs text-warning" data-testid="action-item-edit-bulk-guard">
                 {t('editPendingBulkGuard')}
               </p>
             )}
             {acceptClean.error && <ErrorText>{errorMessage(acceptClean.error)}</ErrorText>}
-            <ul className="divide-y">
-              {items.map((item) => (
-                <Item
-                  key={item.id}
-                  meetingId={meetingId}
-                  item={item}
-                  isRecorder={isRecorder}
-                  orgRole={orgRole}
-                  readers={readers}
-                  currentUserId={currentUserId}
-                  orgMembers={orgMembers}
-                  redactedEpoch={effectiveRedactedEpoch}
-                  notesOn={notesOn}
-                  slug={slug}
-                  savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
-                  onJump={onJump}
-                  onEditingStateChange={handleItemEditingChange}
-                />
-              ))}
-            </ul>
+            {visibleItems.length === 0 ? (
+              <MeetingResultsTriageEmpty onReset={() => setActionFilter('all')} />
+            ) : (
+              <ul className="divide-y">
+                {visibleItems.map((item) => (
+                  <Item
+                    key={item.id}
+                    meetingId={meetingId}
+                    item={item}
+                    isRecorder={isRecorder}
+                    orgRole={orgRole}
+                    readers={readers}
+                    currentUserId={currentUserId}
+                    orgMembers={orgMembers}
+                    redactedEpoch={effectiveRedactedEpoch}
+                    notesOn={notesOn}
+                    slug={slug}
+                    savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                    onJump={onJump}
+                    onEditingStateChange={handleItemEditingChange}
+                  />
+                ))}
+              </ul>
+            )}
           </section>
         )}
         {isRecorder && orgRole !== 'viewer' && <NewItem meetingId={meetingId} readers={readers} />}
