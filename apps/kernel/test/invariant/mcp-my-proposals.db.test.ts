@@ -28,22 +28,9 @@ const ZWSP = '\u200b';
 const BEL = '\u0007';
 const RESPONSE_KEYS = ['proposals', 'tainted'];
 const ITEM_KEYS = ['command', 'createdOn', 'decidedOn', 'id', 'note', 'state', 'title'];
-// #9314 (Step 0 two-step transition): allows non-PII edit feedback fields (`edited` boolean + closed-vocabulary `styleSignal` tokens) alongside the existing 7-key projection.
-const ITEM_KEYS_WITH_FEEDBACK = ['command', 'createdOn', 'decidedOn', 'edited', 'id', 'note', 'state', 'styleSignal', 'title'];
-const STYLE_SIGNAL_TOKEN = /^[a-z][a-z0-9_]{1,47}$/;
 
 interface MyProposals {
-  proposals: Array<{
-    id: string;
-    command: string;
-    title: string;
-    state: string;
-    createdOn: string;
-    decidedOn: string | null;
-    note: string | null;
-    edited?: boolean;
-    styleSignal?: readonly string[] | null;
-  }>;
+  proposals: Array<{ id: string; command: string; title: string; state: string; createdOn: string; decidedOn: string | null; note: string | null }>;
   tainted: true;
 }
 
@@ -184,16 +171,7 @@ suite('the own proposals MCP read: own grant only, projection, filters and refus
     expect(Object.keys(got).sort()).toEqual(RESPONSE_KEYS);
     expect(got.tainted).toBe(true);
     expect(got.proposals.map((p) => [p.id, p.state])).toEqual([[pending, 'pending'], [approved, 'approved'], [rejected, 'rejected'], [expired, 'expired'], [failed, 'failed']]);
-    for (const p of got.proposals) {
-      const keys = Object.keys(p).sort();
-      expect([ITEM_KEYS, ITEM_KEYS_WITH_FEEDBACK]).toContainEqual(keys);
-      if ('edited' in p) expect(typeof p.edited).toBe('boolean');
-      if ('styleSignal' in p && p.styleSignal !== null) {
-        expect(Array.isArray(p.styleSignal)).toBe(true);
-        expect(p.styleSignal.length).toBeLessThanOrEqual(5);
-        for (const token of p.styleSignal) expect(token).toMatch(STYLE_SIGNAL_TOKEN);
-      }
-    }
+    for (const p of got.proposals) expect(Object.keys(p).sort()).toEqual(ITEM_KEYS);
     const byId = new Map(got.proposals.map((p) => [p.id, p]));
     expect(byId.get(pending)).toMatchObject({ decidedOn: null, note: null, command: 'kernel.conversation.reply' });
     expect(byId.get(pending)?.title).toBe('Ứng dụng AI “Test client” đề xuất: engage.twin');
