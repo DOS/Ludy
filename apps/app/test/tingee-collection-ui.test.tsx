@@ -277,7 +277,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     state.qc.setQueryData(['bankFeeds', 'connections', null], []);
 
     const viHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'vi');
-    expect(viHtml).toContain(viMessages.tingeeCollection.settings.title);
+    expect(viHtml).toContain(viMessages.tingeeCollection.settings.title.replaceAll('&', '&amp;'));
     expect(viHtml).toContain(viMessages.tingeeCollection.settings.guideTitle);
     expect(viHtml).toContain(viMessages.tingeeCollection.settings.probeButton);
     expect(viHtml).toContain('min-h-11');
@@ -287,7 +287,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
     expect(viHtml).not.toContain('Hỏi Ly');
 
     const enHtml = renderStatic(<TingeeCollectionCard role="owner" tingeeOffered />, 'en');
-    expect(enHtml).toContain(en.tingeeCollection.settings.title);
+    expect(enHtml).toContain(en.tingeeCollection.settings.title.replaceAll('&', '&amp;'));
     expect(enHtml).toContain(en.tingeeCollection.settings.probeButton);
     expect(enHtml).not.toContain('Ask Ly');
 
