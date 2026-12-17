@@ -200,7 +200,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [busyActions, setBusyActions] = useState<ReadonlySet<string>>(() => new Set());
+  const isActionBusy = (key: string) => busyActions.has(key);
 
   // Pill 1: Profile change form (bankAccountNumber strictly in local sealed state)
   const [profileFormOpen, setProfileFormOpen] = useState(false);
@@ -275,6 +276,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
   const mountedRef = useRef(true);
   const inFlightRef = useRef<Set<string>>(new Set());
+  const seededPitKeyRef = useRef<string | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -317,7 +319,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
     setFeedback(null);
     setNeedsMfaStepUp(false);
     setVerifyingMfa(false);
-    setBusyAction(null);
+    setBusyActions(new Set());
+    seededPitKeyRef.current = null;
     setProfileFormOpen(false);
     setBankCode('');
     setBankName('');
@@ -401,6 +404,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
         }
         setFeedback({ tone: 'danger', text: t('hr.selfGrowth.unlinkedPulseSubmitHint') });
         return;
+      }
+      if (reason === 'employee-erased' || reason === 'employee-inactive') {
+        wipeAllSealedInputs();
+        setProfileFormOpen(false);
+        setDepFormOpen(false);
       }
       if (reason === 'kernel-step-up') {
         setNeedsMfaStepUp(true);
@@ -500,14 +508,17 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
   });
 
   useEffect(() => {
-    if (pitAuthQuery.data?.item) {
+    const pitKey = `${currentScope}:${selectedPitYear}`;
+    if (!pitAuthQuery.data || seededPitKeyRef.current === pitKey) return;
+    seededPitKeyRef.current = pitKey;
+    if (pitAuthQuery.data.item) {
       setPitAttested(pitAuthQuery.data.item.singleIncomeAttested);
       setPitNote(pitAuthQuery.data.item.employeeNote ?? '');
-    } else if (pitAuthQuery.data && pitAuthQuery.data.item === null) {
+    } else {
       setPitAttested(false);
       setPitNote('');
     }
-  }, [pitAuthQuery.data]);
+  }, [pitAuthQuery.data, currentScope, selectedPitYear]);
 
   // Pill 2 Queries (linked-only)
   const certificatesQuery = useQuery<HrSelfCertificateListResult, QueryError>({
@@ -651,14 +662,26 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
   async function runGuardedAction(actionKey: string, task: () => Promise<void>) {
     if (isReadOnly || inFlightRef.current.has(actionKey)) return;
+    const callScope = scopeRef.current;
     inFlightRef.current.add(actionKey);
-    setBusyAction(actionKey);
+    setBusyActions((prev) => {
+      const next = new Set(prev);
+      next.add(actionKey);
+      return next;
+    });
     setFeedback(null);
     try {
       await task();
     } finally {
       inFlightRef.current.delete(actionKey);
-      if (mountedRef.current) setBusyAction(null);
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setBusyActions((prev) => {
+          if (!prev.has(actionKey)) return prev;
+          const next = new Set(prev);
+          next.delete(actionKey);
+          return next;
+        });
+      }
     }
   }
 
@@ -691,6 +714,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
   async function handleRefresh() {
     if (isReadOnly) return;
+    setFeedback(null);
     if (pill === 'profile-tax' && employeeLinked) {
       await Promise.all([
         profileChangesQuery.refetch(),
@@ -870,6 +894,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
         handleFailure(outcome.reason, true);
         return;
       }
+      seededPitKeyRef.current = null;
       setFeedback({
         tone: 'info',
         text: t('hr.selfGrowth.pit.submitted', { year: String(selectedPitYear) }),
@@ -904,7 +929,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
       setDocFormOpen(false);
       setFeedback({ tone: 'info', text: t('hr.selfGrowth.docs.submitted') });
       await qc.invalidateQueries({
-        queryKey: ['hr', 'self-emp-docs', serverUrl, orgSlug],
+        queryKey: ['hr', 'self-emp-docs', serverUrl, orgSlug, userId ?? ''],
       });
     });
   }
@@ -961,7 +986,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
       });
       setFeedback({ tone: 'info', text: t('hr.selfGrowth.pulse.submitted') });
       await qc.invalidateQueries({
-        queryKey: ['hr', 'self-pulse', serverUrl, orgSlug],
+        queryKey: ['hr', 'self-pulse', serverUrl, orgSlug, userId ?? ''],
       });
     });
   }
@@ -1021,9 +1046,15 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
       setOkrValueInput('');
       setOkrSyncFromProjects(false);
       setOkrNoteInput('');
+      setOkrDraftByKr((prev) => {
+        if (!(kr.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[kr.id];
+        return next;
+      });
       setFeedback({ tone: 'info', text: t('hr.selfGrowth.okr.checkinSaved') });
       await qc.invalidateQueries({
-        queryKey: ['hr', 'okr', serverUrl, orgSlug],
+        queryKey: ['hr', 'okr', serverUrl, orgSlug, userId ?? ''],
       });
     });
   }
@@ -1317,6 +1348,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                         secureTextEntry
                         autoComplete="off"
                         autoCorrect={false}
+                        spellCheck={false}
+                        textContentType="none"
                         placeholder={t('hr.selfGrowth.profileChange.bankAccountPlaceholder')}
                         placeholderTextColor={palette.muted}
                         style={[
@@ -1402,11 +1435,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
                   <PrimaryButton
                     label={
-                      busyAction === 'profile-submit'
+                      isActionBusy('profile-submit')
                         ? t('hr.selfGrowth.submitting')
                         : t('hr.selfGrowth.submitAction')
                     }
-                    busy={busyAction === 'profile-submit'}
+                    busy={isActionBusy('profile-submit')}
                     onPress={() => void handleSubmitProfileChange()}
                   />
                 </View>
@@ -1463,11 +1496,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                     {req.status === 'pending' && canWriteLinked ? (
                       <SecondaryButton
                         label={
-                          busyAction === `profile-cancel:${req.id}`
+                          isActionBusy(`profile-cancel:${req.id}`)
                             ? t('hr.selfGrowth.cancelling')
                             : t('hr.selfGrowth.cancelAction')
                         }
-                        busy={busyAction === `profile-cancel:${req.id}`}
+                        busy={isActionBusy(`profile-cancel:${req.id}`)}
                         onPress={() => void handleCancelProfileChange(req.id)}
                       />
                     ) : null}
@@ -1536,11 +1569,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                   />
                   <PrimaryButton
                     label={
-                      busyAction === 'letter-submit'
+                      isActionBusy('letter-submit')
                         ? t('hr.selfGrowth.submitting')
                         : t('hr.selfGrowth.submitAction')
                     }
-                    busy={busyAction === 'letter-submit'}
+                    busy={isActionBusy('letter-submit')}
                     onPress={() => void handleSubmitLetter()}
                   />
                 </View>
@@ -1582,11 +1615,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                     {letter.status === 'pending' && canWriteLinked ? (
                       <SecondaryButton
                         label={
-                          busyAction === `letter-cancel:${letter.id}`
+                          isActionBusy(`letter-cancel:${letter.id}`)
                             ? t('hr.selfGrowth.cancelling')
                             : t('hr.selfGrowth.cancelAction')
                         }
-                        busy={busyAction === `letter-cancel:${letter.id}`}
+                        busy={isActionBusy(`letter-cancel:${letter.id}`)}
                         onPress={() => void handleCancelLetter(letter.id)}
                       />
                     ) : null}
@@ -1679,6 +1712,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                     secureTextEntry
                     autoComplete="off"
                     autoCorrect={false}
+                    spellCheck={false}
+                    textContentType="none"
                     placeholder={t('hr.selfGrowth.dependents.identityPlaceholder')}
                     placeholderTextColor={palette.muted}
                     style={[styles.input, { borderColor: palette.border, color: palette.text }]}
@@ -1695,6 +1730,8 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                     secureTextEntry
                     autoComplete="off"
                     autoCorrect={false}
+                    spellCheck={false}
+                    textContentType="none"
                     keyboardType="number-pad"
                     placeholder={t('hr.selfGrowth.dependents.taxCodePlaceholder')}
                     placeholderTextColor={palette.muted}
@@ -1714,11 +1751,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                   />
                   <PrimaryButton
                     label={
-                      busyAction === 'dep-submit'
+                      isActionBusy('dep-submit')
                         ? t('hr.selfGrowth.submitting')
                         : t('hr.selfGrowth.submitAction')
                     }
-                    busy={busyAction === 'dep-submit'}
+                    busy={isActionBusy('dep-submit')}
                     onPress={() => void handleSubmitDependent()}
                   />
                 </View>
@@ -1831,11 +1868,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                         {req.status === 'pending' && canWriteLinked ? (
                           <SecondaryButton
                             label={
-                              busyAction === `dep-cancel:${req.id}`
+                              isActionBusy(`dep-cancel:${req.id}`)
                                 ? t('hr.selfGrowth.cancelling')
                                 : t('hr.selfGrowth.cancelAction')
                             }
-                            busy={busyAction === `dep-cancel:${req.id}`}
+                            busy={isActionBusy(`dep-cancel:${req.id}`)}
                             onPress={() => void handleCancelDependent(req.id)}
                           />
                         ) : null}
@@ -1923,11 +1960,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                       />
                       <PrimaryButton
                         label={
-                          busyAction === 'pit-submit'
+                          isActionBusy('pit-submit')
                             ? t('hr.selfGrowth.submitting')
                             : t('hr.selfGrowth.pit.submitBtn')
                         }
-                        busy={busyAction === 'pit-submit'}
+                        busy={isActionBusy('pit-submit')}
                         onPress={() => void handleSubmitPitAuth()}
                       />
                     </View>
@@ -2152,11 +2189,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                   />
                   <PrimaryButton
                     label={
-                      busyAction === 'doc-submit'
+                      isActionBusy('doc-submit')
                         ? t('hr.selfGrowth.submitting')
                         : t('hr.selfGrowth.submitAction')
                     }
-                    busy={busyAction === 'doc-submit'}
+                    busy={isActionBusy('doc-submit')}
                     onPress={() => void handleSubmitEmployeeDoc()}
                   />
                 </View>
@@ -2291,11 +2328,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                     />
                     <PrimaryButton
                       label={
-                        busyAction === 'kudos-submit'
+                        isActionBusy('kudos-submit')
                           ? t('hr.selfGrowth.submitting')
                           : t('hr.selfGrowth.kudos.submitBtn')
                       }
-                      busy={busyAction === 'kudos-submit'}
+                      busy={isActionBusy('kudos-submit')}
                       onPress={() => void handleSubmitKudos()}
                     />
                   </View>
@@ -2492,11 +2529,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                           </Body>
                           <PrimaryButton
                             label={
-                              busyAction === `pulse-submit:${survey.id}`
+                              isActionBusy(`pulse-submit:${survey.id}`)
                                 ? t('hr.selfGrowth.submitting')
                                 : t('hr.selfGrowth.pulse.submitBtn')
                             }
-                            busy={busyAction === `pulse-submit:${survey.id}`}
+                            busy={isActionBusy(`pulse-submit:${survey.id}`)}
                             disabled={selectedScore === null}
                             onPress={() => void handleSubmitPulse(survey.id)}
                           />
@@ -2746,11 +2783,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
                             <SecondaryButton
                               label={
-                                busyAction === `okr-draft:${kr.id}`
+                                isActionBusy(`okr-draft:${kr.id}`)
                                   ? t('hr.selfGrowth.okr.lyDraftLoading')
                                   : t('hr.selfGrowth.okr.lyDraftBtn')
                               }
-                              busy={busyAction === `okr-draft:${kr.id}`}
+                              busy={isActionBusy(`okr-draft:${kr.id}`)}
                               onPress={() => void handleDraftOkrCheckin(kr)}
                             />
 
@@ -2790,11 +2827,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
 
                             <PrimaryButton
                               label={
-                                busyAction === `okr-checkin:${kr.id}`
+                                isActionBusy(`okr-checkin:${kr.id}`)
                                   ? t('hr.selfGrowth.submitting')
                                   : t('hr.selfGrowth.okr.submitCheckin')
                               }
-                              busy={busyAction === `okr-checkin:${kr.id}`}
+                              busy={isActionBusy(`okr-checkin:${kr.id}`)}
                               onPress={() => void handleSubmitOkrCheckin(kr)}
                             />
                           </View>
@@ -2963,11 +3000,11 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                         />
                         <PrimaryButton
                           label={
-                            busyAction === `appraisal-self:${p.id}`
+                            isActionBusy(`appraisal-self:${p.id}`)
                               ? t('hr.selfGrowth.submitting')
                               : t('hr.selfGrowth.appraisal.submitSelf')
                           }
-                          busy={busyAction === `appraisal-self:${p.id}`}
+                          busy={isActionBusy(`appraisal-self:${p.id}`)}
                           onPress={() => void handleSubmitAppraisalSelf(p.id)}
                         />
                       </View>

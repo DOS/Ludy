@@ -914,8 +914,7 @@ export function canSubmitPitAuthorization(
   if (item.erased || item.employeeStatus !== 'active') return false;
   return (
     item.authorizationStatus === 'not_requested' ||
-    item.authorizationStatus === 'pending_employee' ||
-    item.authorizationStatus === 'declined'
+    item.authorizationStatus === 'pending_employee'
   );
 }
 

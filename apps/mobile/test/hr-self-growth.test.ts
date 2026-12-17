@@ -367,6 +367,13 @@ describe('pure validators, input builders, decimal formatting, and AI-off fallba
     ).toBe(false);
     expect(
       canSubmitPitAuthorization({
+        authorizationStatus: 'declined',
+        employeeStatus: 'active',
+        erased: false,
+      }),
+    ).toBe(false);
+    expect(
+      canSubmitPitAuthorization({
         authorizationStatus: 'not_requested',
         employeeStatus: 'ended',
         erased: false,
