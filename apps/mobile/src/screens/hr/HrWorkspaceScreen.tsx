@@ -3,7 +3,7 @@
 // extensible sub-tab bar (S33-1..4), and Attendance view host (issue #9479).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import type { MessageKey } from '../../i18n.ts';
+import type { HrAttendanceSection, HrDeepLinkRoute } from '../../push/deep-link.ts';
 import { clientFor, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -27,6 +28,11 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadHrSelfProfile } from './attendance-actions.ts';
+import {
+  hrAttendanceCorrectionsScopeKey,
+  hrTimesheetScopeKey,
+  resolveHrDeepLinkTarget,
+} from './attendance-ext-model.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
@@ -60,6 +66,8 @@ interface HrWorkspaceScreenProps {
   onSwitchOrg: () => void;
   isActiveTab?: boolean;
   isReadOnly?: boolean;
+  initialHrRoute?: HrDeepLinkRoute | null;
+  onInitialHrRouteConsumed?: () => void;
 }
 
 type HrSubTab = 'attendance' | 'shifts' | 'requests' | 'trips-advance' | 'payslips' | 'team';
@@ -85,17 +93,27 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     onSwitchOrg,
     isActiveTab = true,
     isReadOnly = false,
+    initialHrRoute = null,
+    onInitialHrRouteConsumed,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [subTab, setSubTab] = useState<HrSubTab>('attendance');
+  const [pendingAttendanceSection, setPendingAttendanceSection] =
+    useState<HrAttendanceSection | null>(null);
+  const [pendingTimesheetPeriodId, setPendingTimesheetPeriodId] = useState<string | null>(null);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [childRevokedReason, setChildRevokedReason] = useState<
     'module-disabled' | 'auth' | 'not-linked' | 'forbidden' | null
   >(null);
+
+  const handleAttendanceSectionConsumed = useCallback(() => {
+    setPendingAttendanceSection(null);
+    setPendingTimesheetPeriodId(null);
+  }, []);
 
   const mountedRef = useRef(true);
   const autoSwitchedUnlinkedRef = useRef<string | null>(null);
@@ -113,6 +131,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   useEffect(() => {
     autoSwitchedUnlinkedRef.current = null;
     setSubTab('attendance');
+    setPendingAttendanceSection(null);
+    setPendingTimesheetPeriodId(null);
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setChildRevokedReason(null);
@@ -127,6 +147,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
 
   function clearChildHrQueries(includeTeam = true) {
     qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: hrAttendanceCorrectionsScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrTimesheetScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'shift-open-slots', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
@@ -288,6 +310,52 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setSubTab('team');
     }
   }, [isViewer, isReadOnly, unlinkedManager, canOpenTeam, currentScope]);
+
+  const waitingForDeepLinkCapabilities =
+    profileQuery.isPending || (shouldUseTeamProbe && teamProbeQuery.isPending);
+
+  useEffect(() => {
+    if (!initialHrRoute) return;
+    if (initialHrRoute.orgSlug.trim().toLowerCase() !== orgSlug.trim().toLowerCase()) {
+      onInitialHrRouteConsumed?.();
+      return;
+    }
+    if (isViewer) {
+      onInitialHrRouteConsumed?.();
+      return;
+    }
+    if (isReadOnly || waitingForDeepLinkCapabilities) return;
+    if (profile === null) {
+      if (profileQuery.isError) {
+        onInitialHrRouteConsumed?.();
+      }
+      return;
+    }
+
+    const target = resolveHrDeepLinkTarget({
+      route: initialHrRoute,
+      activeOrgSlug: orgSlug,
+      canOpenAttendance,
+      canOpenTeam,
+    });
+    if (target) {
+      setSubTab(target.tab);
+      setPendingAttendanceSection(target.attendanceSection);
+      setPendingTimesheetPeriodId(target.timesheetPeriodId);
+    }
+    onInitialHrRouteConsumed?.();
+  }, [
+    initialHrRoute,
+    orgSlug,
+    isViewer,
+    isReadOnly,
+    waitingForDeepLinkCapabilities,
+    profile,
+    profileQuery.isError,
+    canOpenAttendance,
+    canOpenTeam,
+    onInitialHrRouteConsumed,
+  ]);
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
@@ -457,6 +525,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isActiveTab={isActiveTab && subTab === 'attendance'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
+          initialSection={pendingAttendanceSection}
+          initialTimesheetPeriodId={pendingTimesheetPeriodId}
+          onInitialSectionConsumed={handleAttendanceSectionConsumed}
           onScopeRevoked={handleChildScopeRevoked}
         />
       );
