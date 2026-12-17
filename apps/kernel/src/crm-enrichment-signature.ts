@@ -23,6 +23,7 @@ import {
   type EnrichmentSource,
 } from '@ludy/kernel-contract';
 import {
+  foldCompanyKey,
   hasCorporateNameCue,
   matchOrgCompanyRef,
   type EnrichmentSignatureAiSourceOutput,
@@ -184,6 +185,7 @@ function mapExtractedToCandidates(
         });
       } else if (
         item.fields.companyName.length >= 3 &&
+        foldCompanyKey(item.fields.companyName) !== foldCompanyKey(party.partyName) &&
         (item.citations.companyName.sourceKind !== 'quote' ||
           hasCorporateNameCue(item.fields.companyName) ||
           /\b(?:công\s*ty|cong\s*ty|đơn\s*vị|don\s*vi|doanh\s*nghiệp|doanh\s*nghiep|tổ\s*chức|to\s*chuc|company|organization|organisation|firm)\s*[:#-]/i.test(

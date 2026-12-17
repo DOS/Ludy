@@ -7,7 +7,7 @@
 //   and ludy_crm.quote buyer metadata/remarks.
 // - Provides bounded source query (crm.enrichment.signature_ai_source) and counts-only audit command
 //   (crm.enrichment.signature_audit) for optional Dy LLM disambiguation outside DB transactions.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -2004,17 +2004,18 @@ export function collectSourceEmailCandidates(sources: {
 export async function loadAllOrgCompanies(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
 ): Promise<SignatureOrgCompanyRef[]> {
+  type OrgCompanyRow = {
+    id: string;
+    name: string;
+    email: string | null;
+    website: string | null;
+    tax_code: string | null;
+  };
   const out: SignatureOrgCompanyRef[] = [];
   let lastId: string | null = null;
   for (let page = 0; page < ORG_COMPANY_MAX_PAGES; page += 1) {
-    const cursorClause = lastId ? sql`AND p.id > ${lastId}::uuid` : sql``;
-    const { rows } = await sql<{
-      id: string;
-      name: string;
-      email: string | null;
-      website: string | null;
-      tax_code: string | null;
-    }>`
+    const cursorClause: RawBuilder<unknown> = lastId ? sql`AND p.id > ${lastId}::uuid` : sql``;
+    const { rows }: { rows: OrgCompanyRow[] } = await sql<OrgCompanyRow>`
       SELECT p.id, p.name, p.email, p.website, p.tax_code
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
