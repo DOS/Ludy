@@ -3141,7 +3141,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
                 ($1, $6, 'Cuộc họp bản nháp', 'vi', now() - interval '5 hours', now() - interval '4 hours', 600, $3,
                  'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
                 ($1, $7, 'Cuộc họp hết hạn lưu chữ', 'vi', now() - interval '6 hours', now() - interval '5 hours', 600, $3,
-                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1))`,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
       [o.orgId, mAsked, o.owner, mRace, mAttendeeOnly, mDraftOnly, mExpiredRet],
     );
     await rows(
@@ -3184,6 +3184,10 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       decisions: [],
     });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mExpiredRet, confirmed: true });
+    await rows(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1) WHERE org_id = $1 AND id = $2`,
+      [o.orgId, mExpiredRet],
+    );
 
     const ctxAsked = await rt.query<{ publishedMeetings: Array<{ id: string; sourceSnapshotToken: string }> }>(
       'crm.mcp.deal_context',
