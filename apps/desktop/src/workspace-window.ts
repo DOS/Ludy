@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { app, BrowserWindow, shell, ipcMain, Notification, globalShortcut } from 'electron';
+import { app, BrowserWindow, shell, ipcMain, Notification, globalShortcut, type IpcMainEvent } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import type { DesktopConfig } from './config.ts';
+import { isWindowMainFrameSender } from './capture/ui-bundle.ts';
 
 let workspaceWindow: BrowserWindow | null = null;
 let openingWorkspace: Promise<void> | null = null;
@@ -49,9 +50,20 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         const target = new URL(url);
         if (target.origin !== allowedOrigin) {
           event.preventDefault();
-          if (target.protocol === 'https:' || target.protocol === 'mailto:' || target.protocol === 'tel:') {
+          if (target.protocol === 'https:') {
             void shell.openExternal(url).catch(() => undefined);
           }
+        }
+      } catch {
+        event.preventDefault();
+      }
+    });
+
+    win.webContents.on('will-redirect', (event, url) => {
+      try {
+        const target = new URL(url);
+        if (target.origin !== allowedOrigin) {
+          event.preventDefault();
         }
       } catch {
         event.preventDefault();
@@ -62,9 +74,8 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       try {
         const target = new URL(url);
         if (target.origin === allowedOrigin) {
-          return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false, preload: preloadPath } } };
-        }
-        if (target.protocol === 'https:' || target.protocol === 'mailto:' || target.protocol === 'tel:') {
+          void win.loadURL(url).catch(() => undefined);
+        } else if (target.protocol === 'https:') {
           void shell.openExternal(url).catch(() => undefined);
         }
       } catch {
@@ -107,34 +118,51 @@ export function getWorkspaceWindow(): BrowserWindow | null {
   return workspaceWindow && !workspaceWindow.isDestroyed() ? workspaceWindow : null;
 }
 
+let workspaceHandlersRegistered = false;
+
 export function setupWorkspaceHandlers(config: DesktopConfig) {
+  if (workspaceHandlersRegistered) return;
+  workspaceHandlersRegistered = true;
+  
+  const isSenderValid = (event: IpcMainEvent): boolean => {
+    if (!config.ludyUrl) return false;
+    const allowedOrigin = new URL(config.ludyUrl).origin;
+    return isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin);
+  };
+
   ipcMain.on('workspace-set-badge-count', (event, count) => {
-    const win = getWorkspaceWindow();
-    if (!win || event.sender !== win.webContents) return;
-    if (typeof count === 'number' && count >= 0 && Number.isInteger(count)) {
+    if (!isSenderValid(event)) return;
+    if (typeof count === 'number' && count >= 0 && count <= 9999 && Number.isInteger(count)) {
       app.setBadgeCount(count);
     }
   });
 
   ipcMain.on('workspace-show-notification', (event, title, options) => {
-    const win = getWorkspaceWindow();
-    if (!win || event.sender !== win.webContents) return;
+    if (!isSenderValid(event)) return;
     if (!Notification.isSupported()) return;
+    
+    const safeTitle = typeof title === 'string' ? title.slice(0, 256) : 'Ludy';
+    const safeBody = typeof options?.body === 'string' ? options.body.slice(0, 256) : undefined;
+    
     const notification = new Notification({
-      title: typeof title === 'string' ? title : 'Ludy',
-      body: typeof options?.body === 'string' ? options.body : undefined,
+      title: safeTitle,
+      body: safeBody,
     });
+    
     if (typeof options?.route === 'string') {
       const route = options.route;
-      notification.on('click', () => {
-        const w = getWorkspaceWindow();
-        if (w && !w.isDestroyed()) {
-          if (w.isMinimized()) w.restore();
-          w.show();
-          w.focus();
-          w.webContents.send('workspace-navigate-route', route);
-        }
-      });
+      // eslint-disable-next-line no-control-regex
+      if (/^\/(?!\/)/.test(route) && !/[\x00-\x1f\x7f]/.test(route) && route.length <= 256) {
+        notification.on('click', () => {
+          const w = getWorkspaceWindow();
+          if (w && !w.isDestroyed()) {
+            if (w.isMinimized()) w.restore();
+            w.show();
+            w.focus();
+            w.webContents.send('workspace-navigate-route', route);
+          }
+        });
+      }
     }
     notification.show();
   });

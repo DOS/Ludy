@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('ludyWorkspace', {
     ipcRenderer.send('workspace-show-notification', title, safeOptions);
   },
   onNavigateRoute: (callback) => {
-    ipcRenderer.on('workspace-navigate-route', (_event, route) => callback(route));
+    const handler = (_event, route) => callback(route);
+    ipcRenderer.on('workspace-navigate-route', handler);
+    return () => ipcRenderer.removeListener('workspace-navigate-route', handler);
   }
 });

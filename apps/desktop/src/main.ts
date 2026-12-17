@@ -128,12 +128,31 @@ async function main(): Promise<void> {
   if (hookOnly) return app.quit();
   if (!app.requestSingleInstanceLock()) return app.quit();
 
+  const userData = app.getPath('userData');
+  const configFile = await readFile(join(userData, 'config.json'), 'utf8').catch(() => null);
+  const config = loadUpdateConfig({ env: process.env, configFile });
+
+  function isAllowedDesktopNavigationOrigin(contents: Electron.WebContents, url: string): boolean {
+    const workspaceWin = getWorkspaceWindow();
+    if (workspaceWin && contents === workspaceWin.webContents) {
+      const allowedOrigin = config.ludyUrl;
+      if (allowedOrigin && isExpectedUiOrigin(url, allowedOrigin)) return true;
+      return false;
+    }
+    if (isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) return true;
+    return false;
+  }
+
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-navigate', (event, url) => {
-      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();
+      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();
+    });
+    contents.on('will-redirect', (event, url) => {
+      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();
     });
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   });
+  
   app.on('window-all-closed', () => undefined);
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   await app.whenReady();
@@ -176,11 +195,9 @@ async function main(): Promise<void> {
       return true;
     },
   });
-
-  const userData = app.getPath('userData');
-  const configFile = await readFile(join(userData, 'config.json'), 'utf8').catch(() => null);
-  const config = loadUpdateConfig({ env: process.env, configFile });
   for (const problem of config.problems) log(problem);
+
+  setupWorkspaceHandlers(config);
 
   const box: SecretBox = {
     isAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
@@ -1117,8 +1134,10 @@ async function main(): Promise<void> {
     
   };
 
-  const isHomeWindowVisible = (): boolean =>
-    false;
+  const isHomeWindowVisible = (): boolean => {
+    const win = getWorkspaceWindow();
+    return win ? win.isVisible() && !win.isMinimized() : false;
+  };
 
   const recentMeetingsRefresher = createRecentMeetingsRefresher({
     store: recentMeetingsStore,
@@ -1282,7 +1301,14 @@ async function main(): Promise<void> {
 
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
-  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, getWorkspaceWindow(), CAPTURE_UI_SPECS.origin);
+  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => {
+    const win = getWorkspaceWindow();
+    if (!win) return false;
+    // For workspace window, we validate against its allowed origin, not CAPTURE_UI_SPECS.origin
+    const allowedOrigin = config.ludyUrl;
+    if (!allowedOrigin) return false;
+    return ev.sender === win.webContents && ev.senderFrame === win.webContents.mainFrame && isExpectedUiOrigin(ev.senderFrame.url, allowedOrigin);
+  };
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
