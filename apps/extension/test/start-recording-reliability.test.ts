@@ -299,12 +299,14 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
       permissions: { query: async () => ({ state: 'granted' }) },
       clipboard: { writeText: async () => undefined },
     });
-    vi.stubGlobal('fetch', async (url: string) => {
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/extension/me')) {
+        const auth = new Headers(init?.headers).get('authorization');
+        const isOrg2 = auth === 'Bearer crx_test_2';
         return new Response(
           JSON.stringify({
-            tokenId: 'tok-1',
-            orgId: 'org1',
+            tokenId: isOrg2 ? 'tok-2' : 'tok-1',
+            orgId: isOrg2 ? 'org2' : 'org1',
             scopes: opts.scopes ?? ['meetings'],
             expiresAt: '2027-01-01T00:00:00Z',
             features: opts.features ?? { meetings: true, agenda: false, notes: false },
