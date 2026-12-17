@@ -27,11 +27,40 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
   'PERIOD_LOCKED',
-  'ACCOUNT_NOT_FOUND',
+  'UNKNOWN_ACCOUNT',
   'ACCOUNT_INACTIVE',
+  'PARTY_NOT_FOUND',
   'LEGAL_ENTITY_REQUIRED',
+  'LEGAL_ENTITY_NOT_ALLOWED',
   'VOUCHER_INVALID',
+  'UNBALANCED',
 ]);
+
+function buildCollectionVoucherRequest(params: {
+  provider: string;
+  referenceId: string | null;
+  externalTxId: string;
+  paidAt: Date;
+  amount: string;
+  partyId: string | null;
+}) {
+  const vnDate = new Date(params.paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+  const description = `Thu tien ${params.provider} ${params.referenceId ?? params.externalTxId}`.slice(0, 300);
+  return {
+    type: 'bank_credit' as const,
+    date: vnDate,
+    cashAccount: '1121',
+    ...(params.partyId ? { partyId: params.partyId } : {}),
+    description,
+    lines: [
+      {
+        account: params.partyId ? '131' : '3388',
+        amount: params.amount,
+        description,
+      },
+    ],
+  };
+}
 
 function toIntentView(row: {
   id: string;
@@ -119,6 +148,17 @@ const createIntent = defineCommand({
     const normalizedAmount = money(input.amount);
     if (!normalizedAmount.gt(0)) {
       throw new DomainError('INVALID_AMOUNT', 422, 'So tien thu phai lon hon 0');
+    }
+    if (input.partyId) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!party) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Khong tim thay doi tac');
+      }
     }
     const id = randomUUID();
     const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -213,6 +253,17 @@ const assignVa = defineCommand({
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
       throw new DomainError('INVALID_AMOUNT', 422, 'So tien du kien phai lon hon 0');
     }
+    if (input.partyId) {
+      const party = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.partyId)
+        .executeTakeFirst();
+      if (!party) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Khong tim thay doi tac');
+      }
+    }
     const existingActive = await ctx.trx
       .selectFrom('ludy_finance.virtual_account_assignment')
       .select('id')
@@ -226,27 +277,35 @@ const assignVa = defineCommand({
     }
     const id = randomUUID();
     const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-    const row = await ctx.trx
-      .insertInto('ludy_finance.virtual_account_assignment')
-      .values({
-        org_id: ctx.orgId,
-        id,
-        provider: input.provider,
-        scope_kind: input.scopeKind,
-        reference_id: input.referenceId,
-        party_id: input.partyId ?? null,
-        account_number: input.accountNumber,
-        account_name: input.accountName,
-        bank_code: input.bankCode,
-        provider_va_id: input.providerVaId ?? null,
-        expected_amount: expectedAmount !== null ? expectedAmount.toFixed(4) : null,
-        currency: input.currency,
-        status: 'active',
-        closed_at: null,
-        created_by: createdBy,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    let row;
+    try {
+      row = await ctx.trx
+        .insertInto('ludy_finance.virtual_account_assignment')
+        .values({
+          org_id: ctx.orgId,
+          id,
+          provider: input.provider,
+          scope_kind: input.scopeKind,
+          reference_id: input.referenceId,
+          party_id: input.partyId ?? null,
+          account_number: input.accountNumber,
+          account_name: input.accountName,
+          bank_code: input.bankCode,
+          provider_va_id: input.providerVaId ?? null,
+          expected_amount: expectedAmount !== null ? expectedAmount.toFixed(4) : null,
+          currency: input.currency,
+          status: 'active',
+          closed_at: null,
+          created_by: createdBy,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error) {
+      if ((error as { code?: string })?.code === '23505') {
+        throw new DomainError('CONFLICT', 409, 'So tai khoan ao dang hoat dong');
+      }
+      throw error;
+    }
 
     ctx.audit({
       va_assignment_id: row.id,
@@ -364,15 +423,33 @@ const recordWebhookPayment = defineCommand({
       let retriedProposalId = existing.proposal_id;
       let retriedStatus = existing.processing_status;
       if (retriedProposalId === null) {
-        const vnDate = new Date(paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
-        const description = `Thu tien ${input.provider} ${existing.reference_id ?? input.externalTxId}`.slice(0, 300);
-        const voucherRequest = {
-          type: 'bank_credit' as const,
-          date: vnDate,
-          cashAccount: '1121',
-          description,
-          lines: [{ account: '3388', amount: paidAmount.toString(), description }],
-        };
+        let retryPartyId: string | null = null;
+        if (existing.va_assignment_id) {
+          const vaRow = await ctx.trx
+            .selectFrom('ludy_finance.virtual_account_assignment')
+            .select('party_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.va_assignment_id)
+            .executeTakeFirst();
+          retryPartyId = vaRow?.party_id ?? null;
+        }
+        if (!retryPartyId && existing.intent_id) {
+          const intentRow = await ctx.trx
+            .selectFrom('ludy_finance.payment_collection_intent')
+            .select('party_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.intent_id)
+            .executeTakeFirst();
+          retryPartyId = intentRow?.party_id ?? null;
+        }
+        const voucherRequest = buildCollectionVoucherRequest({
+          provider: input.provider,
+          referenceId: existing.reference_id,
+          externalTxId: input.externalTxId,
+          paidAt,
+          amount: paidAmount.toString(),
+          partyId: retryPartyId,
+        });
         const retryAttempt = await ctx.tryRun<{ proposalId: string }>(
           'kernel.proposal.request_system',
           { command: VOUCHER_COMMAND, input: voucherRequest },
@@ -468,22 +545,14 @@ const recordWebhookPayment = defineCommand({
     // Expected domain refusals (e.g. PERIOD_LOCKED, ACCOUNT_INACTIVE) are recovered with processing_status = 'needs_review';
     // transient DB errors propagate so the webhook returns 500 and the provider retries.
     // Human approval is always required to post any journal entry (zero automatic ledger posting).
-    const vnDate = new Date(paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
-    const description = `Thu tien ${input.provider} ${matchedReferenceId ?? input.externalTxId}`.slice(0, 300);
-    const voucherRequest = {
-      type: 'bank_credit' as const,
-      date: vnDate,
-      cashAccount: '1121',
-      ...(matchedPartyId ? { partyId: matchedPartyId } : {}),
-      description,
-      lines: [
-        {
-          account: matchedPartyId ? '131' : '3388',
-          amount: paidAmount.toString(),
-          description,
-        },
-      ],
-    };
+    const voucherRequest = buildCollectionVoucherRequest({
+      provider: input.provider,
+      referenceId: matchedReferenceId,
+      externalTxId: input.externalTxId,
+      paidAt,
+      amount: paidAmount.toString(),
+      partyId: matchedPartyId,
+    });
 
     const proposalAttempt = await ctx.tryRun<{ proposalId: string }>(
       'kernel.proposal.request_system',
