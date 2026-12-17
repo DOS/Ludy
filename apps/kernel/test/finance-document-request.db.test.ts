@@ -335,7 +335,20 @@ suite('finance document request', () => {
       ),
     ).rejects.toMatchObject({ code: '23514' });
 
-    // 6. Entity-B can still create a valid document request for its own bank_line
+    // 6. Raw SQL UPDATE trigger rejects changing legal_entity_id on parent document_request
+    await expect(
+      admin((c) =>
+        c.query(
+          `UPDATE ludy_finance.document_request
+              SET legal_entity_id = $1
+            WHERE org_id = $2
+              AND id = $3`,
+          [entityB, orgId, reqA.id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 7. Entity-B can still create a valid document request for its own bank_line
     const reqB = await rt.execute<{ id: string }>(
       'finance.document_request.create',
       {

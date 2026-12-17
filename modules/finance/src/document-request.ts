@@ -303,6 +303,29 @@ export const documentRequestQueries = [
 export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], matchedDocumentId?: string) {
   if (!bankLineIds.length) return;
 
+  // Identify and lock parent document_request rows in deterministic order BEFORE updating child items,
+  // matching documentRequestCancel's parent-before-child lock order to prevent deadlocks.
+  const candidateRows = await trx
+    .selectFrom('ludy_finance.document_request_item')
+    .select('request_id')
+    .where('org_id', '=', orgId)
+    .where('bank_line_id', 'in', bankLineIds)
+    .where('status', 'in', ['pending', 'received'])
+    .execute();
+
+  if (!candidateRows.length) return;
+
+  const candidateRequestIds = [...new Set(candidateRows.map((r) => r.request_id))].sort();
+  for (const reqId of candidateRequestIds) {
+    await trx
+      .selectFrom('ludy_finance.document_request')
+      .select('id')
+      .where('org_id', '=', orgId)
+      .where('id', '=', reqId)
+      .forUpdate()
+      .executeTakeFirst();
+  }
+
   const items = await trx
     .updateTable('ludy_finance.document_request_item')
     .set({ status: 'matched', resolved_at: new Date(), matched_document_id: matchedDocumentId ?? null })
@@ -317,14 +340,6 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
   const requestIds = [...new Set(items.map((r) => r.request_id))].sort();
 
   for (const reqId of requestIds) {
-    await trx
-      .selectFrom('ludy_finance.document_request')
-      .select('id')
-      .where('org_id', '=', orgId)
-      .where('id', '=', reqId)
-      .forUpdate()
-      .executeTakeFirst();
-
     const activeItems = await trx
       .selectFrom('ludy_finance.document_request_item')
       .select('id')
@@ -340,6 +355,7 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
         .set({ status: 'completed', next_remind_at: null, updated_at: new Date() })
         .where('org_id', '=', orgId)
         .where('id', '=', reqId)
+        .where('status', 'in', ['draft', 'sent', 'partially_received'])
         .execute();
     }
   }
