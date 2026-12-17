@@ -214,7 +214,8 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
       timesheetPeriodId: validId,
       qr: 'qr-secret-1',
     });
-    expect(parseHrMySearch({ tab: 'admin', runId: 'bad' })).toEqual({});
+    expect(parseHrMySearch({ tab: 'admin', runId: 'bad', qr: 'x'.repeat(513) })).toEqual({});
+    expect(parseHrMySearch({ qr: 'x'.repeat(512) })).toEqual({ qr: 'x'.repeat(512) });
 
     session.modules = ['kernel', 'hr'];
     const loadStrictSearch = async (routeId: '/$slug/hr/employees' | '/$slug/hr/my', entry: string) => {
