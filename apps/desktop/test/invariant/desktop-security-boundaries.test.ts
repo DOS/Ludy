@@ -25,15 +25,20 @@ const REGEX_PREV_KEYWORDS = new Set([
   'do',
 ]);
 
-const canStartRegex = (maskedOut: readonly string[]): boolean => {
-  let j = maskedOut.length - 1;
+const canStartRegex = (maskedOut: readonly string[], endIdx: number = maskedOut.length - 1): boolean => {
+  let j = endIdx;
   while (j >= 0 && /\s/.test(maskedOut[j] ?? '')) j--;
   if (j < 0) return true;
   const prev = maskedOut[j] ?? '';
-  if (/[([{},;:?!&|=+\-*%^~<>]/.test(prev)) return true;
+  if ((prev === '+' || prev === '-') && j > 0 && maskedOut[j - 1] === prev) return false;
+  if (prev === '!') return canStartRegex(maskedOut, j - 1);
+  if (/[([{},;:?&|=+\-*%^~<>]/.test(prev)) return true;
   if (/[A-Za-z0-9_$]/.test(prev)) {
     let k = j;
     while (k >= 0 && /[A-Za-z0-9_$]/.test(maskedOut[k] ?? '')) k--;
+    let beforeWord = k;
+    while (beforeWord >= 0 && /\s/.test(maskedOut[beforeWord] ?? '')) beforeWord--;
+    if (beforeWord >= 0 && maskedOut[beforeWord] === '.') return false;
     return REGEX_PREV_KEYWORDS.has(maskedOut.slice(k + 1, j + 1).join(''));
   }
   return false;
@@ -124,27 +129,41 @@ const maskCommentsStringsAndRegex = (src: string): string => {
     }
 
     if (ch === '/' && next !== '/' && next !== '*' && canStartRegex(out)) {
-      out.push(' ');
-      i++;
+      // ECMAScript forbids unescaped newlines inside regex literals (even inside [...]).
+      // Only mask as a regex literal if a closing unescaped `/` outside `[...]` exists on the same line.
+      let scan = i + 1;
       let inClass = false;
-      while (i < src.length) {
-        if (src.charAt(i) === '\\' && i + 1 < src.length) {
-          pushBlank(src.charAt(i));
-          pushBlank(src.charAt(i + 1));
-          i += 2;
-          continue;
+      let regexCloseIdx = -1;
+      while (scan < src.length && src.charAt(scan) !== '\n') {
+        const cur = src.charAt(scan);
+        if (cur === '\\') {
+          if (scan + 1 < src.length && src.charAt(scan + 1) !== '\n') {
+            scan += 2;
+            continue;
+          }
+          break;
         }
-        const cur = src.charAt(i);
         if (cur === '[') inClass = true;
         else if (cur === ']') inClass = false;
-        pushBlank(cur);
-        i++;
-        if (cur === '/' && !inClass) break;
+        else if (cur === '/' && !inClass) {
+          regexCloseIdx = scan;
+          break;
+        }
+        scan++;
       }
-      while (i < src.length && /[a-z]/i.test(src.charAt(i))) {
-        out.push(' ');
-        i++;
+      if (regexCloseIdx >= 0) {
+        while (i <= regexCloseIdx) {
+          out.push(' ');
+          i++;
+        }
+        while (i < src.length && /[a-z]/i.test(src.charAt(i))) {
+          out.push(' ');
+          i++;
+        }
+        continue;
       }
+      out.push('/');
+      i++;
       continue;
     }
 
@@ -300,7 +319,7 @@ describe('desktop security boundaries invariants', () => {
       expect(guardBody).toContain('contents === workspaceWin.webContents');
       expect(guardBody).toContain('isExpectedUiOrigin(url, allowedOrigin)');
       expect(guardBody).toMatch(/\breturn\s+false\b/);
-      const returnStmts = guardBody.match(/\breturn\b[^;}\n]*/g) ?? [];
+      const returnStmts = guardBody.match(/\breturn\b[^;}]*/g) ?? [];
       expect(returnStmts.length, 'isAllowedDesktopNavigationOrigin must contain explicit return statements').toBeGreaterThanOrEqual(2);
       for (const stmt of returnStmts) {
         expect(stmt.trim()).toMatch(/^return\s+(?:false|isExpectedUiOrigin\(\s*url\s*,\s*(?:allowedOrigin|CAPTURE_UI_SPECS\.origin)\s*\))$/);
@@ -388,5 +407,44 @@ describe('desktop security boundaries invariants', () => {
     expect(cppSrc).toContain('static_cast<IAgileObject*>(this)');
     expect(cppSrc).toContain('DEVICE_INVALIDATED\\n');
     expect(cppSrc).toContain('std::fflush(stderr);');
+  });
+
+  it('rejects comment, multiline-return, and regex-lexing bypasses in the navigation guard extractor', () => {
+    const allowedReturnRe = /^return\s+(?:false|isExpectedUiOrigin\(\s*url\s*,\s*(?:allowedOrigin|CAPTURE_UI_SPECS\.origin)\s*\))$/;
+    const hasOnlyAllowedReturns = (src: string): boolean => {
+      const extracted = extractNavigationGuardBody(maskCommentsStringsAndRegex(src));
+      if (extracted.count !== 1 || extracted.body === null) return false;
+      const stmts = extracted.body.match(/\breturn\b[^;}]*/g) ?? [];
+      return stmts.length >= 1 && stmts.every((stmt) => allowedReturnRe.test(stmt.trim()));
+    };
+
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { return false\n  || true; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x++ / 2;\n  return true;\n  const b = 1 / 2; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x-- / 2;\n  return true;\n  const b = 1 / 2; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = x! / 2;\n  return true;\n  const b = 1 / 2; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const a = obj.in / 2;\n  return true;\n  const b = 1 / 2; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('/* function isAllowedDesktopNavigationOrigin(c, url) { return false; } */\nfunction isAllowedDesktopNavigationOrigin(c, url) { return true; }'),
+    ).toBe(false);
+    expect(
+      hasOnlyAllowedReturns('function isAllowedDesktopNavigationOrigin(c, url) { const r = /}/; const t = `${`}`}`; return true; }'),
+    ).toBe(false);
+    expect(
+      extractNavigationGuardBody(
+        maskCommentsStringsAndRegex(
+          'function isAllowedDesktopNavigationOrigin(c, url) { return false; }\nfunction isAllowedDesktopNavigationOrigin(c, url) { return true; }',
+        ),
+      ).count,
+    ).toBe(2);
   });
 });
