@@ -142,7 +142,7 @@ async function assertMinTargetSize(locator: Locator, label: string, minPx = 44):
 }
 
 async function measureSidebarChromeY(page: Page): Promise<{ switcherY: number; settingsY: number }> {
-  const sidebar = page.getByTestId('desktop-sidebar');
+
   const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const settings = page.getByTestId('rail-settings-link');
   await expect(appRail).toBeVisible();

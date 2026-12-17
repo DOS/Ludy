@@ -29,8 +29,8 @@ vi.mock('../src/lib/app-rail-prefs.ts', () => ({
 }));
 
 const mockApps: InstalledApp[] = [
-  { id: 'teamwork', home: '/acme/teamwork', groups: [] },
-  { id: 'finance', home: '/acme/finance', groups: [] }
+  { id: 'teamwork', home: '/$slug/teamwork' as any, groups: [] },
+  { id: 'finance', home: '/$slug/finance' as any, groups: [] }
 ];
 
 describe('AppRail', () => {
