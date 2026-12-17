@@ -7,7 +7,7 @@ import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 const MiB = 1024 * 1024;
 const FULL_VAULT_TEXT_MAX_BYTES = 2 * MiB;
 
-function waterFillPageBudgets(texts: readonly string[], maxTotalBytes: number): string[] {
+export function waterFillPageBudgets(texts: readonly string[], maxTotalBytes: number): string[] {
   const count = texts.length;
   if (count === 0) return [];
   const byteLengths = texts.map((t) => Buffer.byteLength(t, 'utf8'));
