@@ -49,6 +49,8 @@ import {
   hrShiftOpenSlotsScopeKey,
   hrShiftsQueryKey,
   hrShiftsScopeKey,
+  MAX_WEEK_START,
+  MIN_WEEK_START,
   openClaimStatusBadgeTone,
   openClaimStatusMessageKey,
   openSlotIneligibleMessageKey,
@@ -83,8 +85,16 @@ interface HrShiftsViewProps {
 
 type ShiftsSectionMode = 'roster' | 'openSlots' | 'swaps';
 
-const MIN_WEEK_START = '2020-01-06';
-const MAX_WEEK_START = '2100-12-27';
+const STALE_CONFLICT_REASONS: ReadonlySet<ShiftsFailureReason> = new Set([
+  'slot-not-open',
+  'claim-ineligible',
+  'claim-duplicate',
+  'claim-not-pending',
+  'template-archived',
+  'duplicate-pending-swap',
+  'swap-not-pending',
+  'not-found',
+]);
 
 export function HrShiftsView(props: HrShiftsViewProps) {
   const {
@@ -234,11 +244,12 @@ export function HrShiftsView(props: HrShiftsViewProps) {
   useEffect(() => {
     if (
       selectedAssignmentId !== null &&
-      !publishedAssignments.some((item) => item.id === selectedAssignmentId)
+      (!publishedAssignments.some((item) => item.id === selectedAssignmentId) ||
+        hasActivePendingSwapForAssignment(swaps, selectedAssignmentId))
     ) {
       setSelectedAssignmentId(null);
     }
-  }, [publishedAssignments, selectedAssignmentId]);
+  }, [publishedAssignments, selectedAssignmentId, swaps]);
 
   useEffect(() => {
     if (
@@ -288,6 +299,9 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     if (reason === 'module-disabled' || reason === 'auth' || reason === 'not-linked') {
       onScopeRevoked?.(reason);
       return;
+    }
+    if (STALE_CONFLICT_REASONS.has(reason) && isTenantScopeCurrent()) {
+      void invalidateShiftQueries(target === 'open');
     }
     const msg = t(shiftsFailureMessageKey(reason, { isMutation: true }));
     if (target === 'open') setOpenActionError(msg);
@@ -860,6 +874,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                           ? t('hr.shifts.open.cancelling')
                           : t('hr.shifts.open.cancelButton')
                       }
+                      accessibilityLabel={t('hr.shifts.open.cancelButtonA11y', {
+                        shift: slot.shiftName,
+                        date: formatDateShort(slot.workDate, locale),
+                      })}
                       busy={isCancellingThis}
                       disabled={isReadOnly || (busy && !isCancellingThis)}
                       onPress={() => {
@@ -901,6 +919,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                             ? t('hr.shifts.open.claiming')
                             : t('hr.shifts.open.claimButton')
                         }
+                        accessibilityLabel={t('hr.shifts.open.claimButtonA11y', {
+                          shift: slot.shiftName,
+                          date: formatDateShort(slot.workDate, locale),
+                        })}
                         busy={isClaimingThis}
                         disabled={isReadOnly || !claimable || (busy && !isClaimingThis)}
                         onPress={() => void handleSubmitOpenClaim(slot)}
@@ -1023,6 +1045,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                 isReadOnly ||
                 isEnded ||
                 !selectedAssignmentId ||
+                hasActivePendingSwapForAssignment(swaps, selectedAssignmentId) ||
                 !selectedPeerId ||
                 (busy && busyActionKey !== 'swap-submit')
               }
@@ -1114,6 +1137,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                           ? t('hr.shifts.swap.cancelling')
                           : t('hr.shifts.swap.cancelButton')
                       }
+                      accessibilityLabel={t('hr.shifts.swap.cancelButtonA11y', {
+                        shift: swap.requesterShiftName,
+                        date: formatDateShort(swap.workDate, locale),
+                      })}
                       busy={isCancellingThis}
                       disabled={isReadOnly || (busy && !isCancellingThis)}
                       onPress={() => void handleCancelSwap(swap.id)}

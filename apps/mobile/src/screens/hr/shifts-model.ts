@@ -49,8 +49,8 @@ export const HR_SHIFT_OPEN_INELIGIBLE_REASONS: readonly HrShiftOpenIneligibleRea
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
-const MIN_WEEK_START = '2020-01-06';
-const MAX_WEEK_START = '2100-12-27';
+export const MIN_WEEK_START = '2020-01-06';
+export const MAX_WEEK_START = '2100-12-27';
 
 export type ShiftsFailureReason =
   | HrActionFailureReason
