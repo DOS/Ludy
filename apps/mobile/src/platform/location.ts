@@ -130,26 +130,22 @@ export function createLocationPort(options?: {
       const expoLoc = await resolveExpoLocation();
       if (expoLoc) {
         try {
-          const race = await runWithTimeout<LocationCoordsResult>(
-            (async () => {
-              const perm = await expoLoc.requestForegroundPermissionsAsync();
-              if (perm?.granted !== true && perm?.status !== 'granted') {
-                return { status: 'permission-denied' };
-              }
-              if (typeof expoLoc.hasServicesEnabledAsync === 'function') {
-                const enabled = await expoLoc.hasServicesEnabledAsync().catch(() => true);
-                if (!enabled) return { status: 'unavailable' };
-              }
-              const accuracy = expoLoc.Accuracy?.Balanced ?? expoLoc.Accuracy?.High;
-              const pos = await expoLoc.getCurrentPositionAsync(
-                accuracy !== undefined ? { accuracy } : undefined,
-              );
-              const coords = normalizeOneShotCoords(pos?.coords?.latitude, pos?.coords?.longitude);
-              return coords ? { status: 'ok', coords } : { status: 'error' };
-            })(),
+          const perm = await expoLoc.requestForegroundPermissionsAsync();
+          if (perm?.granted !== true && perm?.status !== 'granted') {
+            return { status: 'permission-denied' };
+          }
+          if (typeof expoLoc.hasServicesEnabledAsync === 'function') {
+            const enabled = await expoLoc.hasServicesEnabledAsync().catch(() => true);
+            if (!enabled) return { status: 'unavailable' };
+          }
+          const accuracy = expoLoc.Accuracy?.Balanced ?? expoLoc.Accuracy?.High;
+          const race = await runWithTimeout(
+            expoLoc.getCurrentPositionAsync(accuracy !== undefined ? { accuracy } : undefined),
             timeoutMs,
           );
-          return race.timedOut ? { status: 'error' } : race.value;
+          if (race.timedOut) return { status: 'error' };
+          const coords = normalizeOneShotCoords(race.value?.coords?.latitude, race.value?.coords?.longitude);
+          return coords ? { status: 'ok', coords } : { status: 'error' };
         } catch {
           return { status: 'error' };
         }
