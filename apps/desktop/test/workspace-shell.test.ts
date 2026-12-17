@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { setupWorkspaceHandlers, ensureWorkspaceWindow, closeWorkspaceWindow } from '../src/workspace-window.ts';
 import { app, BrowserWindow, shell, ipcMain, Notification, globalShortcut } from 'electron';
@@ -42,6 +43,10 @@ vi.mock('electron', () => {
 
   const mockApp = {
     setBadgeCount: vi.fn(),
+    once: vi.fn((event, handler) => {
+      listeners[event] = listeners[event] || [];
+      listeners[event].push(handler);
+    }),
     on: vi.fn((event, handler) => {
       listeners[event] = listeners[event] || [];
       listeners[event].push(handler);
@@ -72,6 +77,7 @@ vi.mock('electron', () => {
     },
     Notification: mockNotification,
     globalShortcut: {
+      isRegistered: vi.fn(() => false),
       register: vi.fn((shortcut, handler) => {
         globalShortcuts[shortcut] = handler;
       }),
@@ -107,7 +113,7 @@ describe('Workspace Shell', () => {
 
     // Window open internal
     const openRes1 = win!.webContents.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
-    expect(openRes1).toEqual({ action: 'allow' });
+    expect(openRes1).toEqual({ action: 'allow', overrideBrowserWindowOptions: expect.anything() });
 
     // Window open external
     const openRes2 = win!.webContents.invokeWindowOpen({ url: 'https://google.com' });
@@ -152,7 +158,7 @@ describe('Workspace Shell', () => {
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+Space', expect.any(Function));
     
     // Simulating app will-quit
-    const willQuitHandler = vi.mocked(app.on).mock.calls.find(c => c[0] === 'before-quit')?.[1];
+    const willQuitHandler = vi.mocked(app.once).mock.calls.find(c => c[0] === 'will-quit')?.[1];
     if (willQuitHandler) willQuitHandler({} as any);
     
     expect(globalShortcut.unregister).toHaveBeenCalledWith('CommandOrControl+Shift+Space');

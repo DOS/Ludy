@@ -50,7 +50,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         if (target.origin !== allowedOrigin) {
           event.preventDefault();
           if (target.protocol === 'https:' || target.protocol === 'mailto:' || target.protocol === 'tel:') {
-            shell.openExternal(url).catch(() => undefined);
+            void shell.openExternal(url).catch(() => undefined);
           }
         }
       } catch {
@@ -65,7 +65,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
           return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false, preload: preloadPath } } };
         }
         if (target.protocol === 'https:' || target.protocol === 'mailto:' || target.protocol === 'tel:') {
-          shell.openExternal(url).catch(() => undefined);
+          void shell.openExternal(url).catch(() => undefined);
         }
       } catch {
         // ignore
@@ -85,7 +85,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       await win.loadURL(config.ludyUrl!);
     } catch {
       if (!win.isDestroyed()) {
-        await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<!DOCTYPE html><html><head><title>Offline - Ludy</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#333;background:#f9f9f9;}</style></head><body><div><h2>Ludy is offline</h2><p>Cannot reach the Ludy server.</p></div></body></html>')}`);
+        await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<!DOCTYPE html><html><head><title>Offline - Ludy</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#333;background:#f9f9f9;}</style></head><body><div><h2>Ludy is offline</h2><p>Cannot reach the Ludy server.</p></div></body></html>')}`).catch(() => undefined);
       }
     }
   };
@@ -140,18 +140,19 @@ export function setupWorkspaceHandlers(config: DesktopConfig) {
   });
 
   const focusShortcut = 'CommandOrControl+Shift+Space';
-  globalShortcut.register(focusShortcut, () => {
-    const win = getWorkspaceWindow();
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    } else {
-      void ensureWorkspaceWindow(config);
-    }
-  });
-
-  app.on('will-quit', () => {
-    globalShortcut.unregister(focusShortcut);
-  });
+  if (!globalShortcut.isRegistered(focusShortcut)) {
+    globalShortcut.register(focusShortcut, () => {
+      const win = getWorkspaceWindow();
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      } else {
+        void ensureWorkspaceWindow(config);
+      }
+    });
+    app.once('will-quit', () => {
+      globalShortcut.unregister(focusShortcut);
+    });
+  }
 }
