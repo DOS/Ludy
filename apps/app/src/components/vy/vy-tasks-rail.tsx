@@ -54,7 +54,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
               <button
                 key={task.id}
                 onClick={() => {
-                  if (typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                  if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
                     (document as any).startViewTransition(() => {
                       flushSync(() => {
                         onSelectTask(task);

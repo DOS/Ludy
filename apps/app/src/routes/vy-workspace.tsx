@@ -105,7 +105,7 @@ export function VyWorkspacePage() {
   };
 
   const handleApprove = (id: string) => {
-    if (typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       (document as any).startViewTransition(() => {
         console.log('Approved task', id);
         flushSync(() => {
@@ -119,7 +119,7 @@ export function VyWorkspacePage() {
   };
 
   const handleStart = (id: string) => {
-    if (typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       (document as any).startViewTransition(() => {
         console.log('Started task', id);
         flushSync(() => {
