@@ -310,7 +310,7 @@ interface AssetCardRowProps {
   busy: boolean;
   submittingThis: boolean;
   onToggleNote: (assetId: string) => void;
-  onChangeNote: (next: string) => void;
+  onChangeNote: (assetId: string, next: string) => void;
   onAcknowledge: (item: HrSelfAssetItem) => void;
 }
 
@@ -467,7 +467,7 @@ const AssetCardRow = memo(function AssetCardRow(props: AssetCardRowProps) {
               <TextInput
                 accessibilityLabel={t('hr.peopleDocs.assets.noteLabel')}
                 value={noteText}
-                onChangeText={onChangeNote}
+                onChangeText={(next) => onChangeNote(item.id, next)}
                 maxLength={HR_ASSET_ACK_NOTE_MAX}
                 placeholder={t('hr.peopleDocs.assets.notePlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -545,11 +545,12 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
   const [policyFilter, setPolicyFilter] = useState<PolicyFilter>('all');
   const [expandedPolicyId, setExpandedPolicyId] = useState<string | null>(null);
   const [noteAssetId, setNoteAssetId] = useState<string | null>(null);
-  const [assetNote, setAssetNote] = useState('');
-  const noteAssetIdRef = useRef<string | null>(noteAssetId);
-  noteAssetIdRef.current = noteAssetId;
-  const assetNoteRef = useRef<string>(assetNote);
-  assetNoteRef.current = assetNote;
+  const [assetNotes, setAssetNotes] = useState<Record<string, string>>({});
+  const assetNotesRef = useRef<Record<string, string>>(assetNotes);
+
+  useEffect(() => {
+    assetNotesRef.current = assetNotes;
+  }, [assetNotes]);
 
   const [submittingTarget, setSubmittingTarget] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -603,7 +604,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
     setPolicyFilter('all');
     setExpandedPolicyId(null);
     setNoteAssetId(null);
-    setAssetNote('');
+    setAssetNotes({});
     setSubmittingTarget(null);
     setActionSuccess(null);
     setActionError(null);
@@ -780,7 +781,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
         if (
           outcome.reason === 'module-disabled' ||
           outcome.reason === 'auth' ||
-          outcome.reason === 'not-linked'
+          (outcome.reason === 'not-linked' && employeeLinked)
         ) {
           onScopeRevoked?.(outcome.reason);
         }
@@ -818,7 +819,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
         if (
           outcome.reason === 'module-disabled' ||
           outcome.reason === 'auth' ||
-          outcome.reason === 'not-linked'
+          (outcome.reason === 'not-linked' && employeeLinked)
         ) {
           onScopeRevoked?.(outcome.reason);
         }
@@ -874,8 +875,8 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
           : section === 'policies'
             ? policiesQuery
             : assetsQuery;
-    if (!query.isError || query.error.message === 'stale-session') return null;
-    return query.error.reason ?? 'refused';
+    if (!query.isError || query.error?.message === 'stale-session') return null;
+    return query.error?.reason ?? 'refused';
   }, [section, directoryQuery, absencesQuery, policiesQuery, assetsQuery]);
 
   const isStaleError = (q: { isError: boolean; error: Error | null; data: unknown }) =>
@@ -978,7 +979,9 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
         return;
       }
       if (reason === 'not-linked') {
-        onScopeRevoked?.('not-linked');
+        if (employeeLinked) {
+          onScopeRevoked?.('not-linked');
+        }
         setActionError(t('hr.peopleDocs.unlinkedSelfNotice'));
         return;
       }
@@ -992,7 +995,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
         void qc.invalidateQueries({ queryKey: ['hr', targetQueryPrefix, serverUrl, orgSlug] });
       }
     },
-    [onScopeRevoked, qc, serverUrl, orgSlug],
+    [employeeLinked, onScopeRevoked, qc, serverUrl, orgSlug],
   );
 
   const handleTogglePolicyBody = useCallback((id: string) => {
@@ -1049,7 +1052,11 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
 
   const handleToggleAssetNote = useCallback((assetId: string) => {
     setNoteAssetId((cur) => (cur === assetId ? null : assetId));
-    setAssetNote('');
+  }, []);
+
+  const handleChangeAssetNote = useCallback((assetId: string, next: string) => {
+    assetNotesRef.current = { ...assetNotesRef.current, [assetId]: next };
+    setAssetNotes((cur) => ({ ...cur, [assetId]: next }));
   }, []);
 
   const handleAcknowledgeAsset = useCallback(
@@ -1063,7 +1070,7 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
       setMfaFeedback(null);
 
       const callScope = scopeRef.current;
-      const submittedNote = noteAssetIdRef.current === item.id ? assetNoteRef.current : undefined;
+      const submittedNote = assetNotesRef.current[item.id];
       try {
         const outcome = await submitHrSelfAssetAcknowledge(
           {
@@ -1082,10 +1089,18 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
           applyMutationFailure(outcome.reason, 'assets');
           return;
         }
-        if (noteAssetIdRef.current === item.id) {
-          setNoteAssetId(null);
-          setAssetNote('');
+        setNoteAssetId((cur) => (cur === item.id ? null : cur));
+        if (item.id in assetNotesRef.current) {
+          const nextNotes = { ...assetNotesRef.current };
+          delete nextNotes[item.id];
+          assetNotesRef.current = nextNotes;
         }
+        setAssetNotes((cur) => {
+          if (!(item.id in cur)) return cur;
+          const next = { ...cur };
+          delete next[item.id];
+          return next;
+        });
         setActionSuccess(t('hr.peopleDocs.assets.ackSuccess', { name: item.assetName }));
       } finally {
         if (scopeRef.current === callScope) inFlightRef.current = false;
@@ -1608,11 +1623,11 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
           item={item}
           locale={locale}
           noteOpen={noteAssetId === item.id}
-          noteText={noteAssetId === item.id ? assetNote : ''}
+          noteText={assetNotes[item.id] ?? ''}
           busy={submittingTarget !== null}
           submittingThis={submittingTarget === `asset:${item.id}`}
           onToggleNote={handleToggleAssetNote}
-          onChangeNote={setAssetNote}
+          onChangeNote={handleChangeAssetNote}
           onAcknowledge={onAcknowledgeAssetRow}
         />
       )}

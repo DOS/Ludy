@@ -365,7 +365,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
 
   useEffect(() => {
     if (!initialHrRoute) return;
-    if (initialHrRoute.orgSlug.trim().toLowerCase() !== orgSlug.trim().toLowerCase()) {
+    const activeOrgSlug = orgSlug.trim().toLowerCase();
+    if (!activeOrgSlug || initialHrRoute.orgSlug.trim().toLowerCase() !== activeOrgSlug) {
       onInitialHrRouteConsumed?.();
       return;
     }
