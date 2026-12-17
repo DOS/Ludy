@@ -21,18 +21,28 @@ interface MonthSpend {
 
 const INVOICE_PROVIDERS = new Set(['google_ads', 'sandbox_ads']);
 
+function isFinanceInstalled(): boolean {
+  try {
+    return installedModules().includes('finance');
+  } catch {
+    return false;
+  }
+}
+
 export function AdsPlatformInvoices({
   account,
   rows,
+  financeOn: financeOnProp,
 }: {
   account: Pick<AdAccountView, 'id' | 'provider'>;
   rows: readonly MonthSpend[];
+  financeOn?: boolean | undefined;
 }) {
   const t = useTranslations('ads');
   const f = useFormat();
   const headingId = useId();
   useModulesVersion();
-  const financeOn = installedModules().includes('finance');
+  const financeOn = financeOnProp ?? isFinanceInstalled();
   const supported = INVOICE_PROVIDERS.has(account.provider) && rows.length > 0;
   const sortedMonths = rows.map((r) => r.month).sort();
   const fromMonth = sortedMonths[0];
