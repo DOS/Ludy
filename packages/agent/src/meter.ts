@@ -245,6 +245,8 @@ export const AI_FEATURES = {
   'meetings.portal_update_draft': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
+  // Vy's on-demand Company OKR delivery risk brief (#9638, Wave 27 Slice 3): read-only, <<< >>> fenced OKR/project titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.okr_delivery_brief': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

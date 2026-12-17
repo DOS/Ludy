@@ -50,6 +50,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
     counts: source.counts,
     attentionProjects: source.attentionProjects,
     overloadedMembers: source.overloadedMembers,
+    ...(source.atRiskOkrs ? { atRiskOkrs: source.atRiskOkrs } : {}),
   };
 
   const deterministicFallback = (
@@ -68,6 +69,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
       counts: source.counts,
       attentionProjects: source.attentionProjects,
       overloadedMembers: source.overloadedMembers,
+      atRiskOkrs: source.atRiskOkrs ?? [],
       includesPrivateProjects: source.includesPrivateProjects,
       canWrite: source.canWrite,
       truncated: source.truncated,
@@ -131,6 +133,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
         counts: source.counts,
         attentionProjects: source.attentionProjects,
         overloadedMembers: source.overloadedMembers,
+        atRiskOkrs: source.atRiskOkrs ?? [],
         includesPrivateProjects: source.includesPrivateProjects,
         canWrite: source.canWrite,
         truncated: source.truncated,
@@ -149,6 +152,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
       counts: source.counts,
       attentionProjects: source.attentionProjects,
       overloadedMembers: source.overloadedMembers,
+      atRiskOkrs: source.atRiskOkrs ?? [],
       includesPrivateProjects: source.includesPrivateProjects,
       canWrite: source.canWrite,
       truncated: source.truncated,

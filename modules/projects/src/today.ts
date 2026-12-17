@@ -14,6 +14,7 @@ import {
   zTodayItems,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectHealthStatus,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
@@ -24,6 +25,7 @@ import {
   money,
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
 import { canManageProject } from './shared.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -31,8 +33,25 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
 const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
+const PROJECT_TODAY_OKR_LIMIT = 200;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+export interface ProjectTodayOkrSlipRow {
+  projectId: string;
+  ownerUserId: string | null;
+  hrOkrObjectiveId: string;
+  healthStatus: ProjectHealthStatus | null;
+  targetOn: string | null;
+  overdueTasks: number;
+  slippingMilestones: number;
+  billingMode: ProjectBillingMode | null;
+  budgetAmount: string | null;
+  budgetCurrency: ProjectBudgetCurrency;
+  budgetHours: string | null;
+  billableMinutes: number;
+  spentAmount: string;
+}
 
 export interface ProjectTodayBudgetRow {
   projectId: string;
@@ -105,6 +124,7 @@ export function projectsTodayItemsOf(
     now: Date;
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+    okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -256,6 +276,57 @@ export function projectsTodayItemsOf(
         },
       });
     }
+  }
+
+  // Deterministic 0-LLM Company OKR slipping-project alerts for managers/project owners (Wave 27 Slice 3, #9638).
+  // Carries objective UUID in id/href and numeric slipping count only (zero project or OKR text).
+  const slippingProjectsByOkr = new Map<string, Set<string>>();
+  for (const okrRow of options.okrSlipRows ?? []) {
+    if (!canManageProject(role, userId, okrRow.ownerUserId)) continue;
+    const budgetSummary = computeProjectBudgetSummaryFromTotals(
+      {
+        billingMode: okrRow.billingMode,
+        budgetAmount: okrRow.budgetAmount,
+        budgetCurrency: okrRow.budgetCurrency,
+        budgetHours: okrRow.budgetHours,
+      },
+      {
+        billableMinutes: okrRow.billableMinutes,
+        spentAmount: okrRow.spentAmount,
+      },
+    );
+    const isSlipping =
+      okrRow.healthStatus === 'at_risk' ||
+      okrRow.healthStatus === 'off_track' ||
+      okrRow.overdueTasks > 0 ||
+      okrRow.slippingMilestones > 0 ||
+      budgetSummary.status === 'warning_80' ||
+      budgetSummary.status === 'over_100' ||
+      (okrRow.targetOn !== null && okrRow.targetOn < todayVn);
+    if (!isSlipping) continue;
+    const set = slippingProjectsByOkr.get(okrRow.hrOkrObjectiveId) ?? new Set<string>();
+    set.add(okrRow.projectId);
+    slippingProjectsByOkr.set(okrRow.hrOkrObjectiveId, set);
+  }
+  for (const [objectiveId, projectIds] of slippingProjectsByOkr) {
+    const count = projectIds.size;
+    if (count <= 0) continue;
+    prioritized.push({
+      priority: 1,
+      sortMs: -count,
+      dedupeKey: `okr-slip:${objectiveId}`,
+      taskId: '',
+      projectId: objectiveId,
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: `okr-slip:${objectiveId}`,
+        title: { key: 'projects.okrSlippingProjects', params: { count } },
+        count,
+        severity: 'warn',
+        href: `/projects?view=portfolio&okr=${encodeURIComponent(objectiveId)}`,
+      },
+    });
   }
 
   for (const row of rows) {
@@ -503,7 +574,7 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
 
-    const [rows, budgetAggRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -633,6 +704,91 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY p.updated_at DESC, p.id ASC
         LIMIT ${PROJECT_TODAY_BUDGET_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS: private projects invisible to the caller never enter this read.
+      sql<{
+        project_id: string;
+        owner_user_id: string | null;
+        hr_okr_objective_id: string;
+        health_status: string | null;
+        target_on: string | null;
+        billing_mode: string | null;
+        budget_amount: string | null;
+        budget_currency: string;
+        budget_hours: string | null;
+        overdue_tasks: number;
+        slipping_milestones: number;
+        billable_minutes: number;
+        spent_amount: string;
+      }>`
+        SELECT
+          p.id AS project_id,
+          p.owner_user_id,
+          p.hr_okr_objective_id,
+          p.health_status,
+          p.target_on::text AS target_on,
+          p.billing_mode,
+          p.budget_amount::text AS budget_amount,
+          p.budget_currency,
+          p.budget_hours::text AS budget_hours,
+          COALESCE(ts.overdue_tasks, 0)::int AS overdue_tasks,
+          COALESCE(ms.slipping_milestones, 0)::int AS slipping_milestones,
+          COALESCE(te_agg.billable_minutes, 0)::int AS billable_minutes,
+          COALESCE(te_agg.spent_amount, 0)::text AS spent_amount
+        FROM ludy_projects.project p
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(t.id)::int AS overdue_tasks
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+          WHERE pt.org_id = p.org_id
+            AND pt.project_id = p.id
+            AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+            AND t.due IS NOT NULL
+            AND (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ${todayVn}::date
+        ) ts ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(*)::int AS slipping_milestones
+          FROM ludy_projects.project_milestone pm
+          WHERE pm.org_id = p.org_id
+            AND pm.project_id = p.id
+            AND pm.status NOT IN ('completed', 'archived')
+            AND pm.target_on IS NOT NULL
+            AND pm.target_on < ${todayVn}::date
+        ) ms ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END) AS billable_minutes,
+            pg_catalog.sum(
+              CASE
+                WHEN te.billable AND te.hourly_rate IS NOT NULL
+                THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+                ELSE 0
+              END
+            ) AS spent_amount
+          FROM ludy_projects.time_entry te
+          WHERE te.org_id = p.org_id
+            AND te.project_id = p.id
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
+              )
+            )
+        ) te_agg ON TRUE
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND p.hr_okr_objective_id IS NOT NULL
+          AND ${isBudgetManagerExpr}
+        ORDER BY p.updated_at DESC, p.id ASC
+        LIMIT ${PROJECT_TODAY_OKR_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -652,6 +808,39 @@ export const projectsToday = defineQuery({
       hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
 
+    let okrSlipRows: ProjectTodayOkrSlipRow[] = [];
+    if (okrSlipRes.rows.length > 0 && (await hrModuleAvailable(ctx))) {
+      const objectiveIds = Array.from(new Set(okrSlipRes.rows.map((r) => r.hr_okr_objective_id))).slice(0, 200);
+      const { hrAvailable, objectives } = await fetchHrOkrAlignment(ctx, {
+        includeArchived: false,
+        objectiveIds,
+      });
+      if (hrAvailable && objectives.length > 0) {
+        const activeObjectiveIds = new Set(
+          objectives
+            .filter((o) => o.status !== 'completed' && o.status !== 'archived')
+            .map((o) => o.id),
+        );
+        okrSlipRows = okrSlipRes.rows
+          .filter((r) => activeObjectiveIds.has(r.hr_okr_objective_id))
+          .map((r) => ({
+            projectId: r.project_id,
+            ownerUserId: r.owner_user_id,
+            hrOkrObjectiveId: r.hr_okr_objective_id,
+            healthStatus: (r.health_status ?? null) as ProjectHealthStatus | null,
+            targetOn: r.target_on,
+            overdueTasks: Number(r.overdue_tasks ?? 0),
+            slippingMilestones: Number(r.slipping_milestones ?? 0),
+            billingMode: r.billing_mode as ProjectBillingMode | null,
+            budgetAmount: r.budget_amount,
+            budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
+            budgetHours: r.budget_hours,
+            billableMinutes: Number(r.billable_minutes ?? 0),
+            spentAmount: r.spent_amount ?? '0',
+          }));
+      }
+    }
+
     let totalCount: number | undefined;
     if (rows.length === PROJECT_TODAY_ROW_LIMIT) {
       const countRow = await base.select(sql<string>`count(DISTINCT t.id)::text`.as('total')).executeTakeFirst();
@@ -663,6 +852,7 @@ export const projectsToday = defineQuery({
       role: ctx.role,
       now,
       budgetRows,
+      okrSlipRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
