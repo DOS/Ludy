@@ -20,7 +20,7 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
 import { canCreateMeetingMinutesEnvelope } from '../components/meeting-minutes-sign-handoff.tsx';
-import { MeetingResults, memberLabel } from '../components/meeting-results.tsx';
+import { MeetingResults, isMeetingResultsAccessRevokedError, memberLabel } from '../components/meeting-results.tsx';
 import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
 import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
@@ -127,6 +127,7 @@ export function MeetingTitleRename({
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
       toast(t('renamed'), 'success');
     },
   });
@@ -728,7 +729,8 @@ export function MeetingDetailPage() {
   const labelsQuery = useQuery({ ...orpc.meetings.label.list.queryOptions({ input: { meetingId: id } }), enabled: isRecorder });
   const ownNotesQuery = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: id } }), staleTime: 5 * 60_000, refetchOnWindowFocus: false, enabled: isRecorder });
   const transcriptData = transcriptQuery.data;
-  const resultsData = resultsQuery.data;
+  const resultsData =
+    resultsQuery.error && isMeetingResultsAccessRevokedError(resultsQuery.error) ? undefined : resultsQuery.data;
   const chaptersData = chaptersQuery.data;
   const hasAnyPublished = Boolean(
     transcriptData?.segments.some((s) => s.stage === 'published') ||
@@ -948,7 +950,7 @@ export function MeetingDetailPage() {
                 title={meeting.title}
                 language={meeting.language}
                 isRecorder={meeting.isRecorder}
-                results={resultsQuery.data}
+                results={resultsData}
                 className="max-md:min-h-11"
               />
               {orgQuery.data?.role && orgQuery.data.role !== 'viewer' && installedModules().includes('projects') && (
@@ -1013,8 +1015,8 @@ export function MeetingDetailPage() {
                 sourceLabel: meeting.title,
                 quoteExcerpt:
                   (
-                    resultsQuery.data?.published?.summary ||
-                    (meeting.isRecorder ? resultsQuery.data?.draft?.summary : '') ||
+                    resultsData?.published?.summary ||
+                    (meeting.isRecorder ? resultsData?.draft?.summary : '') ||
                     ''
                   ).slice(0, 1000) || null,
               }}

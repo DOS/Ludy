@@ -14969,6 +14969,7 @@ export const en = {
       editConflict: 'This action item changed while you were editing. Reload the latest version before saving.',
       editLocked: 'This action item was already published, accepted, or dismissed and can no longer be edited.',
       editReloadLatest: 'Reload latest',
+      editPendingBulkGuard: 'Finish or cancel the open action item edit before creating tasks or sharing.',
       draft: 'Draft',
       accepted: 'Task made',
       dismissed: 'Dismissed',

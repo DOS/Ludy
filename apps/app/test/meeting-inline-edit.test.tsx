@@ -25,6 +25,15 @@ const state = vi.hoisted(() => ({
   meetingId: '00000000-0000-4000-8000-000000000010',
   editCalls: [] as Array<Record<string, unknown>>,
   editHandler: null as null | ((input: Record<string, unknown>) => Promise<{ itemId: string }>),
+  acceptCalls: [] as Array<Record<string, unknown>>,
+  acceptHandler: null as null | ((input: Record<string, unknown>) => Promise<{ taskId: string }>),
+  acceptCleanCalls: [] as Array<Record<string, unknown>>,
+  acceptCleanHandler: null as null | ((input: Record<string, unknown>) => Promise<{ accepted: number }>),
+  publishCalls: [] as Array<Record<string, unknown>>,
+  publishHandler: null as null | ((input: Record<string, unknown>) => Promise<Record<string, unknown>>),
+  assigneeSuggestHandler: null as null | ((input: Record<string, unknown>) => Promise<unknown>),
+  resultsGetHandler: null as null | ((input: Record<string, unknown>) => Promise<unknown>),
+  redactCandidatesHandler: null as null | ((input: Record<string, unknown>) => Promise<unknown>),
   renameCalls: [] as Array<Record<string, unknown>>,
   renameHandler: null as null | ((input: Record<string, unknown>) => Promise<{ meetingId: string; title: string }>),
   invalidatedKeys: [] as unknown[],
@@ -47,10 +56,21 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (opts?: { input?: Record<string, unknown> }) => ({
-            queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
-            queryFn: () => new Promise(() => undefined),
-          });
+          return (opts?: { input?: Record<string, unknown> }) => {
+            const route = path.join('.');
+            return {
+              queryKey: opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
+              queryFn: () => {
+                if (route === 'meetings.results.get' && state.resultsGetHandler) {
+                  return state.resultsGetHandler(opts?.input ?? {});
+                }
+                if (route === 'meetings.transcript.redactCandidates' && state.redactCandidatesHandler) {
+                  return state.redactCandidatesHandler(opts?.input ?? {});
+                }
+                return new Promise(() => undefined);
+              },
+            };
+          };
         }
         if (prop === 'key') {
           return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
@@ -63,6 +83,29 @@ vi.mock('../src/lib/api.ts', async () => {
               state.editCalls.push(payload);
               if (state.editHandler) return state.editHandler(payload);
               return { itemId: String(payload.itemId ?? ITEM_ID) };
+            }
+            if (route === 'meetings.actionItems.accept') {
+              const payload = input ?? {};
+              state.acceptCalls.push(payload);
+              if (state.acceptHandler) return state.acceptHandler(payload);
+              return { taskId: 'task-1' };
+            }
+            if (route === 'meetings.actionItems.acceptClean') {
+              const payload = input ?? {};
+              state.acceptCleanCalls.push(payload);
+              if (state.acceptCleanHandler) return state.acceptCleanHandler(payload);
+              return { accepted: 1 };
+            }
+            if (route === 'meetings.results.publish') {
+              const payload = input ?? {};
+              state.publishCalls.push(payload);
+              if (state.publishHandler) return state.publishHandler(payload);
+              return { published: true };
+            }
+            if (route === 'meetings.assignee.suggest') {
+              const payload = input ?? {};
+              if (state.assigneeSuggestHandler) return state.assigneeSuggestHandler(payload);
+              return { state: 'none', suggestion: null, errorCode: null };
             }
             if (route === 'meetings.rename') {
               const payload = input ?? {};
@@ -145,6 +188,7 @@ const {
   buildActionItemEditPayload,
   canEditActionItem,
   isActionItemConflictError,
+  isMeetingResultsAccessRevokedError,
 } = await import('../src/components/meeting-results.tsx');
 const { MeetingDetailPage, MeetingTitleRename, canRenameMeeting } = await import('../src/routes/meeting-detail.tsx');
 
@@ -425,6 +469,15 @@ describe('MeetingResults inline action-item edit (issue 9460)', () => {
     state.client.clear();
     state.editCalls = [];
     state.editHandler = null;
+    state.acceptCalls = [];
+    state.acceptHandler = null;
+    state.acceptCleanCalls = [];
+    state.acceptCleanHandler = null;
+    state.publishCalls = [];
+    state.publishHandler = null;
+    state.assigneeSuggestHandler = null;
+    state.resultsGetHandler = null;
+    state.redactCandidatesHandler = null;
     state.renameCalls = [];
     state.renameHandler = null;
     state.invalidatedKeys = [];
@@ -537,6 +590,7 @@ describe('MeetingResults inline action-item edit (issue 9460)', () => {
     expect(keyStrings).toContain(`["meetings","results","get",{"meetingId":"${MEETING_ID}"}]`);
     expect(keyStrings).toContain(`["meetings","transcript","redactCandidates",{"meetingId":"${MEETING_ID}"}]`);
     expect(keyStrings).toContain('["meetings","actionItems","openList"]');
+    expect(keyStrings).toContain(`["meetings","translation","get",{"meetingId":"${MEETING_ID}"}]`);
     expect(keyStrings).not.toContain('["meetings","results"]');
     expect(keyStrings).not.toContain('["meetings","get"]');
 
@@ -795,6 +849,310 @@ describe('MeetingResults inline action-item edit (issue 9460)', () => {
       view.container.querySelector('[data-testid="action-item"]'),
     );
   });
+
+  it('recomputes seat and clears stale Vy suggestion when inline who text changes while whoUserId stays null (issue 9485)', async () => {
+    const SEAT_LAN = 'seat-lan';
+    const SEAT_NAM = 'seat-nam';
+    const SEAT_NAM_ALT = 'seat-nam-alt';
+    const seatSuggestionLan = {
+      userId: READER_LAN,
+      name: 'Chị Lan',
+      source: 'attendee' as const,
+      positions: [{ id: SEAT_LAN, title: 'Kế toán' }],
+    };
+    const seatSuggestionNam = {
+      userId: READER_NAM,
+      name: 'Anh Nam',
+      source: 'attendee' as const,
+      positions: [{ id: SEAT_NAM, title: 'Bán hàng' }],
+    };
+
+    const seedWithSeats = (items: ActionItemView[]) => {
+      seedResultsQueries(items, 'member', true);
+      state.client.setQueryData(['chart', 'get'], {
+        positions: [
+          { id: SEAT_LAN, title: 'Kế toán', status: 'active' },
+          { id: SEAT_NAM, title: 'Bán hàng', status: 'active' },
+          { id: SEAT_NAM_ALT, title: 'Hỗ trợ', status: 'active' },
+        ],
+      });
+      state.client.setQueryData(['meetings', 'assignee', 'status'], { enabled: true, reason: null, estimate: null });
+    };
+
+    seedWithSeats([makeItem({ who: 'Lan', whoUserId: null, positions: [], suggestion: seatSuggestionLan })]);
+    const view = mountResults('en');
+    await view.render();
+
+    const seatSelect = () => view.container.querySelector(`select[aria-label="${en.meetings.results.seat}"]`)!;
+    expect(seatSelect().value).toBe(SEAT_LAN);
+
+    // Edit who text from 'Lan' to 'Nam' with whoUserId still null; does not invalidate translation.get since title is unchanged.
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
+    await act(async () => {
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-who"]')!, 'Nam');
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    await flushAsync();
+
+    expect(state.editCalls).toEqual([
+      {
+        itemId: ITEM_ID,
+        who: 'Nam',
+        basedOn: '2026-12-16T08:00:00.000Z',
+      },
+    ]);
+    expect(state.invalidatedKeys.map((k) => JSON.stringify(k))).not.toContain(
+      `["meetings","translation","get",{"meetingId":"${MEETING_ID}"}]`,
+    );
+
+    // Server refetch returns recomputed suggestion for Nam while whoUserId remains null.
+    await act(async () => {
+      seedWithSeats([makeItem({ who: 'Nam', whoUserId: null, positions: [], suggestion: seatSuggestionNam })]);
+    });
+    await flushAsync();
+
+    expect(seatSelect().value).toBe(SEAT_NAM);
+    const makeTaskBtn = view.container.querySelectorAll('button').find((b) => b.textContent === en.meetings.results.makeTask)!;
+    await act(async () => {
+      clickNode(makeTaskBtn);
+    });
+    await flushAsync();
+    expect(state.acceptCalls.at(-1)?.positionId).toBe(SEAT_NAM);
+
+    // Now simulate an unmatched name where user asks Vy, then edits who text to a different unmatched name.
+    state.assigneeSuggestHandler = async () => ({
+      state: 'suggested',
+      suggestion: { userId: READER_LAN, name: 'Chị Lan', positions: [{ id: SEAT_LAN, title: 'Kế toán' }] },
+      errorCode: null,
+    });
+    await act(async () => {
+      seedWithSeats([makeItem({ who: 'Người lạ 1', whoUserId: null, positions: [], suggestion: null })]);
+    });
+    await flushAsync();
+    expect(seatSelect().value).toBe('');
+
+    const askVyBtn = view.container.querySelector('[data-testid="assignee-ask-button"]')!;
+    await act(async () => {
+      clickNode(askVyBtn);
+    });
+    await flushAsync();
+    expect(view.container.querySelector('[data-testid="assignee-suggestion"]')?.textContent).toContain('Chị Lan');
+    expect(seatSelect().value).toBe(SEAT_LAN);
+
+    // Inline edit who text to another unmatched name: Vy suggestion and seat selection must reset immediately upon save, even before refetch.
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
+    await act(async () => {
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-who"]')!, 'Người lạ 2');
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    await flushAsync();
+    expect(view.container.querySelector('[data-testid="assignee-suggestion"]')).toBeNull();
+    expect(seatSelect().value).toBe('');
+
+    await act(async () => {
+      seedWithSeats([makeItem({ who: 'Người lạ 2', whoUserId: null, positions: [], suggestion: null })]);
+    });
+    await flushAsync();
+
+    expect(view.container.querySelector('[data-testid="assignee-suggestion"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="assignee-ask-button"]')).not.toBeNull();
+    expect(seatSelect().value).toBe('');
+
+    // Editing to a suggestion with multiple seats also clears prior single-seat selection.
+    await act(async () => {
+      seedWithSeats([
+        makeItem({
+          who: 'Nam 2 ghế',
+          whoUserId: null,
+          positions: [],
+          suggestion: {
+            userId: READER_NAM,
+            name: 'Anh Nam',
+            source: 'attendee',
+            positions: [
+              { id: SEAT_NAM, title: 'Bán hàng' },
+              { id: SEAT_NAM_ALT, title: 'Hỗ trợ' },
+            ],
+          },
+        }),
+      ]);
+    });
+    await flushAsync();
+    expect(seatSelect().value).toBe('');
+  });
+
+  it('guards bulk acceptClean and publish while any action item has an active or pending inline edit (issue 9485)', async () => {
+    let resolveEdit: ((v: { itemId: string }) => void) | null = null;
+    state.editHandler = () =>
+      new Promise((resolve) => {
+        resolveEdit = resolve;
+      });
+    seedResultsQueries(
+      [
+        makeItem({
+          id: ITEM_ID,
+          stage: 'draft',
+          status: 'suggested',
+          clean: true,
+          positions: [{ id: 'seat-lan', title: 'Kế toán' }],
+        }),
+      ],
+      'member',
+      true,
+    );
+    const view = mountResults('en');
+    await view.render();
+
+    const acceptCleanBtn = () => view.container.querySelector('[data-testid="accept-clean-button"]')!;
+    const publishBtn = () => view.container.querySelector('[data-testid="publish-results-button"]')!;
+
+    expect(acceptCleanBtn().disabled).toBe(false);
+    expect(publishBtn().disabled).toBe(false);
+
+    // Open inline edit: both bulk acceptClean and publish must be disabled and guarded.
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
+
+    expect(acceptCleanBtn().disabled).toBe(true);
+    expect(publishBtn().disabled).toBe(true);
+    expect(view.container.querySelector('[data-testid="action-item-edit-bulk-guard"]')?.textContent).toBe(
+      en.meetings.results.editPendingBulkGuard,
+    );
+    expect(view.container.querySelector('[data-testid="publish-item-edit-guard"]')?.textContent).toBe(
+      en.meetings.results.editPendingBulkGuard,
+    );
+
+    await act(async () => {
+      clickNode(acceptCleanBtn());
+      clickNode(publishBtn());
+    });
+    expect(state.acceptCleanCalls).toHaveLength(0);
+    expect(state.publishCalls).toHaveLength(0);
+
+    // Submit and hold pending: both buttons stay disabled while editMutation.isPending is true.
+    await act(async () => {
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Sửa trước khi chia sẻ');
+    });
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    expect(acceptCleanBtn().disabled).toBe(true);
+    expect(publishBtn().disabled).toBe(true);
+
+    // Complete edit: buttons become enabled again.
+    await act(async () => {
+      resolveEdit?.({ itemId: ITEM_ID });
+    });
+    await flushAsync();
+    expect(acceptCleanBtn().disabled).toBe(false);
+    expect(publishBtn().disabled).toBe(false);
+    expect(view.container.querySelector('[data-testid="action-item-edit-bulk-guard"]')).toBeNull();
+  });
+
+  it('preserves open edit draft on transient refetch failure after DRAFT_STALE while clearing on access revocation (issue 9485)', async () => {
+    expect(isMeetingResultsAccessRevokedError({ code: 'MEETING_NOT_FOUND', status: 404 })).toBe(true);
+    expect(isMeetingResultsAccessRevokedError({ code: 'FORBIDDEN', status: 403 })).toBe(true);
+    expect(isMeetingResultsAccessRevokedError({ code: 'MODULE_OFF', status: 404 })).toBe(true);
+    expect(isMeetingResultsAccessRevokedError({ code: 'SERVICE_UNAVAILABLE', status: 503 })).toBe(false);
+    expect(isMeetingResultsAccessRevokedError(new Error('Network down'))).toBe(false);
+
+    const initialResults: Results = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      draft: null,
+      published: null,
+      items: [makeItem({ updatedAt: '2026-12-16T08:00:00.000Z' })],
+      transcriptDraft: 0,
+      transcriptUnread: 0,
+      transcriptUnreadKey: '',
+    };
+    let getOutcome: 'ok' | 'transient' | 'not-found' | 'forbidden' | 'module-off' = 'ok';
+    state.resultsGetHandler = async () => {
+      if (getOutcome === 'transient') {
+        throw Object.assign(new Error('Temporary upstream outage'), { code: 'SERVICE_UNAVAILABLE', status: 503 });
+      }
+      if (getOutcome === 'not-found') {
+        throw Object.assign(new Error('Meeting not found'), { code: 'MEETING_NOT_FOUND', status: 404 });
+      }
+      if (getOutcome === 'forbidden') {
+        throw Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', status: 403 });
+      }
+      if (getOutcome === 'module-off') {
+        throw Object.assign(new Error('Module disabled'), { code: 'MODULE_OFF', status: 404 });
+      }
+      return initialResults;
+    };
+    state.editHandler = async () => {
+      throw Object.assign(new Error('Draft stale'), { code: 'DRAFT_STALE', status: 409 });
+    };
+
+    seedResultsQueries(initialResults.items, 'member', true);
+    const view = mountResults('en');
+    await view.render();
+
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-button"]')!);
+    });
+    await act(async () => {
+      setInputValue(view.container.querySelector('[data-testid="action-item-edit-title"]')!, 'Bản nháp quan trọng');
+    });
+
+    // Next refetch after DRAFT_STALE fails transiently with 503.
+    getOutcome = 'transient';
+    await act(async () => {
+      submitForm(view.container.querySelector('[data-testid="action-item-edit-form"]')!);
+    });
+    await flushAsync();
+
+    expect(view.container.querySelector('[data-testid="action-item-edit-form"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="action-item-edit-title"]')?.value).toBe('Bản nháp quan trọng');
+    expect(view.container.querySelector('[data-testid="action-item-edit-reload"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="meeting-results-refetch-error"]')?.textContent).toContain(
+      'Temporary upstream outage',
+    );
+
+    // Clicking Reload latest while still transient preserves the open draft too.
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="action-item-edit-reload"]')!);
+    });
+    await flushAsync();
+    expect(view.container.querySelector('[data-testid="action-item-edit-form"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="action-item-edit-title"]')?.value).toBe('Bản nháp quan trọng');
+
+    // When access is revoked (MEETING_NOT_FOUND / FORBIDDEN / MODULE_OFF), results data and draft clear without re-fetching audited redactCandidates.
+    let redactCallsDuringRevocation = 0;
+    state.redactCandidatesHandler = async () => {
+      redactCallsDuringRevocation += 1;
+      return { meetingId: MEETING_ID, candidates: [], truncated: false };
+    };
+    for (const revoked of ['not-found', 'forbidden', 'module-off'] as const) {
+      getOutcome = 'ok';
+      await act(async () => {
+        await state.client.refetchQueries({ queryKey: ['meetings', 'results', 'get', { meetingId: MEETING_ID }] });
+      });
+      await flushAsync();
+      expect(view.container.querySelector('[data-testid="meeting-results"]')).not.toBeNull();
+      const beforeRevokeCalls = redactCallsDuringRevocation;
+
+      getOutcome = revoked;
+      await act(async () => {
+        await state.client.refetchQueries({ queryKey: ['meetings', 'results', 'get', { meetingId: MEETING_ID }] });
+      });
+      await flushAsync();
+      expect(view.container.querySelector('[data-testid="meeting-results"]')).toBeNull();
+      expect(view.container.querySelector('[data-testid="action-item-edit-form"]')).toBeNull();
+      expect(redactCallsDuringRevocation).toBe(beforeRevokeCalls);
+    }
+  });
 });
 
 describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
@@ -803,6 +1161,12 @@ describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
   beforeEach(() => {
     state.client.clear();
     state.editCalls = [];
+    state.acceptCalls = [];
+    state.acceptCleanCalls = [];
+    state.publishCalls = [];
+    state.assigneeSuggestHandler = null;
+    state.resultsGetHandler = null;
+    state.redactCandidatesHandler = null;
     state.renameCalls = [];
     state.renameHandler = null;
     state.invalidatedKeys = [];
@@ -890,6 +1254,7 @@ describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
     expect(keyStrings).toContain('["meetings","get"]');
     expect(keyStrings).toContain('["meetings","list"]');
     expect(keyStrings).toContain('["meetings","actionItems","openList"]');
+    expect(keyStrings).toContain(`["meetings","transcript","redactCandidates",{"meetingId":"${MEETING_ID}"}]`);
     expect(container.querySelector('[data-testid="meeting-rename-form"]')).toBeNull();
     expect(container.querySelector('h1')?.textContent).toBe('Chốt báo giá Q4');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(
@@ -1008,6 +1373,58 @@ describe('MeetingDetailPage manual meeting title rename (issue 9460)', () => {
       standaloneRoot.unmount();
     });
   });
+
+  it('invalidates redactCandidates on manual title rename so RedactionNudge surfaces PII added to draft title (issue 9485)', async () => {
+    let hasPiiInTitle = false;
+    state.redactCandidatesHandler = async () => ({
+      meetingId: MEETING_ID,
+      candidates: hasPiiInTitle
+        ? [
+            {
+              surface: 'meeting.title',
+              targetId: MEETING_ID,
+              decisionIndex: null,
+              kind: 'phone',
+              startPos: 13,
+              endPos: 23,
+              matchText: '0901234567',
+              version: 'v2',
+              startSeconds: null,
+            },
+          ]
+        : [],
+      truncated: false,
+    });
+    state.renameHandler = async (input) => {
+      hasPiiInTitle = String(input.title ?? '').includes('0901234567');
+      return { meetingId: MEETING_ID, title: String(input.title ?? '') };
+    };
+
+    seedDetailPageQueries(makeMeetingDetail({ title: 'Họp giao ban tuần', hasTranscript: false, isRecorder: true }), 'member');
+    const { container } = await mountDetailPage('en');
+    await flushAsync();
+
+    // Before adding PII to the draft title, no candidate nudge is shown.
+    expect(container.querySelector('[data-testid="redaction-detail-nudge"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-rename-button"]')!);
+    });
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="meeting-rename-input"]')!, 'Họp chốt số 0901234567');
+    });
+    await act(async () => {
+      submitForm(container.querySelector('[data-testid="meeting-rename-form"]')!);
+    });
+    await flushAsync();
+
+    expect(state.invalidatedKeys.map((k) => JSON.stringify(k))).toContain(
+      `["meetings","transcript","redactCandidates",{"meetingId":"${MEETING_ID}"}]`,
+    );
+    const nudge = container.querySelector('[data-testid="redaction-detail-nudge"]');
+    expect(nudge).not.toBeNull();
+    expect(nudge?.textContent).toContain('1');
+  });
 });
 
 describe('inline edit & rename vi/en i18n parity (issue 9460)', () => {
@@ -1024,6 +1441,7 @@ describe('inline edit & rename vi/en i18n parity (issue 9460)', () => {
       'editConflict',
       'editLocked',
       'editReloadLatest',
+      'editPendingBulkGuard',
     ] as const;
     const detailKeys = [
       'renameButton',
