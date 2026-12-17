@@ -52,10 +52,12 @@ vi.mock('@ludy/ui/components/tabs', async () => {
     TabsList: ({
       children,
       variant: _variant,
+      activateOnFocus: _activateOnFocus,
       ...rest
     }: {
       children?: ReactNode;
       variant?: string;
+      activateOnFocus?: boolean;
       [k: string]: unknown;
     }) => h('div', { role: 'tablist', 'data-slot': 'tabs-list', ...rest }, children),
     TabsTrigger: ({
@@ -994,9 +996,28 @@ describe('HR Stage 28B S28B-2 Self-Service Hub UI (#8930)', () => {
         </QueryClientProvider>,
       );
     });
-    expect((container.querySelector('[data-testid="hr-self-hub-tax-year"]') as FakeDomNode).value).toBe(
-      '2024',
-    );
+    const overrideSelect = container.querySelector(
+      '[data-testid="hr-self-hub-tax-year"]',
+    ) as FakeDomNode;
+    expect(overrideSelect.options.find((o) => o.selected)?.value).toBe('2024');
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrSelfServiceHubPanel
+              key="override-fresh"
+              linked
+              onJumpToSection={() => undefined}
+              dataOverride={sampleHubData({ taxYear: 2024 })}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(
+      (container.querySelector('[data-testid="hr-self-hub-tax-year"]') as FakeDomNode).value,
+    ).toBe('2024');
   });
 
   it('respects prefers-reduced-motion in scrollAndHighlightTarget and waits for TabsContent mount before moving focus on section jump', async () => {
