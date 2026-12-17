@@ -37510,6 +37510,9 @@ export const vi = {
         list: 'Xem danh sách khách đến hẹn quay lại theo loại lịch hẹn',
         snooze: 'Hoãn nhắc khách đến hẹn quay lại',
       },
+      coworker_telemetry: {
+        summary: 'Xem thống kê tổng hợp hiệu quả đề xuất của đồng nghiệp AI (không gọi AI, không dữ liệu cá nhân)',
+      },
       dy_bundle: {
         approve: 'Áp dụng các mục đã chọn từ gợi ý hành động của {sales}',
         dismiss: 'Bỏ qua một gợi ý hành động của {sales}',

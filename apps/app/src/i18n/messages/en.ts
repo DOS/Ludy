@@ -37486,6 +37486,9 @@ export const en = {
         list: 'List customers due back for a repeat booking',
         snooze: 'Snooze a due-back booking reminder',
       },
+      coworker_telemetry: {
+        summary: 'Read zero-LLM, zero-PII AI coworker proposal effectiveness telemetry',
+      },
       dy_bundle: {
         approve: 'Apply selected items from a {sales} action bundle',
         dismiss: 'Dismiss a pending {sales} action bundle',
