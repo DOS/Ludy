@@ -8681,3 +8681,47 @@ export const zSignEnvelopeFieldResponsesResult: z.ZodType<
   columnsTruncated: z.boolean(),
   hasConfidentialRows: z.boolean(),
 });
+
+// Pre-send PDF page prep (rotate, delete, reorder in studio) (Slice 97, #9615).
+export const zSignEnvelopePrepPageOp = z.strictObject({
+  sourcePage: z.number().int().min(1).max(200),
+  rotateDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+});
+export type SignEnvelopePrepPageOp = z.infer<typeof zSignEnvelopePrepPageOp>;
+
+export const zSignEnvelopePrepPagesInput = z
+  .strictObject({
+    envelopeId: zId,
+    documentId: zId.nullable().optional(),
+    pages: z.array(zSignEnvelopePrepPageOp).min(1).max(200),
+    confirmDropAffectedFields: z.boolean().optional(),
+    idempotencyKey: z.string().min(1).max(128).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const seen = new Set<number>();
+    for (let i = 0; i < value.pages.length; i += 1) {
+      const pageOp = value.pages[i];
+      if (!pageOp) continue;
+      if (seen.has(pageOp.sourcePage)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'sourcePage'],
+          message: `Duplicate sourcePage ${pageOp.sourcePage} is not allowed`,
+        });
+      }
+      seen.add(pageOp.sourcePage);
+    }
+  });
+export type SignEnvelopePrepPagesInput = z.infer<typeof zSignEnvelopePrepPagesInput>;
+
+export const zSignEnvelopePrepPagesResult = z.strictObject({
+  envelopeId: zId,
+  documentId: zId.nullable(),
+  fileId: zId,
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  pageCount: z.number().int().min(1).max(200),
+  version: z.number().int().min(1),
+  droppedFieldCount: z.number().int().min(0),
+  remappedFieldCount: z.number().int().min(0),
+});
+export type SignEnvelopePrepPagesResult = z.infer<typeof zSignEnvelopePrepPagesResult>;

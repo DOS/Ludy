@@ -1244,6 +1244,12 @@ export const signApi = {
     sharedSummary: SignSharedSummary | null;
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  prepEnvelopePages: (input: {
+    envelopeId: string;
+    documentId?: string | null;
+    pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
+    confirmDropAffectedFields?: boolean;
+  }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
   sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
     client.sign.envelope.send({
       envelopeId,
