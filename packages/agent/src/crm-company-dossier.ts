@@ -253,10 +253,11 @@ function topicOf(text: string): CompanyDossierTopic | null {
   return null;
 }
 
+const MOBILE_NUMBER = /^0[35789]\d{8}$/;
 const TAX_CODE_IN_TEXT = /(?<![\d-])\d{10}(?:-\d{3})?(?![\d-])/g;
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])www\.[\p{L}\p{N}.-]+\.[a-z]{2,24}(?:\/[^\s<>"'`]*)?/giu;
 // Reserved names that never point at a real company (RFC 2606, RFC 6761, onion).
-const RESERVED_SUFFIXES = ['.invalid', '.example', '.localhost', '.onion', '.home.arpa'] as const;
+const RESERVED_SUFFIXES = ['.invalid', '.example', '.test', '.localhost', '.onion', '.home.arpa', '.example.com', '.example.org', '.example.net'] as const;
 
 /** The origin of a public website written in the deck, or null for a private, reserved, credentialed or malformed one. */
 export function publicWebsiteOrigin(raw: string): { url: string; host: string } | null {
@@ -289,6 +290,8 @@ export function companyDossierIdentifiers(prepared: PreparedCompanyDossierInput)
       if (taxCodes.length >= COMPANY_DOSSIER_IDENTIFIERS_MAX) break;
       const info = parseTaxCode(m[0]);
       if (!info || info.kind === 'individual' || info.checksumValid !== true || seenTax.has(info.normalized)) continue;
+      // A Vietnamese mobile number (03, 05, 07, 08, 09 and eight digits) passes the check digit about one time in ten.
+      if (info.kind === 'enterprise' && MOBILE_NUMBER.test(info.normalized)) continue;
       seenTax.add(info.normalized);
       taxCodes.push({ value: info.normalized, kind: info.kind, page: p.page });
     }
@@ -331,6 +334,14 @@ function templateGaps(claims: readonly CompanyDossierClaim[], identifiers: Compa
 
 function claimOf(page: number, topic: CompanyDossierTopic, quote: string): CompanyDossierClaim {
   return { page, topic, quote, basis: 'self_reported', needsVerification: NEEDS_VERIFICATION.has(topic) };
+}
+
+// A model claim keeps its topic unless the quote's own words name a topic that needs verification: a revenue line labelled
+// "other" is still a revenue claim, so the model can never drop a verify gap by mislabelling.
+function verifiedTopic(modelTopic: CompanyDossierTopic, quote: string): CompanyDossierTopic {
+  if (NEEDS_VERIFICATION.has(modelTopic)) return modelTopic;
+  const keyword = topicOf(quote);
+  return keyword !== null && NEEDS_VERIFICATION.has(keyword) ? keyword : modelTopic;
 }
 
 /**
@@ -379,21 +390,25 @@ export function verifyCompanyDossier(prepared: PreparedCompanyDossierInput, outp
   if (!output || (output.claims.length === 0 && output.questions.length === 0)) return refuse('EMPTY');
   if (output.claims.length > COMPANY_DOSSIER_CLAIMS_MAX || output.questions.length > COMPANY_DOSSIER_QUESTIONS_MAX) return refuse('TOO_MANY');
 
-  const pageText = new Map(prepared.pages.map((p) => [p.page, collapse(p.text).toLowerCase()] as const));
+  const pageText = new Map(prepared.pages.map((p) => [p.page, collapse(p.text)] as const));
   const claims: CompanyDossierClaim[] = [];
   const seen = new Set<string>();
   for (const raw of output.claims) {
     if (isTainted(raw.quote)) return refuse('TAINT');
-    const haystack = pageText.get(raw.page);
-    if (haystack === undefined) return refuse('BAD_PAGE');
+    const original = pageText.get(raw.page);
+    if (original === undefined) return refuse('BAD_PAGE');
     const quote = collapse(raw.quote);
     const length = Array.from(quote).length;
     if (length < COMPANY_DOSSIER_QUOTE_MIN || length > COMPANY_DOSSIER_QUOTE_MAX || !isQuotable(quote)) return refuse('BAD_QUOTE');
-    if (!haystack.includes(quote.toLowerCase())) return refuse('NOT_VERBATIM');
-    const key = `${raw.page}\u0000${quote.toLowerCase()}`;
+    const haystack = original.toLowerCase();
+    const at = haystack.indexOf(quote.toLowerCase());
+    if (at < 0) return refuse('NOT_VERBATIM');
+    // Store the page's own text, not the model's casing; lower-casing keeps the length for every script a deck uses.
+    const pageQuote = haystack.length === original.length ? original.slice(at, at + quote.length) : quote;
+    const key = `${raw.page}\u0000${pageQuote.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    claims.push(claimOf(raw.page, raw.topic, quote));
+    claims.push(claimOf(raw.page, verifiedTopic(raw.topic, pageQuote), pageQuote));
   }
 
   const questions: CompanyDossierGap[] = [];

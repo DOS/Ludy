@@ -161,6 +161,21 @@ describe('company dossier draft (#9552)', () => {
     ]);
   });
 
+  it('keeps the verify gap when the model labels a revenue quote as another topic, and stores the page casing', () => {
+    const draft = verifyCompanyDossier(prepareCompanyDossierInput(DECK), {
+      claims: [{ page: 2, topic: 'other', quote: 'DOANH THU NĂM 2025 ĐẠT 50 TỶ ĐỒNG' }],
+      questions: [],
+    });
+    expect(draft.source).toBe('model');
+    expect(draft.claims).toEqual([{ page: 2, topic: 'revenue', quote: 'Doanh thu năm 2025 đạt 50 tỷ đồng', basis: 'self_reported', needsVerification: true }]);
+    expect(draft.gaps).toContainEqual({ kind: 'template', code: 'revenue_unverified' });
+  });
+
+  it('does not read a mobile number as a tax code', () => {
+    const ids = companyDossierIdentifiers(prepareCompanyDossierInput({ locale: 'vi', pages: [{ page: 1, text: 'Hotline 0912345678' }] }));
+    expect(ids.taxCodes).toEqual([]);
+  });
+
   it.each([
     ['a figure the deck does not hold', { claims: [{ page: 2, topic: 'revenue' as const, quote: 'Doanh thu năm 2025 đạt 80 tỷ đồng' }], questions: [] }, 'NOT_VERBATIM'],
     ['a quote moved to another page', { claims: [{ page: 1, topic: 'revenue' as const, quote: 'Doanh thu năm 2025 đạt 50 tỷ đồng' }], questions: [] }, 'NOT_VERBATIM'],
