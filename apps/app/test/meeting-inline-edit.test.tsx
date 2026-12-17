@@ -103,15 +103,20 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: ['kernel', 'meetings'], aiEnabled: false }) }));
 
-vi.mock('../src/i18n/provider.tsx', () => ({
+vi.mock('../src/i18n/provider.tsx', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useLocaleSetting: () => ({ locale: 'en' as const, setLocale: () => undefined }),
   useFormat: () => ({
-    date: (v: string) => `d:${v.slice(0, 10)}`,
-    dateTime: (v: string) => `dt:${v.slice(0, 16)}`,
-    time: (v: string) => `t:${v.slice(11, 16)}`,
+    date: (v: string | null | undefined) => (v ? `d:${v.slice(0, 10)}` : ''),
+    dateTime: (v: string | null | undefined) => (v ? `dt:${v.slice(0, 16)}` : ''),
+    time: (v: string | null | undefined) => (v ? `t:${v.slice(11, 16)}` : ''),
     weekdayShort: () => 'Mon',
     number: (v: number | bigint | string) => String(v),
+    decimal: (v: string) => v,
     aiAmount: (v: string) => `$${v}`,
-    money: (amount: string, currency = 'VND') => `${amount} ${currency}`,
+    money: (amount: string | null | undefined, currency = 'VND') => `${amount ?? ''} ${currency}`,
+    fileSize: (bytes: number) => `${bytes} B`,
+    monthYear: (v: string) => v.slice(0, 7),
   }),
 }));
 
