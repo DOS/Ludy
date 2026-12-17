@@ -586,6 +586,94 @@ describe('Deterministic AI-off coverage summary, error mapping, and RPC actions'
     expect(lyModeMessageKey('off')).toBe('hr.team.ly.modes.off');
   });
 
+  it('does not claim normal 14-day coverage when watchDaysCount > 0 with zero pending and high-risk items', () => {
+    const base = makeConsoleResult();
+    const watchStrip = base.coverageStrip.map((day) => {
+      if (day.dayAlias === 'D4') {
+        return {
+          ...day,
+          approvedAbsenceCount: 1,
+          pendingLeaveCount: 0,
+          coveragePct: 88,
+          projectedCoveragePct: 75,
+          riskLevel: 'watch' as const,
+        };
+      }
+      if (day.dayAlias === 'D6') {
+        return {
+          ...day,
+          approvedAbsenceCount: 1,
+          pendingLeaveCount: 0,
+          coveragePct: 88,
+          projectedCoveragePct: 80,
+          riskLevel: 'watch' as const,
+        };
+      }
+      return {
+        ...day,
+        approvedAbsenceCount: 0,
+        pendingLeaveCount: 0,
+        coveragePct: 100,
+        projectedCoveragePct: 100,
+        riskLevel: 'normal' as const,
+      };
+    });
+
+    const watchOnlyData = makeConsoleResult({
+      kpis: {
+        pendingCount: 0,
+        cleanBatchEligibleCount: 0,
+        highRiskDaysCount: 0,
+        watchDaysCount: 2,
+        otCapWatchCount: 0,
+      },
+      coverageStrip: watchStrip,
+      pendingQueue: [],
+      otCapWatch: [],
+    });
+
+    const viWatchBrief = buildDeterministicCoverageSummary(watchOnlyData, 'vi', 'off');
+    expect(viWatchBrief.summary).not.toContain('độ phủ 14 ngày ổn định');
+    expect(viWatchBrief.summary).toContain('2 ngày cần chú ý');
+    expect(viWatchBrief.deterministicSummary).toBe(viWatchBrief.summary);
+    expect(viWatchBrief.highlights.some((h) => h.includes('D4') && h.includes('watch'))).toBe(
+      true,
+    );
+    expect(viWatchBrief.highlights).not.toContain(
+      'Tất cả 14 ngày tới đều đạt mức độ phủ bình thường.',
+    );
+
+    const enWatchBrief = buildDeterministicCoverageSummary(watchOnlyData, 'en', 'over_budget');
+    expect(enWatchBrief.summary).not.toContain('14-day team coverage is normal');
+    expect(enWatchBrief.summary).toContain('2 watch day(s)');
+    expect(enWatchBrief.deterministicSummary).toBe(enWatchBrief.summary);
+    expect(enWatchBrief.highlights.some((h) => h.includes('D4') && h.includes('watch'))).toBe(
+      true,
+    );
+    expect(enWatchBrief.highlights).not.toContain(
+      'All 14 upcoming days are at normal staffing coverage.',
+    );
+
+    const kpiOnlyWatchData = makeConsoleResult({
+      kpis: {
+        pendingCount: 0,
+        cleanBatchEligibleCount: 0,
+        highRiskDaysCount: 0,
+        watchDaysCount: 2,
+        otCapWatchCount: 0,
+      },
+      coverageStrip: watchStrip.map((d) => ({ ...d, riskLevel: 'normal' as const })),
+      pendingQueue: [],
+      otCapWatch: [],
+    });
+    const viKpiOnly = buildDeterministicCoverageSummary(kpiOnlyWatchData, 'vi', 'off');
+    expect(viKpiOnly.highlights).toContain('Độ phủ 14 ngày có 0 ngày rủi ro cao và 2 ngày cần chú ý.');
+    const enKpiOnly = buildDeterministicCoverageSummary(kpiOnlyWatchData, 'en', 'off');
+    expect(enKpiOnly.highlights).toContain(
+      '14-day coverage includes 0 high-risk day(s) and 2 watch day(s).',
+    );
+  });
+
   it('maps RPC errors and executes team console actions cleanly', async () => {
     expect(
       classifyTeamActionError({ code: 'HR_APPROVAL_BATCH_FORBIDDEN_KIND', status: 403 }).reason,
