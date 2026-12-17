@@ -10,13 +10,6 @@ export async function unfoldMore(sidebar: Locator): Promise<void> {
   }
 }
 
-// Submits the feedback dialog that intercepts Ctrl/Cmd+Enter (#4219), unblocking the next test step.
-export async function flushFeedback(page: Page): Promise<void> {
-  const submit = page.getByRole('dialog', { name: 'Góp ý' }).getByRole('button', { name: 'Gửi' });
-  await expect(submit).toBeVisible();
-  await submit.click();
-}
-
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
 // the sidebar also links out (the support address).
 export async function appScreens(page: Page): Promise<string[]> {
