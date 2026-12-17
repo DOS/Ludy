@@ -2297,9 +2297,6 @@ function parsePublicDepositSummary(raw: unknown): SignPublicDepositSummary | nul
     signerNoticeNote: typeof obj.signerNoticeNote === 'string' ? obj.signerNoticeNote : null,
     signerProofFilename: typeof obj.signerProofFilename === 'string' ? obj.signerProofFilename : null,
     signerProofSha256: typeof obj.signerProofSha256 === 'string' ? obj.signerProofSha256 : null,
-    ...(sanitizePublicPaymentCollection(obj.paymentCollection)
-      ? { paymentCollection: sanitizePublicPaymentCollection(obj.paymentCollection) }
-      : {}),
   };
 }
 

@@ -118,7 +118,6 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_tok record;
-  v_allowed_refs text[];
   v_result jsonb;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
@@ -144,7 +143,7 @@ BEGIN
     ON t.org_id = st.org_id
   WHERE st.token_sha256 = p_token_hash
     AND st.revoked_at IS NULL
-    AND st.expires_at > pg_catalog.now()
+    AND (st.expires_at > pg_catalog.now() OR st.used_at IS NOT NULL)
     AND t.status = 'active'
     AND ludy_kernel.org_app_on(t.org_id, 'sign')
     AND ludy_kernel.org_app_on(t.org_id, 'finance')
@@ -156,27 +155,8 @@ BEGIN
     RETURN '{}'::jsonb;
   END IF;
 
-  -- Strict envelope ownership intersection: only memo tokens belonging to THIS envelope can be resolved.
-  SELECT pg_catalog.array_agg(DISTINCT ref_id)
-  INTO v_allowed_refs
-  FROM (
-    SELECT ed.memo_token AS ref_id
-    FROM ludy_sign.envelope_deposit ed
-    WHERE ed.org_id = v_tok.org_id
-      AND ed.envelope_id = v_tok.envelope_id
-      AND ed.memo_token = ANY(p_reference_ids)
-    UNION ALL
-    SELECT ei.memo_token AS ref_id
-    FROM ludy_sign.envelope_installment ei
-    WHERE ei.org_id = v_tok.org_id
-      AND ei.envelope_id = v_tok.envelope_id
-      AND ei.memo_token = ANY(p_reference_ids)
-  ) allowed;
-
-  IF v_allowed_refs IS NULL OR pg_catalog.array_length(v_allowed_refs, 1) IS NULL THEN
-    RETURN '{}'::jsonb;
-  END IF;
-
+  -- Strict envelope ownership + exact amount + status intersection: only memo tokens belonging to
+  -- THIS envelope with an exact matching amount (and pending status for pending installment intents) resolve.
   SELECT COALESCE(
     pg_catalog.jsonb_object_agg(
       picked.reference_id,
@@ -197,6 +177,26 @@ BEGIN
   )
   INTO v_result
   FROM (
+    WITH allowed_refs AS (
+      SELECT
+        ed.memo_token AS ref_id,
+        ed.amount AS expected_amount,
+        true AS allow_pending
+      FROM ludy_sign.envelope_deposit ed
+      WHERE ed.org_id = v_tok.org_id
+        AND ed.envelope_id = v_tok.envelope_id
+        AND ed.amount IS NOT NULL
+        AND ed.memo_token = ANY(p_reference_ids)
+      UNION ALL
+      SELECT
+        ei.memo_token AS ref_id,
+        ei.amount AS expected_amount,
+        (ei.status = 'pending') AS allow_pending
+      FROM ludy_sign.envelope_installment ei
+      WHERE ei.org_id = v_tok.org_id
+        AND ei.envelope_id = v_tok.envelope_id
+        AND ei.memo_token = ANY(p_reference_ids)
+    )
     SELECT DISTINCT ON (i.reference_id)
       i.reference_id,
       i.provider,
@@ -214,12 +214,18 @@ BEGIN
         THEN pg_catalog.to_char(i.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
         ELSE NULL END AS paid_at
     FROM ludy_finance.payment_collection_intent i
+    JOIN allowed_refs ar
+      ON ar.ref_id = i.reference_id
+     AND i.amount = ar.expected_amount
     WHERE i.org_id = v_tok.org_id
       AND i.reference_kind = 'deposit'
-      AND i.reference_id = ANY(v_allowed_refs)
       AND (
         i.status = 'paid'
-        OR (i.status = 'pending' AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now()))
+        OR (
+          i.status = 'pending'
+          AND ar.allow_pending
+          AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
+        )
       )
     ORDER BY i.reference_id, (i.status = 'paid') DESC, i.created_at DESC
   ) picked;

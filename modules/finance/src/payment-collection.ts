@@ -485,6 +485,7 @@ const recordWebhookPayment = defineCommand({
     let matchedVaId: string | null = null;
     let matchedPartyId: string | null = null;
     let matchedReferenceId: string | null = input.referenceId ?? null;
+    let matchedRowReferenceId: string | null = null;
     if (input.accountNumber) {
       const va = await ctx.trx
         .selectFrom('ludy_finance.virtual_account_assignment')
@@ -498,6 +499,7 @@ const recordWebhookPayment = defineCommand({
         matchedVaId = va.id;
         matchedPartyId = va.party_id;
         matchedReferenceId = matchedReferenceId ?? va.reference_id;
+        matchedRowReferenceId = va.reference_id;
       }
     }
 
@@ -539,6 +541,7 @@ const recordWebhookPayment = defineCommand({
           matchedIntentId = exact.id;
           matchedReferenceKind = exact.reference_kind;
           matchedReferenceId = matchedReferenceId ?? exact.reference_id;
+          matchedRowReferenceId = exact.reference_id;
           matchedPartyId = matchedPartyId ?? exact.party_id;
         }
       }
@@ -582,8 +585,10 @@ const recordWebhookPayment = defineCommand({
       .where('id', '=', inserted.id)
       .execute();
 
+    // Only emit referenceId from a matched internal intent/VA row (never raw unmatched payer memo) so
+    // unverified payer PII like phone numbers or tax codes never enter the 400-day Object Lock outbox.
     const eventReferenceId =
-      matchedReferenceId !== null && EVENT_CODE_RE.test(matchedReferenceId) ? matchedReferenceId : null;
+      matchedRowReferenceId !== null && EVENT_CODE_RE.test(matchedRowReferenceId) ? matchedRowReferenceId : null;
 
     await ctx.emit(PAYMENT_COLLECTION_RECEIVED_EVENT, {
       eventId: inserted.id,

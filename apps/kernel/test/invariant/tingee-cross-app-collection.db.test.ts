@@ -512,7 +512,8 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const pcsB = await resolveSignPcs(envB.tokenHash, ['CK-ENVA1111', 'CK-ENVB3333']);
     expect(pcsB).toEqual({});
 
-    // 4. Non-https paymentUrl stored directly in DB is stripped to null by the SQL resolver.
+    // 4. Non-https paymentUrl stored directly in DB is stripped to null by the SQL resolver,
+    //    and a deposit intent whose amount does not match envelope_deposit.amount is excluded.
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_finance.payment_collection_intent SET payment_url = 'javascript:alert(1)' WHERE org_id = $1 AND reference_id = 'CK-ENVA2222'`,
@@ -521,6 +522,15 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     });
     const pcsA2 = await resolveSignPcs(envA2.tokenHash, ['CK-ENVA2222']);
     expect((pcsA2['CK-ENVA2222'] as Record<string, unknown>)?.paymentUrl).toBeNull();
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.payment_collection_intent SET amount = 999999 WHERE org_id = $1 AND reference_id = 'CK-ENVA2222'`,
+        [orgA.orgId],
+      );
+    });
+    const pcsA2Mismatch = await resolveSignPcs(envA2.tokenHash, ['CK-ENVA2222']);
+    expect(pcsA2Mismatch).toEqual({});
 
     // 5. Verified webhook for CK-ENVA1111 transitions deposit paymentCollection to paid with zero auto-posted journals.
     const now = new Date('2026-12-17T09:00:00.000Z');
@@ -597,5 +607,39 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     );
     expect(freeTextOutbox.rows).toHaveLength(1);
     expect(freeTextOutbox.rows[0]?.payload.referenceId).toBeNull();
+
+    // 7. Unmatched webhook with a CODE-shaped payer memo (e.g. name+phone) must NEVER leak to the 400-day outbox.
+    const unmatchedMemoBody = new TextEncoder().encode(
+      JSON.stringify({
+        clientId: parsedSecret.clientId,
+        transactionId: 'TX-UNMATCHED-MEMO-9534-003',
+        amount: '200000.00',
+        referenceId: 'NGUYENVANA0901234567',
+        paidAt: now.toISOString(),
+      }),
+    );
+    const unmatchedMemoSig = signSandboxCollectionWebhook(parsedSecret.secretToken, ts, unmatchedMemoBody);
+    const unmatchedMemoOutcome = await acceptPaymentCollectionWebhook(
+      workerRt,
+      provider,
+      SANDBOX_COLLECTION_SECRET,
+      {
+        orgId: orgA.orgId,
+        headers: { 'x-request-timestamp': ts, 'x-signature': unmatchedMemoSig },
+        body: unmatchedMemoBody,
+      },
+      now.getTime(),
+    );
+    expect(unmatchedMemoOutcome.status).toBe(200);
+    if (unmatchedMemoOutcome.status !== 200) return;
+
+    const unmatchedMemoOutbox = await admin((c) =>
+      c.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_pending WHERE org_id = $1 AND topic = $2 AND payload->>'eventId' = $3`,
+        [orgA.orgId, PAYMENT_COLLECTION_RECEIVED_EVENT, unmatchedMemoOutcome.result.eventId],
+      ),
+    );
+    expect(unmatchedMemoOutbox.rows).toHaveLength(1);
+    expect(unmatchedMemoOutbox.rows[0]?.payload.referenceId).toBeNull();
   });
 });
