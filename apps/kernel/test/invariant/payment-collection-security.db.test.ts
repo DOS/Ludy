@@ -43,8 +43,10 @@ suite('payment collection and VA security invariants (#9532)', () => {
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -71,12 +73,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
       email: `${label}-${randomUUID().slice(0, 8)}@inv9532.test`,
       name: `Owner ${label}`,
     });
-    const created = await createOrg(db, {
-      name: `Org ${label}`,
-      slug: `org-${label}-${randomUUID().slice(0, 8)}`,
-      ownerUserId: ownerId,
-      modules: ['finance'],
-    });
+    const created = await createOrg(rt, asUser(ownerId), `Org ${label} ${randomUUID().slice(0, 6)}`);
     return { orgId: created.orgId, ownerId };
   }
 
@@ -94,7 +91,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const app = new URL(adminUrl);
     app.username = dbIds.roleName('ludy_app');
@@ -105,10 +102,20 @@ suite('payment collection and VA security invariants (#9532)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+
+    const worker = new URL(adminUrl);
+    worker.username = dbIds.roleName('ludy_worker');
+    worker.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: worker.toString(), max: 4 }, dbIds);
+    workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end().catch(() => undefined);
+    await workerPool?.end().catch(() => undefined);
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -246,7 +253,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
 
     // 1. Non-hex 128-char signature must return 401 cleanly (no RangeError, no 500).
     const nonHexOutcome = await acceptPaymentCollectionWebhook(
-      rt,
+      workerRt,
       provider,
       SANDBOX_COLLECTION_SECRET,
       {
@@ -260,7 +267,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
 
     // 2. Wrong valid-hex 128-char signature must return 401 cleanly.
     const wrongHexOutcome = await acceptPaymentCollectionWebhook(
-      rt,
+      workerRt,
       provider,
       SANDBOX_COLLECTION_SECRET,
       {
@@ -276,7 +283,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
     const staleTs = vietnamTimestamp(new Date(now.getTime() - 6 * 60_000), true);
     const staleSig = signSandboxCollectionWebhook(parsedSecret.secretToken, staleTs, bodyBytes);
     const staleOutcome = await acceptPaymentCollectionWebhook(
-      rt,
+      workerRt,
       provider,
       SANDBOX_COLLECTION_SECRET,
       {
@@ -291,7 +298,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
     // 4. Valid signed webhook marks intent paid and creates ONE pending receipt-voucher proposal.
     const validSig = signSandboxCollectionWebhook(parsedSecret.secretToken, freshTs, bodyBytes);
     const first = await acceptPaymentCollectionWebhook(
-      rt,
+      workerRt,
       provider,
       SANDBOX_COLLECTION_SECRET,
       {
@@ -311,7 +318,7 @@ suite('payment collection and VA security invariants (#9532)', () => {
 
     // 5. Replaying the same external_tx_id returns duplicate: true with zero new proposals.
     const replay = await acceptPaymentCollectionWebhook(
-      rt,
+      workerRt,
       provider,
       SANDBOX_COLLECTION_SECRET,
       {
@@ -333,8 +340,8 @@ suite('payment collection and VA security invariants (#9532)', () => {
         'SELECT status FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2',
         [orgA.orgId, intent.id],
       );
-      const proposals = await c.query<{ id: string; status: string; command: string }>(
-        'SELECT id, status, command FROM ludy_kernel.proposal WHERE org_id = $1',
+      const proposals = await c.query<{ id: string; status: string; command: string; kind: string }>(
+        'SELECT id, status, command, kind FROM ludy_kernel.proposal WHERE org_id = $1',
         [orgA.orgId],
       );
       const journals = await c.query<{ id: string }>(
@@ -358,11 +365,11 @@ suite('payment collection and VA security invariants (#9532)', () => {
     expect(state.proposals[0]).toMatchObject({
       id: first.result.proposalId,
       status: 'pending',
-      command: 'finance.cash_voucher.record',
+      kind: 'finance.cash_voucher',
+      command: 'finance.voucher.record',
     });
     expect(state.journalCount).toBe(0);
     expect(state.events).toHaveLength(1);
-    // Stored signature_sha512 must be a hash, never the raw provider signature.
     expect(state.events[0]?.signature_sha512).not.toBe(validSig);
   });
 });

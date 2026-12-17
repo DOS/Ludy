@@ -1917,23 +1917,30 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
-  // Inbound payment collection webhooks (Tingee and offline sandbox; Issue #9532).
-  // Defaults to serving the offline sandbox provider so docker compose up works end-to-end with zero external credentials.
-  if (runtime.installed('finance')) {
-    const collectionHooks: Readonly<
-      Record<
-        string,
-        {
-          provider: PaymentCollectionProvider;
-          resolveSecret: (orgId: string) => Promise<string | null>;
-        }
+  // Inbound payment collection webhooks (Tingee and explicit opt-in offline sandbox; Issue #9532).
+  // Never mount the sandbox provider by default in production: only mount when deps.paymentCollectionHooks
+  // is explicitly supplied or LUDY_PAYMENT_COLLECTION_SANDBOX=1 is enabled for local docker compose / tests.
+  const collectionHooks:
+    | Readonly<
+        Record<
+          string,
+          {
+            provider: PaymentCollectionProvider;
+            resolveSecret: (orgId: string) => Promise<string | null>;
+          }
+        >
       >
-    > = deps.paymentCollectionHooks ?? {
-      sandbox: {
-        provider: sandboxPaymentCollection(),
-        resolveSecret: async () => SANDBOX_COLLECTION_SECRET,
-      },
-    };
+    | undefined =
+    deps.paymentCollectionHooks ??
+    (process.env.LUDY_PAYMENT_COLLECTION_SANDBOX === '1'
+      ? {
+          sandbox: {
+            provider: sandboxPaymentCollection(),
+            resolveSecret: async () => SANDBOX_COLLECTION_SECRET,
+          },
+        }
+      : undefined);
+  if (collectionHooks && Object.keys(collectionHooks).length > 0 && runtime.installed('finance')) {
     const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
     app.post(
       '/api/payment-collection/:provider/webhook/:orgId',
@@ -1982,6 +1989,9 @@ export function createHttpApp(deps: HttpDeps) {
           }
           return c.json({ code: outcome.code }, outcome.status);
         } catch (error) {
+          if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
           console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
           return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
         }

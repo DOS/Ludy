@@ -28,7 +28,7 @@ export type PaymentCollectionWebhookStatusKey = z.infer<typeof zPaymentCollectio
 export const zCollectionPositiveAmount = z
   .string()
   .trim()
-  .regex(/^(?:0\.\d*[1-9]\d{0,3}|[1-9]\d{0,14}(?:\.\d{1,4})?)$/, 'Amount must be a positive decimal string');
+  .regex(/^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/, 'Amount must be a positive decimal string with at most 4 decimal places');
 
 export const zCreatePaymentCollectionIntentInput = z.strictObject({
   provider: zPaymentCollectionProvider.default('sandbox'),
