@@ -72,7 +72,7 @@ export function HrShiftScheduleAiPanel({
           onClick={() => checkM.mutate()}
           data-testid="hr-shift-schedule-ai-btn"
         >
-          {checkM.isPending ? t('running') : t('runButton')}
+          {t('runButton')}
         </Button>
       </div>
 
@@ -80,7 +80,7 @@ export function HrShiftScheduleAiPanel({
 
       {result && (
         <div
-          className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+          className="space-y-3 rounded-lg bg-muted/30 p-3"
           data-testid="hr-shift-schedule-ai-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">

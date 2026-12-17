@@ -1,3 +1,4 @@
+import { isSimulatedSandboxAnchorReceipt } from '@ludy/sign';
 // SPDX-License-Identifier: AGPL-3.0-only
 // Orgless HTTP edge helpers for public eSign Slice 1b links (#3324, docs/plan/esign.md).
 // Reads tokens strictly from JSON POST bodies, checks org_app_on + billing entitlements inside orgless
@@ -68,6 +69,7 @@ import {
   validPngColorAndDepth,
   validatePngScanlines,
   validateSignaturePngBase64,
+  buildAuditCertificateAnchorLines,
 } from '@ludy/mod-sign';
 import { hasVideoTrack, imageSize, sniffVideo } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
@@ -1368,11 +1370,13 @@ export async function runSignVerify(
   if (!verified) return null;
   if (!(await isEntitled(billing, verified.orgId))) return null;
   const rawAnchor = verified.anchorReceipt;
+  const isSimulated = rawAnchor ? isSimulatedSandboxAnchorReceipt({ providerId: rawAnchor.providerId, txId: rawAnchor.txId }) : false;
   const proofValid =
     rawAnchor !== null &&
     rawAnchor !== undefined &&
     rawAnchor.providerKind !== 'none' &&
     rawAnchor.status === 'anchored' &&
+    !isSimulated &&
     verifyMerkleProof(verified.sealedSha256, rawAnchor.merkleProof ?? [], rawAnchor.merkleRoot);
   const anchorReceipt =
     rawAnchor && proofValid
@@ -1385,6 +1389,16 @@ export async function runSignVerify(
           merkleRoot: rawAnchor.merkleRoot,
           anchoredAt: rawAnchor.anchoredAt ?? null,
           explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
+          anchorLines: rawAnchor.status === 'anchored' && rawAnchor.providerKind !== 'none' ? buildAuditCertificateAnchorLines({
+            status: rawAnchor.status,
+            providerId: rawAnchor.providerId,
+            providerKind: rawAnchor.providerKind as any,
+            txId: rawAnchor.txId ?? null,
+            blockRef: rawAnchor.blockRef ?? null,
+            merkleRoot: rawAnchor.merkleRoot,
+            anchoredAtIso: rawAnchor.anchoredAt ?? null,
+            explorerUrl: formatSafeExplorerUrl(rawAnchor.explorerUrlTemplate, rawAnchor.txId),
+          }) : undefined,
         }
       : undefined;
   return {

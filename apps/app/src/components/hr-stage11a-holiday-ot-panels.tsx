@@ -18,15 +18,74 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { DataTable, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { DataTable, ErrorText, LoadError } from './ui.tsx';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
+
+function HrHolidayCalendarSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-holiday-calendar-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-6 bg-muted px-3">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-3 flex-1" />
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-3 w-16" />
+      </div>
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex h-10 items-center gap-6 px-3">
+          <Skeleton className="h-3.5 w-24" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-5 w-24 rounded-full" />
+          <Skeleton className="h-8 w-14 rounded-md" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HrAnnualOvertimeCapSkeleton() {
+  const tCommon = useTranslations('common');
+  return (
+    <div
+      aria-busy="true"
+      className="divide-y divide-border overflow-hidden rounded-xl border bg-card"
+      data-testid="hr-ot-cap-skeleton"
+    >
+      <span className="sr-only">{tCommon('loading')}</span>
+      <div className="flex h-9 items-center gap-6 bg-muted px-3">
+        <Skeleton className="h-3 w-28" />
+        <Skeleton className="h-3 w-20" />
+        <Skeleton className="h-3 w-20" />
+        <Skeleton className="h-3 w-32" />
+        <Skeleton className="h-3 w-24" />
+      </div>
+      {[0, 1].map((row) => (
+        <div key={row} className="flex h-11 items-center gap-6 px-3">
+          <Skeleton className="h-3.5 w-28" />
+          <Skeleton className="h-3.5 w-20" />
+          <Skeleton className="h-3.5 w-20" />
+          <Skeleton className="h-3.5 w-32" />
+          <Skeleton className="h-5 w-24 rounded-full" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export interface HrHolidayCalendarPanelProps {
   legalEntityId: string;
@@ -66,16 +125,32 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
         label: label.trim(),
         ...(note.trim() ? { note: note.trim() } : {}),
       }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
       setLabel('');
       setNote('');
+      toast(t('saveBtn'), 'success');
       await invalidate();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
   const deleteMut = useMutation({
     mutationFn: (overrideId: string) => client.hr.attendance.holidays.delete({ overrideId }),
-    onSuccess: invalidate,
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t('deleteBtn'), 'success');
+      await invalidate();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
+    },
   });
 
   const canSave = overrideDate !== '' && label.trim().length > 0 && !upsertMut.isPending;
@@ -166,7 +241,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
               type="submit"
               disabled={!canSave}
               loading={upsertMut.isPending}
-              className={PHONE_TARGET}
+              className={`${PHONE_TARGET} max-md:min-w-11`}
               data-testid="hr-holiday-save"
             >
               {t('saveBtn')}
@@ -180,7 +255,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
       {q.error && <LoadError error={q.error} refetch={q.refetch} isFetching={q.isFetching} />}
 
       {q.isLoading ? (
-        <TableSkeleton columns={4} rows={3} />
+        <HrHolidayCalendarSkeleton />
       ) : q.isError ? null : holidays.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('empty')}</p>
       ) : (
@@ -205,7 +280,7 @@ export function HrHolidayCalendarPanel({ legalEntityId, year, onChanged }: HrHol
                       type="button"
                       size="sm"
                       variant="ghost"
-                      className={PHONE_TARGET}
+                      className={`${PHONE_TARGET} max-md:min-w-11`}
                       loading={deleteMut.isPending && deleteMut.variables === item.overrideId}
                       onClick={() => deleteMut.mutate(item.overrideId!)}
                       data-testid={`hr-holiday-delete-${item.overrideId}`}
@@ -247,13 +322,20 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
   const setCapMut = useMutation({
     mutationFn: (annualCapHours: HrOvertimeAnnualCapHours) =>
       client.hr.overtimeRequests.settings.set({ annualCapHours }),
-    onSuccess: async () => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (_res, cap, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(t(`capOptions.${cap}`), 'success');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.hr.overtimeRequests.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.hr.self.key() }),
       ]);
       onChanged?.();
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -299,7 +381,7 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
       {ytdQ.error && <LoadError error={ytdQ.error} refetch={ytdQ.refetch} isFetching={ytdQ.isFetching} />}
 
       {ytdQ.isLoading ? (
-        <TableSkeleton columns={5} rows={2} />
+        <HrAnnualOvertimeCapSkeleton />
       ) : ytdQ.isError ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="hr-ot-ytd-empty">
           {t('empty', { year: String(year) })}

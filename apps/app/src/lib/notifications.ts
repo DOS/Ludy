@@ -141,6 +141,8 @@ export type ProjectAutomationAlertTriggerKey =
   | 'triage_received'
   | 'cycle_completed'
   | 'task_overdue'
+  | 'task_due_soon'
+  | 'custom_field_changed'
   | 'meeting_minutes_published'
   | 'meeting_action_item_overdue'
   | 'goal_health_changed'

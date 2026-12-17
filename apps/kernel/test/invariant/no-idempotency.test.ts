@@ -86,6 +86,7 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
+// #9409 (Wave 23 Slice 2): projects.calendar_feed.rotate and projects.calendar_feed.upsert graduated to active list below.
 const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
@@ -123,6 +124,8 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'meetings.bot.start',
     'meetings.minutes_link.create',
     'notes.share_link.create',
+    'projects.calendar_feed.rotate',
+    'projects.calendar_feed.upsert',
     'projects.intake_form.create',
     'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',

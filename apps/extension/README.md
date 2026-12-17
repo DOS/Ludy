@@ -5,7 +5,7 @@ The shared Ludy browser extension (Manifest V3, Chrome and Edge). Decision: [ADR
 ## What it is
 
 - **Shell (Ludy Cloud locked for store builds, build-time overrides for self-hosters):** connects to Ludy Cloud across its split origins (`https://app.ludy.vn` for browser consent at `/-/extension/connect`, and `https://api.ludy.vn` for `/api/config`, token exchange, `/api/extension/me`, RPCs, and uploads; owner decision 2026-11-27, #1210, #5224). Sign-in uses PKCE in a normal browser tab (`connected.html` is web accessible to the App origin only), falling back to `chrome.identity.launchWebAuthFlow` if the tab cannot open (#4662). Includes an org picker (one token per org), features shown only when the org runs the module and the token holds the scope (`GET /api/extension/me`), and per-feature optional browser permissions released when turned off. Self-hosters build from source with `--origin <url>` or `--app-origin` / `--api-origin`.
-- **Meetings feature:** consent step (title, how participants were told, explicit confirmation before Start is enabled, collapsible recording notice with vi/en copy), "Ghi cả video" off by default, "Ghi chú trực tiếp" off by default, tab capture in an offscreen document mixed with the microphone, a REC badge and timer, chunks saved on the device (`@ludy/meeting-recorder`), uploaded to the meeting on stop. AI off still records: the transcript and summary come from the meeting pipeline, never from the extension.
+- **Meetings feature:** live meeting tab indicator (`●` badge when not recording on Google Meet, Zoom Web, or Microsoft Teams) with bounded room-title prefill on popup open, consent step (title, how participants were told, explicit confirmation before Start is enabled, collapsible recording notice with vi/en copy, and optional language/visibility/template/project/customer pickers), "Ghi cả video" off by default, "Ghi chú trực tiếp" off by default, tab capture in an offscreen document mixed with the microphone, a REC badge and timer, chunks saved on the device (`@ludy/meeting-recorder`), uploaded to the meeting on stop. AI off still records: the transcript and summary come from the meeting pipeline, never from the extension.
 - **Notes feature:** Quick Capture (notes and personal to-dos) with zero extra browser permissions, plus an opt-in Web Clipper (`activeTab` and `scripting` requested only when toggled on, running solely on explicit click).
 - **Languages and icons:** the popup is English for an English browser and Vietnamese for any other language (`src/strings.ts`, both sets in the package, chosen once from `chrome.i18n.getUILanguage()`). The manifest names the Ludy mark at 16, 32, 48 and 128 pixels (`icons/`, copied by `scripts/build.mjs`).
 - **No dependency at runtime or in the package:** `chrome.*` is typed by hand (`src/chrome.d.ts`); `scripts/build.mjs` strips the TypeScript types with Node and copies one workspace package. No remote code.
@@ -17,9 +17,10 @@ The shared Ludy browser extension (Manifest V3, Chrome and Edge). Decision: [ADR
 | `permissions` | `storage`, `identity` |
 | `host_permissions` | `https://api.ludy.vn/*` |
 | `optional_permissions` | `tabCapture`, `offscreen`, `activeTab`, `scripting` (asked only when Meetings or Web Clipper is turned on) |
+| `optional_host_permissions` | `https://meet.google.com/*`, `https://*.zoom.us/*`, `https://teams.microsoft.com/*`, `https://teams.live.com/*` (asked only when Meetings is turned on and revoked when turned off) |
 | `web_accessible_resources` | `connected.html` for `https://app.ludy.vn/*` only |
 
-Never `optional_host_permissions`, `<all_urls>`, `tabs`, `cookies`, `history`, background content scripts, `externally_connectable`, `update_url`, `declarative_net_request`, or `sandbox`. CI (`extension` job) builds the package and fails if the built manifest differs from this list.
+Never `<all_urls>`, arbitrary `optional_host_permissions` or non-meeting hosts, `tabs`, `cookies`, `history`, `content_scripts`, `externally_connectable`, `update_url`, `declarative_net_request`, or `sandbox`. CI (`extension` job) builds the package and fails if the built manifest differs from this list.
 
 ## Commands
 

@@ -3,13 +3,14 @@
 // so main content reflows side-by-side without a dimmed backdrop, and falls back to a slide-over Sheet on
 // mobile/tablet (< 1024px). Grounded in `vy.use` and AI meter state, with deterministic shortcuts when AI is off.
 import { useEffect, useRef, useState } from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { cn } from '@ludy/ui/lib/utils';
+import { appOfPath } from '../lib/apps.ts';
 import type { Role } from '../lib/members.ts';
 import { matchHomeVyTargets } from '../lib/home-vy.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -24,8 +25,11 @@ import { todayCoworkerKey, sortTodayItems, todayCurrency } from '@ludy/kernel-co
 import { TodayMailSetting } from './today-mail-setting.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { Badge } from '@ludy/ui/components/badge';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 
+
+const FINANCE_QUICK_PROMPT_KEYS = ['apAr', 'cashflow30d', 'monthClose', 'marginRisk'] as const;
 
 const DESKTOP_LG_QUERY = '(min-width: 1024px)';
 
@@ -82,6 +86,8 @@ export function VyDrawerBody({
   permissionsLoaded,
   aiMeter,
   todayItems,
+  todayLoading,
+  todayError,
   role,
   modules,
   prompt = null,
@@ -96,42 +102,45 @@ export function VyDrawerBody({
   permissionsLoaded: boolean;
   aiMeter: AiMeterData | undefined;
   todayItems: readonly TodayItem[];
+  todayLoading?: boolean;
+  todayError?: boolean;
   role: Role | undefined;
   modules: readonly string[];
   prompt?: string | null | undefined;
   canApproveFinance?: boolean | undefined;
 }) {
   const t = useTranslations('nav.vyDrawer');
+  const tChat = useTranslations('coworkerChat');
   const tv = useTranslations('overview.vy.chips');
   const f = useFormat();
   const title = useTitle();
     
-  // Tabs
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const chatPanelRef = useRef<import('./coworker-chat-drawer.tsx').CoworkerChatPanelHandle>(null);
+  const [chatIsReady, setChatIsReady] = useState(false);
+  const [chatIsStreaming, setChatIsStreaming] = useState(false);
   const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
-
-  // Composer
+  const { pathname } = useLocation();
+  const isFinanceScreen = modules.includes('finance') && (appOfPath(pathname) === 'finance' || pathname.includes('finance'));
+  const [selectedQuickPrompt, setSelectedQuickPrompt] = useState<string | null>(null);
   const [draftText, setDraftText] = useState(prompt ?? '');
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const chatPanelRef = useRef<any>(null);
-
-  const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
-
   const [submittedPrompt, setSubmittedPrompt] = useState<string | null>(null);
+  const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
 
   useEffect(() => {
     if (prompt && prompt !== submittedPrompt) {
       setDraftText(prompt);
       composerRef.current?.focus();
       // Auto-submit the initial prompt if ready and it hasn't been submitted yet
-      if (status === 'ready' && chatPanelRef.current && !chatPanelRef.current.isStreaming) {
+      if (status === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
         chatPanelRef.current.submitMessage(prompt);
         setSubmittedPrompt(prompt);
         setDraftText('');
       }
     }
   }, [prompt, status, submittedPrompt]);
-  const effectivePrompt = draftText.trim() ? draftText : null;
+  const effectivePrompt = selectedQuickPrompt ?? (draftText.trim() ? draftText : null);
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -141,7 +150,7 @@ export function VyDrawerBody({
       if (!draftText.trim()) return;
       
       if (status === 'ready' && chatPanelRef.current) {
-        if (!chatPanelRef.current.isStreaming) {
+        if (chatIsReady && !chatIsStreaming) {
           // If the panel is ready but its internal submitMessage returns early (e.g. coworkersQuery not enabled),
           // it won't actually stream, but we still clear our draft because we've passed the input to it.
           chatPanelRef.current.submitMessage(draftText);
@@ -158,9 +167,10 @@ export function VyDrawerBody({
 
   // Apply warning flags to proposals
   const totalProposalWarns = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'warn').reduce((sum, i) => sum + (i.count ?? 1), 0);
-  const itemsWithAnnotations = rows.map(item => {
+  const totalProposalBlocks = sortedItems.filter(i => i.annotates === 'proposal' && i.severity === 'block').reduce((sum, i) => sum + (i.count ?? 1), 0);
+  const itemsWithAnnotations = rows.map((item): TodayItem & { _warns?: number; _blocks?: number } => {
     if (item.kind !== 'proposal') return item;
-    return { ...item, _warns: totalProposalWarns };
+    return { ...item, _warns: totalProposalWarns, _blocks: totalProposalBlocks };
   });
 
   const filteredTasks = itemsWithAnnotations.filter(item => {
@@ -211,10 +221,40 @@ export function VyDrawerBody({
       </div>
 
       <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        <div role="tabpanel" tabIndex={0} hidden={activeTab !== 'feed' ? true : undefined} aria-label={t('feedTab')} className="space-y-4 outline-none">
+        <div role="tabpanel" id="vy-drawer-tabpanel-feed" aria-labelledby="vy-drawer-tab-feed" tabIndex={0} hidden={activeTab !== 'feed' ? true : undefined} className="space-y-4 outline-none">
             <TodayBrief slug={slug} items={sortedItems} name={gmName} />
             
             <TodayMailSetting />
+
+            {isFinanceScreen && status !== 'noPermission' && (
+              <section
+                className="space-y-1.5"
+                aria-label={tChat('financePromptsHeading')}
+                data-testid="vy-drawer-finance-prompts"
+              >
+                <h3 className="text-xs font-medium text-subtle-foreground">{tChat('financePromptsHeading')}</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {FINANCE_QUICK_PROMPT_KEYS.map((key) => {
+                    const promptText = tChat(`financePrompts.${key}.prompt`);
+                    const active = effectivePrompt === promptText;
+                    return (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="xs"
+                        variant={active ? 'secondary' : 'outline'}
+                        aria-pressed={active}
+                        onClick={() => { setSelectedQuickPrompt(promptText); setDraftText(promptText); }}
+                        data-testid={`vy-finance-prompt-${key}`}
+                        className={cn('max-md:min-w-11', PHONE_TARGET)}
+                      >
+                        {tChat(`financePrompts.${key}.label`)}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {matchedTargets.length > 0 && (
                <ProposalSurface proposed={false} className="space-y-2 p-3">
@@ -225,8 +265,10 @@ export function VyDrawerBody({
                        key={chip.id}
                        to={chip.to}
                        params={{ slug }}
+                       {...(chip.search ? { search: chip.search as never } : {})}
                        onClick={onClose}
-                       className={buttonVariants({ variant: 'outline', size: 'xs' })}
+                       data-testid={`vy-drawer-chip-${chip.id}`}
+                       className={cn(buttonVariants({ variant: 'outline', size: 'xs' }), PHONE_TARGET)}
                      >
                        {tv(chip.id)}
                      </Link>
@@ -249,12 +291,13 @@ export function VyDrawerBody({
                 onClose={onClose}
                 embedded
                 hideComposer
+                onReadyChange={setChatIsReady}
+                onStreamingChange={setChatIsStreaming}
               />
             )}
           </div>
 
-        <div role="tabpanel" //@ts-expect-error hidden=until-found is standard HTML but not in React types yet
-          hidden={activeTab !== 'tasks' ? 'until-found' : undefined} aria-label={t('tasksTab')} className="space-y-4 outline-none">
+        <div role="tabpanel" id="vy-drawer-tabpanel-tasks" aria-labelledby="vy-drawer-tab-tasks" tabIndex={0} hidden={activeTab !== 'tasks' ? true : undefined} className="space-y-4 outline-none">
           <div className="flex flex-wrap gap-2">
             <Button size="xs" variant={taskFilter === 'all' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('all')}>{t('filterAll')}</Button>
             <Button size="xs" variant={taskFilter === 'proposal' ? 'secondary' : 'outline'} onClick={() => setTaskFilter('proposal')}>{t('filterProposal')}</Button>
@@ -263,11 +306,24 @@ export function VyDrawerBody({
           </div>
           
           <div className="space-y-2">
+            {todayLoading ? (
+              <div className="space-y-3 p-4">
+                <Skeleton className="h-20 w-full rounded-xl" />
+                <Skeleton className="h-20 w-full rounded-xl" />
+              </div>
+            ) : todayError ? (
+              <p className="text-sm text-destructive">{t('noTasks') /* fallback for error */}</p>
+            ) : (
+              <>
             {filteredTasks.map(item => (
               <ProposalSurface key={item.id} proposed={item.kind === 'proposal'} className="p-3">
                  <div className="flex items-center justify-between gap-2 mb-2">
-                   <CoworkerAttribution coworker={todayCoworkerKey(item.app)} name={gmName} />
-                   {item.kind === 'proposal' && <Badge variant="proposal">{t('filterProposal')}</Badge>}
+                   <CoworkerAttribution coworker={todayCoworkerKey(item.app)} />
+                   <div className="flex gap-1.5 items-center">
+                     {item.kind === 'proposal' && <Badge variant="proposal">{t('filterProposal')}</Badge>}
+                     {item._warns && item._warns > 0 ? <Badge variant="destructive" className="bg-destructive/10 text-destructive hover:bg-destructive/20">{`${item._warns} Cảnh báo`}</Badge> : null}
+                     {item._blocks && item._blocks > 0 ? <Badge variant="destructive">{`${item._blocks} Chặn`}</Badge> : null}
+                   </div>
                  </div>
                  <p className="text-sm font-medium text-foreground">{title(item)}</p>
                  <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
@@ -276,7 +332,7 @@ export function VyDrawerBody({
                       {item.amount !== undefined && item.dueAt !== undefined ? ' · ' : ''}
                       {item.dueAt !== undefined ? f.date(item.dueAt) : ''}
                     </span>
-                    <Link to={todayItemPath(slug, item)} onClick={onClose} className="font-medium text-primary hover:underline">
+                    <Link to={todayItemPath(slug, item)} onClick={onClose} className={cn("font-medium text-primary hover:underline inline-flex items-center justify-center min-h-[44px] min-w-[44px] -mx-2 -my-2 px-2 py-2", PHONE_TARGET)}>
                       {item.kind === 'proposal' ? t('actionApprove') : t('actionView')}
                     </Link>
                  </div>
@@ -285,22 +341,58 @@ export function VyDrawerBody({
             {filteredTasks.length === 0 && (
               <p className="text-sm text-muted-foreground">{t('noTasks')}</p>
             )}
+              </>
+            )}
           </div>
         </div>
       </div>
 
       <div className="shrink-0 border-t border-border bg-card p-4">
         <label htmlFor="vy-drawer-composer" className="sr-only">{t('composerPlaceholder', { name: gmName })}</label>
-        <Textarea
-          id="vy-drawer-composer"
-          ref={composerRef}
-          value={draftText}
-          onChange={(e) => setDraftText(e.target.value)}
-          onKeyDown={handleComposerKeyDown}
-          placeholder={t('composerPlaceholder', { name: gmName })}
-          rows={1}
-          className="min-h-12 resize-none"
-        />
+        <div className="space-y-2">
+          <Textarea
+            id="vy-drawer-composer"
+            ref={composerRef}
+            value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            placeholder={t('composerPlaceholder', { name: gmName })}
+            rows={2}
+            disabled={chatIsStreaming}
+            data-testid="coworker-chat-input"
+            className="min-h-16 resize-none"
+          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {chatIsStreaming ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => chatPanelRef.current?.interrupt()}
+                data-testid="vy-drawer-interrupt"
+                className={cn('max-md:min-w-11', PHONE_TARGET)}
+              >
+                {tChat('interrupt')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                disabled={!draftText.trim() || !chatIsReady}
+                onClick={() => {
+                  if (chatIsReady && chatPanelRef.current) {
+                    chatPanelRef.current.submitMessage(draftText);
+                    setDraftText('');
+                  }
+                }}
+                data-testid="vy-drawer-send"
+                className={cn('max-md:min-w-11', PHONE_TARGET)}
+              >
+                {tChat('send')}
+              </Button>
+            )}
+          </div>
+        </div>
         {status !== 'ready' && draftText.trim() && (
           <p className="text-xs text-muted-foreground mt-2">{t('offlineHint')}</p>
         )}
@@ -339,6 +431,7 @@ export function VyDrawer({
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
+  
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
   const showContent = open || renderContent;

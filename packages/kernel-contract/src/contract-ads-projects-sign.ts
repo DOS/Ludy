@@ -276,6 +276,8 @@ import {
   zProjectGoalsToggleInput,
   zProjectSettingsGetInput,
   zProjectSettingsResult,
+  zProjectTaskGoalAlignmentInput,
+  zProjectTaskGoalAlignmentResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
   zProjectIssueTemplatesListResult,
@@ -365,6 +367,16 @@ import {
   zProjectAutomationVySuggestInput,
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
+import {
+  zProjectCalendarFeedGetInput,
+  zProjectCalendarFeedRevokeInput,
+  zProjectCalendarFeedRevokeResult,
+  zProjectCalendarFeedRotateInput,
+  zProjectCalendarFeedRotateResult,
+  zProjectCalendarFeedUpsertInput,
+  zProjectCalendarFeedUpsertResult,
+  zProjectCalendarFeedView,
+} from './projects-calendar-feed.ts';
 import {
   zProjectScheduleAssistInput,
   zProjectScheduleAssistResult,
@@ -954,6 +966,7 @@ export const projectsContract = {
     setParent: oc
       .input(zProjectTaskSetParentInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskSetParentResult),
+    goalAlignment: oc.input(zProjectTaskGoalAlignmentInput).output(zProjectTaskGoalAlignmentResult),
     attachmentsList: oc.input(zProjectTaskAttachmentListInput).output(zProjectTaskAttachmentListResult),
     attachmentsDelete: oc
       .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
@@ -1359,6 +1372,14 @@ export const projectsContract = {
     revoke: oc
       .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
       .output(zProjectIntakeFormMutateResult),
+  },
+  calendarFeed: {
+    get: oc.input(zProjectCalendarFeedGetInput).output(zProjectCalendarFeedView.nullable()),
+    upsert: oc.input(zProjectCalendarFeedUpsertInput).output(zProjectCalendarFeedUpsertResult),
+    rotate: oc.input(zProjectCalendarFeedRotateInput).output(zProjectCalendarFeedRotateResult),
+    revoke: oc
+      .input(zProjectCalendarFeedRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectCalendarFeedRevokeResult),
   },
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
   automationSlaSummary: oc.input(zProjectAutomationSlaSummaryInput).output(zProjectAutomationSlaSummaryResult),

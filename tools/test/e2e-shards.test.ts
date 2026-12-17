@@ -9,7 +9,7 @@ import { assignShards } from '../ci/db-shards.mjs';
 import { loadTimes, plan, specFiles } from '../ci/e2e-shards.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const COUNT = 5;
+const COUNT = 10;
 
 describe('Playwright shards', () => {
   const all: string[] = specFiles(ROOT);
@@ -41,19 +41,20 @@ describe('Playwright shards', () => {
     expect(placed.flatMap((s) => s.files)).toHaveLength(files.length);
   });
 
-  it('keeps the required check name on the gate job and five shard jobs', () => {
+  it('keeps the required check name on the gate job and ten shard jobs', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
     expect(workflow).toContain('name: Playwright on docker compose');
-    // The gate waits for the five shards and for the AI stack (#3805): the specs that need a fake model run in their own job, and a red one fails the required check.
+    // The gate waits for the ten shards and for the AI stack (#3805): the specs that need a fake model run in their own job, and a red one fails the required check.
     expect(workflow).toContain('needs: [shard, ai]');
     expect(workflow).toContain('test "$SHARDS" = success && test "$AI" = success');
-    expect(workflow).toContain("shard: ['1', '2', '3', '4', '5']");
-    expect(workflow).toContain('e2e-shards.mjs "$SHARD" 5');
+    expect(workflow).toContain("shard: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']");
+    expect(workflow).toContain('e2e-shards.mjs "$SHARD" 10');
   });
 
   it('runs the specs of tests-ai only in the AI job, on a stack with the fake model, and never in a shard', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
-    expect(workflow).toContain('pnpm --filter @ludy/e2e stack:up:ai');
+    // The AI job starts the stack of stack:up:ai (the same three compose files) from the images its bake step built (#9387).
+    expect(workflow).toContain('docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml -f e2e/compose.ai.yml up -d --no-build');
     expect(workflow).toContain('pnpm --filter @ludy/e2e test:ai');
     // The shards' files come from e2e/tests (the default Playwright project's testDir), and the AI specs sit in another directory with a config of their own, so no shard can list them:
     // pinned by the two directories, not by a negative on a list that could never hold them.

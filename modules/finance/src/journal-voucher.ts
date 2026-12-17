@@ -8,6 +8,7 @@
 //   posts its journal entry through the posting path, linked by source_type 'finance.journal_voucher'. The database
 //   checks at commit (a deferred constraint trigger, 20261023150000) that the voucher has that entry, on its date.
 // A voucher is corrected by reversing its entry (finance.journal.reverse); it keeps its number.
+import { adInvoicePostingVoucherRequest } from './ad-invoice-posting.ts';
 import { z } from 'zod';
 import {
   JOURNAL_VOUCHER_COMMAND,
@@ -19,6 +20,7 @@ import {
   zFctProposalRequest,
   zCitProposalRequest,
   zCitTrueUpRequest,
+  zAdInvoicePostingRequest,
   zJournalVoucherRequest,
   zSurplusResolutionRequest,
   type JournalVoucherProposal,
@@ -101,6 +103,7 @@ export const prepareJournalVoucher = defineCommand({
     zCarryResultProposalRequest,
     zVatOffsetProposalRequest,
     zFctProposalRequest,
+    zAdInvoicePostingRequest,
   ]),
   risk: 'R1',
   sideEffect: 'internal',
@@ -108,6 +111,7 @@ export const prepareJournalVoucher = defineCommand({
   handler: async (ctx, raw) => {
     let input: JournalVoucherRequest;
     let surplusCountId: string | null = null;
+    let adInvoicePostingId: string | null = null;
     let plainRequest = false;
     if ('surplus' in raw) {
       const asked = await surplusVoucherRequest(ctx, raw);
@@ -123,6 +127,9 @@ export const prepareJournalVoucher = defineCommand({
       input = await vatOffsetVoucherRequest(ctx, raw);
     } else if ('fct' in raw) {
       input = await fctVoucherRequest(ctx, raw);
+    } else if ('adInvoicePosting' in raw) {
+      input = await adInvoicePostingVoucherRequest(ctx, raw);
+      adInvoicePostingId = raw.adInvoicePosting.adInvoiceId;
     } else {
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
@@ -174,6 +181,7 @@ export const prepareJournalVoucher = defineCommand({
       total: journalVoucherTotal(lines),
       legalEntityId,
       ...(surplusCountId === null ? {} : { surplusCountId }),
+      ...(adInvoicePostingId === null ? {} : { adInvoicePosting: { adInvoiceId: adInvoicePostingId } }),
       ...(fixedAssetEnd === null ? {} : { fixedAssetEnd }),
     };
     // The payload is stored as the proposal and parsed again with this schema when it is approved. One the schema
@@ -318,6 +326,17 @@ export const recordJournalVoucher = defineCommand({
     // set ended_month/end_reason/ended_by, post the voucher, and insert fixed_asset_end_proposal atomically.
     const finalizedAsset = payload.fixedAssetEnd ? await prepareFixedAssetDisposalApproval(ctx, payload) : null;
     const result = await postJournalVoucher(ctx, payload, null, null, null, null, null, null, null, null, payload.surplusCountId ?? null);
+    if (payload.adInvoicePosting) {
+      try {
+        await ctx.trx
+          .insertInto('ludy_finance.ad_invoice_posting')
+          .values({ org_id: ctx.orgId, ad_invoice_id: payload.adInvoicePosting.adInvoiceId, journal_voucher_id: result.voucherId, proposal_id: ctx.proposalId })
+          .execute();
+      } catch (err: any) {
+        if (err.code === '23505') throw new DomainError('AD_INVOICE_ALREADY_POSTED', 409, 'Hóa đơn quảng cáo này đã được hạch toán.');
+        throw err;
+      }
+    }
     if (finalizedAsset) await recordFixedAssetDisposalLink(ctx, finalizedAsset);
     if (fctChecked) await markFctAssessmentPosted(ctx, fctChecked.assessmentId, result.journalEntryId);
     return result;

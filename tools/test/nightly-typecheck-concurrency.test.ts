@@ -37,11 +37,36 @@ describe('CI and nightly typecheck concurrency (#4063)', () => {
     };
     const rootTypecheck = pkg.scripts?.typecheck ?? '';
     expect(rootTypecheck).toMatch(/\bpnpm\s+-r\s+--workspace-concurrency=1\s+typecheck\b/);
+  });
+
+  // #9387: PR CI runs the root script's work in three parallel parts, each on its own runner.
+  it('splits PR CI typecheck into kernel, app and rest parts that together cover the root script', () => {
+    const pkg = JSON.parse(readFileSync(`${ROOT}package.json`, 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    const rootTypecheck = pkg.scripts?.typecheck ?? '';
+    // The rest part reproduces the root script's tools/ step; a new root step must be added there too.
+    expect(rootTypecheck).toContain('tsc --noEmit -p tools/tsconfig.json');
 
     const ci = readFileSync(`${ROOT}.github/workflows/ci.yml`, 'utf8');
     const staticJob = jobBlock(ci, 'static');
-    const step = /-\s+name:\s+Typecheck[\s\S]*?run:\s*([^\n]+)/.exec(staticJob);
-    expect(step).not.toBeNull();
-    expect(step?.[1]?.trim()).toBe('pnpm typecheck');
+    expect(staticJob).not.toMatch(/pnpm typecheck/);
+
+    const job = jobBlock(ci, 'typecheck');
+    expect(job).toMatch(/part:\s*\[kernel, app, rest\]/);
+    expect(job).toMatch(/fail-fast:\s*false/);
+    expect(job).toContain('kernel) pnpm --filter=@ludy/kernel-server typecheck ;;');
+    expect(job).toContain('app) pnpm --filter=@ludy/app typecheck ;;');
+    const rest = /\n\s+(pnpm -r [^\n]+)/.exec(job)?.[1] ?? '';
+    expect(rest).toMatch(/(?:^|\s)--workspace-concurrency=1(?:\s|$)/);
+    // Only exclusions, so every other workspace package (a new one too) is typechecked in the rest part.
+    const filters = [...rest.matchAll(/--filter=(\S+)/g)].map((m) => m[1]);
+    expect(filters.sort()).toEqual(["'!@ludy/app'", "'!@ludy/kernel-server'", "'!ludy-monorepo'"]);
+    expect(rest).toMatch(/\btypecheck$/);
+    expect(job).toContain('pnpm exec tsc --noEmit -p tools/tsconfig.json');
+
+    const check = jobBlock(ci, 'check');
+    expect(check).toMatch(/needs:\s*\[[^\]]*\btypecheck\b/);
+    expect(check).toContain('"$TYPECHECK"');
   });
 });

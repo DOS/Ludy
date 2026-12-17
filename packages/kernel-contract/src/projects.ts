@@ -683,6 +683,7 @@ export const zProjectTaskCard = z.object({
   subIssueDoneCount: z.number().int().nonnegative().optional(),
   attachmentCount: z.number().int().nonnegative().optional(),
   customFields: z.array(zProjectTaskCustomFieldValue).optional(),
+  goals: z.array(zProjectGoalAlignmentBadge).optional(),
 });
 export type ProjectTaskCard = z.infer<typeof zProjectTaskCard>;
 
@@ -3483,6 +3484,7 @@ export const zProjectPortfolioExecutiveBriefResult = z.object({
 });
 export type ProjectPortfolioExecutiveBriefResult = z.infer<typeof zProjectPortfolioExecutiveBriefResult>;
 
+export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';

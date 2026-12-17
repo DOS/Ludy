@@ -5,17 +5,29 @@ import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
   acceptOpenActionItem,
+  askVyOverMeetingTranscript,
+  copyMeetingVySummaryToDraft,
   createMeetingMinutesLink,
   dismissMeetingActionItem,
   listMeetings,
   loadAgendaPrep,
+  loadDeterministicSpeakerQuickPicks,
+  loadMeetingAskStatus,
   loadMeetingDetail,
   loadMeetingLinkTargets,
   loadMeetingMinutesLinks,
+  loadMeetingSpeakerSuggestions,
+  loadMeetingSummaryStatus,
   loadMeetingTranscript,
   loadOpenActionItems,
+  publishMeetingMinutes,
+  renameMeetingSpeaker,
+  reviewMeetingDraft,
   revokeMeetingMinutesLink,
+  saveMeetingDraftSummary,
+  searchMeetingAskLines,
   searchMeetingTranscripts,
+  summarizeMeetingWithVy,
 } from '../src/screens/meetings/actions.ts';
 import type {
   MeetingActionItem,
@@ -1193,6 +1205,721 @@ describe('Slice 3e transcript search, transcript read, and minutes-link executor
           ),
         ).toEqual({ ok: false, reason: entry.reason, code: entry.code });
       }
+    }
+  });
+
+  it('saveMeetingDraftSummary validates inputs, enforces recorder/offline guards, passes basedOn, and maps DRAFT_STALE and TEMPLATE_MISMATCH', async () => {
+    const saveCalls: unknown[] = [];
+    const client = {
+      meetings: {
+        results: {
+          saveSummary: async (input: unknown) => {
+            saveCalls.push(input);
+            return { meetingId: MEETING_ID, decisions: 1 };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await saveMeetingDraftSummary(
+        { client, isOffline: true },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: true,
+          role: 'member',
+          template: 'general',
+          summaryText: 'Tóm tắt mới',
+          sectionValues: {},
+          decisions: ['QĐ 1'],
+          basedOn: null,
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'offline' });
+
+    expect(
+      await saveMeetingDraftSummary(
+        { client },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: true,
+          role: 'viewer',
+          template: 'general',
+          summaryText: 'Tóm tắt mới',
+          sectionValues: {},
+          decisions: [],
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'viewer' });
+
+    expect(
+      await saveMeetingDraftSummary(
+        { client },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: false,
+          role: 'owner',
+          template: 'general',
+          summaryText: 'Tóm tắt mới',
+          sectionValues: {},
+          decisions: [],
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+
+    expect(
+      await saveMeetingDraftSummary(
+        { client },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: true,
+          role: 'member',
+          template: 'general',
+          summaryText: '   ',
+          sectionValues: {},
+          decisions: ['QĐ 1'],
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    expect(saveCalls).toHaveLength(0);
+
+    const saved = await saveMeetingDraftSummary(
+      { client },
+      {
+        meetingId: MEETING_ID,
+        isRecorder: true,
+        role: 'member',
+        template: 'general',
+        summaryText: '  Biên bản họp giao ban  ',
+        sectionValues: {},
+        decisions: ['  Chốt tiến độ tuần  ', ''],
+        basedOn: '2026-12-10T09:00:00.000Z',
+      },
+    );
+    expect(saved).toEqual({ ok: true, value: { meetingId: MEETING_ID, decisions: 1 } });
+    expect(saveCalls[0]).toEqual({
+      meetingId: MEETING_ID,
+      summary: 'Biên bản họp giao ban',
+      decisions: ['Chốt tiến độ tuần'],
+      basedOn: '2026-12-10T09:00:00.000Z',
+    });
+
+    const staleClient = {
+      meetings: {
+        results: {
+          saveSummary: async () => {
+            throw Object.assign(new Error('DRAFT_STALE'), { code: 'DRAFT_STALE', status: 409 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await saveMeetingDraftSummary(
+        { client: staleClient },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: true,
+          role: 'member',
+          template: 'general',
+          summaryText: 'Nội dung mới',
+          sectionValues: {},
+          decisions: [],
+          basedOn: '2026-12-10T08:00:00.000Z',
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'stale', code: 'DRAFT_STALE' });
+
+    const mismatchClient = {
+      meetings: {
+        results: {
+          saveSummary: async () => {
+            throw Object.assign(new Error('TEMPLATE_MISMATCH'), { code: 'TEMPLATE_MISMATCH', status: 422 });
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    expect(
+      await saveMeetingDraftSummary(
+        { client: mismatchClient },
+        {
+          meetingId: MEETING_ID,
+          isRecorder: true,
+          role: 'member',
+          template: 'general',
+          summaryText: 'Nội dung mới',
+          sectionValues: {},
+          decisions: [],
+        },
+      ),
+    ).toEqual({ ok: false, reason: 'template-mismatch', code: 'TEMPLATE_MISMATCH' });
+  });
+
+  it('loadMeetingSummaryStatus, summarizeMeetingWithVy, and copyMeetingVySummaryToDraft respect AI-off, budget/Vy refusals, and recorder guards', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-000000000601';
+    let statusCalls = 0;
+    let summarizeCalls = 0;
+    const copyCalls: unknown[] = [];
+
+    const client = {
+      meetings: {
+        results: {
+          summaryStatus: async () => {
+            statusCalls += 1;
+            return { meetingId: MEETING_ID, enabled: true, reason: null };
+          },
+          summarize: async () => {
+            summarizeCalls += 1;
+            return { meetingId: MEETING_ID, runId: RUN_ID, state: 'ready' as const, errorCode: null };
+          },
+          copySummary: async (input: unknown) => {
+            copyCalls.push(input);
+            return { meetingId: MEETING_ID, decisions: 2, items: 1, dropped: 0 };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    // With AI off, summaryStatus fails closed without RPC and summarize/copy refuse cleanly.
+    expect(
+      await loadMeetingSummaryStatus(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member', aiEnabled: false },
+      ),
+    ).toEqual({
+      ok: true,
+      value: { meetingId: MEETING_ID, enabled: false, reason: 'off' },
+    });
+    expect(statusCalls).toBe(0);
+
+    expect(
+      await summarizeMeetingWithVy(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member', aiEnabled: false },
+      ),
+    ).toEqual({ ok: false, reason: 'summary-off' });
+    expect(
+      await copyMeetingVySummaryToDraft(
+        { client },
+        { meetingId: MEETING_ID, runId: RUN_ID, isRecorder: true, role: 'member', aiEnabled: false },
+      ),
+    ).toEqual({ ok: false, reason: 'summary-off' });
+    expect(summarizeCalls).toBe(0);
+    expect(copyCalls).toHaveLength(0);
+
+    expect(
+      await loadMeetingSummaryStatus(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: false, role: 'owner', aiEnabled: true },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+
+    const statusOk = await loadMeetingSummaryStatus(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member', aiEnabled: true },
+    );
+    expect(statusOk).toEqual({ ok: true, value: { meetingId: MEETING_ID, enabled: true, reason: null } });
+
+    const sumOk = await summarizeMeetingWithVy(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member', aiEnabled: true },
+    );
+    expect(sumOk).toEqual({
+      ok: true,
+      value: { meetingId: MEETING_ID, runId: RUN_ID, state: 'ready', errorCode: null },
+    });
+
+    const copyOk = await copyMeetingVySummaryToDraft(
+      { client },
+      { meetingId: MEETING_ID, runId: RUN_ID, isRecorder: true, role: 'member', aiEnabled: true },
+    );
+    expect(copyOk).toEqual({
+      ok: true,
+      value: { meetingId: MEETING_ID, decisions: 2, items: 1, dropped: 0 },
+    });
+    expect(copyCalls).toEqual([{ meetingId: MEETING_ID, runId: RUN_ID }]);
+
+    // VY_NOT_ALLOWED (HTTP 403) must NOT map to `auth` (which would wipe meetings cache).
+    const vyErrorCases: Array<{ code: string; status: number; reason: string; retryAfterSeconds?: number }> = [
+      { code: 'VY_NOT_ALLOWED', status: 403, reason: 'vy-not-allowed' },
+      { code: 'AI_BUDGET_EXHAUSTED', status: 422, reason: 'ai-budget' },
+      { code: 'AI_STOPPED', status: 422, reason: 'ai-stopped' },
+      { code: 'SUMMARY_OFF', status: 422, reason: 'summary-off' },
+      { code: 'SUMMARY_BUSY', status: 429, reason: 'summary-busy', retryAfterSeconds: 45 },
+      { code: 'TRANSCRIBE_RUNNING', status: 409, reason: 'transcribe-running' },
+      { code: 'TRANSCRIPT_EMPTY', status: 422, reason: 'transcript-empty' },
+      { code: 'DRAFT_SUMMARY_EXISTS', status: 409, reason: 'draft-exists' },
+      { code: 'SUMMARY_ALREADY_COPIED', status: 409, reason: 'already-copied' },
+      { code: 'SUMMARY_SOURCE_CHANGED', status: 409, reason: 'summary-source-changed' },
+      { code: 'SUMMARY_TEMPLATE_CHANGED', status: 409, reason: 'summary-template-changed' },
+      { code: 'SUMMARY_RESULT_NOT_FOUND', status: 404, reason: 'summary-result-unavailable' },
+    ];
+    for (const entry of vyErrorCases) {
+      const errClient = {
+        meetings: {
+          results: {
+            summarize: async () => {
+              throw Object.assign(new Error(entry.code), {
+                code: entry.code,
+                status: entry.status,
+                ...(entry.retryAfterSeconds ? { retryAfterSeconds: entry.retryAfterSeconds } : {}),
+              });
+            },
+            copySummary: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+          },
+        },
+      } as unknown as LudyClient;
+      const res =
+        entry.code.startsWith('DRAFT_') || entry.code.includes('COPIED') || entry.code.includes('CHANGED') || entry.code.includes('RESULT')
+          ? await copyMeetingVySummaryToDraft(
+              { client: errClient },
+              { meetingId: MEETING_ID, runId: RUN_ID, isRecorder: true, role: 'member', aiEnabled: true },
+            )
+          : await summarizeMeetingWithVy(
+              { client: errClient },
+              { meetingId: MEETING_ID, isRecorder: true, role: 'member', aiEnabled: true },
+            );
+      expect(res).toMatchObject({
+        ok: false,
+        reason: entry.reason,
+        code: entry.code,
+        ...(entry.retryAfterSeconds ? { retryAfterSeconds: entry.retryAfterSeconds } : {}),
+      });
+    }
+  });
+
+  it('reviewMeetingDraft and publishMeetingMinutes require explicit confirmation and map review/publish conflicts cleanly', async () => {
+    const reviewCalls: unknown[] = [];
+    const publishCalls: unknown[] = [];
+
+    const client = {
+      meetings: {
+        results: {
+          review: async (input: unknown) => {
+            reviewCalls.push(input);
+            return { meetingId: MEETING_ID, cleared: 2 };
+          },
+          publish: async (input: unknown) => {
+            publishCalls.push(input);
+            return { meetingId: MEETING_ID, results: 1, items: 2, chapters: 0, lines: 5 };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    expect(
+      await reviewMeetingDraft(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: false, ids: [ITEM_ID] },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    expect(
+      await reviewMeetingDraft(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: true, ids: [] },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    expect(
+      await publishMeetingMinutes(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: false },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+
+    expect(
+      await publishMeetingMinutes(
+        { client },
+        { meetingId: MEETING_ID, isRecorder: false, role: 'owner', confirmed: true },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+
+    expect(reviewCalls).toHaveLength(0);
+    expect(publishCalls).toHaveLength(0);
+
+    const reviewed = await reviewMeetingDraft(
+      { client },
+      {
+        meetingId: MEETING_ID,
+        isRecorder: true,
+        role: 'member',
+        confirmed: true,
+        ids: [ITEM_ID, ITEM_ID, 'not-a-uuid'],
+        transcriptKey: 'hash-1',
+      },
+    );
+    expect(reviewed).toEqual({ ok: true, value: { meetingId: MEETING_ID, cleared: 2 } });
+    expect(reviewCalls).toEqual([
+      { meetingId: MEETING_ID, confirmed: true, ids: [ITEM_ID], transcript: 'hash-1' },
+    ]);
+
+    const published = await publishMeetingMinutes(
+      { client },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: true },
+    );
+    expect(published).toEqual({
+      ok: true,
+      value: { meetingId: MEETING_ID, results: 1, items: 2, chapters: 0, lines: 5 },
+    });
+    expect(publishCalls).toEqual([{ meetingId: MEETING_ID, confirmed: true }]);
+
+    const publishErrors: Array<{ code: string; status: number; reason: string }> = [
+      { code: 'DRAFT_NOT_REVIEWED', status: 409, reason: 'draft-not-reviewed' },
+      { code: 'STALE_TRANSCRIPT_REVIEW', status: 409, reason: 'stale-transcript-review' },
+      { code: 'NOTHING_TO_PUBLISH', status: 409, reason: 'nothing-to-publish' },
+      { code: 'CHAPTER_ANCHOR_LOST', status: 409, reason: 'chapter-anchor-lost' },
+    ];
+    for (const entry of publishErrors) {
+      const errClient = {
+        meetings: {
+          results: {
+            review: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+            publish: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+          },
+        },
+      } as unknown as LudyClient;
+      const res =
+        entry.code === 'STALE_TRANSCRIPT_REVIEW'
+          ? await reviewMeetingDraft(
+              { client: errClient },
+              { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: true, ids: [], transcriptKey: 'k' },
+            )
+          : await publishMeetingMinutes(
+              { client: errClient },
+              { meetingId: MEETING_ID, isRecorder: true, role: 'member', confirmed: true },
+            );
+      expect(res).toEqual({ ok: false, reason: entry.reason, code: entry.code });
+    }
+  });
+
+  it('loads Ask Vy status, submits grounded transcript questions, and supports AI-off plain search fallback (Slice 3h)', async () => {
+    let statusCalls = 0;
+    const askCalls: unknown[] = [];
+    const linesCalls: unknown[] = [];
+    const SEG_ID = '00000000-0000-4000-8000-000000000701';
+
+    const client = {
+      meetings: {
+        ask: {
+          status: async () => {
+            statusCalls += 1;
+            return { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.012' } };
+          },
+          ask: async (input: unknown) => {
+            askCalls.push(input);
+            return {
+              state: 'answered' as const,
+              errorCode: null,
+              sentences: [{ text: 'Khách đồng ý chiết khấu 10%.', sources: [0] }],
+              sources: [
+                {
+                  meetingId: MEETING_ID,
+                  meetingTitle: 'Họp báo giá',
+                  heldAt: '2026-12-01T08:00:00.000Z',
+                  segmentId: SEG_ID,
+                  startSeconds: 42,
+                  speakerLabel: 'Trần Thị Lan',
+                  text: 'Chốt chiết khấu 10%.',
+                  stage: 'published' as const,
+                },
+              ],
+              hits: [],
+              dropped: 0,
+            };
+          },
+          lines: async (input: unknown) => {
+            linesCalls.push(input);
+            return {
+              lines: [
+                {
+                  meetingId: MEETING_ID,
+                  meetingTitle: 'Họp báo giá',
+                  heldAt: '2026-12-01T08:00:00.000Z',
+                  segmentId: SEG_ID,
+                  startSeconds: 42,
+                  speakerLabel: 'Trần Thị Lan',
+                  text: 'Chốt chiết khấu 10%.',
+                  stage: 'published' as const,
+                },
+              ],
+            };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    // Offline, viewer, and AI-off fail-closed guards.
+    expect(await loadMeetingAskStatus({ client, isOffline: true }, { role: 'member', aiEnabled: true })).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
+    expect(await loadMeetingAskStatus({ client }, { role: 'viewer', aiEnabled: true })).toEqual({
+      ok: false,
+      reason: 'viewer',
+    });
+    expect(await loadMeetingAskStatus({ client }, { role: 'member', aiEnabled: false })).toEqual({
+      ok: true,
+      value: { enabled: false, reason: 'off', estimate: null },
+    });
+    expect(statusCalls).toBe(0);
+
+    const liveStatus = await loadMeetingAskStatus({ client }, { role: 'member', aiEnabled: true });
+    expect(liveStatus).toEqual({
+      ok: true,
+      value: { enabled: true, reason: null, estimate: { inputTokens: 6800, outputTokens: 600, cost: '0.012' } },
+    });
+    expect(statusCalls).toBe(1);
+
+    expect(
+      await askVyOverMeetingTranscript(
+        { client },
+        { meetingId: MEETING_ID, question: 'Chiết khấu bao nhiêu?', role: 'viewer', aiEnabled: true },
+      ),
+    ).toEqual({ ok: false, reason: 'viewer' });
+    expect(
+      await askVyOverMeetingTranscript(
+        { client },
+        { meetingId: MEETING_ID, question: 'Chiết khấu bao nhiêu?', role: 'member', aiEnabled: false },
+      ),
+    ).toEqual({ ok: false, reason: 'ask-off' });
+    expect(
+      await askVyOverMeetingTranscript(
+        { client },
+        { meetingId: MEETING_ID, question: 'ngắn', role: 'member', aiEnabled: true },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+    expect(askCalls).toHaveLength(0);
+
+    const asked = await askVyOverMeetingTranscript(
+      { client },
+      { meetingId: MEETING_ID, question: '  Khách\u0000 chốt chiết khấu nào?  ', role: 'member', aiEnabled: true },
+    );
+    expect(asked.ok).toBe(true);
+    expect(askCalls).toEqual([{ meetingId: MEETING_ID, question: 'Khách chốt chiết khấu nào?' }]);
+
+    // Deterministic plain line search fallback works with AI off.
+    const plain = await searchMeetingAskLines(
+      { client },
+      { meetingId: MEETING_ID, question: 'chiết khấu', role: 'member' },
+    );
+    expect(plain.ok).toBe(true);
+    expect(linesCalls).toEqual([{ meetingId: MEETING_ID, question: 'chiết khấu' }]);
+
+    const askErrorCases: Array<{ code: string; status: number; reason: string; retryAfterSeconds?: number }> = [
+      { code: 'ASK_OFF', status: 422, reason: 'ask-off' },
+      { code: 'ASK_BUSY', status: 429, reason: 'ask-busy', retryAfterSeconds: 18 },
+      { code: 'VY_NOT_ALLOWED', status: 403, reason: 'vy-not-allowed' },
+      { code: 'AI_BUDGET_EXHAUSTED', status: 422, reason: 'ai-budget' },
+      { code: 'AI_STOPPED', status: 422, reason: 'ai-stopped' },
+    ];
+    for (const entry of askErrorCases) {
+      const errClient = {
+        meetings: {
+          ask: {
+            ask: async () => {
+              throw Object.assign(new Error(entry.code), {
+                code: entry.code,
+                status: entry.status,
+                ...(entry.retryAfterSeconds ? { retryAfterSeconds: entry.retryAfterSeconds } : {}),
+              });
+            },
+          },
+        },
+      } as unknown as LudyClient;
+      const res = await askVyOverMeetingTranscript(
+        { client: errClient },
+        { meetingId: MEETING_ID, question: 'Khách chốt giá nào?', role: 'member', aiEnabled: true },
+      );
+      expect(res).toMatchObject({
+        ok: false,
+        reason: entry.reason,
+        code: entry.code,
+        ...(entry.retryAfterSeconds ? { retryAfterSeconds: entry.retryAfterSeconds } : {}),
+      });
+    }
+  });
+
+  it('loads speaker suggestions, loads deterministic quick-picks with AI off, and renames speakers via meetings.results.nameSpeaker (Slice 3h)', async () => {
+    const RUN_ID = '00000000-0000-4000-8000-000000000601';
+    const READER_ID = '00000000-0000-4000-8000-000000000502';
+    const renameCalls: unknown[] = [];
+    const kernelErrors: unknown[] = [];
+
+    const client = {
+      org: {
+        get: async () => ({
+          members: [
+            { userId: USER_ID, email: 'ghi@example.test', displayName: 'Hoàng Văn Ghi', role: 'member' },
+            { userId: READER_ID, email: 'lan@example.test', displayName: 'Trần Thị Lan', role: 'member' },
+            { userId: '00000000-0000-4000-8000-000000000503', email: 'nameless@example.test', displayName: null, role: 'member' },
+          ],
+        }),
+      },
+      meetings: {
+        links: {
+          list: async () => [
+            { id: '00000000-0000-4000-8000-000000000801', kind: 'party', targetId: '00000000-0000-4000-8000-000000000802', label: 'Chị Hương (Khách)' },
+            { id: '00000000-0000-4000-8000-000000000803', kind: 'deal', targetId: '00000000-0000-4000-8000-000000000804', label: 'Hợp đồng Q4' },
+          ],
+        },
+        results: {
+          speakerSuggestions: async () => ({
+            meetingId: MEETING_ID,
+            runId: RUN_ID,
+            suggestions: [{ label: 'Người nói 1', name: 'Hoàng Văn Ghi', seconds: 10 }],
+          }),
+          nameSpeaker: async (input: unknown) => {
+            renameCalls.push(input);
+            const rec = input as { label: string; name: string };
+            return { meetingId: MEETING_ID, label: rec.label, name: rec.name, lines: 3 };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+
+    // Deterministic quick-picks never expose emails and degrade gracefully on failures.
+    const picks = await loadDeterministicSpeakerQuickPicks(
+      { client },
+      {
+        meetingId: MEETING_ID,
+        isRecorder: true,
+        role: 'member',
+        recorderUserId: USER_ID,
+        readers: [READER_ID, '00000000-0000-4000-8000-000000000503'],
+      },
+    );
+    expect(picks).toEqual({
+      attendeeNames: ['Hoàng Văn Ghi', 'Trần Thị Lan'],
+      contactNames: ['Chị Hương (Khách)'],
+    });
+
+    const authFailClient = {
+      org: {
+        get: async () => {
+          throw Object.assign(new Error('session revoked'), { status: 401, code: 'UNAUTHENTICATED' });
+        },
+      },
+    } as unknown as LudyClient;
+    const degraded = await loadDeterministicSpeakerQuickPicks(
+      { client: authFailClient, onKernelError: (err) => kernelErrors.push(err) },
+      { meetingId: MEETING_ID, isRecorder: true, role: 'member', recorderUserId: USER_ID, readers: [] },
+    );
+    expect(degraded).toEqual({ attendeeNames: [], contactNames: [] });
+    expect(kernelErrors).toHaveLength(1);
+
+    expect(
+      await loadMeetingSpeakerSuggestions(
+        { client },
+        { meetingId: MEETING_ID, runId: RUN_ID, isRecorder: false, role: 'owner' },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+    const suggestions = await loadMeetingSpeakerSuggestions(
+      { client },
+      { meetingId: MEETING_ID, runId: RUN_ID, isRecorder: true, role: 'member' },
+    );
+    expect(suggestions).toEqual({
+      ok: true,
+      value: {
+        meetingId: MEETING_ID,
+        runId: RUN_ID,
+        suggestions: [{ label: 'Người nói 1', name: 'Hoàng Văn Ghi', seconds: 10 }],
+      },
+    });
+
+    // Guards & validation on renameMeetingSpeaker.
+    expect(
+      await renameMeetingSpeaker(
+        { client, isOffline: true },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: 'Anh Minh', role: 'member', isRecorder: true },
+      ),
+    ).toEqual({ ok: false, reason: 'offline' });
+    expect(
+      await renameMeetingSpeaker(
+        { client },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: 'Anh Minh', role: 'viewer', isRecorder: true },
+      ),
+    ).toEqual({ ok: false, reason: 'viewer' });
+    expect(
+      await renameMeetingSpeaker(
+        { client },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: 'Anh Minh', role: 'admin', isRecorder: false },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(
+      await renameMeetingSpeaker(
+        { client },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: '   \u200b  ', role: 'member', isRecorder: true },
+      ),
+    ).toEqual({ ok: false, reason: 'invalid-input' });
+    expect(
+      await renameMeetingSpeaker(
+        { client },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: 'Người nói 1', role: 'member', isRecorder: true },
+      ),
+    ).toEqual({ ok: false, reason: 'speaker-name-unchanged' });
+    expect(renameCalls).toHaveLength(0);
+
+    const renamed = await renameMeetingSpeaker(
+      { client },
+      {
+        meetingId: MEETING_ID,
+        oldLabel: 'Người nói 1',
+        newName: '  Anh\u200b Minh  ',
+        role: 'member',
+        isRecorder: true,
+      },
+    );
+    expect(renamed).toEqual({
+      ok: true,
+      value: { meetingId: MEETING_ID, label: 'Người nói 1', name: 'Anh Minh', lines: 3 },
+    });
+
+    await renameMeetingSpeaker(
+      { client },
+      {
+        meetingId: MEETING_ID,
+        oldLabel: 'Người nói 2',
+        newName: 'Anh Minh',
+        role: 'member',
+        isRecorder: true,
+        confirmMerge: true,
+      },
+    );
+    expect(renameCalls).toEqual([
+      { meetingId: MEETING_ID, label: 'Người nói 1', name: 'Anh Minh' },
+      { meetingId: MEETING_ID, label: 'Người nói 2', name: 'Anh Minh', confirmMerge: true },
+    ]);
+
+    const speakerErrorCases: Array<{ code: string; status: number; reason: string }> = [
+      { code: 'SPEAKER_LABEL_GONE', status: 409, reason: 'speaker-label-gone' },
+      { code: 'SPEAKER_NAME_INVALID', status: 422, reason: 'speaker-name-invalid' },
+      { code: 'SPEAKER_NAME_TAKEN', status: 409, reason: 'speaker-name-taken' },
+      { code: 'SPEAKER_NAME_UNCHANGED', status: 409, reason: 'speaker-name-unchanged' },
+      { code: 'TRANSCRIPT_CORRECTION_HAS_PERSONAL_DATA', status: 422, reason: 'speaker-personal-data' },
+      { code: 'TRANSCRIPT_REDACTION_MARK_FORGED', status: 422, reason: 'speaker-redaction-forged' },
+    ];
+    for (const entry of speakerErrorCases) {
+      const errClient = {
+        meetings: {
+          results: {
+            nameSpeaker: async () => {
+              throw Object.assign(new Error(entry.code), { code: entry.code, status: entry.status });
+            },
+          },
+        },
+      } as unknown as LudyClient;
+      const res = await renameMeetingSpeaker(
+        { client: errClient },
+        { meetingId: MEETING_ID, oldLabel: 'Người nói 1', newName: 'Anh Minh', role: 'member', isRecorder: true },
+      );
+      expect(res).toEqual({ ok: false, reason: entry.reason, code: entry.code });
     }
   });
 });

@@ -36,6 +36,8 @@ import { Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
+import { getAttestedSentQuoteLogoPdf } from './quote-pdf.ts';
+import { logoFileOf } from './quotes.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -74,6 +76,9 @@ interface QuoteForDecision {
   total: string;
   issuer_entity_id: string | null;
   sent_at: Date | null;
+  sent_pdf_sha256: string | null;
+  seller_logo_file_id: string | null;
+  seller_logo_frozen: boolean;
   buyer_name: string | null;
   buyer_tax_code: string | null;
   buyer_address: string | null;
@@ -83,7 +88,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'subtotal', 'vat_amount', 'total', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -170,6 +175,48 @@ export const quoteAccept = defineCommand({
         const createdMs = Date.parse(matched.createdAt);
         if (!Number.isFinite(createdMs) || createdMs < quote.sent_at.getTime()) {
           throw new DomainError('ACCEPT_ENVELOPE_STALE', 409, 'Hồ sơ ký điện tử này được tạo trước khi báo giá được gửi');
+        }
+      }
+      // Bind eSign acceptance to the server-attested PDF digest of the sent quote (#9292, #9264).
+      // For multi-document packets (sign.envelope.document.add) or revisions (sign.envelope.create_revision),
+      // sign.envelope.by_source resolves Doc 1's effective sourceSha256 (preferring envelope_document doc_index = 1
+      // over envelope.source_sha256), so adding supplementary exhibits as Doc 2+ succeeds while removing or
+      // reordering Doc 1 away from the sent quote PDF, or replacing Doc 1 on a revision, is refused.
+      // Pre-migration legacy quotes have sent_pdf_sha256 = NULL and preserve createdAt >= sent_at validation
+      // so already-signed legacy envelopes (e.g. before logo freezing or renderer changes) never fail to record;
+      // ludy_crm.quote_guard() enforces non-null 64-hex sent_pdf_sha256 on every post-migration draft -> sent transition.
+      if (quote.sent_pdf_sha256) {
+        const expectedPlainSha256 = quote.sent_pdf_sha256;
+        let attestedLogoSha256: string | null = null;
+        const logoFileId = quote.seller_logo_frozen
+          ? quote.seller_logo_file_id
+          : ((
+              await ctx.trx
+                .selectFrom('ludy_crm.quote_setting')
+                .select('logo_file_id')
+                .where('org_id', '=', ctx.orgId)
+                .executeTakeFirst()
+            )?.logo_file_id ?? null);
+        if (logoFileId) {
+          const logoFile = await logoFileOf(ctx, logoFileId);
+          if (logoFile) {
+            attestedLogoSha256 = getAttestedSentQuoteLogoPdf({
+              orgId: ctx.orgId,
+              quoteId: quote.id,
+              logoFileId: logoFile.id,
+              logoFileSha256: logoFile.sha256,
+            });
+          }
+        }
+        const actualSha256 = matched.sourceSha256?.trim().toLowerCase() ?? null;
+        const matchesPlain = actualSha256 !== null && actualSha256 === expectedPlainSha256;
+        const matchesLogo = actualSha256 !== null && attestedLogoSha256 !== null && actualSha256 === attestedLogoSha256;
+        if (!matchesPlain && !matchesLogo) {
+          throw new DomainError(
+            'ACCEPT_ENVELOPE_PDF_MISMATCH',
+            422,
+            'Tài liệu trong hồ sơ ký điện tử không khớp với bản báo giá đã gửi',
+          );
         }
       }
     }

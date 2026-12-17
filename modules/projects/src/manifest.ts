@@ -254,6 +254,7 @@ export const projectsManifest = defineModule({
           'id',
           'project_id',
           'trigger_event',
+          'trigger_config',
           'conditions',
           'actions',
           'enabled',
@@ -280,6 +281,10 @@ export const projectsManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      project_calendar_feed: columns(
+        ['org_id', 'id', 'project_id', 'member_id', 'privacy_masked', 'include_milestones', 'include_tasks', 'revoked_at', 'created_at', 'updated_at'],
+        { token_sha256: 'sensitive' },
+      ),
       project_column: columns(
         ['org_id', 'id', 'project_id', 'task_status', 'color', 'wip_limit', 'sort_key', 'created_at', 'updated_at'],
         { name: 'pii' },
@@ -627,6 +632,7 @@ export const projectsManifest = defineModule({
     { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.project_calendar_feed', table: 'project_calendar_feed', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },

@@ -12,10 +12,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { HrKeyValuePanelSkeleton } from './hr/hr-skeletons.tsx';
 import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { saveBase64File } from '../lib/save-file.ts';
+import { toast } from '../lib/toast.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
@@ -46,6 +48,8 @@ export function HrPitAnnualPackCard({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const activeEntityId = selectedEntityOverride ?? legalEntityId;
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
 
   const entitiesQuery = useQuery({
     queryKey: ['legalEntities', 'list', orgSlug],
@@ -79,8 +83,14 @@ export function HrPitAnnualPackCard({
       });
       return res;
     },
-    onSuccess: (res) => {
-      setActionNotice(t('downloadSuccess', { filename: res.filename }));
+    onSuccess: (res, vars) => {
+      if (vars.orgSlug !== orgSlugRef.current) return;
+      const msg = t('downloadSuccess', { filename: res.filename });
+      setActionNotice(msg);
+      toast(msg);
+    },
+    onError: (err, vars) => {
+      if (vars.orgSlug === orgSlugRef.current) toast(errorMessage(err), 'error');
     },
   });
 
@@ -91,15 +101,19 @@ export function HrPitAnnualPackCard({
         taxYear: vars.taxYear,
         ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
       }),
-    onSuccess: (res) => {
-      setActionNotice(
-        t('batchIssueSuccess', {
-          issued: String(res.issuedCount),
-          skipped: String(res.skippedCount),
-        }),
-      );
+    onSuccess: (res, vars) => {
+      if (vars.orgSlug !== orgSlugRef.current) return;
+      const msg = t('batchIssueSuccess', {
+        issued: String(res.issuedCount),
+        skipped: String(res.skippedCount),
+      });
+      setActionNotice(msg);
+      toast(msg);
       void queryClient.invalidateQueries({ queryKey: orpc.hr.declarations.pitFinalization.list.key() });
       void queryClient.invalidateQueries({ queryKey: ['hr', 'payroll', 'pitAnnual', 'summary'] });
+    },
+    onError: (err, vars) => {
+      if (vars.orgSlug === orgSlugRef.current) toast(errorMessage(err), 'error');
     },
   });
 
@@ -233,7 +247,13 @@ export function HrPitAnnualPackCard({
       </div>
 
       {summaryQuery.isLoading && !summary && (
-        <p className="mt-3 text-sm text-muted-foreground">{t('loading')}</p>
+        <div className="mt-4">
+          <HrKeyValuePanelSkeleton
+            fields={5}
+            rows={2}
+            testId="hr-pit-annual-pack-skeleton"
+          />
+        </div>
       )}
 
       {summary && (
@@ -280,7 +300,7 @@ export function HrPitAnnualPackCard({
             </Badge>
           </div>
 
-          <dl className="grid grid-cols-1 gap-3 rounded-md border border-border bg-muted/30 p-3 text-sm sm:grid-cols-5">
+          <dl className="grid grid-cols-1 gap-3 rounded-md bg-muted/30 p-3 text-sm sm:grid-cols-5">
             <div>
               <dt className="text-muted-foreground">{t('employeePitLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">{f.money(summary.employeePitTotal, 'VND')}</dd>

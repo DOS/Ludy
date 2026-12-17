@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -100,6 +100,31 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
 };
 
 type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
+
+/** Resolves an optional initial utility tool deep-link (`?tool=digest` or `?tool=ask`) on arrival. */
+export function parseMeetingsTool(search: string | null | undefined): UtilityTool | null {
+  if (!search) return null;
+  try {
+    const tool = new URLSearchParams(search).get('tool');
+    return tool === 'digest' || tool === 'ask' ? tool : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearAskToolUrl(): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  try {
+    const params = new URLSearchParams(window.location.search ?? '');
+    if (params.get('tool') !== 'ask') return;
+    params.delete('tool');
+    const query = params.toString();
+    const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash ?? ''}`;
+    window.history.replaceState(window.history.state ?? null, '', next);
+  } catch {
+    // Ignore history API restrictions in sandboxed environments.
+  }
+}
 
 /** Updates overflow-aware start/end edge fade attributes on the horizontal Meetings tablist. */
 export function updateTabListFade(list: HTMLElement | null): void {
@@ -634,25 +659,87 @@ export function MeetingsPage() {
   const tLabels = useTranslations('meetings.labels');
   const f = useFormat();
   const navigate = useNavigate();
+  const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const meetingsOn = meetingsInstalled();
 
-  const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
-    try {
-      return parseMeetingsTab(window.location.search);
-    } catch {
-      return 'recorded';
+  const readInitialLocation = () => {
+    const routerLoc = router?.state.location;
+    if (routerLoc && typeof routerLoc.searchStr === 'string') {
+      return { search: routerLoc.searchStr, href: routerLoc.href };
     }
+    try {
+      const search = window.location.search ?? '';
+      return { search, href: `${window.location.pathname ?? ''}${search}${window.location.hash ?? ''}` };
+    } catch {
+      return { search: '', href: '' };
+    }
+  };
+  const [initialLocation] = useState(readInitialLocation);
+
+  // The weekly notice's mail and push open the page with ?tool=digest (#4967), and Vy deep-links open ?tool=ask. Any other value, or none, opens nothing.
+  const [startTool] = useState<UtilityTool | null>(() => parseMeetingsTool(initialLocation.search));
+  const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
+    if (startTool === 'ask') return 'recorded';
+    return parseMeetingsTab(initialLocation.search);
   });
+  const [activeTool, setActiveTool] = useState<UtilityTool | null>(startTool);
+  const [openedTools, setOpenedTools] = useState<ReadonlySet<UtilityTool>>(() => new Set(startTool ? [startTool] : []));
+  const [askDeepLinkActive, setAskDeepLinkActive] = useState<boolean>(() => startTool === 'ask');
+  const [askDeepLinkSeq, setAskDeepLinkSeq] = useState(0);
+  const askDeepLinkActiveRef = useRef(askDeepLinkActive);
+  askDeepLinkActiveRef.current = askDeepLinkActive;
+  const lastResolvedHrefRef = useRef(initialLocation.href);
+  const scrolledAskRef = useRef(false);
+  const revealedAskRef = useRef(false);
+  const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-    const onPopState = () => {
-      setActiveTab(parseMeetingsTab(window.location.search));
+    const activateAskDeepLink = () => {
+      setActiveTab('recorded');
+      setActiveTool('ask');
+      setOpenedTools((prev) => (prev.has('ask') ? prev : new Set([...prev, 'ask'])));
+      scrolledAskRef.current = false;
+      revealedAskRef.current = false;
+      askDeepLinkActiveRef.current = true;
+      setAskDeepLinkActive(true);
+      setAskDeepLinkSeq((n) => n + 1);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+
+    const unsubRouter =
+      typeof router?.subscribe === 'function'
+        ? router.subscribe('onResolved', ({ toLocation }) => {
+            const hrefChanged = toLocation.href !== lastResolvedHrefRef.current;
+            lastResolvedHrefRef.current = toLocation.href;
+            if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
+              activateAskDeepLink();
+            }
+          })
+        : undefined;
+
+    const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    const onPopState = () => {
+      const nextSearch = window.location.search ?? '';
+      lastResolvedHrefRef.current = `${window.location.pathname ?? ''}${nextSearch}${window.location.hash ?? ''}`;
+      const nextTool = parseMeetingsTool(nextSearch);
+      setActiveTab(nextTool === 'ask' ? 'recorded' : parseMeetingsTab(nextSearch));
+      setActiveTool(nextTool);
+      if (nextTool !== null) {
+        setOpenedTools((prev) => (prev.has(nextTool) ? prev : new Set([...prev, nextTool])));
+      }
+      scrolledAskRef.current = false;
+      revealedAskRef.current = false;
+      const isAsk = nextTool === 'ask';
+      askDeepLinkActiveRef.current = isAsk;
+      setAskDeepLinkActive(isAsk);
+      if (isAsk) setAskDeepLinkSeq((n) => n + 1);
+    };
+    if (hasWindowPop) window.addEventListener('popstate', onPopState);
+    return () => {
+      unsubRouter?.();
+      if (hasWindowPop) window.removeEventListener('popstate', onPopState);
+    };
+  }, [router]);
   useEffect(() => {
     const list = tabsListRef.current;
     if (!list) return;
@@ -694,24 +781,58 @@ export function MeetingsPage() {
   }, [activeTab]);
   const handleTabChange = (value: string) => {
     if (!isMeetingsTab(value)) return;
+    askDeepLinkActiveRef.current = false;
+    setAskDeepLinkActive(false);
     setActiveTab(value);
+    if (value !== 'recorded') clearAskToolUrl();
     syncMeetingsTabUrl(value);
   };
-  // The weekly notice's mail and push open the page with ?tool=digest (#4967): the "this week" card is open on arrival. Any other value, or none, opens nothing.
-  const [startTool] = useState<UtilityTool | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('tool') === 'digest' ? 'digest' : null;
-    } catch {
-      return null;
-    }
-  });
-  const [activeTool, setActiveTool] = useState<UtilityTool | null>(startTool);
-  const [openedTools, setOpenedTools] = useState<ReadonlySet<UtilityTool>>(() => new Set(startTool ? [startTool] : []));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [filter, setFilter] = useState<MeetingListFilter>(EMPTY_MEETING_FILTER);
   const [sort, setSort] = useState<MeetingSort>('started_desc');
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+
+  // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
+  const askStatusResolved =
+    useQuery({
+      ...orpc.meetings.ask.status.queryOptions({ input: {} }),
+      enabled: meetingsOn && askDeepLinkActive,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+    }).data !== undefined;
+
+  useEffect(() => {
+    if (!askDeepLinkActive || revealedAskRef.current || activeTab !== 'recorded' || activeTool !== 'ask' || modalOpen || settingsOpen) {
+      return;
+    }
+    const panel = askPanelRef.current;
+    if (!panel) return;
+    if (!scrolledAskRef.current) {
+      scrolledAskRef.current = true;
+      panel.scrollIntoView?.({ block: 'nearest' });
+    }
+    const input = typeof panel.querySelector === 'function' ? panel.querySelector<HTMLElement>('#meeting-ask-input') : null;
+    if (!input) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const body = typeof document !== 'undefined' ? document.body : null;
+    // Allow moving focus from neutral initial targets (body, route-focus h1/main, Vy drawer link, or Vy Sheet opener button),
+    // while never stealing focus if the user already moved into another page control or dialog.
+    const focusNeutral =
+      active === null ||
+      active === body ||
+      (active instanceof HTMLElement &&
+        (panel.contains(active) ||
+          active.tagName === 'H1' ||
+          active.tagName === 'MAIN' ||
+          (active.tagName === 'A' && active.closest('[data-testid="vy-drawer"]') !== null) ||
+          active.getAttribute('data-testid') === 'topbar-vy-btn' ||
+          active.getAttribute('data-testid') === 'phone-vy-btn'));
+    if (focusNeutral && typeof input.focus === 'function') {
+      input.focus({ preventScroll: true });
+    }
+    revealedAskRef.current = true;
+  }, [askDeepLinkActive, askDeepLinkSeq, activeTab, activeTool, modalOpen, settingsOpen, askStatusResolved]);
 
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
@@ -900,13 +1021,14 @@ export function MeetingsPage() {
   }
 
   const toggleTool = (tool: UtilityTool) => {
-    setActiveTool((cur) => {
-      const next = cur === tool ? null : tool;
-      if (next !== null) {
-        setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
-      }
-      return next;
-    });
+    askDeepLinkActiveRef.current = false;
+    setAskDeepLinkActive(false);
+    const next = activeTool === tool ? null : tool;
+    if (next !== 'ask') clearAskToolUrl();
+    setActiveTool(next);
+    if (next !== null) {
+      setOpenedTools((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+    }
   };
 
   return (
@@ -1066,7 +1188,7 @@ export function MeetingsPage() {
             <div id="meetings-tool-panel-customer-voice" hidden={activeTool !== 'customerVoice'}>
               {openedTools.has('customerVoice') && <MeetingCustomerVoice slug={slug} />}
             </div>
-            <div id="meetings-tool-panel-ask" hidden={activeTool !== 'ask'} className="rounded-lg border border-border bg-card p-4">
+            <div id="meetings-tool-panel-ask" ref={askPanelRef} hidden={activeTool !== 'ask'} className="rounded-lg border border-border bg-card p-4">
               {openedTools.has('ask') && <MeetingAsk slug={slug} />}
             </div>
             <div id="meetings-tool-panel-search" hidden={activeTool !== 'search'} className="rounded-lg border border-border bg-card p-4">

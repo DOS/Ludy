@@ -675,6 +675,43 @@ export function computeCustomFieldRollups(
   return rollups;
 }
 
+interface ExistingTaskFieldValueRow {
+  task_id: string;
+  field_id: string;
+  text_value: string | null;
+  numeric_value: string | null;
+  currency_code: string | null;
+  date_value: Date | string | null;
+  bool_value: boolean | null;
+  option_keys: string[] | null;
+}
+
+function optionKeysEqual(a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function customFieldRowMatchesNormalized(
+  existing: ExistingTaskFieldValueRow | undefined,
+  normalized: NormalizedCustomFieldWrite | null,
+): boolean {
+  if (!existing && normalized === null) return true;
+  if (!existing || normalized === null) return false;
+  return (
+    (existing.text_value ?? null) === (normalized.textValue ?? null) &&
+    formatDecimalCol(existing.numeric_value) === formatDecimalCol(normalized.numericValue) &&
+    (existing.currency_code ?? null) === (normalized.currencyCode ?? null) &&
+    formatDateCol(existing.date_value) === (normalized.dateValue ?? null) &&
+    (existing.bool_value ?? null) === (normalized.boolValue ?? null) &&
+    optionKeysEqual(existing.option_keys, normalized.optionKeys)
+  );
+}
+
 async function upsertOrDeleteTaskFieldValue(
   ctx: CommandContext,
   projectId: string,
@@ -727,42 +764,124 @@ async function upsertOrDeleteTaskFieldValue(
     .execute();
 }
 
+export interface BulkCustomFieldChangedPair {
+  fieldId: string;
+  taskIds: string[];
+}
+
+export interface BulkCustomFieldUpdateResult {
+  changedFieldIds: string[];
+  changedTaskIds: string[];
+  changedPairs: BulkCustomFieldChangedPair[];
+}
+
 export async function applyBulkCustomFieldUpdates(
   ctx: CommandContext,
   projectId: string,
   taskIds: readonly string[],
   updates: readonly ProjectBulkCustomFieldUpdateItem[],
-): Promise<void> {
-  if (updates.length === 0 || taskIds.length === 0) return;
+): Promise<BulkCustomFieldUpdateResult> {
+  if (updates.length === 0 || taskIds.length === 0) {
+    return { changedFieldIds: [], changedTaskIds: [], changedPairs: [] };
+  }
   const fieldIds = updates.map((u) => u.fieldId);
-  const { rows: lockedFields } = await sql<FieldRow>`
-    SELECT id,
-           project_id,
-           key,
-           name,
-           field_type,
-           options,
-           show_on_card,
-           show_in_portal,
-           position,
-           archived_at,
-           created_at,
-           updated_at
-      FROM ludy_projects.project_custom_field
-     WHERE org_id = ${ctx.orgId}::uuid
-       AND project_id = ${projectId}::uuid
-       AND id = ANY(${fieldIds}::uuid[])
-     ORDER BY id ASC
-     FOR SHARE`.execute(ctx.trx);
+  const [{ rows: lockedFields }, existingRows] = await Promise.all([
+    sql<FieldRow>`
+      SELECT id,
+             project_id,
+             key,
+             name,
+             field_type,
+             options,
+             show_on_card,
+             show_in_portal,
+             position,
+             archived_at,
+             created_at,
+             updated_at
+        FROM ludy_projects.project_custom_field
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND project_id = ${projectId}::uuid
+         AND id = ANY(${fieldIds}::uuid[])
+       ORDER BY id ASC
+       FOR SHARE`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_projects.project_task_field_value')
+      .select([
+        'task_id',
+        'field_id',
+        'text_value',
+        'numeric_value',
+        'currency_code',
+        'date_value',
+        'bool_value',
+        'option_keys',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', projectId)
+      .where('task_id', 'in', [...taskIds])
+      .where('field_id', 'in', fieldIds)
+      .execute() as Promise<ExistingTaskFieldValueRow[]>,
+  ]);
+
+  const existingByPair = new Map<string, ExistingTaskFieldValueRow>();
+  for (const row of existingRows) {
+    existingByPair.set(`${row.task_id}:${row.field_id}`, row);
+  }
 
   const byId = new Map(lockedFields.map((r) => [r.id, toFieldView(r)]));
+  const changedFieldIds = new Set<string>();
+  const changedTaskIds = new Set<string>();
+  const changedTasksByField = new Map<string, Set<string>>();
+
   for (const item of updates) {
     const field = byId.get(item.fieldId);
     if (!field) throw fieldNotFound();
     if (field.archivedAt !== null) throw fieldArchived();
     const normalized = validateAndNormalizeCustomFieldWrite(field, item.value);
-    await upsertOrDeleteTaskFieldValue(ctx, projectId, taskIds, field.id, normalized);
+    const affectedTaskIds: string[] = [];
+    for (const taskId of taskIds) {
+      const pairKey = `${taskId}:${field.id}`;
+      const existing = existingByPair.get(pairKey);
+      if (!customFieldRowMatchesNormalized(existing, normalized)) {
+        affectedTaskIds.push(taskId);
+        changedFieldIds.add(field.id);
+        changedTaskIds.add(taskId);
+        let fieldTasks = changedTasksByField.get(field.id);
+        if (!fieldTasks) {
+          fieldTasks = new Set<string>();
+          changedTasksByField.set(field.id, fieldTasks);
+        }
+        fieldTasks.add(taskId);
+        if (normalized === null) {
+          existingByPair.delete(pairKey);
+        } else {
+          existingByPair.set(pairKey, {
+            task_id: taskId,
+            field_id: field.id,
+            text_value: normalized.textValue,
+            numeric_value: normalized.numericValue,
+            currency_code: normalized.currencyCode,
+            date_value: normalized.dateValue,
+            bool_value: normalized.boolValue,
+            option_keys: normalized.optionKeys,
+          });
+        }
+      }
+    }
+    if (affectedTaskIds.length > 0) {
+      await upsertOrDeleteTaskFieldValue(ctx, projectId, affectedTaskIds, field.id, normalized);
+    }
   }
+
+  return {
+    changedFieldIds: [...changedFieldIds],
+    changedTaskIds: [...changedTaskIds],
+    changedPairs: [...changedTasksByField.entries()].map(([fieldId, ids]) => ({
+      fieldId,
+      taskIds: [...ids].sort(),
+    })),
+  };
 }
 
 export const projectCustomFieldList = defineQuery({
@@ -1214,7 +1333,28 @@ export const projectTaskSetCustomField = defineCommand({
 
     const field = toFieldView(fieldRow);
     const normalized = validateAndNormalizeCustomFieldWrite(field, input.value);
-    await upsertOrDeleteTaskFieldValue(ctx, project.id, [task.id], field.id, normalized);
+    const existingRow = (await ctx.trx
+      .selectFrom('ludy_projects.project_task_field_value')
+      .select([
+        'task_id',
+        'field_id',
+        'text_value',
+        'numeric_value',
+        'currency_code',
+        'date_value',
+        'bool_value',
+        'option_keys',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('task_id', '=', task.id)
+      .where('field_id', '=', field.id)
+      .executeTakeFirst()) as ExistingTaskFieldValueRow | undefined;
+
+    const changed = !customFieldRowMatchesNormalized(existingRow, normalized);
+    if (changed) {
+      await upsertOrDeleteTaskFieldValue(ctx, project.id, [task.id], field.id, normalized);
+    }
 
     const nextValue: ProjectTaskCustomFieldValue | null =
       normalized === null
@@ -1245,6 +1385,13 @@ export const projectTaskSetCustomField = defineCommand({
       text: auditValue(PROJECT_TASK_FIELD_VALUE, 'text_value', textValue),
     });
     await ctx.activity('projects.project', project.id, 'projects.task.custom_field_updated', `Cập nhật trường "${field.key}"`);
+    if (changed) {
+      await ctx.emit('projects.task.custom_field_updated', {
+        projectId: project.id,
+        taskId: task.id,
+        fieldId: field.id,
+      });
+    }
 
     return {
       projectId: project.id,

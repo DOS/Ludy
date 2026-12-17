@@ -43,6 +43,8 @@ export interface OAuthConnector {
   exchange(input: ExchangeInput): Promise<ConnectedAccount[]>;
   // Optional post-selection webhook subscription used when exchange() ran with deferSubscribe (#9012).
   subscribe?(account: ConnectedAccount): Promise<void>;
+  // Optional batch session factory for subscribe() so a connector can reuse resolved credentials across accounts.
+  subscribeSession?(): (account: ConnectedAccount) => Promise<void>;
 }
 
 // invalid_grant: the code was refused (used, expired, or issued to another redirect); denied: the user or the app

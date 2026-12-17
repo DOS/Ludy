@@ -9,7 +9,12 @@ import {
   serverAllowed,
   type ServerPolicy,
 } from '../../config.ts';
-import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import {
+  AUDIO_SKIP_SECONDS,
+  clampAudioSeconds,
+  type MeetingAudioErrorReason,
+} from '../../platform/audio-player.ts';
+import { formatDateShort, formatDateTimeShort, formatMoney, type Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
   isLikelyNetworkError,
@@ -45,6 +50,25 @@ export type MinutesLinkItem = MinutesLinkItems['items'][number];
 export type MinutesLinkCreated = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['create']>>;
 export type MinutesLinkRevoked = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['revoke']>>;
 export type MinutesLinkSwitch = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['switch']['get']>>;
+export type MeetingResultSaveInput = Parameters<LudyClient['meetings']['results']['saveSummary']>[0];
+export type MeetingResultSaved = Awaited<ReturnType<LudyClient['meetings']['results']['saveSummary']>>;
+export type MeetingSummaryStatus = Awaited<ReturnType<LudyClient['meetings']['results']['summaryStatus']>>;
+export type MeetingSummarized = Awaited<ReturnType<LudyClient['meetings']['results']['summarize']>>;
+export type MeetingSummaryCopied = Awaited<ReturnType<LudyClient['meetings']['results']['copySummary']>>;
+export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
+export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
+export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
+export type MeetingAskAnswer = Awaited<ReturnType<LudyClient['meetings']['ask']['ask']>>;
+export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['lines']>>;
+export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
+export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
+export type MeetingSpeakerNamed = Awaited<ReturnType<LudyClient['meetings']['results']['nameSpeaker']>>;
+export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
+export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
+export type OrgMemberSummary = OrgSummary['members'][number];
+export type MeetingSummaryTemplate = MeetingDetail['summaryTemplate'];
+export type MinutesTemplateCopy = NonNullable<MeetingDetail['minutesTemplate']>;
+export type TemplateSectionDef = MinutesTemplateCopy['sections'][number];
 export type ChartResult = Awaited<ReturnType<LudyClient['chart']['get']>>;
 export type ChartPosition = ChartResult['positions'][number];
 export type MeetingVisibility = MeetingListItem['visibility'];
@@ -72,6 +96,45 @@ export const AGENDA_PREP_ACTIONS_MAX = 3;
 export const AGENDA_PREP_LINE_MAX = 140;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
+export const RESULT_SUMMARY_MAX = 8000;
+export const RESULT_DECISION_MAX = 500;
+export const RESULT_DECISIONS_MAX = 50;
+export const SECTION_TEXT_MAX = 1200;
+export const SECTIONS_MAX = 8;
+export const ASK_QUESTION_MIN = 6;
+export const ASK_QUESTION_MAX = 300;
+export const TRANSCRIPT_SPEAKER_MAX = 80;
+export const SPEAKER_QUICK_PICKS_MAX = 30;
+
+type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
+
+export const SUMMARY_TEMPLATE_SECTIONS: Readonly<Record<BuiltInSummaryTemplate, readonly TemplateSectionDef[]>> = {
+  general: [],
+  briefing: [
+    { key: 'progress', title: 'Kết quả công việc kỳ trước', hint: 'What was reported as done or moved forward since the last meeting.' },
+    { key: 'issues', title: 'Vướng mắc, tồn tại', hint: 'Problems, delays and blockers that were raised.' },
+    { key: 'plan', title: 'Kế hoạch kỳ tới', hint: 'What each person or team said they plan to do next.' },
+    { key: 'requests', title: 'Đề xuất, kiến nghị', hint: 'Requests and proposals made to the manager or to other teams.' },
+  ],
+  customer: [
+    { key: 'needs', title: 'Nhu cầu của khách hàng', hint: 'What the customer said they need or want.' },
+    { key: 'discussed', title: 'Nội dung trao đổi', hint: 'What was offered, explained or shown to the customer. Prices, quantities and dates only as said.' },
+    { key: 'feedback', title: 'Ý kiến, băn khoăn của khách hàng', hint: 'Concerns, objections and feedback the customer gave.' },
+    { key: 'next_steps', title: 'Bước tiếp theo đã thống nhất', hint: 'What both sides agreed to do next, without inventing owners or dates.' },
+  ],
+  supplier: [
+    { key: 'supply', title: 'Tình hình cung ứng', hint: 'Goods or services, quantities, delivery progress and dates, only as said.' },
+    { key: 'terms', title: 'Giá và điều khoản', hint: 'Prices, payment terms and conditions that were discussed, only as said.' },
+    { key: 'issues', title: 'Vấn đề, khiếu nại', hint: 'Quality problems, delays and complaints that were raised.' },
+    { key: 'commitments', title: 'Cam kết của nhà cung cấp', hint: 'What the supplier promised to do or to change.' },
+  ],
+  one_on_one: [
+    { key: 'updates', title: 'Cập nhật công việc', hint: 'What the person reported about their work.' },
+    { key: 'feedback', title: 'Trao đổi, góp ý', hint: 'Feedback given in either direction.' },
+    { key: 'support', title: 'Khó khăn và hỗ trợ cần thiết', hint: 'Difficulties and the help the person asked for.' },
+    { key: 'goals', title: 'Mục tiêu tiếp theo', hint: 'Goals or priorities agreed for the coming period.' },
+  ],
+};
 
 function sliceUtf16Safe(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
@@ -258,6 +321,7 @@ export function buildTranscriptWindow(
   segments: readonly MeetingTranscriptSegment[],
   options?: {
     focusedSegmentId?: string | null;
+    activeSegmentId?: string | null;
     windowSize?: number;
     extraBefore?: number;
     extraAfter?: number;
@@ -269,6 +333,9 @@ export function buildTranscriptWindow(
   const extraAfter = Math.max(0, Math.trunc(options?.extraAfter ?? 0));
   const focusedId = resolveFocusedSegmentId(segments, options?.focusedSegmentId);
   const focusedIndex = focusedId ? segments.findIndex((s) => s.id === focusedId) : -1;
+  const activeId = resolveFocusedSegmentId(segments, options?.activeSegmentId);
+  const activeIndex = activeId ? segments.findIndex((s) => s.id === activeId) : -1;
+  const centerIndex = activeIndex >= 0 ? activeIndex : focusedIndex;
 
   if (total <= windowSize) {
     return {
@@ -284,9 +351,9 @@ export function buildTranscriptWindow(
 
   let baseStart = 0;
   let baseEnd = windowSize;
-  if (focusedIndex >= 0) {
+  if (centerIndex >= 0) {
     const beforeLead = Math.floor(windowSize * 0.35);
-    baseStart = Math.max(0, focusedIndex - beforeLead);
+    baseStart = Math.max(0, centerIndex - beforeLead);
     baseEnd = Math.min(total, baseStart + windowSize);
     if (baseEnd - baseStart < windowSize) {
       baseStart = Math.max(0, baseEnd - windowSize);
@@ -977,28 +1044,55 @@ export function selectCleanActionItems(items: readonly MeetingActionItem[]): Mee
   return items.filter((item) => item.status === 'suggested' && item.clean === true && isValidUuid(item.id));
 }
 
+export type MeetingFailureReasonKey =
+  | 'offline'
+  | 'viewer'
+  | 'module-disabled'
+  | 'not-found'
+  | 'already-accepted'
+  | 'already-dismissed'
+  | 'no-clean-items'
+  | 'minutes-link-off'
+  | 'minutes-not-published'
+  | 'minutes-link-limit'
+  | 'minutes-link-not-found'
+  | 'vy-not-allowed'
+  | 'ai-budget'
+  | 'ai-stopped'
+  | 'summary-off'
+  | 'summary-busy'
+  | 'ask-off'
+  | 'ask-busy'
+  | 'speaker-label-gone'
+  | 'speaker-name-invalid'
+  | 'speaker-name-taken'
+  | 'speaker-name-unchanged'
+  | 'speaker-personal-data'
+  | 'speaker-redaction-forged'
+  | 'transcribe-running'
+  | 'transcript-empty'
+  | 'draft-exists'
+  | 'already-copied'
+  | 'summary-source-changed'
+  | 'summary-template-changed'
+  | 'summary-result-unavailable'
+  | 'draft-not-reviewed'
+  | 'stale-transcript-review'
+  | 'nothing-to-publish'
+  | 'chapter-anchor-lost'
+  | 'template-mismatch'
+  | 'invalid-input'
+  | 'stale'
+  | 'rate-limited'
+  | 'kernel-step-up'
+  | 'auth'
+  | 'refused';
+
 /**
  * Maps unknown errors to safe localized user feedback without echoing raw server text, tokens, or PII.
  */
 export function safeMeetingErrorKey(
-  reason:
-    | 'offline'
-    | 'viewer'
-    | 'module-disabled'
-    | 'not-found'
-    | 'already-accepted'
-    | 'already-dismissed'
-    | 'no-clean-items'
-    | 'minutes-link-off'
-    | 'minutes-not-published'
-    | 'minutes-link-limit'
-    | 'minutes-link-not-found'
-    | 'invalid-input'
-    | 'stale'
-    | 'rate-limited'
-    | 'kernel-step-up'
-    | 'auth'
-    | 'refused',
+  reason: MeetingFailureReasonKey,
 ):
   | 'meetings.detail.offlineReadOnly'
   | 'meetings.detail.viewerReadOnly'
@@ -1011,6 +1105,31 @@ export function safeMeetingErrorKey(
   | 'meetings.minutesLink.error.notPublished'
   | 'meetings.minutesLink.error.limitReached'
   | 'meetings.minutesLink.error.notFound'
+  | 'meetings.detail.vy.error.notAllowed'
+  | 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.vy.codes.AI_STOPPED'
+  | 'meetings.detail.vy.error.off'
+  | 'meetings.detail.vy.error.busy'
+  | 'meetings.detail.ask.error.off'
+  | 'meetings.detail.ask.error.busy'
+  | 'meetings.detail.speaker.error.labelGone'
+  | 'meetings.detail.speaker.error.invalidName'
+  | 'meetings.detail.speaker.error.nameTaken'
+  | 'meetings.detail.speaker.error.unchanged'
+  | 'meetings.detail.speaker.error.personalData'
+  | 'meetings.detail.speaker.error.redactionForged'
+  | 'meetings.detail.vy.error.transcribeRunning'
+  | 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT'
+  | 'meetings.detail.vy.error.draftExists'
+  | 'meetings.detail.vy.error.alreadyCopied'
+  | 'meetings.detail.vy.error.sourceChanged'
+  | 'meetings.detail.vy.error.templateChanged'
+  | 'meetings.detail.vy.error.resultUnavailable'
+  | 'meetings.detail.publish.error.notReviewed'
+  | 'meetings.detail.publish.error.staleTranscriptReview'
+  | 'meetings.detail.publish.error.nothingToPublish'
+  | 'meetings.detail.publish.error.chapterAnchorLost'
+  | 'meetings.detail.draft.error.templateMismatch'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
   | 'meetings.detail.error.rateLimited'
@@ -1040,6 +1159,56 @@ export function safeMeetingErrorKey(
       return 'meetings.minutesLink.error.limitReached';
     case 'minutes-link-not-found':
       return 'meetings.minutesLink.error.notFound';
+    case 'vy-not-allowed':
+      return 'meetings.detail.vy.error.notAllowed';
+    case 'ai-budget':
+      return 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'ai-stopped':
+      return 'meetings.detail.vy.codes.AI_STOPPED';
+    case 'summary-off':
+      return 'meetings.detail.vy.error.off';
+    case 'summary-busy':
+      return 'meetings.detail.vy.error.busy';
+    case 'ask-off':
+      return 'meetings.detail.ask.error.off';
+    case 'ask-busy':
+      return 'meetings.detail.ask.error.busy';
+    case 'speaker-label-gone':
+      return 'meetings.detail.speaker.error.labelGone';
+    case 'speaker-name-invalid':
+      return 'meetings.detail.speaker.error.invalidName';
+    case 'speaker-name-taken':
+      return 'meetings.detail.speaker.error.nameTaken';
+    case 'speaker-name-unchanged':
+      return 'meetings.detail.speaker.error.unchanged';
+    case 'speaker-personal-data':
+      return 'meetings.detail.speaker.error.personalData';
+    case 'speaker-redaction-forged':
+      return 'meetings.detail.speaker.error.redactionForged';
+    case 'transcribe-running':
+      return 'meetings.detail.vy.error.transcribeRunning';
+    case 'transcript-empty':
+      return 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT';
+    case 'draft-exists':
+      return 'meetings.detail.vy.error.draftExists';
+    case 'already-copied':
+      return 'meetings.detail.vy.error.alreadyCopied';
+    case 'summary-source-changed':
+      return 'meetings.detail.vy.error.sourceChanged';
+    case 'summary-template-changed':
+      return 'meetings.detail.vy.error.templateChanged';
+    case 'summary-result-unavailable':
+      return 'meetings.detail.vy.error.resultUnavailable';
+    case 'draft-not-reviewed':
+      return 'meetings.detail.publish.error.notReviewed';
+    case 'stale-transcript-review':
+      return 'meetings.detail.publish.error.staleTranscriptReview';
+    case 'nothing-to-publish':
+      return 'meetings.detail.publish.error.nothingToPublish';
+    case 'chapter-anchor-lost':
+      return 'meetings.detail.publish.error.chapterAnchorLost';
+    case 'template-mismatch':
+      return 'meetings.detail.draft.error.templateMismatch';
     case 'invalid-input':
       return 'meetings.detail.error.invalidInput';
     case 'stale':
@@ -1138,6 +1307,9 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'detail',
   'transcript',
   'minutes-link',
+  'summary-status',
+  'speaker-suggestions',
+  'speaker-links',
 ]);
 
 /**
@@ -1197,6 +1369,840 @@ export function clearRevokedMeetingsQueries(
       return preserveHash === null || hashKey(key) !== preserveHash;
     },
   });
+}
+
+export function resolveMeetingTemplateSections(
+  template: MeetingSummaryTemplate,
+  copy?: MinutesTemplateCopy | null,
+): readonly TemplateSectionDef[] {
+  if (template === 'custom') {
+    return copy?.sections ?? [];
+  }
+  return SUMMARY_TEMPLATE_SECTIONS[template] ?? [];
+}
+
+const SECTION_HEADING_ESCAPE = '· ';
+
+/**
+ * Parses a saved template summary back into ordered sections matching `packages/kernel-contract` (`textToSections`).
+ * Returns null when the text does not match the template's headings (for example after changing templates).
+ */
+export function parseSummaryTextToSections(
+  template: MeetingSummaryTemplate,
+  text: string,
+  copy?: MinutesTemplateCopy | null,
+): Array<{ key: string; text: string }> | null {
+  const defs = resolveMeetingTemplateSections(template, copy);
+  if (defs.length === 0) return null;
+  const lines = text.split('\n');
+  const found = new Map<string, string[]>();
+  let current: string[] | null = null;
+  let next = 0;
+  for (const line of lines) {
+    const at = defs.findIndex((d, i) => i >= next && d.title === line.trim());
+    const after = current === null || current.length === 0 || current[current.length - 1] === '';
+    if (at >= 0 && after) {
+      current = [];
+      const matched = defs[at];
+      if (matched) found.set(matched.key, current);
+      next = at + 1;
+      continue;
+    }
+    if (current === null) {
+      if (line.trim() !== '') return null;
+      continue;
+    }
+    const unescaped =
+      line.startsWith(SECTION_HEADING_ESCAPE) &&
+      defs.some((d) => d.title === line.slice(SECTION_HEADING_ESCAPE.length).trim())
+        ? line.slice(SECTION_HEADING_ESCAPE.length)
+        : line;
+    current.push(unescaped);
+  }
+  if (found.size === 0) return null;
+  return defs.map((d) => ({ key: d.key, text: (found.get(d.key) ?? []).join('\n').trim() }));
+}
+
+export function buildSectionDraftValues(
+  defs: readonly Pick<TemplateSectionDef, 'key'>[],
+  summary: string,
+  template: MeetingSummaryTemplate,
+  copy?: MinutesTemplateCopy | null,
+): { values: Record<string, string>; reflowed: boolean } {
+  if (defs.length === 0) {
+    return { values: {}, reflowed: false };
+  }
+  const parsed = parseSummaryTextToSections(template, summary, copy);
+  const values: Record<string, string> = {};
+  for (let i = 0; i < defs.length; i++) {
+    const def = defs[i];
+    if (!def) continue;
+    values[def.key] = parsed ? (parsed.find((p) => p.key === def.key)?.text ?? '') : i === 0 ? summary : '';
+  }
+  return {
+    values,
+    reflowed: parsed === null && summary.trim().length > 0,
+  };
+}
+
+export function normalizeDraftDecisions(
+  decisions: readonly string[],
+):
+  | { ok: true; decisions: string[] }
+  | { ok: false; reason: 'decisions-too-many' | 'decision-too-long' } {
+  const cleaned: string[] = [];
+  for (const raw of decisions) {
+    const item = raw.replaceAll('\u0000', '').trim();
+    if (!item) continue;
+    if (item.length > RESULT_DECISION_MAX) {
+      return { ok: false, reason: 'decision-too-long' };
+    }
+    cleaned.push(item);
+    if (cleaned.length > RESULT_DECISIONS_MAX) {
+      return { ok: false, reason: 'decisions-too-many' };
+    }
+  }
+  return { ok: true, decisions: cleaned };
+}
+
+export type DraftSaveBuildError =
+  | 'invalid-meeting'
+  | 'summary-required'
+  | 'summary-too-long'
+  | 'section-too-long'
+  | 'decisions-too-many'
+  | 'decision-too-long';
+
+/**
+ * Validates and builds the `meetings.results.saveSummary` payload for both general and templated meetings,
+ * preserving the optimistic concurrency lock stamp (`basedOn`).
+ */
+export function buildSaveSummaryPayload(input: {
+  meetingId: string;
+  template: MeetingSummaryTemplate;
+  copy?: MinutesTemplateCopy | null;
+  summaryText: string;
+  sectionValues: Readonly<Record<string, string>>;
+  decisions: readonly string[];
+  basedOn?: string | null;
+}): { ok: true; payload: MeetingResultSaveInput } | { ok: false; reason: DraftSaveBuildError } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  const normalizedDecisions = normalizeDraftDecisions(input.decisions);
+  if (!normalizedDecisions.ok) {
+    return normalizedDecisions;
+  }
+
+  const defs = resolveMeetingTemplateSections(input.template, input.copy);
+  const lockPart = input.basedOn === undefined ? {} : { basedOn: input.basedOn };
+
+  if (defs.length === 0) {
+    const trimmed = input.summaryText.replaceAll('\u0000', '').trim();
+    if (trimmed.length === 0) {
+      return { ok: false, reason: 'summary-required' };
+    }
+    if (trimmed.length > RESULT_SUMMARY_MAX) {
+      return { ok: false, reason: 'summary-too-long' };
+    }
+    return {
+      ok: true,
+      payload: {
+        meetingId: input.meetingId,
+        summary: trimmed,
+        decisions: normalizedDecisions.decisions,
+        ...lockPart,
+      },
+    };
+  }
+
+  const sections: Array<{ key: string; text: string }> = [];
+  for (const def of defs) {
+    const text = (input.sectionValues[def.key] ?? '').replaceAll('\u0000', '').trim();
+    if (text.length > SECTION_TEXT_MAX) {
+      return { ok: false, reason: 'section-too-long' };
+    }
+    if (text.length > 0) {
+      sections.push({ key: def.key, text });
+    }
+  }
+  if (sections.length === 0) {
+    return { ok: false, reason: 'summary-required' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      sections,
+      decisions: normalizedDecisions.decisions,
+      ...lockPart,
+    },
+  };
+}
+
+export interface UnreadDraftReviewTargets {
+  unreadIds: string[];
+  unreadTranscriptCount: number;
+  transcriptUnreadKey: string;
+  needsReview: boolean;
+}
+
+/**
+ * Collects all AI-tainted draft rows (summary result, draft action items, and unread machine transcript lines)
+ * that the recorder must mark as reviewed before `meetings.results.publish` is allowed.
+ */
+export function collectUnreadDraftReviewTargets(
+  results: MeetingResults | null | undefined,
+): UnreadDraftReviewTargets {
+  if (!results || !results.isRecorder) {
+    return {
+      unreadIds: [],
+      unreadTranscriptCount: 0,
+      transcriptUnreadKey: '',
+      needsReview: false,
+    };
+  }
+  const unreadIds: string[] = [];
+  if (results.draft?.tainted && isValidUuid(results.draft.id)) {
+    unreadIds.push(results.draft.id);
+  }
+  for (const item of results.items) {
+    if (item.stage === 'draft' && item.tainted && isValidUuid(item.id)) {
+      unreadIds.push(item.id);
+    }
+  }
+  const unreadTranscriptCount = Math.max(0, results.transcriptUnread);
+  const transcriptUnreadKey = unreadTranscriptCount > 0 ? results.transcriptUnreadKey.trim() : '';
+  return {
+    unreadIds,
+    unreadTranscriptCount,
+    transcriptUnreadKey,
+    needsReview: unreadIds.length > 0 || (unreadTranscriptCount > 0 && transcriptUnreadKey.length > 0),
+  };
+}
+
+export function canPublishMeetingDraft(
+  results: MeetingResults | null | undefined,
+  options: { isRecorder: boolean; role: OrgRole },
+): boolean {
+  if (!options.isRecorder || options.role === 'viewer' || !results) {
+    return false;
+  }
+  const hasDraftResult = results.draft !== null;
+  const hasDraftItems = results.items.some((item) => item.stage === 'draft');
+  const hasDraftTranscript = results.transcriptDraft > 0;
+  return hasDraftResult || hasDraftItems || hasDraftTranscript;
+}
+
+export function canEditMeetingDraft(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly: boolean;
+  resultsRestricted: boolean;
+  results: MeetingResults | null | undefined;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly &&
+      !options.resultsRestricted &&
+      options.results &&
+      options.isRecorder &&
+      options.role !== 'viewer',
+  );
+}
+
+/**
+ * Auto-copies a finished Vy summary run into the recorder's draft only when the recorder has no
+ * manual (non-tainted) saved draft and is not actively editing inline.
+ */
+export function shouldAutoCopyVySummary(
+  results: MeetingResults | null | undefined,
+  options: { isEditingDraft: boolean },
+): boolean {
+  if (options.isEditingDraft || !results || !results.isRecorder) {
+    return false;
+  }
+  return results.draft === null || results.draft.tainted === true;
+}
+
+export type VySummaryCodeKey =
+  | 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.vy.codes.AI_STOPPED'
+  | 'meetings.detail.vy.codes.SUMMARY_TIMEOUT'
+  | 'meetings.detail.vy.codes.SUMMARY_FAILED'
+  | 'meetings.detail.vy.codes.SUMMARY_UNPARSABLE'
+  | 'meetings.detail.vy.codes.SUMMARY_EMPTY'
+  | 'meetings.detail.vy.codes.SUMMARY_TOO_LONG'
+  | 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT'
+  | 'meetings.detail.vy.codes.NOTES_TOO_LONG'
+  | 'meetings.detail.vy.codes.default';
+
+export function mapVySummaryErrorCode(errorCode: string | null | undefined): VySummaryCodeKey {
+  switch (errorCode) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.vy.codes.AI_STOPPED';
+    case 'SUMMARY_TIMEOUT':
+      return 'meetings.detail.vy.codes.SUMMARY_TIMEOUT';
+    case 'SUMMARY_FAILED':
+      return 'meetings.detail.vy.codes.SUMMARY_FAILED';
+    case 'SUMMARY_UNPARSABLE':
+      return 'meetings.detail.vy.codes.SUMMARY_UNPARSABLE';
+    case 'SUMMARY_EMPTY':
+      return 'meetings.detail.vy.codes.SUMMARY_EMPTY';
+    case 'SUMMARY_TOO_LONG':
+      return 'meetings.detail.vy.codes.SUMMARY_TOO_LONG';
+    case 'SUMMARY_NO_TRANSCRIPT':
+      return 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT';
+    case 'NOTES_TOO_LONG':
+      return 'meetings.detail.vy.codes.NOTES_TOO_LONG';
+    default:
+      return 'meetings.detail.vy.codes.default';
+  }
+}
+
+export function mapVySummaryStatusReasonKey(
+  reason: MeetingSummaryStatus['reason'],
+):
+  | 'meetings.detail.vy.status.budget'
+  | 'meetings.detail.vy.status.paused'
+  | 'meetings.detail.vy.status.forbidden'
+  | 'meetings.detail.vy.status.off' {
+  switch (reason) {
+    case 'budget':
+      return 'meetings.detail.vy.status.budget';
+    case 'paused':
+      return 'meetings.detail.vy.status.paused';
+    case 'forbidden':
+      return 'meetings.detail.vy.status.forbidden';
+    case 'off':
+    case 'not_recorder':
+    case null:
+    default:
+      return 'meetings.detail.vy.status.off';
+  }
+}
+
+export interface PinnedMeetingTemplate {
+  summaryTemplate: MeetingSummaryTemplate;
+  minutesTemplate: MinutesTemplateCopy | null;
+}
+
+/**
+ * Compares two meeting template snapshots so an active mobile edit session detects any template swap
+ * (built-in code change or custom copy change) even when `draft.updatedAt` stays unchanged on the server.
+ */
+export function areMeetingTemplatesEqual(
+  left: PinnedMeetingTemplate,
+  right: PinnedMeetingTemplate,
+): boolean {
+  if (left.summaryTemplate !== right.summaryTemplate) {
+    return false;
+  }
+  if (left.summaryTemplate !== 'custom') {
+    return true;
+  }
+  const leftCopy = left.minutesTemplate;
+  const rightCopy = right.minutesTemplate;
+  if (!leftCopy || !rightCopy) {
+    return !leftCopy && !rightCopy;
+  }
+  return (
+    leftCopy.hash === rightCopy.hash &&
+    leftCopy.sections.length === rightCopy.sections.length &&
+    leftCopy.sections.every((section, index) => {
+      const other = rightCopy.sections[index];
+      return (
+        other !== undefined &&
+        section.key === other.key &&
+        section.title === other.title
+      );
+    })
+  );
+}
+
+export function formatPlaybackClock(seconds: number | null | undefined, fallback = '00:00'): string {
+  return formatTranscriptClock(seconds) ?? fallback;
+}
+
+/**
+ * Finds the active transcript segment index for playback time `currentSeconds`, matching web
+ * (`activeTranscriptSegment`): the latest-starting segment whose `[startSeconds, endSeconds]`
+ * window contains `currentSeconds` (or `-1` when outside every segment or before start).
+ */
+export function findActiveSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  currentSeconds: number | null | undefined,
+): number {
+  if (currentSeconds === null || currentSeconds === undefined || !Number.isFinite(currentSeconds) || currentSeconds < 0) {
+    return -1;
+  }
+  let maxStarted = -Infinity;
+  for (const seg of segments) {
+    if (Number.isFinite(seg.startSeconds) && seg.startSeconds <= currentSeconds && seg.startSeconds > maxStarted) {
+      maxStarted = seg.startSeconds;
+    }
+  }
+  if (maxStarted === -Infinity) return -1;
+
+  let matchedIndex = -1;
+  let matchedStart = -Infinity;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || !Number.isFinite(seg.startSeconds) || seg.startSeconds > currentSeconds) continue;
+    const hasWindow = Number.isFinite(seg.endSeconds) && seg.endSeconds > seg.startSeconds;
+    if (hasWindow) {
+      if (currentSeconds > seg.endSeconds) continue;
+    } else if (seg.startSeconds < maxStarted) {
+      continue;
+    }
+    if (matchedIndex === -1 || seg.startSeconds >= matchedStart) {
+      matchedIndex = i;
+      matchedStart = seg.startSeconds;
+    }
+  }
+  return matchedIndex;
+}
+
+/**
+ * Resolves a transcript segment index to scroll to when seeking via an action-item timestamp:
+ * uses `findActiveSegmentIndex` first, then falls back to the first segment at or after
+ * `targetSeconds`, or the latest preceding segment.
+ */
+export function findNearestTranscriptSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  targetSeconds: number | null | undefined,
+): number {
+  if (segments.length === 0 || targetSeconds === null || targetSeconds === undefined || !Number.isFinite(targetSeconds) || targetSeconds < 0) {
+    return -1;
+  }
+  const active = findActiveSegmentIndex(segments, targetSeconds);
+  if (active >= 0) return active;
+
+  let firstAtOrAfter = -1;
+  let lastBefore = -1;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || !Number.isFinite(seg.startSeconds)) continue;
+    if (seg.startSeconds >= targetSeconds) {
+      if (firstAtOrAfter === -1 || seg.startSeconds < (segments[firstAtOrAfter]?.startSeconds ?? Infinity)) {
+        firstAtOrAfter = i;
+      }
+    } else if (lastBefore === -1 || seg.startSeconds >= (segments[lastBefore]?.startSeconds ?? -Infinity)) {
+      lastBefore = i;
+    }
+  }
+  return firstAtOrAfter >= 0 ? firstAtOrAfter : lastBefore;
+}
+
+export function computeAudioProgressRatio(currentSeconds: number, durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  if (!Number.isFinite(currentSeconds) || currentSeconds <= 0) return 0;
+  return Math.min(1, Math.max(0, currentSeconds / durationSeconds));
+}
+
+export function seekSecondsFromTrackTap(
+  locationX: number,
+  trackWidth: number,
+  durationSeconds: number,
+): number | null {
+  if (!Number.isFinite(locationX) || !Number.isFinite(trackWidth) || trackWidth <= 0) return null;
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  const ratio = Math.min(1, Math.max(0, locationX / trackWidth));
+  return Math.round(ratio * durationSeconds * 10) / 10;
+}
+
+/**
+ * Computes the clamped target position (in seconds) when VoiceOver or TalkBack
+ * invokes `increment` or `decrement` on the adjustable playback scrubber.
+ */
+export function seekSecondsFromAccessibilityAction(
+  actionName: string,
+  currentSeconds: number,
+  durationSeconds: number,
+  stepSeconds = AUDIO_SKIP_SECONDS,
+): number | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  if (!Number.isFinite(stepSeconds) || stepSeconds <= 0) return null;
+  const safeCurrent = Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
+  if (actionName === 'increment') {
+    return clampAudioSeconds(safeCurrent + stepSeconds, durationSeconds);
+  }
+  if (actionName === 'decrement') {
+    return clampAudioSeconds(safeCurrent - stepSeconds, durationSeconds);
+  }
+  return null;
+}
+
+export function canShowMeetingAudioPlayer(options: {
+  meeting: Pick<MeetingListItem, 'hasAudio'> | null | undefined;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+}): boolean {
+  return Boolean(
+    options.meeting?.hasAudio &&
+      options.role !== 'viewer' &&
+      !options.isModuleDisabled &&
+      !options.isNotFound &&
+      !options.isAuthError,
+  );
+}
+
+export function audioErrorMessageKey(
+  reason: MeetingAudioErrorReason,
+):
+  | 'meetings.detail.audio.offline'
+  | 'meetings.detail.audio.expired'
+  | 'meetings.detail.audio.unavailable'
+  | 'meetings.detail.audio.forbidden'
+  | 'meetings.detail.error.rateLimited'
+  | 'stepUp.kernel'
+  | 'meetings.detail.audio.playbackError' {
+  switch (reason) {
+    case 'offline':
+      return 'meetings.detail.audio.offline';
+    case 'audio-expired':
+    case 'meeting-not-found':
+      return 'meetings.detail.audio.expired';
+    case 'unavailable':
+    case 'module-disabled':
+      return 'meetings.detail.audio.unavailable';
+    case 'auth':
+      return 'meetings.detail.audio.forbidden';
+    case 'rate-limited':
+      return 'meetings.detail.error.rateLimited';
+    case 'kernel-step-up':
+      return 'stepUp.kernel';
+    case 'playback-error':
+      return 'meetings.detail.audio.playbackError';
+  }
+}
+
+export function canShowMeetingAskVy(options: {
+  meeting: Pick<MeetingListItem, 'hasTranscript'> | null | undefined;
+  hasTranscriptSegments?: boolean;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+}): boolean {
+  return Boolean(
+    options.role !== 'viewer' &&
+      !options.isModuleDisabled &&
+      !options.isNotFound &&
+      !options.isAuthError &&
+      (options.meeting?.hasTranscript || options.hasTranscriptSegments),
+  );
+}
+
+export function normalizeMeetingAskQuestion(raw: string): string {
+  return raw.replaceAll('\u0000', '').trim();
+}
+
+export type AskQuestionValidationError = 'empty' | 'too-short' | 'too-long';
+
+export function validateMeetingAskQuestion(
+  raw: string,
+): { ok: true; question: string } | { ok: false; reason: AskQuestionValidationError } {
+  const question = normalizeMeetingAskQuestion(raw);
+  if (question.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (question.length < ASK_QUESTION_MIN) {
+    return { ok: false, reason: 'too-short' };
+  }
+  if (question.length > ASK_QUESTION_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  return { ok: true, question };
+}
+
+export type AskVyBlockedReason = 'off' | 'forbidden' | 'paused' | 'budget' | 'offline';
+
+export function resolveAskVyAvailability(options: {
+  aiEnabled: boolean;
+  isReadOnly: boolean;
+  status: Pick<MeetingAskStatus, 'enabled' | 'reason'> | null | undefined;
+}): { mode: 'vy' | 'plain' | 'offline'; blockedReason: AskVyBlockedReason | null } {
+  if (options.isReadOnly) {
+    return { mode: 'offline', blockedReason: 'offline' };
+  }
+  if (!options.aiEnabled) {
+    return { mode: 'plain', blockedReason: 'off' };
+  }
+  if (!options.status) {
+    return { mode: 'plain', blockedReason: 'off' };
+  }
+  if (!options.status.enabled) {
+    return { mode: 'plain', blockedReason: options.status.reason ?? 'off' };
+  }
+  return { mode: 'vy', blockedReason: null };
+}
+
+export function mapAskBlockedReasonKey(
+  reason: AskVyBlockedReason,
+):
+  | 'meetings.detail.ask.status.off'
+  | 'meetings.detail.ask.status.forbidden'
+  | 'meetings.detail.ask.status.paused'
+  | 'meetings.detail.ask.status.budget'
+  | 'meetings.detail.ask.status.offline' {
+  switch (reason) {
+    case 'offline':
+      return 'meetings.detail.ask.status.offline';
+    case 'forbidden':
+      return 'meetings.detail.ask.status.forbidden';
+    case 'paused':
+      return 'meetings.detail.ask.status.paused';
+    case 'budget':
+      return 'meetings.detail.ask.status.budget';
+    case 'off':
+      return 'meetings.detail.ask.status.off';
+  }
+}
+
+export type AskErrorCodeKey =
+  | 'meetings.detail.ask.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.ask.codes.AI_STOPPED'
+  | 'meetings.detail.ask.codes.ASK_TIMEOUT'
+  | 'meetings.detail.ask.codes.ASK_FAILED'
+  | 'meetings.detail.ask.codes.ASK_UNPARSABLE'
+  | 'meetings.detail.ask.codes.ASK_TOO_LONG'
+  | 'meetings.detail.ask.codes.ASK_NOTHING'
+  | 'meetings.detail.ask.codes.ASK_BUSY'
+  | 'meetings.detail.ask.codes.default';
+
+export function mapAskErrorCodeKey(code: string | null | undefined): AskErrorCodeKey {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.ask.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.ask.codes.AI_STOPPED';
+    case 'ASK_TIMEOUT':
+      return 'meetings.detail.ask.codes.ASK_TIMEOUT';
+    case 'ASK_FAILED':
+      return 'meetings.detail.ask.codes.ASK_FAILED';
+    case 'ASK_UNPARSABLE':
+      return 'meetings.detail.ask.codes.ASK_UNPARSABLE';
+    case 'ASK_TOO_LONG':
+      return 'meetings.detail.ask.codes.ASK_TOO_LONG';
+    case 'ASK_NOTHING':
+      return 'meetings.detail.ask.codes.ASK_NOTHING';
+    case 'ASK_BUSY':
+      return 'meetings.detail.ask.codes.ASK_BUSY';
+    default:
+      return 'meetings.detail.ask.codes.default';
+  }
+}
+
+export function formatAskEstimateCost(
+  cost: string | null | undefined,
+  locale: Locale,
+): string | null {
+  if (typeof cost !== 'string') return null;
+  const trimmed = cost.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const [wholePart = '0', rawFrac = ''] = trimmed.split('.');
+  const clampedFrac = rawFrac.slice(0, 6).replace(/0+$/, '');
+  const normalized = clampedFrac.length > 0 ? `${wholePart}.${clampedFrac}` : wholePart;
+  return formatMoney(normalized, null, locale);
+}
+
+/**
+ * Resolves a cited Ask Vy transcript hit to a rendered segment ID (preferring exact segmentId,
+ * falling back to nearest segment by startSeconds) and a clamped non-negative seek time.
+ */
+export function resolveCitedSegmentTarget(
+  segments: readonly Pick<MeetingTranscriptSegment, 'id' | 'startSeconds' | 'endSeconds'>[],
+  citation: { segmentId?: string | null; startSeconds: number },
+): { segmentId: string | null; isExactSegment: boolean; seekSeconds: number } {
+  const seekSeconds =
+    typeof citation.startSeconds === 'number' && Number.isFinite(citation.startSeconds) && citation.startSeconds >= 0
+      ? citation.startSeconds
+      : 0;
+  const exactId = resolveFocusedSegmentId(segments, citation.segmentId);
+  if (exactId) {
+    return { segmentId: exactId, isExactSegment: true, seekSeconds };
+  }
+  const nearestIdx = findNearestTranscriptSegmentIndex(segments, seekSeconds);
+  const nearestSeg = nearestIdx >= 0 ? segments[nearestIdx] : undefined;
+  return {
+    segmentId: nearestSeg?.id ?? null,
+    isExactSegment: false,
+    seekSeconds,
+  };
+}
+
+export function canRenameMeetingSpeaker(options: {
+  role: OrgRole;
+  isRecorder: boolean;
+  transcriptStage: 'none' | 'draft' | 'published' | null | undefined;
+  segmentStage?: 'draft' | 'published' | null;
+  isReadOnly: boolean;
+}): boolean {
+  if (options.role === 'viewer' || !options.isRecorder || options.isReadOnly) {
+    return false;
+  }
+  const stage = options.segmentStage ?? options.transcriptStage;
+  return stage === 'draft';
+}
+
+const SPEAKER_INVISIBLE_PATTERN =
+  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
+const SPEAKER_INVISIBLE_RE = new RegExp(SPEAKER_INVISIBLE_PATTERN, 'gu');
+const SPEAKER_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+export function normalizeSpeakerDisplayText(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanSpeakerDisplayName(raw: string | null | undefined): string {
+  const cleaned = normalizeSpeakerDisplayText(raw);
+  return Array.from(cleaned).length > TRANSCRIPT_SPEAKER_MAX ? '' : cleaned;
+}
+
+export function foldSpeakerName(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type SpeakerRenameValidationError = 'empty' | 'too-long' | 'unchanged' | 'invalid-label';
+
+export function validateSpeakerRenameInput(input: {
+  oldLabel: string;
+  rawName: string;
+  existingLabels?: readonly string[];
+}):
+  | { ok: true; newName: string; requiresMergeConfirm: boolean }
+  | { ok: false; reason: SpeakerRenameValidationError } {
+  if (!input.oldLabel || input.oldLabel.trim().length === 0) {
+    return { ok: false, reason: 'invalid-label' };
+  }
+  const normalized = normalizeSpeakerDisplayText(input.rawName);
+  if (normalized.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (Array.from(normalized).length > TRANSCRIPT_SPEAKER_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  if (normalized === input.oldLabel) {
+    return { ok: false, reason: 'unchanged' };
+  }
+  const foldedNew = foldSpeakerName(normalized);
+  const requiresMergeConfirm = Boolean(
+    input.existingLabels?.some((label) => label !== input.oldLabel && foldSpeakerName(label) === foldedNew),
+  );
+  return { ok: true, newName: normalized, requiresMergeConfirm };
+}
+
+export interface SpeakerSuggestionOption {
+  name: string;
+  source: 'vy' | 'attendee' | 'contact' | 'existing';
+  seconds?: number;
+  isMerge: boolean;
+}
+
+export function collectDistinctSpeakerLabels(
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
+): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
+    if (!seg.speakerLabel || seen.has(seg.speakerLabel)) continue;
+    seen.add(seg.speakerLabel);
+    labels.push(seg.speakerLabel);
+  }
+  return labels;
+}
+
+export function countSpeakerLines(
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
+  label: string | null | undefined,
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
+): number {
+  if (!label) return 0;
+  let count = 0;
+  for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
+    if (seg.speakerLabel === label) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Combines optional Vy summary speaker suggestions with deterministic meeting attendees,
+ * linked CRM contacts, and existing transcript speaker labels for 1-tap selection.
+ */
+export function buildSpeakerSuggestionOptions(input: {
+  targetLabel: string;
+  vySuggestions?: readonly MeetingSpeakerSuggestion[];
+  attendeeNames?: readonly string[];
+  contactNames?: readonly string[];
+  existingLabels?: readonly string[];
+}): SpeakerSuggestionOption[] {
+  const existingLabels = input.existingLabels ?? [];
+  const options: SpeakerSuggestionOption[] = [];
+  const seen = new Set<string>();
+
+  const isMergeFor = (cleanedName: string): boolean => {
+    const folded = foldSpeakerName(cleanedName);
+    return existingLabels.some((label) => label !== input.targetLabel && foldSpeakerName(label) === folded);
+  };
+
+  const pushOption = (
+    rawName: string | null | undefined,
+    source: SpeakerSuggestionOption['source'],
+    seconds?: number,
+  ) => {
+    if (options.length >= SPEAKER_QUICK_PICKS_MAX) return;
+    const cleaned = cleanSpeakerDisplayName(rawName);
+    if (!cleaned || cleaned === input.targetLabel) return;
+    const dedupeKey = cleaned.normalize('NFC').toLocaleLowerCase('vi');
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    options.push({
+      name: cleaned,
+      source,
+      ...(seconds !== undefined ? { seconds } : {}),
+      isMerge: source === 'existing' ? true : isMergeFor(cleaned),
+    });
+  };
+
+  for (const s of input.vySuggestions ?? []) {
+    if (s.label === input.targetLabel) {
+      pushOption(s.name, 'vy', s.seconds);
+    }
+  }
+  for (const name of input.attendeeNames ?? []) {
+    pushOption(name, 'attendee');
+  }
+  for (const name of input.contactNames ?? []) {
+    pushOption(name, 'contact');
+  }
+  for (const label of existingLabels) {
+    if (label !== input.targetLabel) {
+      pushOption(label, 'existing');
+    }
+  }
+
+  return options;
 }
 
 export { isLikelyNetworkError };

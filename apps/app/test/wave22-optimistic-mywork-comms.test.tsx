@@ -2,7 +2,11 @@
 // Wave 22 Slice 2 (#9215, Refs #9213): Unit & mounted DOM tests for 0ms Optimistic UI + rollback,
 // keepPreviousData transition stability, TanStack Router hover preloading, and content-visibility classes
 // across My Work (/my-work, TodoQuickAddBar) and Project Comms.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createORPCClient } from '@orpc/client';
+import { RPCLink } from '@orpc/client/fetch';
+import type { ContractRouterClient } from '@orpc/contract';
+import { createTanstackQueryUtils } from '@orpc/tanstack-query';
+import { QueryClient, QueryClientProvider, type QueryKey } from '@tanstack/react-query';
 import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +16,9 @@ import {
   MODULE_SCREENS,
   addTodoLocalDays,
   todoDueInstant,
+  todoStanding,
   zonedDate,
+  type contract,
   type MyCalendar,
   type MyWork,
   type ProjectCommsChannelItem,
@@ -50,6 +56,7 @@ function createDeferred<T>(): Deferred<T> {
 const testState = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   currentOrg: 'demo-org' as string | null,
+  slug: 'demo-org',
   modules: [] as string[],
   calls: [] as Array<{ route: string; input: unknown; orgSlug: string | null }>,
   mutationHandlers: new Map<string, (input: unknown) => Promise<unknown>>(),
@@ -179,7 +186,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       if (params?.id) href = href.replace('$id', params.id);
       return createElement('a', { href, ...anchor }, children);
     },
-    useParams: () => ({ slug: 'demo-org', id: '00000000-0000-4000-8000-000000000001' }),
+    useParams: () => ({ slug: testState.slug, id: '00000000-0000-4000-8000-000000000001' }),
     useSearch: () => ({}),
     useLocation: () => ({ pathname: '/demo-org/my-work', searchStr: '' }),
     useNavigate: () => () => Promise.resolve(),
@@ -433,6 +440,14 @@ const {
   updateTodoTx,
 } = await import('../src/lib/my-work-optimistic.ts');
 const { setCurrentOrg } = await import('../src/lib/http-fetch.ts');
+const {
+  bumpCacheEpoch,
+  createOptimisticTxStore,
+  createOrgScopedKeepPreviousData,
+  getCacheEpoch,
+  invalidateQueriesWithOptimisticGuard,
+  matchesQueryKeyPrefix,
+} = await import('../src/lib/cache-epoch.ts');
 const { invalidateHint } = await import('../src/lib/stream.ts');
 const {
   applyOptimisticCommsMarkRead,
@@ -479,7 +494,7 @@ function makeTodo(overrides: Partial<TodoSummary> & { id: string; title: string 
     deadlineDate: null,
     durationMinutes: null,
     calendarEventId: null,
-    timeZone: DEFAULT_TIME_ZONE,
+    timeZone: browserTimeZone(),
     remindAt: null,
     group: 'none',
     overdue: false,
@@ -553,7 +568,7 @@ function seedMyWork(overrides: Partial<MyWork> = {}): void {
 function wrapApp(node: ReactNode): ReactNode {
   return (
     <QueryClientProvider client={testState.client}>
-      <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+      <IntlProvider locale="vi" timeZone={browserTimeZone()} messages={catalog('vi')}>
         {node}
       </IntlProvider>
     </QueryClientProvider>
@@ -570,6 +585,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     testState.queryHandlers.clear();
     testState.prefetchedQueries = [];
     testState.currentOrg = 'demo-org';
+    testState.slug = 'demo-org';
     testState.modules = Object.keys(MODULE_SCREENS);
     testState.client.clear();
   });
@@ -2713,6 +2729,107 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     expect(container.querySelector('[data-testid="todo-editor"]')).toBeNull();
     expect(requestedGetIds).toEqual(['todo-reconciled-open']);
   });
+
+  it('keeps todoStanding and applyOptimisticTodoQuickUpdate consistent after 17:00 UTC across UTC and Asia/Ho_Chi_Minh (#9449)', () => {
+    const post17UtcNow = new Date('2026-12-16T18:30:00.000Z');
+    const utcToday = zonedDate('UTC', post17UtcNow.getTime());
+    const vnToday = zonedDate(DEFAULT_TIME_ZONE, post17UtcNow.getTime());
+    expect(utcToday).toBe('2026-12-16');
+    expect(vnToday).toBe('2026-12-17');
+
+    // A dueOn in UTC on 2026-12-16 is still 'today' in UTC, whereas the same date string in Asia/Ho_Chi_Minh is already 'overdue'.
+    expect(todoStanding({ dueOn: utcToday, dueAt: null, timeZone: 'UTC' }, post17UtcNow)).toEqual({
+      group: 'today',
+      overdue: false,
+    });
+    expect(todoStanding({ dueOn: utcToday, dueAt: null, timeZone: DEFAULT_TIME_ZONE }, post17UtcNow)).toEqual({
+      group: 'overdue',
+      overdue: true,
+    });
+    expect(todoStanding({ dueOn: vnToday, dueAt: null, timeZone: DEFAULT_TIME_ZONE }, post17UtcNow)).toEqual({
+      group: 'today',
+      overdue: false,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const tzKeys = {
+        myWorkKey: ['notes', 'todos', 'myWork'],
+        listKey: ['notes', 'todos', 'list'],
+      };
+      const utcMyWorkKey = ['notes', 'todos', 'myWork', { timeZone: 'UTC' }];
+      qc.setQueryData<MyWork>(utcMyWorkKey, {
+        todos: [
+          makeTodo({
+            id: 'todo-utc-today',
+            title: 'Việc UTC hôm nay',
+            priority: 1,
+            group: 'today',
+            dueOn: utcToday,
+            timeZone: 'UTC',
+          }),
+          makeTodo({
+            id: 'todo-vn-today',
+            title: 'Việc VN hôm nay',
+            priority: 1,
+            group: 'today',
+            dueOn: vnToday,
+            timeZone: DEFAULT_TIME_ZONE,
+          }),
+        ],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-utc-today', priority: 2, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterUtcPrio = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-utc-today');
+      expect(afterUtcPrio).toMatchObject({
+        priority: 2,
+        group: 'today',
+        overdue: false,
+        timeZone: 'UTC',
+      });
+
+      // Priority-only quickUpdate preserves the todo's own timeZone (matching server todoStanding).
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-vn-today', priority: 2, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterVnPrio = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-vn-today');
+      expect(afterVnPrio).toMatchObject({
+        priority: 2,
+        group: 'today',
+        overdue: false,
+        timeZone: DEFAULT_TIME_ZONE,
+      });
+
+      // Re-dating to viewer's local today switches timeZone to viewerTz and keeps group 'today'.
+      applyOptimisticTodoQuickUpdate(
+        qc,
+        tzKeys,
+        { todoId: 'todo-vn-today', dueOn: utcToday, viewerTz: 'UTC' },
+        post17UtcNow,
+      );
+      const afterRedate = qc.getQueryData<MyWork>(utcMyWorkKey)?.todos.find((t) => t.id === 'todo-vn-today');
+      expect(afterRedate).toMatchObject({
+        dueOn: utcToday,
+        group: 'today',
+        overdue: false,
+        timeZone: 'UTC',
+      });
+    } finally {
+      qc.clear();
+    }
+  });
 });
 
 function makeCommsChannel(overrides: Partial<ProjectCommsChannelItem> = {}): ProjectCommsChannelItem {
@@ -3860,6 +3977,7 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
     vi.stubGlobal('window', {});
     vi.stubGlobal('navigator', { connection: { saveData: false } });
     testState.currentOrg = 'demo-org';
+    testState.slug = 'demo-org';
     testState.modules = Object.keys(MODULE_SCREENS);
     testState.prefetchedQueries = [];
     testState.client.clear();
@@ -3937,5 +4055,455 @@ describe('Wave 22 Slice 2 (#9215): TanStack Router hover preloading loaders', ()
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(testState.prefetchedQueries).toEqual([]);
+  });
+});
+
+describe('Batch 72 (#9364): cross-org placeholderData isolation & real oRPC queryKey matching', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    clearAllToasts();
+    testState.calls = [];
+    testState.mutationHandlers.clear();
+    testState.queryHandlers.clear();
+    testState.prefetchedQueries = [];
+    testState.currentOrg = 'org-a';
+    testState.slug = 'org-a';
+    testState.modules = Object.keys(MODULE_SCREENS);
+    setCurrentOrg('org-a');
+    testState.client.clear();
+  });
+
+  afterEach(async () => {
+    setCurrentOrg(null);
+    testState.slug = 'demo-org';
+    await domHarness.teardownScopedDom();
+    clearAllToasts();
+  });
+
+  it('drops previousData across queryClient.clear(), bumpCacheEpoch(), and org switches in createOrgScopedKeepPreviousData', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let liveOrg: string | null = 'org-a';
+    const keyA = [['notes', 'todos', 'myWork'], { type: 'query', input: { timeZone: DEFAULT_TIME_ZONE } }] as const;
+    const dataA = { todos: [{ id: 'a-1', title: 'Secret Org A' }] };
+    qc.setQueryData(keyA, dataA);
+    const queryA = qc.getQueryCache().find({ queryKey: keyA, exact: true });
+    expect(queryA).toBeDefined();
+
+    const keepSameOrg = createOrgScopedKeepPreviousData(qc, 'org-a', () => liveOrg);
+    expect(keepSameOrg(dataA, queryA)).toBe(dataA);
+    expect(keepSameOrg(undefined, queryA)).toBeUndefined();
+    expect(keepSameOrg(dataA, undefined)).toBeUndefined();
+
+    // Live org mismatch or leaving org immediately suppresses placeholder data.
+    liveOrg = 'org-b';
+    expect(keepSameOrg(dataA, queryA)).toBeUndefined();
+    liveOrg = null;
+    expect(keepSameOrg(dataA, queryA)).toBeUndefined();
+    liveOrg = 'org-a';
+    expect(keepSameOrg(dataA, queryA)).toBe(dataA);
+
+    // bumpCacheEpoch invalidates both existing and freshly created placeholder closures for pre-bump queries.
+    bumpCacheEpoch(qc);
+    expect(keepSameOrg(dataA, queryA)).toBeUndefined();
+    const keepAfterBump = createOrgScopedKeepPreviousData(qc, 'org-a', () => liveOrg);
+    expect(keepAfterBump(dataA, queryA)).toBeUndefined();
+
+    // Fresh fetch in the new epoch restores intra-org keepPreviousData, then queryClient.clear() drops it again.
+    const dataA2 = { todos: [{ id: 'a-2', title: 'Fresh Epoch Org A' }] };
+    qc.setQueryData(keyA, dataA2);
+    const keepEpoch2 = createOrgScopedKeepPreviousData(qc, 'org-a', () => liveOrg);
+    expect(keepEpoch2(dataA2, queryA)).toBe(dataA2);
+
+    qc.clear();
+    expect(keepEpoch2(dataA2, queryA)).toBeUndefined();
+    liveOrg = 'org-b';
+    const keepOrgB = createOrgScopedKeepPreviousData(qc, 'org-b', () => liveOrg);
+    expect(keepOrgB(dataA2, queryA)).toBeUndefined();
+
+    // Even if Org B builds a new Query object for the identical key, stale Query reference queryA never matches.
+    qc.setQueryData(keyA, { todos: [] });
+    expect(keepOrgB(dataA2, queryA)).toBeUndefined();
+  });
+
+  it('never keeps Org A placeholderData visible during direct Org A -> Org B switches in MyWorkPage, ProjectCommsWorkspace, and ProjectCommsInboxPanel', async () => {
+    const enterTestOrg = (nextSlug: string) => {
+      bumpCacheEpoch(testState.client);
+      testState.client.clear();
+      testState.currentOrg = nextSlug;
+      testState.slug = nextSlug;
+      setCurrentOrg(nextSlug);
+    };
+
+    const mePayload = {
+      userId: USER_1_ID,
+      email: 'owner@example.com',
+      displayName: 'Minh',
+      orgs: [
+        { orgId: 'org-a-id', slug: 'org-a', name: 'Org A', role: 'owner' },
+        { orgId: 'org-b-id', slug: 'org-b', name: 'Org B', role: 'owner' },
+      ],
+    };
+
+    const seedOrgAMyWork = () => {
+      testState.client.setQueryData(['me', 'get'], mePayload);
+      testState.client.setQueryData(['notes', 'todos', 'lists', 'list', {}], { inboxCount: 1, lists: [] });
+      testState.client.setQueryData(['notes', 'todos', 'filters', 'list', {}], { filters: [] });
+      testState.client.setQueryData(['notes', 'todos', 'myWork', { timeZone: browserTimeZone() }], {
+        todos: [makeTodo({ id: 'todo-org-a', title: 'Bí mật riêng Org A', priority: 1, group: 'today', dueOn: TEST_TODAY })],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      } satisfies MyWork);
+      testState.client.setQueryData(['notes', 'todos', 'list', { view: 'done', limit: 100 }], [
+        makeTodo({ id: 'done-org-a', title: 'Đã xong Org A', status: 'done', group: null, doneAt: '2026-12-15T10:00:00.000Z' }),
+      ]);
+    };
+
+    seedOrgAMyWork();
+    const pendingFilteredOrgA = createDeferred<MyWork>();
+    const pendingOrgB = createDeferred<MyWork>();
+    testState.queryHandlers.set('me.get', () => Promise.resolve(mePayload));
+    testState.queryHandlers.set('notes.todos.lists.list', () => Promise.resolve({ inboxCount: 1, lists: [] }));
+    testState.queryHandlers.set('notes.todos.filters.list', () => Promise.resolve({ filters: [] }));
+    testState.queryHandlers.set('notes.todos.list', () => Promise.resolve([]));
+    testState.queryHandlers.set('notes.todos.myWork', () =>
+      testState.slug === 'org-b' ? pendingOrgB.promise : pendingFilteredOrgA.promise,
+    );
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    expect(container.textContent).toContain('Bí mật riêng Org A');
+
+    // Trigger filter change within Org A so QueryObserver is actively displaying placeholderData (`isPlaceholderData === true`).
+    await act(async () => {
+      container.querySelector('[data-testid="my-work-filters-trigger"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    const prioSelect = container.querySelector('[data-testid="my-work-priority-filter"]')!;
+    await act(async () => {
+      for (const opt of prioSelect.querySelectorAll('option')) opt.selected = opt.value === '1';
+      prioSelect.value = '1';
+      prioSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Bí mật riêng Org A');
+
+    // Switch directly to Org B on the same mounted MyWorkPage instance (simulating no unmount) -> Org A placeholder MUST vanish!
+    enterTestOrg('org-b');
+    await act(async () => {
+      root.render(wrapApp(<MyWorkPage />));
+    });
+    await flushMicrotasks();
+    expect(container.textContent).not.toContain('Bí mật riêng Org A');
+    expect(container.textContent).not.toContain('Đã xong Org A');
+
+    await act(async () => {
+      pendingOrgB.resolve({
+        todos: [makeTodo({ id: 'todo-org-b', title: 'Công việc Org B', priority: 1, group: 'today', dueOn: TEST_TODAY })],
+        tasks: [],
+        tasksTruncated: false,
+        projectsAvailable: true,
+        noSeatHint: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Công việc Org B');
+    expect(container.textContent).not.toContain('Bí mật riêng Org A');
+
+    // Leaving org (liveOrg === null) while streakDoneQuery.data is cached never falls back to previous done items on view === 'done'.
+    await domHarness.teardownScopedDom();
+    testState.client.clear();
+    testState.currentOrg = 'org-a';
+    testState.slug = 'org-a';
+    setCurrentOrg('org-a');
+    seedOrgAMyWork();
+    const pendingDoneAfterLeave = createDeferred<TodoSummary[]>();
+    testState.queryHandlers.set('notes.todos.list', (raw) => {
+      const inp = raw as { limit?: number } | undefined;
+      return inp?.limit === 100
+        ? Promise.resolve([
+            makeTodo({ id: 'done-org-a', title: 'Đã xong Org A', status: 'done', group: null, doneAt: '2026-12-15T10:00:00.000Z' }),
+          ])
+        : pendingDoneAfterLeave.promise;
+    });
+    const bodyLeave = domHarness.installScopedDom();
+    const containerLeave = new FakeDomNode(1, 'div');
+    bodyLeave.appendChild(containerLeave);
+    const rootLeave = createRoot(containerLeave as unknown as Element);
+    domHarness.setMountedRoot(rootLeave);
+    await act(async () => {
+      rootLeave.render(wrapApp(<MyWorkPage />));
+    });
+    testState.currentOrg = null;
+    setCurrentOrg(null);
+    await act(async () => {
+      containerLeave.querySelector('[data-testid="my-work-tab-done"]')!.dispatchEvent({
+        type: 'click',
+        button: 0,
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushMicrotasks();
+    expect(containerLeave.textContent).not.toContain('Đã xong Org A');
+
+    // ProjectCommsWorkspace: direct Org A -> Org B re-render never shows Org A thread/message placeholders while Org B loads.
+    await domHarness.teardownScopedDom();
+    enterTestOrg('org-a');
+    testState.queryHandlers.clear();
+    const PROJECT_B_ID = '00000000-0000-4000-8000-000000000099';
+    const THREAD_B_ID = '00000000-0000-4000-8000-000000000088';
+    const orgAThread = makeCommsThread({
+      id: THREAD_1_ID,
+      title: 'Luồng bí mật Org A',
+    });
+    const orgAMsg = makeCommsMessage({
+      id: MSG_1_ID,
+      threadId: THREAD_1_ID,
+      body: 'Tin nhắn nội bộ Org A',
+    });
+    testState.client.setQueryData(['projects', 'comms', 'channels', 'list', { projectId: PROJECT_ID }], {
+      projectId: PROJECT_ID,
+      channels: [
+        makeCommsChannel({
+          slug: 'general',
+          threadCount: 1,
+          unreadCount: 0,
+        }),
+      ],
+      unreadTotal: 0,
+    });
+    testState.client.setQueryData(['projects', 'comms', 'threads', 'list', { projectId: PROJECT_ID, status: 'open', limit: 100 }], {
+      projectId: PROJECT_ID,
+      threads: [orgAThread],
+    });
+    testState.client.setQueryData(['projects', 'comms', 'threads', 'get', { projectId: PROJECT_ID, threadId: THREAD_1_ID, limit: 200 }], {
+      thread: orgAThread,
+      messages: [orgAMsg],
+      readCursor: { lastReadAt: '2026-12-15T08:00:00.000Z', muted: false },
+      windowedAroundMessageId: null,
+      targetMessageMissing: false,
+    } satisfies ProjectCommsThreadGetResult);
+    testState.client.setQueryData(['projects', 'comms', 'scheduled', 'list', { projectId: PROJECT_ID, limit: 50 }], { items: [] });
+
+    const body2 = domHarness.installScopedDom();
+    const container2 = new FakeDomNode(1, 'div');
+    body2.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    domHarness.setMountedRoot(root2);
+
+    await act(async () => {
+      root2.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="org-a"
+            projectId={PROJECT_ID}
+            projectName="Dự án Org A"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_1_ID}
+            members={[]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+    expect(container2.textContent).toContain('Luồng bí mật Org A');
+    expect(container2.textContent).toContain('Tin nhắn nội bộ Org A');
+
+    const pendingOrgBThreads = createDeferred<{ projectId: string; threads: ProjectCommsThreadItem[] }>();
+    const pendingOrgBThreadGet = createDeferred<ProjectCommsThreadGetResult>();
+    testState.queryHandlers.set('projects.comms.channels.list', () =>
+      Promise.resolve({ projectId: PROJECT_B_ID, channels: [], unreadTotal: 0 }),
+    );
+    testState.queryHandlers.set('projects.comms.scheduled.list', () => Promise.resolve({ items: [] }));
+    testState.queryHandlers.set('projects.comms.bookmarks.list', () => Promise.resolve({ items: [] }));
+    testState.queryHandlers.set('projects.comms.threads.list', () => pendingOrgBThreads.promise);
+    testState.queryHandlers.set('projects.comms.threads.get', () => pendingOrgBThreadGet.promise);
+    enterTestOrg('org-b');
+
+    await act(async () => {
+      root2.render(
+        wrapApp(
+          <ProjectCommsWorkspace
+            slug="org-b"
+            projectId={PROJECT_B_ID}
+            projectName="Dự án Org B"
+            projectArchived={false}
+            canWrite={true}
+            isOrgAdmin={true}
+            currentUserId={USER_1_ID}
+            initialThreadId={THREAD_B_ID}
+            members={[]}
+            tasks={[]}
+          />,
+        ),
+      );
+    });
+    await flushMicrotasks();
+    expect(container2.textContent).not.toContain('Luồng bí mật Org A');
+    expect(container2.textContent).not.toContain('Tin nhắn nội bộ Org A');
+
+    // ProjectCommsInboxPanel: direct Org A -> Org B re-render drops Org A inbox & bookmark placeholder items.
+    await domHarness.teardownScopedDom();
+    enterTestOrg('org-a');
+    testState.queryHandlers.clear();
+    const orgAInboxItem: ProjectCommsInboxItem = {
+      threadId: THREAD_1_ID,
+      projectId: PROJECT_ID,
+      projectName: 'Dự án Org A',
+      channelId: CHANNEL_ID,
+      channelSlug: 'chung',
+      channelName: 'Thảo luận chung',
+      title: 'Hộp thư bí mật Org A',
+      status: 'open',
+      pinned: false,
+      lastMessageAt: '2026-12-15T08:00:00.000Z',
+      messageCount: 1,
+      unreadCount: 2,
+      mentioned: false,
+      muted: false,
+    };
+    testState.client.setQueryData(['projects', 'comms', 'inbox', 'list', { filter: 'unread', limit: 50 }], {
+      unreadTotal: 2,
+      items: [orgAInboxItem],
+    });
+
+    const body3 = domHarness.installScopedDom();
+    const container3 = new FakeDomNode(1, 'div');
+    body3.appendChild(container3);
+    const root3 = createRoot(container3 as unknown as Element);
+    domHarness.setMountedRoot(root3);
+
+    await act(async () => {
+      root3.render(wrapApp(<ProjectCommsInboxPanel orgSlug="org-a" />));
+    });
+    expect(container3.textContent).toContain('Dự án Org A');
+    expect(container3.textContent).toContain('Hộp thư bí mật Org A');
+
+    const pendingOrgBInbox = createDeferred<{ unreadTotal: number; items: ProjectCommsInboxItem[] }>();
+    testState.queryHandlers.set('projects.comms.inbox.list', () => pendingOrgBInbox.promise);
+    enterTestOrg('org-b');
+
+    await act(async () => {
+      root3.render(wrapApp(<ProjectCommsInboxPanel orgSlug="org-b" />));
+    });
+    await flushMicrotasks();
+    expect(container3.textContent).not.toContain('Dự án Org A');
+    expect(container3.textContent).not.toContain('Hộp thư bí mật Org A');
+  });
+
+  it('matches real @orpc/tanstack-query keys in matchesQueryKeyPrefix, invalidateQueriesWithOptimisticGuard, and matchesStateQueries', async () => {
+    const realClient: ContractRouterClient<typeof contract> = createORPCClient(
+      new RPCLink({ url: 'http://localhost/api/rpc' }),
+    );
+    const realOrpc = createTanstackQueryUtils(realClient);
+
+    const todosOpenKey = realOrpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 100 } }).queryKey;
+    const todosDoneKey = realOrpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 50 } }).queryKey;
+    const myWorkKey = realOrpc.notes.todos.myWork.queryOptions({ input: { timeZone: DEFAULT_TIME_ZONE } }).queryKey;
+    const todoGetKey = realOrpc.notes.todos.get.queryOptions({ input: { todoId: 'todo-1' } }).queryKey;
+    const todoGetOtherKey = realOrpc.notes.todos.get.queryOptions({ input: { todoId: 'todo-2' } }).queryKey;
+    const notesMineKey = realOrpc.notes.list.queryOptions({ input: { view: 'mine' } }).queryKey;
+    const commsThreadsKey = realOrpc.projects.comms.threads.list.queryOptions({ input: { projectId: PROJECT_ID } }).queryKey;
+    const commsChannelsKey = realOrpc.projects.comms.channels.list.queryOptions({ input: { projectId: PROJECT_ID } }).queryKey;
+
+    // Positive prefix matches with real @orpc/tanstack-query [path, {}] vs [path, { input, type: 'query' }] keys
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key(), todosOpenKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key(), todosDoneKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.myWork.key(), myWorkKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.projects.comms.key(), commsThreadsKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.projects.comms.key(), commsChannelsKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key({ input: { view: 'done' } }), todosDoneKey)).toBe(true);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.get.key({ input: { todoId: 'todo-1' } }), todoGetKey)).toBe(true);
+
+    // Negative prefix checks for empty, mismatched paths, and mismatched inputs
+    expect(matchesQueryKeyPrefix([], todosOpenKey)).toBe(false);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key({ input: { view: 'done' } }), todosOpenKey)).toBe(false);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key(), myWorkKey)).toBe(false);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.list.key(), notesMineKey)).toBe(false);
+    expect(matchesQueryKeyPrefix(realOrpc.projects.comms.threads.list.key(), commsChannelsKey)).toBe(false);
+    expect(matchesQueryKeyPrefix(realOrpc.notes.todos.get.key({ input: { todoId: 'todo-1' } }), todoGetOtherKey)).toBe(false);
+
+    // Real QueryClient + createOptimisticTxStore + invalidateQueriesWithOptimisticGuard end-to-end verification
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const store = createOptimisticTxStore();
+    const initialTodo = makeTodo({ id: 'todo-base', title: 'Việc gốc' });
+    const optimisticTodo = makeTodo({ id: 'optimistic-1', title: 'Việc lạc quan' });
+
+    const notesMineRawKey: QueryKey = [...notesMineKey];
+    qc.setQueryData(todosOpenKey, [initialTodo]);
+    qc.setQueryData(myWorkKey, { todos: [initialTodo], tasks: [], tasksTruncated: false, projectsAvailable: true, noSeatHint: false });
+    qc.setQueryData(notesMineRawKey, [{ id: 'note-1', title: 'Ghi chú không liên quan' }]);
+
+    const applyOptimistic = () => {
+      qc.setQueryData(todosOpenKey, (prev) =>
+        prev ? (prev.some((t) => t.id === optimisticTodo.id) ? prev : [optimisticTodo, ...prev]) : prev,
+      );
+    };
+
+    const handle = await store.snapshotAndEnqueue(qc, {
+      cancelKeys: [realOrpc.notes.todos.myWork.key(), realOrpc.notes.todos.list.key()],
+      rootKeys: [realOrpc.notes.todos.myWork.key(), realOrpc.notes.todos.list.key()],
+      dirtyKeys: ['todo-base'],
+      apply: applyOptimistic,
+    });
+    expect(handle).not.toBeNull();
+
+    // Mid-flight invalidation with real oRPC prefix & global filter MUST block watched todo queries while letting unrelated notes invalidate immediately.
+    await invalidateQueriesWithOptimisticGuard(qc, { queryKey: realOrpc.notes.todos.list.key() });
+    expect(qc.getQueryState(todosOpenKey)?.isInvalidated).toBe(false);
+    await invalidateQueriesWithOptimisticGuard(qc);
+    expect(qc.getQueryState(todosOpenKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(myWorkKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(notesMineKey)?.isInvalidated).toBe(true);
+
+    // Background refetch success on real oRPC todosOpenKey triggers matchesStateQueries -> replays in-flight optimistic op,
+    // while unrelated notesMineKey success update does NOT trigger replay.
+    const serverRefreshedTodo = makeTodo({ id: 'todo-server-new', title: 'Việc mới từ server' });
+    qc.setQueryData(todosOpenKey, [initialTodo, serverRefreshedTodo]);
+    expect(qc.getQueryData(todosOpenKey)?.map((t) => t.id)).toEqual([
+      'optimistic-1',
+      'todo-base',
+      'todo-server-new',
+    ]);
+
+    // Settling the tx flushes deferred invalidation onto watched real oRPC keys.
+    let settled = false;
+    store.settle(qc, handle, () => {
+      settled = true;
+    });
+    expect(settled).toBe(true);
+    expect(qc.getQueryState(todosOpenKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(myWorkKey)?.isInvalidated).toBe(true);
+
+    // Epoch clear before settle cancels deferred invalidation so new-org queries stay untouched.
+    const handle2 = await store.snapshotAndEnqueue(qc, {
+      cancelKeys: [realOrpc.notes.todos.list.key()],
+      rootKeys: [realOrpc.notes.todos.list.key()],
+      apply: () => undefined,
+    });
+    await invalidateQueriesWithOptimisticGuard(qc, { queryKey: realOrpc.notes.todos.list.key() });
+    const prevEpoch = getCacheEpoch(qc);
+    qc.clear();
+    expect(getCacheEpoch(qc)).toBeGreaterThan(prevEpoch);
+    qc.setQueryData(todosOpenKey, [makeTodo({ id: 'org-b-todo', title: 'Việc Org B' })]);
+    store.settle(qc, handle2, () => undefined);
+    expect(qc.getQueryState(todosOpenKey)?.isInvalidated).toBe(false);
   });
 });

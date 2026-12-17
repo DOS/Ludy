@@ -13,17 +13,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The checks run in parallel jobs (#1041, #5169): lint, typecheck, generated database types and web build run in
-  # `static`, unit tests run in `unit` across three parallel shards, the database tests in `db` split in eighteen balanced
-  # shards plus a heavy-files job, and `check` below, the required "Lint, typecheck, test", passes only when every one of them passed.
+  # The checks run in parallel jobs (#1041, #5169, #9387): lint, generated database types and web build run in `static`,
+  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across three parallel shards, the database
+  # tests in `db` split in eighteen balanced shards plus a heavy-files job, and `check` below, the required
+  # "Lint, typecheck, test", passes only when every one of them passed.
   static:
-    name: Lint, typecheck, build
+    name: Lint, generated types, build
     runs-on: ubuntu-latest
-    # 35 minutes (#3995, #5169, #8562): lint, typecheck (20m step timeout), generated types and web build run here while unit tests run in `unit`.
-    timeout-minutes: 35
+    # Lint, dependency rules, generated types and web build take about 2 minutes; typecheck runs in `typecheck` (#9387).
+    timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -60,14 +61,6 @@ jobs:
       - name: Shell scripts (shellcheck)
         run: shellcheck tools/deploy/deploy.sh tools/test/deploy-stubs/docker tools/test/deploy-stubs/curl tools/test/deploy-stubs/openssl
 
-      # One package at a time (`pnpm -r --workspace-concurrency=1` in the root script, #4023) and project references +
-      # split test programs for apps/kernel (#4062, #5587), measuring and asserting peak tsc Max RSS < 5 GB (5242880 KB)
-      # inline via tools/ci/tsc-rss.mjs on the 16 GB runner. The step limit (#8562) makes a stall fail here, by name, instead of
-      # using up the job's 35 minutes.
-      - name: Typecheck
-        timeout-minutes: 20
-        run: pnpm typecheck
-
       # The Kysely types generated from the migrated database (issue #48): a migration that changes a table the
       # tenant role reads commits the regenerated file with it.
       - name: Generated database types are current
@@ -88,8 +81,55 @@ jobs:
       - name: No kernel secret in the web app build
         run: node tools/ci/spa-secrets.mjs apps/app/dist apps/kernel/src/config.ts
 
+  # Typecheck in three parallel parts (#9387): one serial `pnpm typecheck` took about 14 minutes, most of the static job.
+  # The kernel (project references + split test programs, #4062, #5587) and the web app are the two longest packages and
+  # get a part each; `rest` runs every other workspace package one at a time (`--workspace-concurrency=1`, #4023, #4063)
+  # plus tools/, so a new package is covered without editing this file. Each part runs on its own runner, so at most one
+  # tsc runs at a time on a 16 GB runner, and the kernel part still asserts peak tsc Max RSS < 5 GB via tools/ci/tsc-rss.mjs.
+  # Together the three parts run exactly what the root `pnpm typecheck` script runs (tools/test/nightly-typecheck-concurrency.test.ts).
+  typecheck:
+    name: Typecheck (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kernel, app, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.34.7 --no-fund --no-audit
+
+      # The same install as `static`: every module, also one the kernel does not import yet, and the marketing site,
+      # which typecheck covers with its tests (#1629).
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "@ludy/app..." --filter "./modules/*" --filter "@ludy/e2e" --filter "@ludy/web" --filter "@ludy/extension" --filter "@ludy/desktop" --filter "@ludy/mobile" --filter "@ludy/media..." --filter "@ludy/bot" --filter "ludy-monorepo"
+
+      # The step limit (#8562) makes a stall fail here, by name, instead of using up the job's time.
+      - name: Typecheck
+        timeout-minutes: 20
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            kernel) pnpm --filter=@ludy/kernel-server typecheck ;;
+            app) pnpm --filter=@ludy/app typecheck ;;
+            rest)
+              pnpm -r --workspace-concurrency=1 --filter='!ludy-monorepo' --filter='!@ludy/kernel-server' --filter='!@ludy/app' typecheck
+              pnpm exec tsc --noEmit -p tools/tsconfig.json
+              ;;
+            *) echo "::error::Unknown typecheck part: $PART"; exit 1 ;;
+          esac
+
   # Unit tests split across three parallel shards (#5169, #9059) so they stay well under the 25-minute runner limit
-  # without competing with typecheck and the web app build. No PostgreSQL service is needed here; only S3 tests use MinIO.
+  # without competing with the web app build or the typecheck parts. No PostgreSQL service is needed here; only S3 tests use MinIO.
   unit:
     name: Unit tests (shard ${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
@@ -102,6 +142,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -130,7 +174,9 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: pnpm exec vitest run --project unit --shard="$SHARD/3" --maxWorkers=2
 
-  # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
+  # The database tests ran one file at a time and took 17 minutes in one job (#1041); since #9386 the `db` project runs two
+  # files at once and the files that touch cluster-wide state run one at a time after it, in `db-serial`
+  # (tools/test-db/serial-files.mjs), so every step names both projects. Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a
   # job of their own and every other file in eighteen shards, each job on its own PostgreSQL. A renamed heavy file fails the
   # heavy job (no test files found) until this list follows it.
@@ -208,7 +254,7 @@ jobs:
             exclude: apps/kernel/test/finance-search.db.test.ts,apps/kernel/test/archive.db.test.ts
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -233,8 +279,11 @@ jobs:
 
       - name: Start MinIO
         run: |
+          # The job has service containers, so the daemon keeps its config (#9467): the mirror first, Docker Hub if it misses.
+          image=pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+          if docker pull "mirror.gcr.io/$image"; then image="mirror.gcr.io/$image"; fi
           docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=ludy-ci -e MINIO_ROOT_PASSWORD=ludy-ci-minio \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 server /data
+            "$image" server /data
           curl --silent --fail --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:9000/minio/health/live
 
       # One shard warns when the timing file is stale or the shards are too full (#5833). It runs before the tests, so the warning
@@ -261,7 +310,7 @@ jobs:
             mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD")
           fi
           echo "Running ${#files[@]} database test files"
-          pnpm exec vitest run --project db "${files[@]}"
+          pnpm exec vitest run --project db --project db-serial "${files[@]}"
 
       # Planned against actual time, so an imbalance shows in the summary before it reaches the timeout (#2769).
       - name: Duration of this part
@@ -291,7 +340,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
@@ -317,7 +366,7 @@ jobs:
 
       - name: RLS matrix, EXECUTE matrix and search_path hijack test, shared mode
         run: >-
-          pnpm exec vitest run --project db
+          pnpm exec vitest run --project db --project db-serial
           apps/kernel/test/invariant/rls-matrix.db.test.ts apps/kernel/test/invariant/kernel-invariants.db.test.ts
           -t '^(?!.*gives the login roles no temporary schema)'
 
@@ -381,6 +430,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -601,19 +654,20 @@ jobs:
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
-  # The required check: it passes only when the static job, all three unit test shards, knip, the marketing site, the extension, every database part, the shared-database
+  # The required check: it passes only when the static job, all three typecheck parts, all three unit test shards, knip, the marketing site, the extension, every database part, the shared-database
   # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:
     name: Lint, typecheck, test
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [static, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
+    needs: [static, typecheck, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
     if: always()
     steps:
       - name: Every part passed
         env:
           STATIC: ${{ needs.static.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
           UNIT: ${{ needs.unit.result }}
           KNIP: ${{ needs.knip.result }}
           WEB: ${{ needs.web.result }}
@@ -629,9 +683,9 @@ jobs:
           BACKUP: ${{ needs.backup-drill.result }}
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
-          echo "static: $STATIC, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
+          echo "static: $STATIC, typecheck: $TYPECHECK, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
           echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
-          for result in "$STATIC" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
+          for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
             test "$result" = success
           done
 
@@ -646,7 +700,7 @@ jobs:
       contents: read
     services:
       supabase-db:
-        image: supabase/postgres:17.11.0.002@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53
+        image: mirror.gcr.io/supabase/postgres:17.11.0.002@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53
         env:
           POSTGRES_PASSWORD: ci-supabase
         ports: ['5432:5432']
@@ -674,7 +728,7 @@ jobs:
         env:
           LUDY_TEST_SUPABASE_URL: ${{ env.SUPABASE_DB_URL }}
           LUDY_REQUIRE_SUPABASE_TEST: "1"
-        run: pnpm exec vitest run --project db packages/db/test/supabase.db.test.ts
+        run: pnpm exec vitest run --project db --project db-serial packages/db/test/supabase.db.test.ts
 
       # Shared-database mode (#2284): Ludy migrated beside another system's schema, role and default privileges, in a database
       # of its own in the same container; the other system keeps its privileges and raises no DDL alert.
@@ -682,7 +736,7 @@ jobs:
         env:
           LUDY_TEST_SUPABASE_URL: ${{ env.SUPABASE_DB_URL }}
           LUDY_REQUIRE_SUPABASE_TEST: "1"
-        run: pnpm exec vitest run --project db packages/db/test/shared-database.db.test.ts
+        run: pnpm exec vitest run --project db --project db-serial packages/db/test/shared-database.db.test.ts
 
       - name: The kernel migrate role, twice, so the guard also checks pg-boss's ludy_jobs schema
         env:
@@ -709,6 +763,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - name: Build the kernel image
         run: |
@@ -804,6 +862,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - name: Build the ludy-extract image
         run: docker build -f apps/extract/Dockerfile -t "$IMAGE" .
 
@@ -866,6 +928,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - name: Build the ludy-media image
         run: docker build -f apps/media/Dockerfile -t "$IMAGE" .
@@ -930,6 +996,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - name: Build the crove-bot image
         run: docker build -f apps/bot/Dockerfile -t "$IMAGE" .
 
@@ -953,6 +1023,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1017,6 +1091,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
@@ -1073,6 +1151,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

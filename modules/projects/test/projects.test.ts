@@ -28,6 +28,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_proposal',
       'project_automation_rule',
       'project_automation_run',
+      'project_calendar_feed',
       'project_column',
       'project_comms_attachment',
       'project_comms_bookmark',
@@ -157,6 +158,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_calendar_feed', table: 'project_calendar_feed', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
@@ -178,7 +180,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 163 commands and 98 queries with consistent module prefix', () => {
+  it('exports all 166 commands and 99 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -193,6 +195,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
       'projects.automation.run.retry',
+      'projects.calendar_feed.revoke',
+      'projects.calendar_feed.rotate',
+      'projects.calendar_feed.upsert',
       'projects.capacity.upsert',
       'projects.column.create',
       'projects.column.delete',
@@ -361,6 +366,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.board_snapshots',
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
+      'projects.calendar_feed.get',
       'projects.comms.ai_digest_source',
       'projects.comms.attachment.download_meta',
       'projects.comms.attachment.list',
@@ -429,6 +435,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.settings.get',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
+      'projects.task.goal_alignment',
       'projects.task.list_sub_issues',
       'projects.task.recurrence.get',
       'projects.task_projects',

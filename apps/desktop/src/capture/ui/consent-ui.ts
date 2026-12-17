@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Consent window DOM controller (ludy-desktop://ui/consent.html). Talks strictly via preload bridge with zero network/token access.
-import type { BuiltInSummaryTemplate } from '../consent.ts';
+import type { BuiltInSummaryTemplate, MeetingLanguage, MeetingVisibility } from '../consent.ts';
 
 interface OfferedWindowView {
   hwnd: string;
@@ -67,11 +67,68 @@ interface DesktopBridge {
 const ALLOWED_CONSENT_METHODS = ['told_at_start', 'in_call_chat', 'in_invite', 'in_writing'] as const;
 const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
 const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
+const ALLOWED_MEETING_LANGUAGES = ['vi', 'en'] as const;
+const DEFAULT_MEETING_LANGUAGE: MeetingLanguage = 'vi';
+const ALLOWED_MEETING_VISIBILITIES = ['attendees', 'org'] as const;
+const DEFAULT_MEETING_VISIBILITY: MeetingVisibility = 'attendees';
+const TITLE_REQUIRED_ERROR = 'Vui lòng nhập tên cuộc họp trước khi ghi.';
+
+export const QUICK_TITLE_COPY: Record<MeetingLanguage, { label: string; ariaLabel: string }> = {
+  vi: {
+    label: 'Điền nhanh theo giờ',
+    ariaLabel: 'Điền nhanh theo giờ cho tên cuộc họp',
+  },
+  en: {
+    label: 'Use current time',
+    ariaLabel: 'Use current time for meeting title',
+  },
+};
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/** Formats local `HH:mm DD/MM` timestamp matching Chrome Extension's `formatMeetingStamp` (#9486). */
+export function formatMeetingStamp(now: Date = new Date()): string {
+  const valid = Number.isNaN(now.getTime()) ? new Date() : now;
+  return `${twoDigits(valid.getHours())}:${twoDigits(valid.getMinutes())} ${twoDigits(valid.getDate())}/${twoDigits(valid.getMonth() + 1)}`;
+}
+
+/** Formats a deterministic localized quick meeting title (`vi`/`en`) with zero AI calls (#9486). */
+export function quickMeetingTitle(now: Date = new Date(), lang: MeetingLanguage = DEFAULT_MEETING_LANGUAGE): string {
+  const stamp = formatMeetingStamp(now);
+  return normalizeMeetingLanguage(lang) === 'en' ? `Meeting ${stamp}` : `Cuộc họp ${stamp}`;
+}
+
+/** Resolves `vi` or `en` for quick title generation from meeting language radios or document lang (#9486). */
+export function resolveQuickTitleLanguage(options?: {
+  meetingLangEnChecked?: boolean;
+  meetingLangViChecked?: boolean;
+  documentLang?: string | null;
+}): MeetingLanguage {
+  if (options?.meetingLangEnChecked) return 'en';
+  if (options?.meetingLangViChecked) return 'vi';
+  const docLang = options?.documentLang?.trim();
+  if (docLang && /^en(-|_|$)/i.test(docLang)) return 'en';
+  return DEFAULT_MEETING_LANGUAGE;
+}
 
 function normalizeSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
   return typeof raw === 'string' && (BUILT_IN_SUMMARY_TEMPLATES as readonly string[]).includes(raw)
     ? (raw as BuiltInSummaryTemplate)
     : DEFAULT_SUMMARY_TEMPLATE;
+}
+
+function normalizeMeetingLanguage(raw: unknown): MeetingLanguage {
+  return typeof raw === 'string' && (ALLOWED_MEETING_LANGUAGES as readonly string[]).includes(raw)
+    ? (raw as MeetingLanguage)
+    : DEFAULT_MEETING_LANGUAGE;
+}
+
+function normalizeMeetingVisibility(raw: unknown): MeetingVisibility {
+  return typeof raw === 'string' && (ALLOWED_MEETING_VISIBILITIES as readonly string[]).includes(raw)
+    ? (raw as MeetingVisibility)
+    : DEFAULT_MEETING_VISIBILITY;
 }
 
 function isValidHttpsJoinUrl(raw: string): boolean {
@@ -110,7 +167,12 @@ export function bootConsentUi(): void {
   const suggestNo = document.getElementById('suggest-no') as HTMLButtonElement;
   const agendaHint = document.getElementById('agenda-hint')!;
   const titleInput = document.getElementById('title-input') as HTMLInputElement;
+  const quickTitleBtn = document.getElementById('quick-title') as HTMLButtonElement | null;
   const summaryTemplateSelect = document.getElementById('summary-template-select') as HTMLSelectElement | null;
+  const meetingLangVi = document.getElementById('meeting-lang-vi') as HTMLInputElement | null;
+  const meetingLangEn = document.getElementById('meeting-lang-en') as HTMLInputElement | null;
+  const meetingVisAttendees = document.getElementById('meeting-vis-attendees') as HTMLInputElement | null;
+  const meetingVisOrg = document.getElementById('meeting-vis-org') as HTMLInputElement | null;
   const linkTargetsWrap = document.getElementById('link-targets-wrap');
   const projectWrap = document.getElementById('project-wrap');
   const projectSelect = document.getElementById('project-select') as HTMLSelectElement | null;
@@ -155,6 +217,13 @@ export function bootConsentUi(): void {
       errorBox.classList.add('hidden');
     }
   };
+
+  const uiLang = resolveQuickTitleLanguage({ documentLang: document.documentElement?.lang ?? null });
+  if (quickTitleBtn) {
+    const copy = QUICK_TITLE_COPY[uiLang];
+    quickTitleBtn.textContent = copy.label;
+    quickTitleBtn.setAttribute?.('aria-label', copy.ariaLabel);
+  }
 
   const renderNotice = () => {
     if (!current) return;
@@ -358,9 +427,26 @@ export function bootConsentUi(): void {
       lastAudioSource = windowSelect.value;
     }
   });
-  titleInput.addEventListener('input', () => {
+  const handleTitleInput = () => {
     lastAutoFilledTitle = null;
     setFieldInvalid(titleInput, false);
+    if (errorBox.textContent === TITLE_REQUIRED_ERROR) {
+      showError(null);
+    }
+  };
+  titleInput.addEventListener('input', handleTitleInput);
+  quickTitleBtn?.addEventListener('click', () => {
+    const lang = resolveQuickTitleLanguage({
+      meetingLangEnChecked: meetingLangEn?.checked === true,
+      meetingLangViChecked: meetingLangVi?.checked === true,
+      documentLang: document.documentElement?.lang ?? null,
+    });
+    titleInput.value = quickMeetingTitle(new Date(), lang);
+    handleTitleInput();
+    if (typeof Event === 'function' && typeof titleInput.dispatchEvent === 'function') {
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    titleInput.focus?.();
   });
   summaryTemplateSelect?.addEventListener('change', () => {
     summaryTemplateUserChanged = true;
@@ -423,9 +509,23 @@ export function bootConsentUi(): void {
     });
   });
 
+  const resetPickers = () => {
+    summaryTemplateUserChanged = false;
+    if (meetingLangVi) meetingLangVi.checked = true;
+    if (meetingLangEn) meetingLangEn.checked = false;
+    if (meetingVisAttendees) meetingVisAttendees.checked = true;
+    if (meetingVisOrg) meetingVisOrg.checked = false;
+  };
+
+  const selectedMeetingLanguage = (): MeetingLanguage =>
+    normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
+
+  const selectedMeetingVisibility = (): MeetingVisibility =>
+    normalizeMeetingVisibility(meetingVisOrg?.checked ? 'org' : meetingVisAttendees?.checked ? 'attendees' : DEFAULT_MEETING_VISIBILITY);
+
   const cancelConsent = () => {
     fallbackConfirm.checked = false;
-    summaryTemplateUserChanged = false;
+    resetPickers();
     void bridge.consentCancel();
   };
 
@@ -444,7 +544,7 @@ export function bootConsentUi(): void {
 
     if (titleInput.value.trim().length === 0) {
       setFieldInvalid(titleInput, true);
-      showError('Vui lòng nhập tên cuộc họp trước khi ghi.');
+      showError(TITLE_REQUIRED_ERROR);
       titleInput.focus?.();
       return;
     }
@@ -483,6 +583,8 @@ export function bootConsentUi(): void {
     try {
       const res = await bridge.consentStart({
         title: titleInput.value,
+        language: selectedMeetingLanguage(),
+        visibility: selectedMeetingVisibility(),
         consentMethod: consentMethod.value,
         consentAgreed: consentAgreed.checked,
         noticeLanguage: noticeLang,
@@ -497,7 +599,7 @@ export function bootConsentUi(): void {
         ...(fallbackConfirm.checked ? { allowSystemFallback: true } : {}),
       });
       if (res?.ok) {
-        summaryTemplateUserChanged = false;
+        resetPickers();
       } else if (res && !res.ok && !res.systemFallbackRequired && !current?.systemFallbackRequired) {
         showError(res.error ?? 'Không thể bắt đầu ghi cuộc họp.');
       }

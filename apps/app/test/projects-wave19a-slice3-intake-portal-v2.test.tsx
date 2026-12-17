@@ -26,6 +26,7 @@ vi.hoisted(() => {
 import { ProjectTriageCustomAnswersList } from '../src/components/projects/project-triage-custom-answers.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  PROJECT_INTAKE_IFRAME_EMBED_ENABLED,
   buildIntakeIframeEmbedSnippet,
   deriveIntakeCustomQuestionKey,
   validateIntakeCustomAnswers,
@@ -175,18 +176,90 @@ describe('Wave 19A Slice 3: Intake Forms v2 & Client Portal Milestone Progress U
     });
   });
 
-  it('escapes iframe embed attributes safely and rejects unsafe URLs', () => {
+  it('reads custom-answer keys via Object.hasOwn so prototype keys like constructor never leak', () => {
+    const questions: ProjectIntakeCustomQuestion[] = [
+      { key: 'constructor', label: 'Constructor', type: 'text', required: false },
+      { key: 'toString', label: 'ToString', type: 'url', required: false },
+      { key: 'valueOf', label: 'ValueOf', type: 'text', required: true },
+    ];
+
+    // Unanswered optional prototype keys do not throw TypeError or read Object.prototype methods.
+    const missingRequired = validateIntakeCustomAnswers(questions, {});
+    expect(missingRequired).toEqual({
+      ok: false,
+      errors: { valueOf: 'required' },
+    });
+    if (!missingRequired.ok) {
+      expect(Object.hasOwn(missingRequired.errors, 'constructor')).toBe(false);
+      expect(Object.hasOwn(missingRequired.errors, 'toString')).toBe(false);
+      expect(Object.hasOwn(missingRequired.errors, 'valueOf')).toBe(true);
+    }
+
+    // Explicitly answered prototype-named keys still validate and submit normally.
+    const answered = validateIntakeCustomAnswers(questions, {
+      constructor: 'Ludy Team',
+      toString: 'https://ludy.vn/intake',
+      valueOf: '100',
+    });
+    expect(answered).toEqual({
+      ok: true,
+      answers: [
+        { key: 'constructor', value: 'Ludy Team' },
+        { key: 'toString', value: 'https://ludy.vn/intake' },
+        { key: 'valueOf', value: '100' },
+      ],
+    });
+  });
+
+  it('aligns iframe embed helper with enforced frame-ancestors policy and safely escapes opt-in snippets', () => {
+    expect(PROJECT_INTAKE_IFRAME_EMBED_ENABLED).toBe(false);
+    expect(
+      buildIntakeIframeEmbedSnippet('https://app.ludy.vn/-/intake/abcdef123456', 'Form A'),
+    ).toBe('');
+
     const snippet = buildIntakeIframeEmbedSnippet(
       'https://app.ludy.vn/-/intake/abcdef123456',
       'Form "A" <script>&\'test\'',
+      { allowEmbed: true },
     );
     expect(snippet).toBe(
       '<iframe src="https://app.ludy.vn/-/intake/abcdef123456" title="Form &quot;A&quot; &lt;script&gt;&amp;&#39;test&#39;" width="100%" height="640" style="border:0"></iframe>',
     );
-    expect(buildIntakeIframeEmbedSnippet('javascript:alert(1)', 'Bad')).toBe('');
-    expect(buildIntakeIframeEmbedSnippet('//evil.example/intake', 'Bad')).toBe('');
-    expect(buildIntakeIframeEmbedSnippet('/\\evil.example/intake', 'Bad')).toBe('');
-    expect(buildIntakeIframeEmbedSnippet('/-/intake/a b', 'Bad')).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('javascript:alert(1)', 'Bad', { allowEmbed: true })).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('//evil.example/intake', 'Bad', { allowEmbed: true })).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('/\\evil.example/intake', 'Bad', { allowEmbed: true })).toBe('');
+    expect(buildIntakeIframeEmbedSnippet('/-/intake/a b', 'Bad', { allowEmbed: true })).toBe('');
+  });
+
+  it('renders unanswered prototype-named custom questions cleanly in PublicIntakeView without leaking Object.prototype', () => {
+    const state: PublicIntakeState = {
+      kind: 'ok',
+      view: {
+        title: 'Biểu mẫu kiểm tra prototype',
+        description: null,
+        projectName: 'Security Audit',
+        org: 'Ludy',
+        allowedFields: {
+          description: false,
+          priority: false,
+          submitterName: false,
+          submitterContact: false,
+        },
+        customQuestions: [
+          { key: 'constructor', label: 'Constructor field', type: 'text', required: false },
+          { key: 'toString', label: 'ToString field', type: 'text', required: false },
+        ],
+        expiresAt: null,
+      },
+    };
+
+    const html = renderWithIntl('en', <PublicIntakeView state={state} token={'d'.repeat(43)} />);
+    expect(html).toContain('public-intake-custom-input-constructor');
+    expect(html).toContain('public-intake-custom-input-toString');
+    expect(html).not.toContain('aria-invalid="true"');
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain('function Object()');
+    expect(html).not.toContain('function toString()');
   });
 
   it('renders custom questions in order on PublicIntakeView with required markers and typed inputs', () => {

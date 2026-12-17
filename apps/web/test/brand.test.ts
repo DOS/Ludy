@@ -200,23 +200,21 @@ describe('brand on the landing page (#1683)', () => {
       'Ludy HR',
       'Ludy eSign',
     ]);
-    expect(vi.appCards.items.map((item) => [item.name, item.agent])).toEqual([
-      ['Ludy Cộng tác', N.gm],
+    expect(vi.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
       ['Ludy Tài chính', N.finance],
+      ['Ludy Cộng tác', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
-      ['Ludy Nhân sự', N.finance],
-      ['Ludy eSign', N.gm],
-      ['Ludy AI', ''],
+      ['Ludy Nhân sự', N.gm],
+      ['Ludy Ký số', N.gm]
     ]);
-    expect(en.appCards.items.map((item) => [item.name, item.agent])).toEqual([
-      ['Ludy Teamwork', N.gm],
+    expect(en.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
       ['Ludy Finance', N.finance],
+      ['Ludy Teamwork', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
-      ['Ludy HR', N.finance],
-      ['Ludy eSign', N.gm],
-      ['Ludy AI', ''],
+      ['Ludy HR', N.gm],
+      ['Ludy eSign', N.gm]
     ]);
   });
 

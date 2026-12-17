@@ -13,8 +13,13 @@ import {
   AGENDA_PREP_DECISIONS_MAX,
   AGENDA_PREP_LINE_MAX,
   AGENDA_PREP_MAX_ITEMS,
+  ASK_QUESTION_MAX,
+  ASK_QUESTION_MIN,
   buildMinutesShareUrl,
+  buildSaveSummaryPayload,
   buildTranscriptSearchInput,
+  cleanSpeakerDisplayName,
+  foldSpeakerName,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
   MEETING_SEARCH_PAGE_MAX,
@@ -24,6 +29,15 @@ import {
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
   OPEN_ACTIONS_OFFSET_MAX,
+  RESULT_DECISION_MAX,
+  RESULT_DECISIONS_MAX,
+  RESULT_SUMMARY_MAX,
+  SECTION_TEXT_MAX,
+  SECTIONS_MAX,
+  SUMMARY_TEMPLATE_SECTIONS,
+  TRANSCRIPT_SPEAKER_MAX,
+  validateMeetingAskQuestion,
+  validateSpeakerRenameInput,
 } from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
@@ -63,6 +77,9 @@ interface ContractExports {
   AGENDA_PREP_ACTIONS_MAX: number;
   AGENDA_PREP_DECISIONS_MAX: number;
   AGENDA_PREP_LINE_MAX: number;
+  ASK_QUESTION_MAX: number;
+  ASK_QUESTION_MIN: number;
+  cleanSpeakerName: (raw: string | null | undefined) => string;
   CONSENT_NOTICE_VERSION: string;
   DIRECT_UPLOAD_MAX_BYTES: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
@@ -84,14 +101,26 @@ interface ContractExports {
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
   OPEN_ACTIONS_OFFSET_MAX: number;
+  plainSpeakerName: (text: string) => string;
+  RESULT_DECISION_MAX: number;
+  RESULT_DECISIONS_MAX: number;
+  RESULT_SUMMARY_MAX: number;
+  SECTION_TEXT_MAX: number;
+  SECTIONS_MAX: number;
+  SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
+  TRANSCRIPT_SPEAKER_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
   zActionItemDismiss: ContractSchema;
   zAgendaPrep: ContractSchema;
+  zAskInput: ContractSchema;
+  zAskMeetingLinesInput: ContractSchema;
+  zDraftReview: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zMeetingResultSave: ContractSchema;
   zMeetingSearchInput: ContractSchema;
   zMinutesLinkCreate: ContractSchema;
   zMinutesLinkCreated: ContractSchema;
@@ -100,6 +129,13 @@ interface ContractExports {
   zMinutesLinkSwitchGet: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
+  zResultPublish: ContractSchema;
+  zSpeakerName: ContractSchema;
+  zSpeakerSuggestionsInput: ContractSchema;
+  zSummarized: ContractSchema;
+  zSummaryCopy: ContractSchema;
+  zSummaryRef: ContractSchema;
+  zSummaryStatus: ContractSchema;
 }
 
 interface RecorderExports {
@@ -361,6 +397,66 @@ describe('mobile meetings constants and notice sync with contract', () => {
     expect(buildMinutesShareUrl(SERVER, { path: createdSample.path, token: createdSample.token })).toBe(
       `${SERVER}${MINUTES_PAGE_PATH}#${token}`,
     );
+
+    expect(RESULT_SUMMARY_MAX).toBe(contract.RESULT_SUMMARY_MAX);
+    expect(RESULT_DECISION_MAX).toBe(contract.RESULT_DECISION_MAX);
+    expect(RESULT_DECISIONS_MAX).toBe(contract.RESULT_DECISIONS_MAX);
+    expect(SECTION_TEXT_MAX).toBe(contract.SECTION_TEXT_MAX);
+    expect(SECTIONS_MAX).toBe(contract.SECTIONS_MAX);
+    expect(SUMMARY_TEMPLATE_SECTIONS).toEqual(contract.SUMMARY_TEMPLATE_SECTIONS);
+
+    const generalSave = buildSaveSummaryPayload({
+      meetingId: MEETING_ID,
+      template: 'general',
+      summaryText: '  Tóm tắt ngắn gọn  ',
+      sectionValues: {},
+      decisions: ['  Chốt ngân sách  ', '   '],
+      basedOn: '2026-12-10T08:00:00.000Z',
+    });
+    expect(generalSave.ok).toBe(true);
+    if (generalSave.ok) {
+      expect(contract.zMeetingResultSave.safeParse(generalSave.payload).success).toBe(true);
+    }
+
+    const briefingSave = buildSaveSummaryPayload({
+      meetingId: MEETING_ID,
+      template: 'briefing',
+      summaryText: '',
+      sectionValues: { progress: 'Xong giai đoạn 1', issues: '' },
+      decisions: ['Duyệt kế hoạch tuần tới'],
+      basedOn: null,
+    });
+    expect(briefingSave.ok).toBe(true);
+    if (briefingSave.ok) {
+      expect(contract.zMeetingResultSave.safeParse(briefingSave.payload).success).toBe(true);
+    }
+
+    expect(contract.zSummaryRef.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zSummaryStatus.safeParse({
+        meetingId: MEETING_ID,
+        enabled: false,
+        reason: 'budget',
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zSummarized.safeParse({
+        meetingId: MEETING_ID,
+        runId: FILE_ID,
+        state: 'ready',
+        errorCode: null,
+      }).success,
+    ).toBe(true);
+    expect(contract.zSummaryCopy.safeParse({ meetingId: MEETING_ID, runId: FILE_ID }).success).toBe(true);
+    expect(
+      contract.zDraftReview.safeParse({
+        meetingId: MEETING_ID,
+        confirmed: true,
+        ids: [FILE_ID],
+        transcript: 'abc123',
+      }).success,
+    ).toBe(true);
+    expect(contract.zResultPublish.safeParse({ meetingId: MEETING_ID, confirmed: true }).success).toBe(true);
   });
 });
 
@@ -651,5 +747,68 @@ describe('mobile meetings.create request body matches contract schema', () => {
       expect(idempotencyKey).toBeUndefined();
       expect(contract.zMeetingCreate.safeParse(cmd).success).toBe(true);
     }
+  });
+
+  it('keeps Ask Vy and Speaker Rename validation, cleaning, and payload schemas synchronized with @ludy/kernel-contract (Slice 3h)', async () => {
+    const contract = await loadContract();
+    const RUN_ID = '00000000-0000-4000-8000-000000000601';
+
+    expect(ASK_QUESTION_MIN).toBe(contract.ASK_QUESTION_MIN);
+    expect(ASK_QUESTION_MAX).toBe(contract.ASK_QUESTION_MAX);
+    expect(TRANSCRIPT_SPEAKER_MAX).toBe(contract.TRANSCRIPT_SPEAKER_MAX);
+
+    const validQuestion = validateMeetingAskQuestion('  Khách hàng chốt giá bao nhiêu?  ');
+    expect(validQuestion.ok).toBe(true);
+    if (!validQuestion.ok) return;
+    expect(
+      contract.zAskInput.safeParse({ meetingId: MEETING_ID, question: validQuestion.question }).success,
+    ).toBe(true);
+    expect(
+      contract.zAskMeetingLinesInput.safeParse({ meetingId: MEETING_ID, question: validQuestion.question }).success,
+    ).toBe(true);
+    expect(contract.zAskInput.safeParse({ meetingId: MEETING_ID, question: 'ngắn' }).success).toBe(false);
+
+    expect(contract.zSpeakerSuggestionsInput.safeParse({ meetingId: MEETING_ID, runId: RUN_ID }).success).toBe(true);
+
+    const speakerSamples = [
+      '  Trần   Thị  Lan  ',
+      'Anh\u200b Minh\u202e (Khách)',
+      '   \u0000\u200b   ',
+      'Nguyễn Văn Đạt',
+      '😀'.repeat(80),
+      '😀'.repeat(81),
+    ];
+    for (const sample of speakerSamples) {
+      expect(cleanSpeakerDisplayName(sample)).toBe(contract.cleanSpeakerName(sample));
+      expect(foldSpeakerName(sample)).toBe(contract.plainSpeakerName(sample));
+    }
+
+    const validatedSpeaker = validateSpeakerRenameInput({
+      oldLabel: 'Người nói 1',
+      rawName: '  Anh\u200b  Minh (Khách) ',
+      existingLabels: ['Người nói 1', 'Trần Thị Lan'],
+    });
+    expect(validatedSpeaker).toEqual({
+      ok: true,
+      newName: 'Anh Minh (Khách)',
+      requiresMergeConfirm: false,
+    });
+    if (!validatedSpeaker.ok) return;
+
+    expect(
+      contract.zSpeakerName.safeParse({
+        meetingId: MEETING_ID,
+        label: 'Người nói 1',
+        name: validatedSpeaker.newName,
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zSpeakerName.safeParse({
+        meetingId: MEETING_ID,
+        label: 'Người nói 1',
+        name: 'Trần Thị Lan',
+        confirmMerge: true,
+      }).success,
+    ).toBe(true);
   });
 });

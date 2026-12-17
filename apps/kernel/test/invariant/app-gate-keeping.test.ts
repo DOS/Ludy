@@ -87,6 +87,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'notes.todo_feed.revoke',
       'notes.todo_feed.revoke_for_member',
       'notes.trash.empty',
+      'projects.calendar_feed.revoke',
       'projects.intake_form.revoke',
       'social.calendar_feed.revoke',
       'social.chat_alert.reseal',
@@ -94,7 +95,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), and sign.anchor.record (#9180 -> #9230) graduated.
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), and sign.anchor.record (#9180 -> #9230) graduated.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',

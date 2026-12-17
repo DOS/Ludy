@@ -433,6 +433,7 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
+import { projectCalendarFeed, renderProjectCalendarFeedIcs } from './projects-calendar-feed.ts';
 import {
   BIO_HITS_PER_MINUTE,
   BIO_IMAGE_MAX_CONCURRENT_READS,
@@ -2660,7 +2661,8 @@ export function createHttpApp(deps: HttpDeps) {
   const socialFeeds = runtime.installed('social');
   const bookingFeeds = runtime.installed('crm');
   const todoFeeds = runtime.installed('notes');
-  if (socialFeeds || bookingFeeds || todoFeeds) {
+  const projectFeeds = runtime.installed('projects');
+  if (socialFeeds || bookingFeeds || todoFeeds || projectFeeds) {
     const calendarFeedLimit = deps.calendarFeedLimit ?? new RateLimiter({ perMinute: CALENDAR_FEED_HITS_PER_MINUTE });
     app.get('/cal/:file', async (c) => {
       const decision = calendarFeedLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
@@ -2675,6 +2677,7 @@ export function createHttpApp(deps: HttpDeps) {
         const token = file.endsWith('.ics') ? file.slice(0, -4) : null;
         const now = new Date();
         let ics: string | null = null;
+        let isProjectFeed = false;
         if (token && socialFeeds) {
           const feed = await calendarFeed(runtime, token);
           if (feed) ics = renderIcs(feed, appUrl(config), now, config.BRAND_NAME);
@@ -2687,8 +2690,19 @@ export function createHttpApp(deps: HttpDeps) {
           const feed = await notesTodoFeed(runtime, token);
           if (feed) ics = renderTodoFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
         }
+        if (token && ics === null && projectFeeds) {
+          const feed = await projectCalendarFeed(runtime, token);
+          if (feed) {
+            ics = renderProjectCalendarFeedIcs(feed, appUrl(config), now, config.BRAND_NAME);
+            isProjectFeed = true;
+          }
+        }
         if (ics === null) return c.text('Không tìm thấy lịch này', 404, headers);
-        return c.body(ics, 200, { ...headers, 'content-type': 'text/calendar; charset=utf-8' });
+        return c.body(ics, 200, {
+          ...headers,
+          ...(isProjectFeed ? { 'cache-control': 'private, no-store' } : {}),
+          'content-type': 'text/calendar; charset=utf-8',
+        });
       } catch (error) {
         return problem(c, error);
       }

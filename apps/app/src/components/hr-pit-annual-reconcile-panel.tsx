@@ -21,7 +21,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, Empty, ErrorText, LoadError, MoneyText, TableSkeleton } from './ui.tsx';
+import { HrHubSkeleton } from './hr/hr-skeletons.tsx';
+import { DataTable, Empty, ErrorText, LoadError, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -319,12 +320,21 @@ export function HrPitAnnualReconcilePanel({
       {queryError && <ErrorText>{errorMessage(queryError)}</ErrorText>}
       {explainError && <ErrorText>{errorMessage(explainError)}</ErrorText>}
 
-      {isPending && !data && <TableSkeleton columns={9} rows={6} />}
+      {isPending && !data && (
+        <HrHubSkeleton
+          columns={7}
+          rows={6}
+          hasReadinessBanner
+          hasStatStrip
+          hasToolbar={false}
+          testId="hr-pit-annual-reconcile-skeleton"
+        />
+      )}
 
       {data && (
         <div className="space-y-4">
           <div
-            className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+            className="space-y-2 rounded-lg bg-muted/30 p-3 text-xs"
             data-testid="hr-pit-annual-summary-banner"
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -419,6 +429,7 @@ export function HrPitAnnualReconcilePanel({
           ) : (
             <div data-testid="hr-pit-annual-table">
               <DataTable
+                scrollFade
                 stacked
                 head={[
                   t('cols.month'),
@@ -472,7 +483,7 @@ export function HrPitAnnualReconcilePanel({
 
           {explainResult && (
             <div
-              className="space-y-3 rounded-lg border border-border bg-muted/20 p-4"
+              className="space-y-3 rounded-lg bg-muted/30 p-4"
               data-testid="hr-pit-annual-explain-box"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -499,7 +510,7 @@ export function HrPitAnnualReconcilePanel({
                   </ul>
                 </div>
               )}
-              <p className="text-xs text-subtle-foreground">{t('ai.advisoryNote')}</p>
+              <p className="text-xs text-muted-foreground">{t('ai.advisoryNote')}</p>
             </div>
           )}
         </div>
