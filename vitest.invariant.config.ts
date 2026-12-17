@@ -29,7 +29,7 @@ const maxWorkers = isCi ? Math.min(CI_INVARIANT_WORKERS, Math.max(1, availablePa
 
 // `--shard=i/n` (protected.yml) by measured time rather than vitest's hash of the file name (invariant-shards.mjs). Every
 // shard plans over the same full list, so each file runs in exactly one shard.
-class InvariantSequencer extends BaseSequencer {
+export class InvariantSequencer extends BaseSequencer {
   override async shard(specs: TestSpecification[]): Promise<TestSpecification[]> {
     const shard = this.ctx.config.shard;
     if (!shard) return specs;

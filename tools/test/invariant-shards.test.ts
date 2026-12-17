@@ -99,3 +99,27 @@ describe('invariant shard plan', () => {
     });
   });
 });
+
+describe('vitest.invariant.config.ts', () => {
+  it('runs the parallel and serial projects and shards every file once through its sequencer', async () => {
+    const mod = await import('../../vitest.invariant.config.ts');
+    const config = mod.default as { test: { projects: { test: { name: string; include: string[]; exclude: string[] } }[] } };
+    const projects = config.test.projects.map((p) => p.test);
+    expect(projects.map((p) => p.name)).toEqual(['invariant', 'invariant-serial']);
+    const serial = projects[1]!.include;
+    expect(serial.length).toBeGreaterThan(0);
+    expect(projects[0]!.exclude).toEqual(expect.arrayContaining(serial));
+
+    const files = invariantTestFiles(ROOT);
+    const serialSet = new Set(serial);
+    const specs = files.map((f) => ({ moduleId: `${ROOT}${f}`, project: { name: serialSet.has(f) ? 'invariant-serial' : 'invariant' } }));
+    const seen: string[] = [];
+    for (let index = 1; index <= 4; index++) {
+      const sequencer = new mod.InvariantSequencer({ config: { root: ROOT.replace(/\/$/, ''), shard: { index, count: 4 } } } as never);
+      const mine = (await sequencer.shard(specs as never)) as unknown as typeof specs;
+      expect(mine.length).toBeGreaterThan(0);
+      for (const s of mine) seen.push(s.moduleId);
+    }
+    expect(seen.sort()).toEqual(specs.map((s) => s.moduleId).sort());
+  });
+});
