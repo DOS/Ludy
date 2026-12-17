@@ -24,6 +24,7 @@ import {
 const OVERVIEW_OKR_MAX_ITEMS = 4;
 
 function goalPriorityBucket(goal: ProjectGoalView): number {
+  if (goal.status === 'achieved') return 7;
   if (goal.staleCheckin) {
     if (goal.health === 'off_track') return 0;
     if (goal.health === 'at_risk' || goal.status === 'at_risk') return 1;
@@ -114,9 +115,11 @@ export function OverviewOkrCard({
     return null;
   }
 
-  const staleCount = activeGoals.filter((goal) => goal.staleCheckin).length;
+  const staleCount = activeGoals.filter((goal) => goal.status !== 'achieved' && goal.staleCheckin).length;
   const attentionCount = activeGoals.filter(
-    (goal) => goal.health === 'off_track' || goal.health === 'at_risk' || goal.status === 'at_risk',
+    (goal) =>
+      goal.status !== 'achieved' &&
+      (goal.health === 'off_track' || goal.health === 'at_risk' || goal.status === 'at_risk'),
   ).length;
   const goalsHref = `/${encodeURIComponent(slug)}/projects?tab=goals`;
 

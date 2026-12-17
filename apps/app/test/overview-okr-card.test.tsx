@@ -430,6 +430,7 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
       makeGoal({ id: g4Id, title: 'Tối ưu onboarding', status: 'active', health: 'on_track', computedProgressPct: '30' }),
     ]);
 
+    state.currentOrg = 'acme-vn';
     const html = renderToStaticMarkup(wrap('vi', <OverviewOkrCard slug="acme-vn" bootstrapSettled />));
     expect(html).toContain('data-testid="overview-okr-card"');
     expect(html).toContain('Mục tiêu &amp; Check-in tuần này');
@@ -690,5 +691,66 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     expect(onClose).not.toHaveBeenCalled();
     expect(currentGoal.health).toBe('on_track');
     expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')).not.toBeNull();
+  });
+
+  it('does not close a newly opened dialog for Goal B when Goal A check-in resolves after closing Goal A', async () => {
+    const goalA = makeGoal({
+      id: '00000000-0000-4000-8000-000000000061',
+      title: 'Goal A',
+      staleCheckin: true,
+      health: 'off_track',
+    });
+    const goalB = makeGoal({
+      id: '00000000-0000-4000-8000-000000000062',
+      title: 'Goal B',
+      staleCheckin: false,
+      health: 'at_risk',
+    });
+    const updatedGoalA: ProjectGoalView = {
+      ...goalA,
+      health: 'on_track',
+      staleCheckin: false,
+    };
+
+    seedGoals(true, [goalA, goalB]);
+    state.queryHandlers.set('projects.goal.checkins', async (input: unknown) => {
+      const goalId = (input as { goalId?: string } | undefined)?.goalId ?? goalA.id;
+      return { goalId, checkins: [] };
+    });
+    const deferredCheckinA = createDeferred<ProjectGoalMutateResult>();
+    state.mutationHandlers.set('projects.goal.checkin', () => deferredCheckinA.promise);
+
+    const { container } = await mountCard({ slug: 'org-a', bootstrapSettled: true });
+    await click(container.querySelector(`[data-testid="overview-okr-checkin-${goalA.id}"]`));
+    expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')?.textContent).toContain('Goal A');
+
+    // Submit Goal A check-in (remains in flight)
+    const formA = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    await act(async () => {
+      formA?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    // User cancels Goal A dialog and opens Goal B dialog with a draft note
+    const cancelBtn = Array.from(container.querySelectorAll('[data-testid="project-goal-checkin-dialog"] button')).find(
+      (btn) => btn.textContent === 'Hủy',
+    ) ?? null;
+    await click(cancelBtn);
+    expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')).toBeNull();
+
+    await click(container.querySelector(`[data-testid="overview-okr-checkin-${goalB.id}"]`));
+    expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')?.textContent).toContain('Goal B');
+    await typeValue(container.querySelector('[data-testid="project-goal-checkin-note"]'), 'Ghi chú đang nhập cho B');
+
+    // Resolve Goal A check-in: cache patches Goal A, but Goal B dialog stays open with its note intact
+    await act(async () => {
+      deferredCheckinA.resolve({ goalId: goalA.id, goal: updatedGoalA });
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')?.textContent).toContain('Goal B');
+    expect((container.querySelector('[data-testid="project-goal-checkin-note"]') as FakeDomNode).value).toBe(
+      'Ghi chú đang nhập cho B',
+    );
+    expect(container.querySelector(`[data-testid="overview-okr-stale-${goalA.id}"]`)).toBeNull();
   });
 });

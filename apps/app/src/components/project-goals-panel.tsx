@@ -2,7 +2,7 @@
 // Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
 import { useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
 import {
@@ -505,6 +505,13 @@ function ProjectGoalCheckinDialogBody({
   activeSlugRef.current = orgSlug ?? readLiveOrgSlug() ?? '';
   const goalIdRef = useRef<string | null>(goal.id);
   goalIdRef.current = goal.id;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>(goal.health);
   const [checkinCurrentValue, setCheckinCurrentValue] = useState(goal.currentValue ?? '');
@@ -574,19 +581,22 @@ function ProjectGoalCheckinDialogBody({
         ) {
           return;
         }
-        setCheckinHealth(res.goal.health);
-        setCheckinCurrentValue(res.goal.currentValue ?? '');
-        setCheckinManualPct(res.goal.manualProgressPct);
-        setCheckinNote('');
-        setCheckinDraftMeta(null);
         patchGoalInListCache(overviewGoalsKey, res.goal, context?.observedOverviewEntry ?? null);
         patchGoalInListCache(panelGoalsKey, res.goal, context?.observedPanelEntry ?? null);
-        onGoalUpdated?.(res.goal);
-        if (closeOnSuccess) {
-          onClose();
+        if (mountedRef.current) {
+          setCheckinHealth(res.goal.health);
+          setCheckinCurrentValue(res.goal.currentValue ?? '');
+          setCheckinManualPct(res.goal.manualProgressPct);
+          setCheckinNote('');
+          setCheckinDraftMeta(null);
+          onGoalUpdated?.(res.goal);
+          if (closeOnSuccess) {
+            onClose();
+          }
         }
         await invalidateGoalQueries();
         if (
+          !mountedRef.current ||
           getCacheEpoch(queryClient) !== originEpoch ||
           (originOrg && !isSameOrgContext(originOrg, activeSlugRef))
         ) {
@@ -607,6 +617,7 @@ function ProjectGoalCheckinDialogBody({
         const originOrg = context?.originOrg ?? '';
         const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
         if (
+          !mountedRef.current ||
           goalIdRef.current !== res.goalId ||
           getCacheEpoch(queryClient) !== originEpoch ||
           (originOrg && !isSameOrgContext(originOrg, activeSlugRef))
