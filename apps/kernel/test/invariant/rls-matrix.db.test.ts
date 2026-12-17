@@ -217,6 +217,8 @@ const PENDING_TABLES = new Set<string>([
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
+  // #9539 Step 0 (Wave 25 Slice 1; Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read. Lands before its table.
+  'ludy_projects.project_expense',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -440,6 +442,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_comms_read', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_thread', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
@@ -825,6 +828,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_comms_read',
   'ludy_projects.project_comms_thread',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
@@ -841,6 +845,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_meta_field_value',
@@ -864,6 +869,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_comms_read', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_thread', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -8054,6 +8060,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           project_id: project.id,
           cycle_id: cycle.id,
           task_id: task.id,
+        },
+      };
+    },
+  },
+  // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_expense': {
+    update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          category: 'software',
+          title: `RLS matrix expense ${tag()}`,
+          vendor_name: 'RLS Vendor',
+          incurred_on: '2026-12-01',
+          amount: '500000.0000',
+          currency: 'VND',
+          billable: 'false',
+          note: 'RLS matrix expense',
+          created_by: o.owner,
         },
       };
     },
