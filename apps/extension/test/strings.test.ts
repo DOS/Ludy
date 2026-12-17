@@ -34,11 +34,21 @@ describe('popup strings', () => {
     expect(VIETNAMESE.connectedCountdown).toContain('{seconds}');
   });
 
-  it('has clear reopen hint wording for first-use activeTab in both languages (#3742)', () => {
+  it('has clear reopen hint wording for first-use activeTab in both languages (#3742, #9537)', () => {
     expect(ENGLISH.clipReopenRequired).toMatch(/toolbar/i);
     expect(ENGLISH.clipReopenRequired).toMatch(/reopen/i);
     expect(VIETNAMESE.clipReopenRequired).toMatch(/thanh công cụ/);
     expect(VIETNAMESE.clipReopenRequired).toMatch(/mở lại/);
+    expect(ENGLISH.meetingsReopenRequired).toMatch(/reopen/i);
+    expect(VIETNAMESE.meetingsReopenRequired).toMatch(/mở lại/);
+    expect(ENGLISH.starting).toBe('Starting...');
+    expect(VIETNAMESE.starting).toBe('Đang bắt đầu...');
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.starting).not.toContain('\u2014');
+      expect(strings.meetingsReopenRequired).not.toContain('\u2014');
+      expect(strings.videoMissing).not.toContain('\u2014');
+      expect(strings.videoMissing.length).toBeGreaterThan(0);
+    }
   });
 
   it('the consent step has its method choices and the confirmation in both languages', () => {
