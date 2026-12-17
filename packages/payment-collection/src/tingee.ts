@@ -31,7 +31,7 @@ const VIETNAM_OFFSET_MS = 7 * 3_600_000;
 export const TINGEE_WEBHOOK_REPLAY_WINDOW_MS = 5 * 60_000;
 
 const TINGEE_SIGNATURE_HEX = /^[0-9a-fA-F]{128}$/;
-const POSITIVE_DECIMAL_AMOUNT = /^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/;
+const POSITIVE_DECIMAL_AMOUNT = /^(?:(?:0\.(?=\d{1,2}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,2})?))$/;
 
 export interface TingeeCollectionOptions {
   fetch: Fetch;

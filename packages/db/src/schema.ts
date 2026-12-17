@@ -893,7 +893,7 @@ export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
 export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
 export const VIRTUAL_ACCOUNT_STATUSES = ['active', 'closed'] as const;
 export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
-export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored'] as const;
+export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
 export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
 
 export type PaymentCollectionIntentTable = Refine<

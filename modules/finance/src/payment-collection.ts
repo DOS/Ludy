@@ -3,7 +3,6 @@
 // All state mutations run through Runtime.execute(). Verified inbound webhooks update intent tracking
 // and create a pending receipt-voucher proposal; human approval is required to post journal entries.
 import { randomUUID } from 'node:crypto';
-import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   VOUCHER_COMMAND,
@@ -26,6 +25,13 @@ import type { FinanceCommandList, FinanceQueryList } from './intake.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
+  'PERIOD_LOCKED',
+  'ACCOUNT_NOT_FOUND',
+  'ACCOUNT_INACTIVE',
+  'LEGAL_ENTITY_REQUIRED',
+  'VOUCHER_INVALID',
+]);
 
 function toIntentView(row: {
   id: string;
@@ -207,6 +213,17 @@ const assignVa = defineCommand({
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
       throw new DomainError('INVALID_AMOUNT', 422, 'So tien du kien phai lon hon 0');
     }
+    const existingActive = await ctx.trx
+      .selectFrom('ludy_finance.virtual_account_assignment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', input.provider)
+      .where('account_number', '=', input.accountNumber)
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (existingActive) {
+      throw new DomainError('CONFLICT', 409, 'So tai khoan ao dang hoat dong');
+    }
     const id = randomUUID();
     const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const row = await ctx.trx
@@ -254,6 +271,7 @@ const closeVa = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.vaAssignmentId)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Khong tim thay tai khoan ao');
@@ -271,8 +289,12 @@ const closeVa = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.vaAssignmentId)
+      .where('status', '=', 'active')
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!updated) {
+      return toVaView(existing);
+    }
 
     ctx.audit({ va_assignment_id: updated.id, status: updated.status });
     return toVaView(updated);
@@ -332,19 +354,50 @@ const recordWebhookPayment = defineCommand({
     if (!inserted) {
       const existing = await ctx.trx
         .selectFrom('ludy_finance.payment_collection_webhook_event')
-        .select(['id', 'intent_id', 'va_assignment_id', 'proposal_id', 'processing_status'])
+        .select(['id', 'intent_id', 'va_assignment_id', 'proposal_id', 'processing_status', 'reference_id'])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('external_tx_id', '=', input.externalTxId)
+        .forUpdate()
         .executeTakeFirstOrThrow();
+
+      let retriedProposalId = existing.proposal_id;
+      let retriedStatus = existing.processing_status;
+      if (retriedProposalId === null) {
+        const vnDate = new Date(paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+        const description = `Thu tien ${input.provider} ${existing.reference_id ?? input.externalTxId}`.slice(0, 300);
+        const voucherRequest = {
+          type: 'bank_credit' as const,
+          date: vnDate,
+          cashAccount: '1121',
+          description,
+          lines: [{ account: '3388', amount: paidAmount.toString(), description }],
+        };
+        const retryAttempt = await ctx.tryRun<{ proposalId: string }>(
+          'kernel.proposal.request_system',
+          { command: VOUCHER_COMMAND, input: voucherRequest },
+          { recover: (refusal) => RECOVERABLE_PROPOSAL_REFUSALS.has(refusal.code) },
+        );
+        if (retryAttempt.status === 'ok') {
+          retriedProposalId = retryAttempt.value.proposalId;
+          retriedStatus = existing.intent_id !== null || existing.va_assignment_id !== null ? 'matched' : 'unmatched';
+          await ctx.trx
+            .updateTable('ludy_finance.payment_collection_webhook_event')
+            .set({ proposal_id: retriedProposalId, processing_status: retriedStatus })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .execute();
+        }
+      }
+
       return {
         eventId: existing.id,
         duplicate: true,
-        matched: existing.processing_status === 'matched',
+        matched: retriedStatus === 'matched',
         intentId: existing.intent_id,
         vaAssignmentId: existing.va_assignment_id,
-        proposalId: existing.proposal_id,
-        processingStatus: existing.processing_status,
+        proposalId: retriedProposalId,
+        processingStatus: retriedStatus,
       };
     }
 
@@ -410,13 +463,12 @@ const recordWebhookPayment = defineCommand({
     }
 
     const matched = matchedIntentId !== null || matchedVaId !== null;
-    const processingStatus = matched ? 'matched' : 'unmatched';
 
-    // File a real, approvable finance.voucher.record proposal via kernel.proposal.request_system inside a SAVEPOINT
-    // so a period lock or account setup error never rolls back the logged payment event or intent update.
+    // File a real, approvable finance.voucher.record proposal via ctx.tryRun('kernel.proposal.request_system', ...).
+    // Expected domain refusals (e.g. PERIOD_LOCKED, ACCOUNT_INACTIVE) are recovered with processing_status = 'needs_review';
+    // transient DB errors propagate so the webhook returns 500 and the provider retries.
     // Human approval is always required to post any journal entry (zero automatic ledger posting).
     const vnDate = new Date(paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
-    const amountNormalized = paidAmount.toDecimalPlaces(2).toString();
     const description = `Thu tien ${input.provider} ${matchedReferenceId ?? input.externalTxId}`.slice(0, 300);
     const voucherRequest = {
       type: 'bank_credit' as const,
@@ -427,27 +479,22 @@ const recordWebhookPayment = defineCommand({
       lines: [
         {
           account: matchedPartyId ? '131' : '3388',
-          amount: amountNormalized,
+          amount: paidAmount.toString(),
           description,
         },
       ],
     };
 
-    let proposalId: string | null = null;
-    let proposalSkippedReason: string | null = null;
-    await sql`SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
-    try {
-      const created = (await ctx.run('kernel.proposal.request_system', {
-        command: VOUCHER_COMMAND,
-        input: voucherRequest,
-      })) as { proposalId: string };
-      proposalId = created.proposalId;
-      await sql`RELEASE SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
-    } catch (error) {
-      await sql`ROLLBACK TO SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
-      await sql`RELEASE SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
-      proposalSkippedReason = error instanceof DomainError ? error.code : 'PROPOSAL_FAILED';
-    }
+    const proposalAttempt = await ctx.tryRun<{ proposalId: string }>(
+      'kernel.proposal.request_system',
+      { command: VOUCHER_COMMAND, input: voucherRequest },
+      { recover: (refusal) => RECOVERABLE_PROPOSAL_REFUSALS.has(refusal.code) },
+    );
+
+    const proposalId = proposalAttempt.status === 'ok' ? proposalAttempt.value.proposalId : null;
+    const proposalSkippedReason = proposalAttempt.status === 'refused' ? proposalAttempt.refusal.code : null;
+    const processingStatus =
+      proposalAttempt.status === 'refused' ? 'needs_review' : matched ? 'matched' : 'unmatched';
 
     await ctx.trx
       .updateTable('ludy_finance.payment_collection_webhook_event')

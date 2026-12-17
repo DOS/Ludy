@@ -21,7 +21,7 @@ export const SANDBOX_COLLECTION_SECRET = JSON.stringify({
 });
 
 const SANDBOX_SIGNATURE_HEX = /^[0-9a-fA-F]{128}$/;
-const POSITIVE_DECIMAL_AMOUNT = /^(?:(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/;
+const POSITIVE_DECIMAL_AMOUNT = /^(?:(?:0\.(?=\d{1,2}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,2})?))$/;
 
 export interface SandboxCollectionOptions {
   baseUrl?: string;

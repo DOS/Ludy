@@ -21,7 +21,7 @@ export type VirtualAccountScopeKindKey = z.infer<typeof zVirtualAccountScopeKind
 export const zVirtualAccountStatus = z.enum(['active', 'closed']);
 export type VirtualAccountStatusKey = z.infer<typeof zVirtualAccountStatus>;
 
-export const zPaymentCollectionWebhookStatus = z.enum(['received', 'matched', 'unmatched', 'ignored']);
+export const zPaymentCollectionWebhookStatus = z.enum(['received', 'matched', 'unmatched', 'ignored', 'needs_review']);
 export type PaymentCollectionWebhookStatusKey = z.infer<typeof zPaymentCollectionWebhookStatus>;
 
 // Positive decimal string with up to 15 integer digits and up to 2 decimal places; never JS numbers for money.

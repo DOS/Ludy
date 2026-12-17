@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.payment_collection_webhook_event (
   paid_at timestamptz NOT NULL,
   signature_sha512 text NOT NULL CHECK (pg_catalog.length(signature_sha512) = 128),
   raw_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
-  processing_status text NOT NULL DEFAULT 'received' CHECK (processing_status IN ('received', 'matched', 'unmatched', 'ignored')),
+  processing_status text NOT NULL DEFAULT 'received' CHECK (processing_status IN ('received', 'matched', 'unmatched', 'ignored', 'needs_review')),
   proposal_id uuid,
   received_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
