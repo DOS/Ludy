@@ -18,6 +18,11 @@ export const crmManifest = defineModule({
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
       deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),
       dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
+      // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548):
+      // connector API keys stay sealed in definer-only enrichment_connector_secret; external proposals stage tainted candidates.
+      enrichment_connector: columns(['org_id', 'id', 'preset', 'name', 'endpoint_url', 'auth_mode', 'auth_header_name', 'masked_key_suffix', 'enabled', 'last_tested_at', 'last_test_status', 'last_error_code', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      enrichment_connector_secret: columns(['org_id', 'id', 'connector_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      enrichment_external_proposal: columns(['org_id', 'id', 'party_id', 'connector_id', 'source', 'field', 'tainted', 'actor_origin', 'ai_grant_id', 'status', 'created_by', 'decided_by', 'decided_at', 'created_at', 'updated_at'], { source_label: 'pii', proposed_value: 'pii' }),
       enrichment_run: columns(['org_id', 'id', 'trigger_kind', 'status', 'requested_limit', 'include_mst', 'include_website', 'scanned_count', 'mst_hit_count', 'website_hit_count', 'logo_hit_count', 'suggestion_count', 'error_count', 'stop_reason', 'results', 'created_by', 'created_at', 'started_at', 'finished_at']),
       enrichment_schedule: columns(['org_id', 'id', 'cadence', 'next_run_at', 'last_run_at', 'last_run_id', 'updated_by', 'created_at', 'updated_at']),
       event_type: columns(['org_id', 'id', 'slug', 'title', 'description', 'duration_min', 'buffer_before_min', 'buffer_after_min', 'min_notice_min', 'horizon_days', 'daily_limit', 'location_kind', 'location_value', 'host_user_id', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at', 'assignment', 'co_host_user_ids', 'due_back_days']),
@@ -58,6 +63,8 @@ export const crmManifest = defineModule({
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },

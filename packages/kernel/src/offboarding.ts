@@ -282,6 +282,9 @@ export const EXPORT_TABLES = {
   'crm.import_batch': { from: 'ludy_crm.import_batch', omit: [] },
   // Import rows are temporary staging (a commit, a cancel or the 7-day expiry deletes them): an org that offboards with a staged import carries that file's names and contacts in its copy.
   'crm.import_row': { from: 'ludy_crm.import_row', omit: [] },
+  // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548); sealed keys stay in ludy_crm.enrichment_connector_secret.
+  'crm.enrichment_connector': { from: 'ludy_crm.enrichment_connector', omit: [] },
+  'crm.enrichment_external_proposal': { from: 'ludy_crm.enrichment_external_proposal', omit: [] },
   // Ads (#2217, ADR-0040): the org's ad accounts, the daily figures their platforms reported and the sync runs. They hold
   // no credential (that is ludy_kernel.credential, which no export reads) and no personal data; the keyed hashes of the Meta user who granted a connection (granted_by_hash, write_granted_by_hash) are
   // the deployment's, not the org's, and stay out.

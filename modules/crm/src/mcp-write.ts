@@ -8,6 +8,7 @@ import { zDyBundleItems, zMcpDealUpdate, zMcpProposeBundleInput } from '@ludy/ke
 import { bookingLinkDeal, bookingMarkNoShow } from './bookings.ts';
 import { dealCreate, dealMove, dealUpdateByGrant } from './deals.ts';
 import { stageDyBundleRow } from './dy-bundles.ts';
+import { mcpEnrichmentProposeExternal } from './enrichment-connectors.ts';
 import { nextStepDone, nextStepSnooze } from './next-steps.ts';
 import { quoteRevise, quoteSave } from './quotes.ts';
 
@@ -38,6 +39,7 @@ export const mcpNextStepDone = twin('crm.mcp.next_step_done', nextStepDone);
 export const mcpNextStepSnooze = twin('crm.mcp.next_step_snooze', nextStepSnooze);
 export const mcpBookingMarkNoShow = twin('crm.mcp.booking_mark_no_show', bookingMarkNoShow);
 export const mcpBookingLinkDeal = twin('crm.mcp.booking_link_deal', bookingLinkDeal);
+export { mcpEnrichmentProposeExternal };
 
 export const mcpDyBundleStage = defineCommand({
   name: 'crm.mcp.dy_bundle_stage',
@@ -80,4 +82,4 @@ export const mcpDyBundleStage = defineCommand({
   },
 });
 
-export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal, mcpDyBundleStage];
+export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal, mcpDyBundleStage, mcpEnrichmentProposeExternal];

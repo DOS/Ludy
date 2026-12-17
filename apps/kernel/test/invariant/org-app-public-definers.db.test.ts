@@ -66,21 +66,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
   ],
   [
-    'ludy_crm.enrichment_connector_secret_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert to seal BYO connector credentials (#9548)',
-    { reason: '#9548 (CRM BYO external enrichment connector secret seal definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.enrichment_connector_secret_get(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and active org member role, limiting non-admin members to enabled connectors); only reachable after Runtime enforces MODULE_OFF and CRM entitlement for BYO lookup/test (#9548)',
-    { reason: '#9548 (CRM BYO external enrichment connector secret read definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_crm.enrichment_connector_secret_drop(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.delete (#9548)',
-    { reason: '#9548 (CRM BYO external enrichment connector secret drop definer, Step 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
     'ludy_messenger.caller_org_role()',
     'sealed-context RLS helper reading the authenticated caller role from tenant_member using ctx_org_id and ctx_user_id only; never bypasses MODULE_OFF (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
@@ -275,6 +260,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.launch_commitments_of(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
   ['ludy_ads.launch_request_retry(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_crm.enrichment_connector_secret_drop(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert or crm.enrichment.connector.remove to drop sealed BYO connector credentials (#9548)'],
+  ['ludy_crm.enrichment_connector_secret_get(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and active org member role, limiting non-admin members to enabled connectors); only reachable after Runtime enforces MODULE_OFF and CRM entitlement for BYO lookup/test via crm.enrichment.connector.execution_context (#9548)'],
+  ['ludy_crm.enrichment_connector_secret_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert to seal BYO connector credentials (#9548)'],
   ['ludy_email.chat_opt_out_suppress(uuid,uuid)', 'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],

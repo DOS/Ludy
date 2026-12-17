@@ -386,6 +386,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_payment_collection.sql',
       // #9551 (Slice 2 Target Accounts & Sales Revenue Targets): org_purge restates the full table list adding ludy_crm.party_profile and ludy_crm.sales_target ahead of ludy_crm.party_attention_seen.
       'ludy_crm_targets_and_profiles.sql',
+      // #9548 (BYO external enrichment connectors & proposals): org_purge restates the full table list adding ludy_crm.enrichment_external_proposal, enrichment_connector_secret, and enrichment_connector.
+      'ludy_crm_enrichment_connector.sql',
       // #9313 (Event-driven Dy action bundles): org_purge restates the full table list adding ludy_crm.dy_action_bundle ahead of ludy_crm.deal, preserving the meetings translation policy intact.
       'ludy_kernel_dy_bundle_wake_and_queues.sql',
     ]);

@@ -31,13 +31,11 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only) and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
-// #9548 (Step 0): ludy_crm.enrichment_external_proposal allows INSERT-only staging of pending tainted external enrichment proposals under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 // #9552 (Step 0): ludy_crm.company_dossier allows narrow UPDATE-only appending of tainted mcpResearch findings inside public_verified under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
 const ENGAGE_TABLES_PENDING: readonly string[] = [
   'ludy_crm.company_dossier',
-  'ludy_crm.enrichment_external_proposal',
 ];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
@@ -240,10 +238,10 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
       const pendingCallers: readonly string[] = [
         'ludy_crm.company_dossier_guard()',
-        'ludy_crm.enrichment_external_proposal_guard()',
       ];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
+        'ludy_crm.enrichment_external_proposal_guard()',
         'ludy_email.chat_opt_out_suppress(uuid,uuid)',
         'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
@@ -823,9 +821,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     });
   });
 
-  it('lets ludy.engage.write insert only pending tainted mcp_external proposals into ludy_crm.enrichment_external_proposal when present, never UPDATE/DELETE/forge status (#9548)', async () => {
-    const exists = (await q<{ ok: boolean }>(`SELECT pg_catalog.to_regclass('ludy_crm.enrichment_external_proposal') IS NOT NULL AS ok`)).rows[0]?.ok === true;
-    if (!exists) return;
+  it('lets ludy.engage.write insert only pending tainted mcp_external proposals into ludy_crm.enrichment_external_proposal, never UPDATE/DELETE/forge status (#9548)', async () => {
     const existingId = randomUUID();
     await q(
       `INSERT INTO ludy_crm.enrichment_external_proposal

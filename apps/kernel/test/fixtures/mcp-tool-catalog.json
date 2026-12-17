@@ -2284,6 +2284,30 @@
       "outputSchemaSha256": "ccb8dd8a98d9ccdbb2b157aa3ffa9e714c41f5584b618746768e752e4678addc"
     },
     {
+      "name": "ludy_enrichment_propose_external",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "field",
+        "partyId",
+        "proposedValue",
+        "sourceLabel"
+      ],
+      "required": [
+        "field",
+        "partyId",
+        "proposedValue"
+      ],
+      "inputSchemaSha256": "092b9a7bae81547f43a339d17839d67a429fa5d77fd09a2b17ed79bead375694",
+      "outputSchemaSha256": "1807bb26a05a8646734ca148e5a12767d5c100045165cdcf975b008452a24fcb"
+    },
+    {
       "name": "ludy_finance_cash_forecast",
       "module": "finance",
       "writeScope": null,
