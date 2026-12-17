@@ -1148,12 +1148,23 @@ describe('MeetingDigest 1-click Weekly Digest copy DOM & non-stale Vy gating (#9
       expect(copiedTexts.at(-1)).not.toContain('Bản nháp trễ không hiển thị.');
       expect(copiedTexts.at(-1)).not.toContain('Vy tóm tắt');
 
-      // 8. English locale parity check & i18n key parity check.
+      // 8. English locale parity check (both active copied state and cleared state after org switch) & i18n key parity check.
       await act(async () => {
         root.render(
           <QueryClientProvider client={mockState.client}>
             <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
               <MeetingDigest slug="org-b" />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushMicrotasks();
+      expect(container.querySelector('[data-testid="digest-copy"]')?.textContent).toBe(en.meetings.digest.copiedDigest);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={mockState.client}>
+            <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+              <MeetingDigest slug="org-c" />
             </IntlProvider>
           </QueryClientProvider>,
         );

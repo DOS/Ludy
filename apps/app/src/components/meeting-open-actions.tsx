@@ -1700,7 +1700,11 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const change = (patch: Partial<OpenActionsFilters>) => {
     clearCopyFeedback();
     runOpenActionsTransition(() => {
-      setFilters((current) => ({ ...current, ...patch }));
+      setFilters((current) => ({
+        ...current,
+        ...(patch.q === undefined && typed.trim() !== current.q.trim() ? { q: typed } : {}),
+        ...patch,
+      }));
       setPage(0);
       setSelectedIds(new Set());
       setBulkError(null);
