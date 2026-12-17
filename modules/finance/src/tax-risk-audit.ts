@@ -56,6 +56,7 @@ import {
 } from './domain/tax-risk-explanation.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import { statementsBooks } from './statements-regime.ts';
@@ -748,14 +749,27 @@ async function readLatestTaxRiskExplanations(
   return map;
 }
 
+function portalCheckFromShared(shared: SharedPortalCheck): {
+  portalListUploaded: boolean;
+  missingPortalCount: number;
+  amountMismatchCount: number;
+} {
+  return {
+    portalListUploaded: shared.purchase !== null || shared.sale !== null,
+    missingPortalCount: (shared.purchase?.missing ?? 0) + (shared.sale?.missing ?? 0),
+    amountMismatchCount: (shared.purchase?.amountMismatch ?? 0) + (shared.sale?.amountMismatch ?? 0),
+  };
+}
+
 export async function evaluateFinanceTaxRiskAuditPeriodRaw(
   ctx: QueryContext,
   input: TaxRiskAuditPeriodInput,
+  shared?: SharedPeriodReads,
 ): Promise<TaxRiskAuditReport> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const b = monthBounds(input.month);
-  const today = await databaseToday(ctx.trx);
-  const kind = await readFilingPeriod(ctx);
+  const entity = shared?.entity ?? (await resolveLegalEntity(ctx, input.legalEntityId));
+  const b = shared?.bounds ?? monthBounds(input.month);
+  const today = shared?.today ?? (await databaseToday(ctx.trx));
+  const kind = shared !== undefined ? shared.filingPeriod : await readFilingPeriod(ctx);
   const books = await statementsBooks(ctx, entity, b.last, [{ from: b.from, to: b.last }]);
 
   const [
@@ -770,12 +784,12 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     cashThreshold,
     citPair7Facts,
   ] = await Promise.all([
-    readPortalCheck(ctx, entity, b.month, kind),
+    shared ? Promise.resolve(portalCheckFromShared(shared.portalCheck)) : readPortalCheck(ctx, entity, b.month, kind),
     loadVatReport(ctx, b.month, entity),
-    bankBalanceChecks(ctx, entity, b.month, { diagnose: true }),
-    readUnbookedBankLines(ctx, entity, b),
+    shared ? Promise.resolve(shared.bankChecks) : bankBalanceChecks(ctx, entity, b.month, { diagnose: true }),
+    shared ? Promise.resolve(shared.unbookedBankLines) : readUnbookedBankLines(ctx, entity, b),
     readUnallocatedArApLines(ctx, entity, b),
-    readOpenStaffAdvances(ctx, entity, b),
+    shared ? Promise.resolve(shared.openStaffAdvances) : readOpenStaffAdvances(ctx, entity, b),
     readPayrollLedgerFacts(ctx, entity, b),
     readStockLedgerFacts(ctx, entity, b, today, books.regime),
     readCashPaymentVouchersAboveThreshold(ctx, entity, b),
@@ -802,7 +816,10 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
     vatReport.output.documents.filter((d) => d.warnings.includes('rate_split')).length;
 
   const cashUpTo = b.last < today ? b.last : today;
-  const negCashDays = negativeCashDays(await dailyCashNets(ctx, entity, { upTo: cashUpTo }), b.from, cashUpTo).length;
+  const negCashDays =
+    shared !== undefined
+      ? shared.negativeCashDays
+      : negativeCashDays(await dailyCashNets(ctx, entity, { upTo: cashUpTo }), b.from, cashUpTo).length;
 
   let bankMismatchCount = 0;
   let bankMismatchTotal = money(0);
@@ -881,8 +898,9 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
 export async function financeTaxRiskAuditPeriod(
   ctx: QueryContext,
   input: TaxRiskAuditPeriodInput,
+  shared?: SharedPeriodReads,
 ): Promise<TaxRiskAuditReport> {
-  const raw = await evaluateFinanceTaxRiskAuditPeriodRaw(ctx, input);
+  const raw = await evaluateFinanceTaxRiskAuditPeriodRaw(ctx, input, shared);
   const latestByKey = await readLatestTaxRiskExplanations(ctx, raw.legalEntityId, raw.month);
   return attachTaxRiskExplanations(raw, latestByKey);
 }

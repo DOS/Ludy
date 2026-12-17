@@ -82,6 +82,7 @@ import {
   decodeBase64ToBlob,
   filterManagerialPnlRows,
   pairTotalDiffAmount,
+  resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
@@ -1712,10 +1713,14 @@ export function MonthEndHubView({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
   const location = useLocation();
-  const [month, setMonth] = useState(() => defaultCloseMonth(today));
+  const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
     () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
+  const monthOptions = useMemo(() => {
+    const base = closeMonths(today);
+    return base.includes(month) ? base : [month, ...base];
+  }, [today, month]);
   const live = useStreamLive();
   const ai = useAiAvailability('finance');
 
@@ -1768,11 +1773,16 @@ export function MonthEndHubView({
     retry: false,
   });
 
-  // Keep activeTab in sync with in-app navigation (e.g. #receipts deep link or browser Back).
+  // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
     setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
   }, [initialTab, location.searchStr, location.hash]);
+
+  const urlMonth = resolveMonthEndHubMonth(location.searchStr);
+  useEffect(() => {
+    if (urlMonth) setMonth(urlMonth);
+  }, [urlMonth]);
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
@@ -1824,7 +1834,7 @@ export function MonthEndHubView({
                 onChange={(e) => setMonth(e.target.value)}
                 data-testid="month-end-period-select"
               >
-                {closeMonths(today).map((m) => (
+                {monthOptions.map((m) => (
                   <NativeSelectOption key={m} value={m}>
                     {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
                   </NativeSelectOption>
