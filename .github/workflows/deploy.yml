@@ -65,6 +65,7 @@ jobs:
       action: ${{ steps.target.outputs.action }}
       release: ${{ steps.target.outputs.release }}
       sha: ${{ steps.target.outputs.sha }}
+      skip: ${{ steps.ci.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,9 +130,15 @@ jobs:
 
       # A release must have passed CI: the required check runs on its commit (DEPLOY_REQUIRED_CHECKS, one name per
       # line) all succeeded. Waits up to 30 minutes for runs that are still going, as after a tag right after a merge.
+      # A push to `dev` whose commit is no longer the head of `dev` and is not green (a newer push cancelled its CI, or a
+      # check failed) is superseded: the newer commit's own run deploys it, so this run skips the release and stays
+      # green instead of failing (#9567). Tags, manual runs and the current `dev` head still fail on a red check.
       - name: CI is green on the release commit
+        id: ci
         if: steps.target.outputs.action == 'deploy'
         env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
@@ -140,6 +147,18 @@ jobs:
           set -euo pipefail
           if [ -z "$REQUIRED" ]; then REQUIRED=$'Lint, typecheck, test\nPlaywright on docker compose'; fi
           deadline=$((SECONDS + 1800))
+          superseded() {
+            [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ] || return 1
+            local head
+            head="$(gh api "repos/$REPO/git/ref/heads/dev" --jq .object.sha)" || return 1
+            [ -n "$head" ] && [ "$head" != "$SHA" ]
+          }
+          skip_superseded() {
+            echo "::notice::$SHA is no longer the head of dev and its CI is not green ($1); skipping this release, the newer commit's run deploys"
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+            echo "Skipped: superseded by a newer \`dev\` commit ($1)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
           while :; do
             runs="$(gh api "repos/$REPO/commits/$SHA/check-runs?filter=latest&per_page=100" --paginate \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')"
@@ -150,9 +169,15 @@ jobs:
               status="$(cut -f2 <<<"$row")" conclusion="$(cut -f3 <<<"$row")"
               if [ "$status" != completed ]; then pending+=("$name"); elif [ "$conclusion" != success ]; then failed+=("$name: $conclusion"); fi
             done <<<"$REQUIRED"
-            if ((${#failed[@]} > 0)); then printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1; fi
+            if ((${#failed[@]} > 0)); then
+              if superseded; then skip_superseded "${failed[*]}"; fi
+              printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1
+            fi
             if ((${#pending[@]} == 0)); then echo 'every required check passed'; break; fi
-            if ((SECONDS > deadline)); then printf '::error::required check missing or still running: %s\n' "${pending[@]}"; exit 1; fi
+            if ((SECONDS > deadline)); then
+              if superseded; then skip_superseded "still running: ${pending[*]}"; fi
+              printf '::error::required check missing or still running: %s\n' "${pending[@]}"; exit 1
+            fi
             echo "waiting for: ${pending[*]}"
             sleep 30
           done
@@ -160,7 +185,7 @@ jobs:
   build:
     name: Build and push the images
     needs: target
-    if: needs.target.outputs.action == 'deploy'
+    if: needs.target.outputs.action == 'deploy' && needs.target.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
