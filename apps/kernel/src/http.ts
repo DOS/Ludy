@@ -519,6 +519,7 @@ import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
@@ -6786,6 +6787,33 @@ export function createHttpApp(deps: HttpDeps) {
         runInAiScope: (fn) => (deps.aiMeter ? withAiScope({ orgId, meter: deps.aiMeter(actor) }, fn) : fn()),
       });
       return c.json(res, res.status === 'ready' ? 200 : 202);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Partner pitch deck & company profile multipart upload (PDF/PPTX <= 25 MiB, DOCX <= 10 MiB; #9552 Slice 2b).
+  app.post('/api/crm/company-dossier/upload', uploadSlot, bodyLimit({ maxSize: CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES }), async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('crm') || !(await requireAppOn(orgId, 'crm'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun CRM chưa được bật');
+      }
+      const actor = actorOf(user);
+      const res = await handleCrmCompanyDossierUpload({
+        runtime,
+        orgId,
+        actor,
+        req: c.req.raw,
+      });
+      return c.json(res, 200);
     } catch (error) {
       return problem(c, error);
     }

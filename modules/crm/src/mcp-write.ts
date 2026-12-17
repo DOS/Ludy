@@ -6,6 +6,7 @@
 import { defineCommand, type CommandDef } from '@ludy/kernel-runtime';
 import { zMcpDealUpdate } from '@ludy/kernel-contract';
 import { bookingLinkDeal, bookingMarkNoShow } from './bookings.ts';
+import { mcpDossierAttachResearch } from './company-dossier.ts';
 import { dealCreate, dealMove, dealUpdateByGrant } from './deals.ts';
 import { nextStepDone, nextStepSnooze } from './next-steps.ts';
 import { quoteRevise, quoteSave } from './quotes.ts';
@@ -38,4 +39,6 @@ export const mcpNextStepSnooze = twin('crm.mcp.next_step_snooze', nextStepSnooze
 export const mcpBookingMarkNoShow = twin('crm.mcp.booking_mark_no_show', bookingMarkNoShow);
 export const mcpBookingLinkDeal = twin('crm.mcp.booking_link_deal', bookingLinkDeal);
 
-export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal];
+export { mcpDossierAttachResearch };
+
+export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal, mcpDossierAttachResearch];

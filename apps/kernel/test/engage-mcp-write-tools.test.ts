@@ -36,6 +36,7 @@ const ENGAGE: Record<string, string> = {
   ludy_booking_mark_no_show: 'crm.mcp.booking_mark_no_show',
   ludy_booking_link_deal: 'crm.mcp.booking_link_deal',
   ludy_order_shipment_quote: 'crm.mcp.order_shipment_quote',
+  ludy_crm_dossier_attach_research: 'crm.dossier.attach_research',
   ludy_email_opt_out: 'email.mcp.opt_out',
 };
 const ADS = { ludy_ads_campaign_draft_save: 'ads.mcp.campaign_draft_save' };
@@ -46,7 +47,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     for (const name of [...Object.keys(ENGAGE), ...Object.keys(ADS)]) expect(names(grant(['ludy.read'])), name).not.toContain(name);
     expect(names(grant(['ludy.read', 'ludy.engage.write'])).filter((n) => n in ENGAGE || n in ADS).sort()).toEqual(Object.keys(ENGAGE).sort());
     expect(names(grant(['ludy.read', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS)).toEqual(Object.keys(ADS));
-    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(19);
+    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(20);
     // A member-bound grant never writes, whatever it claims; neither does a person's own session.
     expect(names(grant(['ludy.member.read', 'ludy.engage.write', 'ludy.ads.draft'], 'member')).filter((n) => n in ENGAGE || n in ADS)).toEqual([]);
     expect(toolsFor(runtime, { type: 'user', userId: 'u', aal: 'aal1' }, 'org', new DraftBudget(), new McpWriteBudget()).filter((t) => t.name in ENGAGE || t.name in ADS)).toEqual([]);

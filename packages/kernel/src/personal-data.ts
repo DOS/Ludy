@@ -203,6 +203,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.summary': { kind: 'free_text', handling: 'erase', reason: 'Summary text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.activity_log.next_step_text': { kind: 'free_text', handling: 'erase', reason: 'Follow-up next step text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
+  // Partner pitch deck & company profile 3-column verifiable dossiers (#9552): uploaded filename and extracted/verified/gap JSON blobs may quote a person or contact details; cleared for an erased person or on free-text match.
+  'ludy_crm.company_dossier.source_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded filename of a CRM partner dossier, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.company_dossier.deck_claims': { kind: 'free_text', handling: 'erase', reason: 'Self-reported deck claims extracted from a partner pitch deck, which may quote a person; cleared for an erased person contact or on free-text match' },
+  'ludy_crm.company_dossier.public_verified': { kind: 'free_text', handling: 'erase', reason: 'Publicly verified facts and MCP-attached research on a partner dossier, which may quote a person; cleared for an erased person contact or on free-text match' },
+  'ludy_crm.company_dossier.unverified_and_questions': { kind: 'free_text', handling: 'erase', reason: 'Unverified gaps and meeting questions on a partner dossier, which may quote a person; cleared for an erased person contact or on free-text match' },
   // Per-phone monthly Zalo ZNS ceiling (#8197): org-scoped keyed hash only, never raw phone numbers.
   'ludy_crm.booking_zns_send.phone_hash': {
     kind: 'other',
@@ -3500,7 +3505,11 @@ async function findPersonalData(
               ? recordMinutesActionItemsMatch(probe, ref)
               : key === 'ludy_crm.activity_log.attendees'
                 ? crmActivityAttendeesMatch(probe, ref)
-                : columnMatch(entry.kind, probe, expr);
+                : key === 'ludy_crm.company_dossier.deck_claims' ||
+                    key === 'ludy_crm.company_dossier.public_verified' ||
+                    key === 'ludy_crm.company_dossier.unverified_and_questions'
+                  ? projectSavedViewFiltersMatch(probe, ref)
+                  : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
     // Row security already hides other members' private notes; the finder's own private ones are counted below too,
     // not listed, so every author's are reported alike.
@@ -3751,6 +3760,35 @@ async function findPersonalData(
       column: 'ludy_crm.activity_log.title',
       handling: activityEntry.handling,
       reason: 'A CRM activity log entry linked to a person the value matches: its title, attendees, summary and next step are cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
+  const seenDossierIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.company_dossier.') && m.rowId !== null).map((m) => m.rowId!));
+  const dossierEntry = PERSONAL_DATA_COLUMNS['ludy_crm.company_dossier.source_filename'];
+  const linkedDossiers = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT d.id,
+           pg_catalog.to_jsonb(d) AS row
+      FROM ludy_crm.company_dossier d
+      JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+     WHERE d.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (
+         d.source_filename <> ${ERASED_TEXT_MARK}
+         OR d.deck_claims <> '{}'::jsonb
+         OR d.public_verified <> '{}'::jsonb
+         OR d.unverified_and_questions <> '{}'::jsonb
+       )
+     ORDER BY d.created_at DESC, d.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedDossiers.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedDossiers.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenDossierIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.company_dossier.source_filename',
+      handling: dossierEntry.handling,
+      reason: 'A CRM partner dossier linked to a person the value matches: its filename and extracted JSON payloads are cleared with the person, by the link',
       rowId: r.id,
       row: r.row,
     });
@@ -4025,6 +4063,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.activity_log.attendees',
   'ludy_crm.activity_log.summary',
   'ludy_crm.activity_log.next_step_text',
+  'ludy_crm.company_dossier.source_filename',
+  'ludy_crm.company_dossier.deck_claims',
+  'ludy_crm.company_dossier.public_verified',
+  'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
@@ -4710,6 +4752,45 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.activity_log.attendees', erasedLinkedActivities.filter((r) => r.attendees).length);
       add('ludy_crm.activity_log.summary', erasedLinkedActivities.filter((r) => r.summary).length);
       add('ludy_crm.activity_log.next_step_text', erasedLinkedActivities.filter((r) => r.next_step_text).length);
+
+      // Partner dossiers linked to an erased person party (#9552): clear filename and extracted JSON blobs while keeping audit row intact.
+      const { rows: erasedLinkedDossiers } = await sql<{
+        source_filename: boolean;
+        deck_claims: boolean;
+        public_verified: boolean;
+        unverified_and_questions: boolean;
+      }>`
+        UPDATE ludy_crm.company_dossier d
+           SET source_filename = ${ERASED_TEXT_MARK},
+               deck_claims = '{}'::jsonb,
+               public_verified = '{}'::jsonb,
+               unverified_and_questions = '{}'::jsonb,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.company_dossier o
+         WHERE o.org_id = d.org_id
+           AND o.id = d.id
+           AND d.org_id = ${ctx.orgId}::uuid
+           AND d.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = d.org_id
+                AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                AND lp.kind = 'person'
+           )
+           AND (
+             d.source_filename <> ${ERASED_TEXT_MARK}
+             OR d.deck_claims <> '{}'::jsonb
+             OR d.public_verified <> '{}'::jsonb
+             OR d.unverified_and_questions <> '{}'::jsonb
+           )
+         RETURNING (o.source_filename <> ${ERASED_TEXT_MARK}) AS source_filename,
+                   (o.deck_claims <> '{}'::jsonb) AS deck_claims,
+                   (o.public_verified <> '{}'::jsonb) AS public_verified,
+                   (o.unverified_and_questions <> '{}'::jsonb) AS unverified_and_questions`.execute(ctx.trx);
+      add('ludy_crm.company_dossier.source_filename', erasedLinkedDossiers.filter((r) => r.source_filename).length);
+      add('ludy_crm.company_dossier.deck_claims', erasedLinkedDossiers.filter((r) => r.deck_claims).length);
+      add('ludy_crm.company_dossier.public_verified', erasedLinkedDossiers.filter((r) => r.public_verified).length);
+      add('ludy_crm.company_dossier.unverified_and_questions', erasedLinkedDossiers.filter((r) => r.unverified_and_questions).length);
 
       // Clear any follow-up ludy_kernel.task rows created from those person-linked activities (#9550).
       const { rows: linkedActivityTaskRows } = await sql<{ linked_task_id: string }>`
@@ -7159,6 +7240,47 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.activity_log.attendees', crmActivities.filter((r) => r.attendees).length);
       add('ludy_crm.activity_log.summary', crmActivities.filter((r) => r.summary).length);
       add('ludy_crm.activity_log.next_step_text', crmActivities.filter((r) => r.next_step_text).length);
+
+      // Partner pitch deck dossiers that quote the probe in filename or extracted JSON payloads (#9552): redact filename and clear matched JSON blobs cleanly.
+      const dossierFileMatch = freeTextMatch(probe, sql.ref('d.source_filename'));
+      const dossierClaimsMatch = projectSavedViewFiltersMatch(probe, sql.ref('d.deck_claims'));
+      const dossierVerifiedMatch = projectSavedViewFiltersMatch(probe, sql.ref('d.public_verified'));
+      const dossierGapsMatch = projectSavedViewFiltersMatch(probe, sql.ref('d.unverified_and_questions'));
+      const dossierFileRedact = freeTextRedact(probe, sql.ref('d.source_filename'), REDACTED_MARK);
+      const { rows: crmDossiers } = await sql<{
+        source_filename: boolean;
+        deck_claims: boolean;
+        public_verified: boolean;
+        unverified_and_questions: boolean;
+      }>`
+        UPDATE ludy_crm.company_dossier d
+           SET source_filename = CASE
+                 WHEN ${dossierFileMatch}
+                   THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${dossierFileRedact}, 300)), ''), ${REDACTED_MARK})
+                 ELSE d.source_filename
+               END,
+               deck_claims = CASE WHEN ${dossierClaimsMatch} THEN '{}'::jsonb ELSE d.deck_claims END,
+               public_verified = CASE WHEN ${dossierVerifiedMatch} THEN '{}'::jsonb ELSE d.public_verified END,
+               unverified_and_questions = CASE WHEN ${dossierGapsMatch} THEN '{}'::jsonb ELSE d.unverified_and_questions END,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.company_dossier o
+         WHERE o.org_id = d.org_id
+           AND o.id = d.id
+           AND d.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${dossierFileMatch}
+             OR ${dossierClaimsMatch}
+             OR ${dossierVerifiedMatch}
+             OR ${dossierGapsMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.source_filename'))} AS source_filename,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.deck_claims'))} AS deck_claims,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.public_verified'))} AS public_verified,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.unverified_and_questions'))} AS unverified_and_questions`.execute(ctx.trx);
+      add('ludy_crm.company_dossier.source_filename', crmDossiers.filter((r) => r.source_filename).length);
+      add('ludy_crm.company_dossier.deck_claims', crmDossiers.filter((r) => r.deck_claims).length);
+      add('ludy_crm.company_dossier.public_verified', crmDossiers.filter((r) => r.public_verified).length);
+      add('ludy_crm.company_dossier.unverified_and_questions', crmDossiers.filter((r) => r.unverified_and_questions).length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

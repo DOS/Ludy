@@ -159,8 +159,7 @@ const PENDING_TABLES = new Set<string>([
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
-  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE appending tainted mcpResearch). Lands before its migration.
-  'ludy_crm.company_dossier',
+  // #9552 Step 0 (#9611) -> Step 1: ludy_crm.company_dossier graduated to active RLS checks.
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
   // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
@@ -2231,7 +2230,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE for tainted mcpResearch). Lands in PENDING_TABLES before its migration.
+  // #9552 (graduated from Step 0 #9611): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE for tainted mcpResearch).
   'ludy_crm.company_dossier': {
     make: (o) => ({
       row: {

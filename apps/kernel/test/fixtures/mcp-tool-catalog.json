@@ -1836,6 +1836,46 @@
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
     },
     {
+      "name": "ludy_crm_dossier_attach_research",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dossierId",
+        "findings"
+      ],
+      "required": [
+        "dossierId",
+        "findings"
+      ],
+      "inputSchemaSha256": "68ba43d0073d9b74537debe2aa28c8206050677f851f6b5aaaf06941797047f9",
+      "outputSchemaSha256": "3d0c8fbcb3de723d326e122fe97d09fa94da8c97f6acacd88faf71ca3b241183"
+    },
+    {
+      "name": "ludy_crm_dossier_get",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dossierId"
+      ],
+      "required": [
+        "dossierId"
+      ],
+      "inputSchemaSha256": "a0e27b65fd11b8b19a95c75b5147f8c666d933bf394f67b15ce2e05434188a10",
+      "outputSchemaSha256": "f7ced5052fd9528859ba3b5fb92c48dddc65d94a5b199fd9202c91fe79acf8ad"
+    },
+    {
       "name": "ludy_deal",
       "module": "crm",
       "writeScope": null,

@@ -1505,6 +1505,14 @@ export type CrmEnrichmentScheduleTable = Refine<
     cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
   }
 >;
+// Partner pitch deck & company profile 3-column verifiable dossier (#9552).
+export const CRM_COMPANY_DOSSIER_STATUSES = ['processing', 'ready', 'failed'] as const;
+export type CrmCompanyDossierTable = Refine<
+  G.CrmCompanyDossierTable,
+  {
+    status: Generated<(typeof CRM_COMPANY_DOSSIER_STATUSES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -3755,6 +3763,7 @@ type Refined = Tables<{
   'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
+  'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
