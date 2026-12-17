@@ -100,6 +100,7 @@ import { extractEmbeddedPkcs7Der, verifyWindowsAuthenticodeFiles, verifyWindowsS
 import { resolveMacAppBundlePath, verifyMacAppBundle, verifyMacSignedPackage } from './codesign.ts';
 import { createPinnedFetch, isLiteralLoopbackHost } from './update-feed.ts';
 import { createUpdater, type AutoUpdaterLike } from './updater.ts';
+import { ensureWorkspaceWindow, setupWorkspaceHandlers, getWorkspaceWindow } from './workspace-window.ts';
 
 const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 
@@ -721,7 +722,6 @@ async function main(): Promise<void> {
   let homeWindow: BrowserWindow | null = null;
   let openingQuickAdd: Promise<void> | null = null;
   let openingSettings: Promise<void> | null = null;
-  let openingHome: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
   let lastQuickAddStateJson = '';
   let lastSettingsStateJson = '';
@@ -1282,74 +1282,9 @@ async function main(): Promise<void> {
     log,
   });
 
-  const ensureHomeWindow = (): Promise<void> => {
-    if (openingHome) return openingHome;
-    const run = (async () => {
-      if (homeWindow && !homeWindow.isDestroyed()) {
-        if (homeWindow.isMinimized()) homeWindow.restore();
-        homeWindow.show();
-        homeWindow.focus();
-        if (isDarwin) refreshHomeMacPermissions();
-        pushHomeState();
-        if (homeSessionKeyOf() !== null) void refreshHomeAgenda();
-        if (recentSessionKeyOf() !== null && homeRecentMeetings.length > 0) void recentMeetingsRefresher.onHomeOpened();
-        return;
-      }
-      const win = new BrowserWindow({
-        width: 420,
-        height: 600,
-        minWidth: 360,
-        minHeight: 460,
-        resizable: true,
-        maximizable: false,
-        autoHideMenuBar: true,
-        title: 'Ludy Desktop',
-        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
-      });
-      homeWindow = win;
-      win.on('focus', () => {
-        if (isDarwin) {
-          refreshHomeMacPermissions();
-          pushHomeState();
-        }
-      });
-      win.on('minimize', () => {
-        recentMeetingsRefresher.onHomeHidden();
-      });
-      win.on('hide', () => {
-        recentMeetingsRefresher.onHomeHidden();
-      });
-      win.on('restore', () => {
-        void recentMeetingsRefresher.onHomeVisible();
-      });
-      win.on('show', () => {
-        void recentMeetingsRefresher.onHomeVisible();
-      });
-      win.on('closed', () => {
-        if (homeWindow === win) {
-          homeWindow = null;
-          homeRecentRefreshing = false;
-          recentMeetingsRefresher.onHomeClosed();
-        }
-      });
-      try {
-        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
-      } catch (error: unknown) {
-        log(`home window load failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (homeWindow === win && !win.isDestroyed() && homeSessionKeyOf() !== null) {
-        void refreshHomeAgenda();
-      }
-    })();
-    const tracked = run.finally(() => {
-      if (openingHome === tracked) openingHome = null;
-    });
-    openingHome = tracked;
-    return tracked;
-  };
 
   const showPrimaryWindow = (): Promise<void> => {
-    for (const active of [consentWindow, settingsWindow, quickAddWindow]) {
+    for (const active of [getWorkspaceWindow(), homeWindow, consentWindow, settingsWindow, quickAddWindow]) {
       if (active && !active.isDestroyed()) {
         if (active.isMinimized()) active.restore();
         active.show();
@@ -1357,7 +1292,7 @@ async function main(): Promise<void> {
         return Promise.resolve();
       }
     }
-    return ensureHomeWindow();
+    return ensureWorkspaceWindow(config);
   };
 
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
@@ -1492,7 +1427,7 @@ async function main(): Promise<void> {
     }
   };
   const actions: Record<Extract<TrayItem, { kind: 'action' }>['id'], () => void> = {
-    open: () => void desktop.openLudy(),
+    open: () => void ensureWorkspaceWindow(config),
     'sign-in': () => void desktop.signIn(),
     'cancel-sign-in': () => desktop.cancelSignIn(),
     'sign-out': () => void desktop.signOut(),
@@ -1738,6 +1673,7 @@ async function main(): Promise<void> {
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    if (getWorkspaceWindow() && !getWorkspaceWindow()!.isDestroyed()) getWorkspaceWindow()!.close();
     if (homeWindow && !homeWindow.isDestroyed()) homeWindow.close();
     clearInterval(windowPoll);
     notificationPoller.stop();
@@ -1757,9 +1693,10 @@ async function main(): Promise<void> {
   } else {
     void sweeper.run();
   }
-  // Show the Home control window on normal interactive startup (skip during headless CI smoke / idle-memory runs).
+  // Show the Workspace control window on normal interactive startup
   if (interactiveLaunch) {
-    void ensureHomeWindow();
+    setupWorkspaceHandlers(config);
+    void ensureWorkspaceWindow(config);
   }
 }
 
