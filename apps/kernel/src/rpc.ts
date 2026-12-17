@@ -5048,6 +5048,11 @@ export function createRpcHandler(
         approve: os.crm.dyBundles.approve.handler(crmCommand('crm.dy_bundle.approve')),
         dismiss: os.crm.dyBundles.dismiss.handler(crmCommand('crm.dy_bundle.dismiss')),
       },
+      coworkerTelemetry: {
+        summary: os.crm.coworkerTelemetry.summary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.coworker_telemetry.summary', input, { actor, orgId })),
+        ),
+      },
       // Quotes of a deal (#2693): reads for every role, writes for the roles that write deals; no command sends anything.
       quotes: {
         list: os.crm.quotes.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.list', input, { actor, orgId }))),

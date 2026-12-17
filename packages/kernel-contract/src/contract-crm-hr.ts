@@ -70,6 +70,10 @@ import {
   zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
 import {
+  zCoworkerTelemetrySummary,
+  zCoworkerTelemetrySummaryInput,
+} from './crm-coworker-telemetry.ts';
+import {
   zCrmCompanyDossier,
   zCrmDossierAnalyzeInput,
   zCrmDossierApplyToCompanyInput,
@@ -1289,6 +1293,10 @@ export const crmContract = {
     list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
     approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
     dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
+  },
+  // Zero-LLM, zero-PII AI coworker proposal telemetry (#9315): accept-as-is, accept-with-edit, dismiss rate, median time-to-action, and manual actions saved.
+  coworkerTelemetry: {
+    summary: oc.input(zCoworkerTelemetrySummaryInput).output(zCoworkerTelemetrySummary),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {
