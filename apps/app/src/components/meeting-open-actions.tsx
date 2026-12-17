@@ -8,9 +8,9 @@
 // `{gm}` assignee suggestion when AI is available.
 import { hashKey, keepPreviousData, useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   ITEM_TITLE_MAX,
   OPEN_ACTIONS_PAGE_DEFAULT,
@@ -51,28 +51,44 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
+import {
+  EMPTY_OPEN_ACTIONS_FILTERS,
+  OPEN_ACTIONS_GROUP_MODES,
+  clearOrgScopedOpenActionsFilters,
+  copyPlainText,
+  formatOpenActionsChecklistPlainText,
+  hasActiveOpenActionsFilter,
+  parseOpenActionsFilterUrl,
+  syncOpenActionsFilterUrl,
+  type OpenActionsFilters,
+  type OpenActionsGroupMode,
+} from '../lib/open-actions-filters.ts';
 import { markMatches } from '../lib/search-fold.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import '../styles/meetings-open-actions-ux.css';
 
-export interface OpenActionsFilters {
-  ownerScope: OpenActionOwnerScope;
-  overdueOnly: boolean;
-  partyId: string;
-  dealId: string;
-  projectId: string;
-  q: string;
+export { EMPTY_OPEN_ACTIONS_FILTERS, OPEN_ACTIONS_GROUP_MODES, type OpenActionsFilters, type OpenActionsGroupMode };
+
+function readWindowSearch(): string {
+  if (typeof window === 'undefined' || !window.location) return '';
+  try {
+    return window.location.search ?? '';
+  } catch {
+    return '';
+  }
 }
 
-export const EMPTY_OPEN_ACTIONS_FILTERS: OpenActionsFilters = {
-  ownerScope: 'all',
-  overdueOnly: false,
-  partyId: '',
-  dealId: '',
-  projectId: '',
-  q: '',
-};
+function nonSearchSyncKey(filters: OpenActionsFilters, groupBy: OpenActionsGroupMode): string {
+  return JSON.stringify([
+    filters.ownerScope,
+    filters.overdueOnly,
+    filters.partyId,
+    filters.dealId,
+    filters.projectId,
+    groupBy,
+  ]);
+}
 
 /**
  * Whether the page can turn forward: there is a next page AND the page on screen is the one asked for. While the next page loads the screen keeps showing the previous one (`keepPreviousData`, `isPlaceholderData`):
@@ -110,8 +126,7 @@ interface MemberItem {
   email: string;
 }
 
-export const OPEN_ACTIONS_GROUP_MODES = ['none', 'meeting', 'owner'] as const;
-export type OpenActionsGroupMode = (typeof OPEN_ACTIONS_GROUP_MODES)[number];
+const EMPTY_MEMBERS: readonly MemberItem[] = [];
 
 export interface OpenActionMeetingGroup {
   key: string;
@@ -1478,13 +1493,20 @@ function OpenActionGroupSection({
 export function MeetingOpenActions({ slug }: { slug: string }) {
   const root = useTranslations();
   const t = useTranslations('meetings.openActions');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
-  const [filters, setFilters] = useState<OpenActionsFilters>(EMPTY_OPEN_ACTIONS_FILTERS);
-  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>('none');
+  const [initialUrlState] = useState(() => parseOpenActionsFilterUrl(readWindowSearch()));
+  const [filters, setFilters] = useState<OpenActionsFilters>(() => initialUrlState.filters);
+  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>(() => initialUrlState.groupBy);
   const [scheduleTarget, setScheduleTarget] = useState<{ meetingId: string; meetingTitle: string } | null>(null);
-  const [typed, setTyped] = useState('');
+  const [typed, setTyped] = useState<string>(() => initialUrlState.filters.q);
   const [page, setPage] = useState(0);
   const [askOpen, setAskOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [acceptedIds, setAcceptedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1509,10 +1531,48 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const sectionRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const clearCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }, []);
+
+  // Synchronously clear org-scoped entity filters and copy state on org switch so cross-org IDs never query or leak into URLs.
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setFilters((cur) => clearOrgScopedOpenActionsFilters(cur));
+    setPage(0);
+    setSelectedIds(new Set());
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }
+
+  const lastSyncedUrlRef = useRef<{ search: string; rest: string }>({
+    search: initialUrlState.filters.q.trim(),
+    rest: nonSearchSyncKey(initialUrlState.filters, initialUrlState.groupBy),
+  });
+  const searchSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (searchSyncTimerRef.current !== null) {
+        clearTimeout(searchSyncTimerRef.current);
+        searchSyncTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1529,13 +1589,98 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     setBulkDismissing(false);
     setPendingBulkDismissCount(0);
     setBulkError(null);
-  }, [slug]);
+    clearCopyFeedback();
+  }, [slug, clearCopyFeedback]);
+
+  useEffect(() => {
+    const nextSearch = typed.trim();
+    const nextRest = nonSearchSyncKey(filters, groupBy);
+    const prev = lastSyncedUrlRef.current;
+    if (nextSearch === prev.search && nextRest === prev.rest) return;
+    if (searchSyncTimerRef.current !== null) {
+      clearTimeout(searchSyncTimerRef.current);
+      searchSyncTimerRef.current = null;
+    }
+    const searchOnlyChange = nextRest === prev.rest && nextSearch !== '';
+    if (searchOnlyChange) {
+      let cancelled = false;
+      searchSyncTimerRef.current = setTimeout(() => {
+        searchSyncTimerRef.current = null;
+        if (cancelled) return;
+        syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+        lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+        if (nextSearch !== filters.q.trim()) {
+          clearCopyFeedback();
+          runOpenActionsTransition(() => {
+            setFilters((current) => (current.q.trim() === nextSearch ? current : { ...current, q: typed }));
+            setPage(0);
+            setSelectedIds(new Set());
+            setBulkError(null);
+          });
+        }
+      }, 150);
+      return () => {
+        cancelled = true;
+        if (searchSyncTimerRef.current !== null) {
+          clearTimeout(searchSyncTimerRef.current);
+          searchSyncTimerRef.current = null;
+        }
+      };
+    }
+    syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+    lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    return undefined;
+  }, [filters, groupBy, typed, clearCopyFeedback]);
+
+  const flushSearchUrlSync = () => {
+    if (searchSyncTimerRef.current !== null) {
+      clearTimeout(searchSyncTimerRef.current);
+      searchSyncTimerRef.current = null;
+    }
+    const nextSearch = typed.trim();
+    const nextRest = nonSearchSyncKey(filters, groupBy);
+    if (nextSearch !== lastSyncedUrlRef.current.search || nextRest !== lastSyncedUrlRef.current.rest) {
+      syncOpenActionsFilterUrl({ filters: { ...filters, q: typed }, groupBy });
+      lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    }
+    if (nextSearch !== filters.q.trim()) {
+      clearCopyFeedback();
+      runOpenActionsTransition(() => {
+        setFilters((current) => (current.q.trim() === nextSearch ? current : { ...current, q: typed }));
+        setPage(0);
+        setSelectedIds(new Set());
+        setBulkError(null);
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onPopState = () => {
+      const nextUrlState = parseOpenActionsFilterUrl(readWindowSearch());
+      lastSyncedUrlRef.current = {
+        search: nextUrlState.filters.q.trim(),
+        rest: nonSearchSyncKey(nextUrlState.filters, nextUrlState.groupBy),
+      };
+      clearCopyFeedback();
+      setFilters(nextUrlState.filters);
+      setTyped(nextUrlState.filters.q);
+      setGroupBy(nextUrlState.groupBy);
+      setPage(0);
+      setSelectedIds(new Set());
+      setBulkError(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [clearCopyFeedback]);
 
   useModulesVersion();
   const notesOn = hasNotesModule();
   const ai = useAiAvailability('meetings');
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const members = orgQuery.data?.members ?? [];
+  const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
   const canAccept = orgQuery.data?.role !== undefined && orgQuery.data.role !== 'viewer';
   const canSchedule = orgQuery.data?.role !== 'viewer';
 
@@ -1553,6 +1698,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
   const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
 
   const change = (patch: Partial<OpenActionsFilters>) => {
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
       setFilters((current) => ({ ...current, ...patch }));
       setPage(0);
@@ -1563,10 +1709,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    flushSearchUrlSync();
     change({ q: typed });
   };
 
   const clear = () => {
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
       setFilters(EMPTY_OPEN_ACTIONS_FILTERS);
       setTyped('');
@@ -1576,15 +1724,55 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
     });
   };
 
-  const filtered =
-    filters.ownerScope !== 'all' ||
-    filters.overdueOnly ||
-    filters.partyId !== '' ||
-    filters.dealId !== '' ||
-    filters.projectId !== '' ||
-    filters.q.trim() !== '';
+  const filtered = hasActiveOpenActionsFilter(filters);
+
+  const visibleRows = useMemo(
+    () => (!query.error && data ? data.rows.filter((row) => !dismissedIds.has(row.id)) : []),
+    [query.error, data, dismissedIds],
+  );
+  const unassignedOwnerLabel = t('group.unassignedOwner');
+  const checklistText = useMemo(
+    () =>
+      formatOpenActionsChecklistPlainText(visibleRows, {
+        groupBy,
+        locale,
+        members,
+        unassignedLabel: unassignedOwnerLabel,
+      }),
+    [visibleRows, groupBy, locale, members, unassignedOwnerLabel],
+  );
+
+  const handleCopyChecklist = () => {
+    if (visibleRows.length === 0 || query.isPlaceholderData || checklistText === '') return;
+    const seq = ++copyRequestSeqRef.current;
+    const count = visibleRows.length;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(checklistText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyChecklistStatus', { count }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopied(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyChecklistFailed'));
+      }
+    });
+  };
 
   const turn = (delta: -1 | 1) => {
+    clearCopyFeedback();
     runOpenActionsTransition(() => {
       setPage((p) => Math.max(0, p + delta));
       setSelectedIds(new Set());
@@ -2365,7 +2553,12 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               maxLength={200}
               placeholder={t('searchPlaceholder')}
               value={typed}
-              onChange={(e) => setTyped(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTyped(next);
+                if (next.trim() === '' && filters.q.trim() !== '') change({ q: '' });
+              }}
+              onBlur={flushSearchUrlSync}
               className="min-w-0 flex-1 max-md:min-h-11"
             />
             <Button type="submit" variant="outline" className="shrink-0 max-md:min-h-11">
@@ -2377,6 +2570,82 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               {t('wordsMax', { count: String(OPEN_ACTIONS_WORDS_MAX) })}
             </p>
           )}
+        </div>
+
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+            role="group"
+            aria-label={t('presets.group')}
+            data-testid="open-actions-quick-triage"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.ownerScope === 'mine' ? 'secondary' : 'outline'}
+              aria-pressed={filters.ownerScope === 'mine'}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-mine"
+              onClick={() => change({ ownerScope: filters.ownerScope === 'mine' ? 'all' : 'mine' })}
+            >
+              {t('presets.mine')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.ownerScope === 'unassigned' ? 'secondary' : 'outline'}
+              aria-pressed={filters.ownerScope === 'unassigned'}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-unassigned"
+              onClick={() => change({ ownerScope: filters.ownerScope === 'unassigned' ? 'all' : 'unassigned' })}
+            >
+              {t('presets.unassigned')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={filters.overdueOnly ? 'secondary' : 'outline'}
+              aria-pressed={filters.overdueOnly}
+              className="max-md:min-h-11"
+              data-testid="open-actions-preset-overdue"
+              onClick={() => change({ overdueOnly: !filters.overdueOnly })}
+            >
+              {t('presets.overdue')}
+            </Button>
+            {filtered && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={clear}
+                className="max-md:min-h-11"
+                data-testid="open-actions-clear"
+              >
+                {t('clear')}
+              </Button>
+            )}
+          </div>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:ms-auto">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={visibleRows.length === 0 || query.isPlaceholderData}
+              onClick={handleCopyChecklist}
+              className="max-md:min-h-11"
+              data-testid="open-actions-copy-checklist"
+            >
+              {copied ? t('copiedChecklist') : t('copyChecklist')}
+            </Button>
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="open-actions-copy-status"
+              className={copyFailed ? 'text-xs text-destructive' : copyStatus ? 'text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {copyStatus ?? ''}
+            </span>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-end gap-3" data-testid="open-actions-filters-row">
@@ -2478,6 +2747,7 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               value={groupBy}
               onChange={(e) => {
                 const nextMode = e.target.value as OpenActionsGroupMode;
+                clearCopyFeedback();
                 runOpenActionsTransition(() => setGroupBy(nextMode));
               }}
               className="w-full [&_select]:max-md:min-h-11"
@@ -2488,14 +2758,6 @@ export function MeetingOpenActions({ slug }: { slug: string }) {
               <NativeSelectOption value="owner">{t('group.owner')}</NativeSelectOption>
             </NativeSelect>
           </div>
-
-          {filtered && (
-            <div className="flex items-end">
-              <Button type="button" variant="ghost" onClick={clear} className="max-md:min-h-11" data-testid="open-actions-clear">
-                {t('clear')}
-              </Button>
-            </div>
-          )}
         </div>
       </form>
 
