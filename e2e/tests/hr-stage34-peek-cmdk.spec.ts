@@ -168,11 +168,25 @@ async function inviteAndCreateContext(opts: {
     viewport: { width: 1440, height: 900 },
   });
   const userPage = await ctx.newPage();
+  userPage.on('response', (res) => {
+    if (res.status() < 400) return;
+    // RecordingChip probes meetings/recordingNow on every OrgLayout route and stops on 403 for viewers (unrelated to HR).
+    if (
+      opts.role === 'viewer' &&
+      res.status() === 403 &&
+      res.url().includes('/api/rpc/meetings/recordingNow')
+    ) {
+      return;
+    }
+    opts.consoleErrors.push(`${opts.label}Page: HTTP ${res.status()} on ${res.url()}`);
+  });
   userPage.on('pageerror', (err) => opts.pageErrors.push(`${opts.label}Page: ${err.message}`));
   userPage.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      opts.consoleErrors.push(`${opts.label}Page: ${msg.text()}`);
-    }
+    if (msg.type() !== 'error') return;
+    const text = msg.text();
+    // Non-meetings 403 responses are already caught with exact URLs by the response listener above.
+    if (opts.role === 'viewer' && /status of 403 \(Forbidden\)/.test(text)) return;
+    opts.consoleErrors.push(`${opts.label}Page: ${text}`);
   });
   await signInNewUser(userPage, opts.email);
   const token = await requireAccessToken(userPage);
