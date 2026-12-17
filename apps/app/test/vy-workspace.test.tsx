@@ -88,7 +88,7 @@ describe('VyWorkspacePage', () => {
       <QueryClientProvider client={state.qc}>
         <IntlProvider locale={locale} messages={locale === 'en' ? enMessages : viMessages} timeZone="Asia/Ho_Chi_Minh" now={new Date('2026-12-17T00:00:00Z')}>
           <VyWorkspacePage />
-        </I18nProvider>
+        </IntlProvider>
       </QueryClientProvider>
     );
     await act(async () => {
