@@ -173,7 +173,10 @@ test.describe('at phone width', () => {
     await expect(drawer.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
     await drawer.getByRole('link', { name: 'Cộng tác', exact: true }).click();
     await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-    await drawer.getByRole('link', { name: 'Tài chính' }).click();
+    
+    // Switch to Tài chính via the bottom AppRail
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await appRail.getByRole('link', { name: 'Tài chính', exact: false }).click();
     
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
