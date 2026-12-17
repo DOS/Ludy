@@ -49,7 +49,7 @@ export async function dispatchMessengerVyMention(
 
   // Enforce per-member vy.use permission AND deduplicate idempotency replays before calling the model.
   try {
-    const status = await opts.runtime.query<{ allowed: boolean; existingReplyId: string | null }>(
+    const status = await opts.runtime.query<{ allowed: boolean; existingReplyId: string | null; killSwitched?: boolean }>(
       'messenger.message.vy_reply_status',
       { channelId: opts.channelId, triggerMessageId: opts.triggerMessageId },
       { actor: opts.actor, orgId: opts.orgId },
@@ -59,6 +59,9 @@ export async function dispatchMessengerVyMention(
     }
     if (status.existingReplyId) {
       return { status: 'replied', replyMessageId: status.existingReplyId, note: null };
+    }
+    if (status.killSwitched) {
+      return { status: 'kill_switched', replyMessageId: null, note: 'Vy is currently paused by the kill switch' };
     }
   } catch (error: unknown) {
     if (error instanceof DomainError && error.code === 'VY_NOT_ALLOWED') {

@@ -227,6 +227,7 @@ export const messengerMessageList = defineQuery({
 export interface MessengerVyReplyStatusView {
   allowed: boolean;
   existingReplyId: string | null;
+  killSwitched?: boolean;
 }
 
 export const messengerMessageVyReplyStatus = defineQuery({
@@ -250,7 +251,19 @@ export const messengerMessageVyReplyStatus = defineQuery({
       .where('sender_kind', '=', 'vy')
       .where('client_idempotency_key', '=', `vy-reply:${input.triggerMessageId}`)
       .executeTakeFirst();
-    return { allowed: true, existingReplyId: existing?.id ?? null };
+    const moduleKill = await sql<{ stopped: boolean }>`
+      SELECT EXISTS (
+        SELECT 1 FROM ludy_kernel.kill_switch k
+        WHERE k.org_id = ${ctx.orgId}::uuid
+          AND k.released_at IS NULL
+          AND k.scope = 'module'
+          AND k.target = 'messenger'
+      ) AS stopped`.execute(ctx.trx);
+    return {
+      allowed: true,
+      existingReplyId: existing?.id ?? null,
+      killSwitched: moduleKill.rows[0]?.stopped === true,
+    };
   },
 });
 
