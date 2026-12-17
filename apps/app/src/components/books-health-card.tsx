@@ -83,9 +83,12 @@ export function BooksHealthCard({ slug }: { slug: string }) {
               search = { tab: 'checklist' };
             }
 
-            const pillColor = item.severity === 'critical' ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90' : 
-                              item.severity === 'warning' ? 'bg-warning text-warning-foreground hover:bg-warning/90' : 
-                              'bg-muted text-muted-foreground hover:bg-muted/80';
+            const pillColor =
+              item.severity === 'critical'
+                ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/20 dark:bg-destructive/20'
+                : item.severity === 'warning'
+                  ? 'border border-warning/30 bg-warning/10 text-warning hover:bg-warning/20'
+                  : 'border border-border bg-muted text-foreground hover:bg-muted/80';
 
             return (
               <Link 
@@ -96,7 +99,7 @@ export function BooksHealthCard({ slug }: { slug: string }) {
                 className={cn('inline-flex min-h-11 items-center justify-center rounded-md px-4 text-sm font-medium transition-colors', pillColor)}
               >
                 {t(`items.${item.key}`)}
-                {item.count > 0 && <span className="ml-2 rounded-full bg-background/20 px-2 py-0.5 text-xs">{item.count}</span>}
+                {item.count > 0 && <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">{item.count}</span>}
               </Link>
             );
           })}
