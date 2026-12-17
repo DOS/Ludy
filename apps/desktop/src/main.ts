@@ -89,7 +89,7 @@ import {
   resolveRecordingHotkeysPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
-import { fetchAgendaPrep, fetchDesktopMeetingStatus, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
+import { fetchDesktopMeetingStatus, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -1114,13 +1114,11 @@ async function main(): Promise<void> {
   };
 
   const pushHomeState = (): void => {
-    if (homeWindow && !homeWindow.isDestroyed()) {
-      homeWindow.webContents.send('desktop:home-state', buildCurrentHomeViewState());
-    }
+    
   };
 
   const isHomeWindowVisible = (): boolean =>
-    Boolean(homeWindow && !homeWindow.isDestroyed() && homeWindow.isVisible() && !homeWindow.isMinimized());
+    false;
 
   const recentMeetingsRefresher = createRecentMeetingsRefresher({
     store: recentMeetingsStore,
@@ -1235,18 +1233,6 @@ async function main(): Promise<void> {
       homeAgendaPrep = homeAgendaPrep.filter((item) => homeUpcomingEvents.some((ev) => ev.id.toLowerCase() === item.agendaId));
       homeAgendaSessionKey = key;
       pushHomeState();
-      if (homeUpcomingEvents.length > 0 && homeWindow && !homeWindow.isDestroyed()) {
-        const sess = desktop.currentSession();
-        if (sess && sess.agendaEnabled) {
-          const prep = await fetchAgendaPrep(globalThis.fetch, sess.apiUrl ?? sess.ludyUrl, sess.token);
-          if (seq === homeAgendaRefreshSeq && homeSessionKeyOf() === key) {
-            homeAgendaPrep = prep && prep.enabled ? prep.items : [];
-            pushHomeState();
-          }
-        }
-      } else if (homeUpcomingEvents.length === 0) {
-        homeAgendaPrep = [];
-      }
       return homeUpcomingEvents;
     })();
     const tracked = run.finally(() => {
@@ -1296,7 +1282,7 @@ async function main(): Promise<void> {
 
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
-  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, CAPTURE_UI_SPECS.origin);
+  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, getWorkspaceWindow(), CAPTURE_UI_SPECS.origin);
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {

@@ -59,7 +59,7 @@ vi.mock('electron', () => {
     this.show = vi.fn();
     this.on = vi.fn();
   });
-  mockNotification.isSupported = vi.fn(() => true);
+  Object.assign(mockNotification, { isSupported: vi.fn(() => true) });
 
   return {
     app: mockApp,
