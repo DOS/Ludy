@@ -32,6 +32,7 @@ export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: Mes
       : `${card.id}-${card.revision}`,
   );
   const [stepUpOpen, setStepUpOpen] = useState(false);
+  const pendingApproveRef = useRef<{ id: string; revision: number; idempotencyKey: string } | null>(null);
 
   const invalidateRelated = async () => {
     await queryClient.invalidateQueries({
@@ -91,22 +92,27 @@ export function MessengerApprovalCard({ slug, card, canApprove, onDecided }: Mes
           : 'pending';
 
   const triggerApprove = () => {
-    const key = idempotencyKey;
-    approve.mutate({
+    const payload = {
       id: card.id,
       revision: card.revision,
-      idempotencyKey: key,
-    });
+      idempotencyKey,
+    };
+    pendingApproveRef.current = payload;
+    approve.mutate(payload);
   };
 
   const handleStepUpVerified = () => {
     setStepUpOpen(false);
-    // Reuse the same idempotencyKey so retries stay idempotent.
-    triggerApprove();
+    // Retry the exact revision & idempotencyKey the approver originally clicked so a background
+    // edit while StepUpDialog was open fails with STALE_REVISION instead of silently approving it.
+    if (pendingApproveRef.current) {
+      approve.mutate(pendingApproveRef.current);
+    }
   };
 
   const handleStepUpCancel = () => {
     setStepUpOpen(false);
+    pendingApproveRef.current = null;
     // Fresh key if the approver retries later after cancelling step-up.
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       setIdempotencyKey(crypto.randomUUID());
