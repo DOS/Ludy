@@ -523,7 +523,7 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
     );
     const { partyId: retainedCpPersonId } = await api.execute<{ partyId: string }>(
       'kernel.party.create',
-      { kind: 'person', name: 'Le Retained CP', phone: '0901112233' },
+      { kind: 'person', name: 'Le Retained CP', phone: '0900000011' },
       { actor: asUser(owner), orgId },
     );
 
