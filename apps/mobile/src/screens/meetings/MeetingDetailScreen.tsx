@@ -57,6 +57,8 @@ import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
+import { MeetingLabelsCard } from './MeetingLabelsCard.tsx';
+import { MeetingLinksCard } from './MeetingLinksCard.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
@@ -1800,6 +1802,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     void qc.invalidateQueries({
       queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
     });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'link-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'labels', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
   }
 
   const minutesView = useMemo(
@@ -2657,6 +2671,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             ) : null}
           </View>
 
+          <MeetingLabelsCard
+            key={`labels:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+            meetingId={meetingId}
+            initialLabels={
+              cachedOrInitialMeeting && 'labels' in cachedOrInitialMeeting
+                ? cachedOrInitialMeeting.labels
+                : (initialMeeting?.labels ?? [])
+            }
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            isRecorder={effectiveIsRecorder}
+            isReadOnly={effectiveReadOnly}
+            isDetailPending={detailQuery.isPending && !isReadOnly}
+            hasLiveDetail={Boolean(liveData?.meeting)}
+            onRefreshMeeting={handleRefreshMeetingSettings}
+            onScopeRevoked={handleScopeRevokedFromDraft}
+            onMeetingNotFound={handleMeetingNotFoundFromDraft}
+          />
+
           {minutesView.aiOffNotice ? (
             <Banner tone="info">
               <Body tone="muted">{t('meetings.detail.aiOffNotice')}</Body>
@@ -3272,6 +3307,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
           </View>
+
+          <MeetingLinksCard
+            key={`links:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+            meetingId={meetingId}
+            hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+            aiEnabled={aiEnabled}
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            isRecorder={effectiveIsRecorder}
+            isReadOnly={effectiveReadOnly}
+            isDetailPending={detailQuery.isPending && !isReadOnly}
+            hasLiveDetail={Boolean(liveData?.meeting)}
+            onScopeRevoked={handleScopeRevokedFromDraft}
+            onMeetingNotFound={handleMeetingNotFoundFromDraft}
+          />
 
           <MeetingSettingsCard
             key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}

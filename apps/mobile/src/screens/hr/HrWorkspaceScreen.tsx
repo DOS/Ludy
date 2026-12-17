@@ -30,6 +30,7 @@ import { loadHrSelfProfile } from './attendance-actions.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
+import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import { purgePayslipQueries } from './payslip-gate.ts';
@@ -61,10 +62,11 @@ interface HrWorkspaceScreenProps {
   isReadOnly?: boolean;
 }
 
-type HrSubTab = 'attendance' | 'requests' | 'trips-advance' | 'payslips' | 'team';
+type HrSubTab = 'attendance' | 'shifts' | 'requests' | 'trips-advance' | 'payslips' | 'team';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
+  { id: 'shifts', labelKey: 'hr.tabs.shifts' },
   { id: 'requests', labelKey: 'hr.tabs.requests' },
   { id: 'trips-advance', labelKey: 'hr.tabs.tripsAdvance' },
   { id: 'payslips', labelKey: 'hr.tabs.payslips' },
@@ -126,6 +128,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   function clearChildHrQueries(includeTeam = true) {
     qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'shift-open-slots', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'trips', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
@@ -452,6 +455,22 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'attendance'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'shifts' && canOpenAttendance) {
+      return (
+        <HrShiftsView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          employeeStatus={profile.status}
+          isActiveTab={isActiveTab && subTab === 'shifts'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
           onScopeRevoked={handleChildScopeRevoked}
