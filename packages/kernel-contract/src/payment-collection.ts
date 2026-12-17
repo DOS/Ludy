@@ -230,5 +230,6 @@ export function sanitizePublicPaymentCollection(raw: unknown): PublicPaymentColl
 export const zListVirtualAccountsInput = z.strictObject({
   status: zVirtualAccountStatus.optional(),
   referenceId: z.string().trim().min(1).max(128).optional(),
+  referenceIds: z.array(z.string().trim().min(1).max(128)).min(1).max(50).optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });

@@ -818,7 +818,10 @@ export function InstallmentScheduleCard({
 
             {items.map((item) => {
               const linkedIntent = collectionIntentByCode.get(item.paymentCode) ?? null;
-              const effectiveQr = linkedIntent?.qrData ?? item.emvcoPayload;
+              const effectiveQr =
+                linkedIntent?.status === 'paid'
+                  ? null
+                  : (linkedIntent?.status === 'pending' ? linkedIntent.qrData : null) ?? item.emvcoPayload;
               const qrSvg =
                 expandedQrId === item.id && effectiveQr
                   ? safeQrSvgPath(effectiveQr, SIGN_QR_QUIET_ZONE)

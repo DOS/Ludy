@@ -74,6 +74,7 @@ BEGIN
       i.status = 'paid'
       OR (
         i.status = 'pending'
+        AND i.amount = v_quote.total
         AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
         AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
       )
