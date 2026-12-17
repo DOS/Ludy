@@ -79,7 +79,6 @@ export const MODEL_FEATURES = [
   'notes.todo_suggest',
   'notes.todo_plan',
   'notes.organize',
-  'messenger.vy_mention',
 ] as const;
 export type ModelFeature = (typeof MODEL_FEATURES)[number];
 export interface ModelPrompt {

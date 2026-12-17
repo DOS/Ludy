@@ -261,6 +261,11 @@ export const messengerMessageSend = defineCommand({
   sideEffect: 'internal',
   access: PARTICIPANTS,
   writes: [
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel', [
+      'last_message_at',
+      'message_count',
+      'updated_at',
+    ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel_member', [
       'channel_id',
       'user_id',
@@ -422,7 +427,6 @@ export const messengerMessageSend = defineCommand({
       channelId: channel.id,
       messageId: row.id,
       parentMessageId: row.parent_message_id,
-      mentionsVy,
       objectType: row.object_type,
       objectId: row.object_id,
       approvalId: row.approval_id,
@@ -447,6 +451,11 @@ export const messengerMessageVyReply = defineCommand({
   sideEffect: 'internal',
   access: PARTICIPANTS,
   writes: [
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel', [
+      'last_message_at',
+      'message_count',
+      'updated_at',
+    ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'channel_id',
       'parent_message_id',
@@ -716,7 +725,7 @@ export const messengerReactionToggle = defineCommand({
       .where('user_id', '=', userId)
       .executeTakeFirst();
     if ((countRow?.n ?? 0) >= MAX_REACTIONS_PER_USER_PER_MESSAGE) {
-      throw new DomainError('VALIDATION_ERROR', 422, 'Maximum reactions per message reached');
+      throw new DomainError('BAD_INPUT', 422, 'Maximum reactions per message reached');
     }
 
     await ctx.trx

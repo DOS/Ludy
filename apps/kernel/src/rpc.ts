@@ -14,7 +14,7 @@ import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
-import { dispatchMessengerVyMention } from './messenger-vy.ts';
+import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -845,6 +845,8 @@ export interface RpcChannels {
   // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
   // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
   analyticsBigQueryClient?: BigQueryClientPort | undefined;
+  // Metered @Vy reply responder for Ludy Messenger Phase 2A (#9580, Refs #9274). Unset degrades cleanly to disabled.
+  messengerVyResponder?: MessengerVyResponder | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -13768,7 +13770,7 @@ export function createRpcHandler(
               triggerMessageId: result.message.id,
               body: result.message.body,
               aiEnabled,
-              model: summaryModel,
+              responder: channels?.messengerVyResponder ?? null,
               budget: messengerVyBudget,
             });
             return { ...result, vyDispatch };

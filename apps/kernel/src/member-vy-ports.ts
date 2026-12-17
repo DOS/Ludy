@@ -24,7 +24,7 @@ import {
   SUMMARY_TIMEOUT_MS, SummaryModelError, TASKS_FROM_NOTE_TIMEOUT_MS, TasksFromNoteModelError,
   KICKOFF_FROM_NOTE_TIMEOUT_MS, KickoffFromNoteModelError, generateKickoffFromNoteText,
   TranslationModelError, aiCost, generateMeetingAskText, generateMeetingSummaryText,
-  generateMeetingTranslationText, generateMessengerVyReplyText, generateNoteOrganizeText, generateNoteSummaryText,
+  generateMeetingTranslationText, generateNoteOrganizeText, generateNoteSummaryText,
   generateTasksFromNoteText, generateTasksFromSourceText, generateTodoPlanText,
   generateTodoSuggestText, withAiScope, type AiConfig, type AiMeter,
   generateMeetingTitleText, TITLE_TIMEOUT_MS, TitleModelError,
@@ -328,8 +328,6 @@ export function summaryModelPort(config: AiConfig, timeoutMs: number = SUMMARY_T
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateTodoPlanText(config, safePrompt, signal), timeoutMs);
         case 'notes.organize':
           return invokeNoteAiModel(prompt, (safePrompt, signal) => generateNoteOrganizeText(config, safePrompt, signal), timeoutMs, options?.signal);
-        case 'messenger.vy_mention':
-          return invokeNoteAiModel(prompt, (safePrompt, signal) => generateMessengerVyReplyText(config, safePrompt, signal), timeoutMs, options?.signal);
         case 'meetings.live_summary':
           return generateMeetingSummaryText(config, prompt, timeoutMs, options?.signal, 'meetings.live_summary');
         // The summary and the notes enhance name no feature: they are the port's own, metered as meetings.summary (the enhance is a meetings.summary run).

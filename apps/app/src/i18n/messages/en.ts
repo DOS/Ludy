@@ -25180,6 +25180,7 @@ export const en = {
       email_draft: 'Drafting email campaigns',
       email_rewrite: 'Rewriting email drafts and subject variants',
       email_campaign_summary: 'Summarizing post-send email campaign results',
+      messenger_vy_mention: 'Replying to @-mentions in Messenger',
       crm_booking_schedule: 'Reading messages to suggest booking times',
       conversation_draft: 'Drafting replies to customers',
       conversation_intent: 'Reading customers’ words to suggest an intent',

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
-import type { ModelPort } from '@ludy/agent/member-vy';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { dispatchMessengerVyMention } from '../src/messenger-vy.ts';
+import { dispatchMessengerVyMention, type MessengerVyResponder } from '../src/messenger-vy.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_ID = '00000000-0000-4000-8000-000000000002';
@@ -26,7 +25,7 @@ function makeRuntime(opts?: { allowed?: boolean; existingReplyId?: string | null
 }
 
 describe('dispatchMessengerVyMention (#9580)', () => {
-  it('degrades cleanly to disabled when AI is off without calling model or runtime', async () => {
+  it('degrades cleanly to disabled when AI is off without calling responder or runtime', async () => {
     const runtime = makeRuntime();
     const res = await dispatchMessengerVyMention({
       runtime,
@@ -37,7 +36,7 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy summarize cashflow',
       aiEnabled: false,
-      model: null,
+      responder: null,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
     expect(res).toEqual({
@@ -48,11 +47,9 @@ describe('dispatchMessengerVyMention (#9580)', () => {
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
-  it('returns not_allowed when member lacks vy.use access without calling model', async () => {
+  it('returns not_allowed when member lacks vy.use access without calling responder', async () => {
     const runtime = makeRuntime({ allowed: false });
-    const model: ModelPort = {
-      generate: vi.fn(async () => ({ text: 'Should not run', usage: { inputTokens: 1, outputTokens: 1 } })),
-    };
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
     const res = await dispatchMessengerVyMention({
       runtime,
       orgId: ORG_ID,
@@ -62,19 +59,17 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy check status',
       aiEnabled: true,
-      model,
+      responder,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
     expect(res.status).toBe('not_allowed');
-    expect(model.generate).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
-  it('skips model call on idempotent replay when Vy reply already exists', async () => {
+  it('skips responder on idempotent replay when Vy reply already exists', async () => {
     const runtime = makeRuntime({ allowed: true, existingReplyId: REPLY_ID });
-    const model: ModelPort = {
-      generate: vi.fn(async () => ({ text: 'Should not run', usage: { inputTokens: 1, outputTokens: 1 } })),
-    };
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
     const res = await dispatchMessengerVyMention({
       runtime,
       orgId: ORG_ID,
@@ -84,19 +79,17 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy check status',
       aiEnabled: true,
-      model,
+      responder,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
     expect(res).toEqual({ status: 'replied', replyMessageId: REPLY_ID, note: null });
-    expect(model.generate).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
   it('returns kill_switched when gm kill switch is active', async () => {
     const runtime = makeRuntime({ stopped: true });
-    const model: ModelPort = {
-      generate: vi.fn(async () => ({ text: 'Should not run', usage: { inputTokens: 1, outputTokens: 1 } })),
-    };
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
     const res = await dispatchMessengerVyMention({
       runtime,
       orgId: ORG_ID,
@@ -106,22 +99,19 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy check status',
       aiEnabled: true,
-      model,
+      responder,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
     expect(res.status).toBe('kill_switched');
-    expect(model.generate).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
-  it('calls ModelPort with messenger.vy_mention feature and persists reply via messenger.message.vy_reply', async () => {
+  it('calls responder and persists validated reply via messenger.message.vy_reply', async () => {
     const runtime = makeRuntime();
-    const model: ModelPort = {
-      generate: vi.fn(async () => ({
-        text: 'Cashflow looks healthy this week.',
-        usage: { inputTokens: 42, outputTokens: 18 },
-      })),
-    };
+    const responder: MessengerVyResponder = vi.fn(async () => ({
+      text: 'Cashflow looks healthy this week.',
+    }));
 
     const res = await dispatchMessengerVyMention({
       runtime,
@@ -132,17 +122,16 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy how is cashflow?',
       aiEnabled: true,
-      model,
+      responder,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
 
     expect(res).toEqual({ status: 'replied', replyMessageId: REPLY_ID, note: null });
-    expect(model.generate).toHaveBeenCalledWith(
-      { orgId: ORG_ID, memberUserId: USER_ID },
+    expect(responder).toHaveBeenCalledWith(
       expect.objectContaining({
-        feature: 'messenger.vy_mention',
         user: 'how is cashflow?',
       }),
+      expect.any(AbortSignal),
     );
     expect(runtime.execute).toHaveBeenCalledWith(
       'messenger.message.vy_reply',
@@ -160,11 +149,9 @@ describe('dispatchMessengerVyMention (#9580)', () => {
 
   it('returns budget_exhausted when AI budget meter refuses the call', async () => {
     const runtime = makeRuntime();
-    const model: ModelPort = {
-      generate: vi.fn(async () => {
-        throw new AiBudgetExhaustedError('org', null);
-      }),
-    };
+    const responder: MessengerVyResponder = vi.fn(async () => {
+      throw new AiBudgetExhaustedError('org', null);
+    });
 
     const res = await dispatchMessengerVyMention({
       runtime,
@@ -175,7 +162,7 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       triggerMessageId: MESSAGE_ID,
       body: '@Vy summarize',
       aiEnabled: true,
-      model,
+      responder,
       budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
     });
 

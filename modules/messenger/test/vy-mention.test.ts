@@ -11,7 +11,7 @@ describe('Messenger @Vy mention detection (DESIGN.md 1.1)', () => {
   });
 
   it('does not trigger on email addresses, substrings, or non-Vy coworkers', () => {
-    expect(detectVyMention('Send to billing@vy.vn please')).toBe(false);
+    expect(detectVyMention('Send to billing@vy.example.com please')).toBe(false);
     expect(detectVyMention('Check @vy_test or @vynil')).toBe(false);
     expect(detectVyMention('@Ly post this voucher')).toBe(false);
     expect(detectVyMention('@Uy write a post')).toBe(false);

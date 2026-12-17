@@ -366,8 +366,6 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_email_drip_sequences.sql',
       // #9060 (Analytics V1 Wave 1 Slice 1): org_purge restates the full table list adding the six ludy_analytics core tables in child-before-parent order.
       'ludy_kernel_org_purge_analytics.sql',
-      // #9580 (Phase 2A Ludy Messenger core, Refs #9274): org_purge restates the full table list adding the five ludy_messenger core tables in child-before-parent order.
-      'ludy_kernel_org_purge_messenger.sql',
       // #9084 (CRM quote presets): org_purge restates the full table list adding ludy_crm.quote_preset ahead of ludy_crm.quote_setting.
       'ludy_crm_quote_presets.sql',
       // #9230 (eSign Slice 95d / ADR-0069 hash anchor receipt): org_purge restates the full table list adding ludy_sign.envelope_anchor_receipt ahead of ludy_sign.envelope.
@@ -378,6 +376,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_meta_fields.sql',
       // #9415 (Wave 4B Step 1 document requests): org_purge restates the full table list adding ludy_finance.document_request_item and ludy_finance.document_request.
       'ludy_finance_document_request.sql',
+      // #9580 (Phase 2A Ludy Messenger core, Refs #9274): org_purge restates the full table list adding the five ludy_messenger core tables in child-before-parent order.
+      'ludy_kernel_org_purge_messenger.sql',
     ]);
   });
 });

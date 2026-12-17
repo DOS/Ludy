@@ -86,6 +86,10 @@ CREATE INDEX IF NOT EXISTS channel_member_user_idx
 CREATE INDEX IF NOT EXISTS channel_member_channel_idx
   ON ludy_messenger.channel_member (org_id, channel_id, role, joined_at ASC, id ASC);
 
+CREATE INDEX IF NOT EXISTS channel_member_added_by_idx
+  ON ludy_messenger.channel_member (org_id, added_by)
+  WHERE added_by IS NOT NULL;
+
 -- ---------------------------------------------------------------------------
 -- 3. ludy_messenger.message
 -- ---------------------------------------------------------------------------
@@ -185,6 +189,9 @@ CREATE INDEX IF NOT EXISTS message_reaction_message_idx
 CREATE INDEX IF NOT EXISTS message_reaction_channel_idx
   ON ludy_messenger.message_reaction (org_id, channel_id);
 
+CREATE INDEX IF NOT EXISTS message_reaction_user_idx
+  ON ludy_messenger.message_reaction (org_id, user_id);
+
 -- ---------------------------------------------------------------------------
 -- 5. ludy_messenger.read_cursor
 -- ---------------------------------------------------------------------------
@@ -208,6 +215,10 @@ CREATE TABLE IF NOT EXISTS ludy_messenger.read_cursor (
 
 CREATE INDEX IF NOT EXISTS read_cursor_user_idx
   ON ludy_messenger.read_cursor (org_id, user_id, channel_id);
+
+CREATE INDEX IF NOT EXISTS read_cursor_message_idx
+  ON ludy_messenger.read_cursor (org_id, last_read_message_id)
+  WHERE last_read_message_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- 6. SECURITY DEFINER RLS helpers (non-recursive; strictly caller-bound via ctx_user_id())
@@ -459,12 +470,6 @@ BEGIN
 END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_messenger.channel TO ludy_tenant;
 
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_messenger.channel;
-CREATE POLICY briefing_sealed_closed ON ludy_messenger.channel
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
-
 DROP POLICY IF EXISTS messenger_channel_user_or_system_read ON ludy_messenger.channel;
 CREATE POLICY messenger_channel_user_or_system_read ON ludy_messenger.channel
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
@@ -530,12 +535,6 @@ BEGIN
 END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_messenger.channel_member TO ludy_tenant;
 
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_messenger.channel_member;
-CREATE POLICY briefing_sealed_closed ON ludy_messenger.channel_member
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
-
 DROP POLICY IF EXISTS messenger_channel_member_user_or_system_read ON ludy_messenger.channel_member;
 CREATE POLICY messenger_channel_member_user_or_system_read ON ludy_messenger.channel_member
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
@@ -598,12 +597,6 @@ BEGIN
   END IF;
 END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_messenger.message TO ludy_tenant;
-
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_messenger.message;
-CREATE POLICY briefing_sealed_closed ON ludy_messenger.message
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
 
 DROP POLICY IF EXISTS messenger_message_user_or_system_read ON ludy_messenger.message;
 CREATE POLICY messenger_message_user_or_system_read ON ludy_messenger.message
@@ -669,12 +662,6 @@ END $$;
 REVOKE UPDATE ON TABLE ludy_messenger.message_reaction FROM ludy_tenant;
 GRANT SELECT, INSERT, DELETE ON TABLE ludy_messenger.message_reaction TO ludy_tenant;
 
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_messenger.message_reaction;
-CREATE POLICY briefing_sealed_closed ON ludy_messenger.message_reaction
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
-
 DROP POLICY IF EXISTS messenger_message_reaction_user_or_system_read ON ludy_messenger.message_reaction;
 CREATE POLICY messenger_message_reaction_user_or_system_read ON ludy_messenger.message_reaction
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
@@ -721,12 +708,6 @@ BEGIN
   END IF;
 END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_messenger.read_cursor TO ludy_tenant;
-
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_messenger.read_cursor;
-CREATE POLICY briefing_sealed_closed ON ludy_messenger.read_cursor
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
 
 DROP POLICY IF EXISTS messenger_read_cursor_user_or_system_read ON ludy_messenger.read_cursor;
 CREATE POLICY messenger_read_cursor_user_or_system_read ON ludy_messenger.read_cursor
@@ -986,7 +967,7 @@ REVOKE ALL ON FUNCTION ludy_messenger.channel_stream_notify()
 DROP TRIGGER IF EXISTS channel_stream_notify ON ludy_messenger.channel;
 CREATE TRIGGER channel_stream_notify
   AFTER INSERT OR UPDATE OR DELETE ON ludy_messenger.channel
-  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_stream_notify();
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_stream_notify('messenger_channel', 'id');
 
 CREATE OR REPLACE FUNCTION ludy_messenger.channel_member_stream_notify() RETURNS trigger
 LANGUAGE plpgsql
@@ -1012,7 +993,7 @@ REVOKE ALL ON FUNCTION ludy_messenger.channel_member_stream_notify()
 DROP TRIGGER IF EXISTS channel_member_stream_notify ON ludy_messenger.channel_member;
 CREATE TRIGGER channel_member_stream_notify
   AFTER INSERT OR DELETE ON ludy_messenger.channel_member
-  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_member_stream_notify();
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.channel_member_stream_notify('messenger_channel', 'channel_id');
 
 CREATE OR REPLACE FUNCTION ludy_messenger.message_stream_notify() RETURNS trigger
 LANGUAGE plpgsql
@@ -1032,7 +1013,7 @@ REVOKE ALL ON FUNCTION ludy_messenger.message_stream_notify()
 DROP TRIGGER IF EXISTS message_stream_notify ON ludy_messenger.message;
 CREATE TRIGGER message_stream_notify
   AFTER INSERT OR UPDATE OR DELETE ON ludy_messenger.message
-  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_stream_notify();
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_stream_notify('messenger_message', 'channel_id');
 
 CREATE OR REPLACE FUNCTION ludy_messenger.message_reaction_stream_notify() RETURNS trigger
 LANGUAGE plpgsql
@@ -1052,4 +1033,4 @@ REVOKE ALL ON FUNCTION ludy_messenger.message_reaction_stream_notify()
 DROP TRIGGER IF EXISTS message_reaction_stream_notify ON ludy_messenger.message_reaction;
 CREATE TRIGGER message_reaction_stream_notify
   AFTER INSERT OR DELETE ON ludy_messenger.message_reaction
-  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_reaction_stream_notify();
+  FOR EACH ROW EXECUTE FUNCTION ludy_messenger.message_reaction_stream_notify('messenger_message', 'channel_id');

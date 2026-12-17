@@ -25203,6 +25203,7 @@ export const vi = {
       email_draft: 'Soạn nháp chiến dịch email',
       email_rewrite: 'Viết lại nội dung và gợi ý tiêu đề email',
       email_campaign_summary: 'Tóm tắt hiệu quả chiến dịch email sau gửi',
+      messenger_vy_mention: 'Phản hồi khi được nhắc đến trong Tin nhắn',
       crm_booking_schedule: 'Đọc lời nhắn để gợi ý giờ hẹn',
       conversation_draft: 'Soạn nháp trả lời khách',
       conversation_intent: 'Đọc lời khách để gợi ý ý định',
@@ -36186,8 +36187,8 @@ export const vi = {
       message: {
         list: 'Xem danh sách tin nhắn trong kênh',
         send: 'Gửi tin nhắn trong Tin nhắn',
-        vy_reply: 'Ghi nhận phản hồi của trợ lý AI trong Tin nhắn',
-        vy_reply_status: 'Kiểm tra trạng thái phản hồi của trợ lý AI trong Tin nhắn',
+        vy_reply: 'Ghi nhận phản hồi của đồng nghiệp AI trong Tin nhắn',
+        vy_reply_status: 'Kiểm tra trạng thái phản hồi của đồng nghiệp AI trong Tin nhắn',
         edit: 'Chỉnh sửa tin nhắn',
         delete: 'Xóa tin nhắn',
       },
