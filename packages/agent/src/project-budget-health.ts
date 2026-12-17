@@ -557,11 +557,24 @@ function buildAllowedSummaryInput(
 
 const NEGATIVE_MARGIN_WORD_RE =
   /(?<!\p{L})(?:âm|lỗ|vượt\s+chi\s+phí)(?!\p{L})|\b(?:negative|loss|deficit)\b/iu;
+const MARGIN_CONTEXT_WORD_RE =
+  /\b(?:gross\s+margin|margin|profit|profitability)\b|(?<!\p{L})(?:biên\s+lợi\s+nhuận|lợi\s+nhuận|biên\s+gộp)(?!\p{L})/iu;
+const MARGIN_THRESHOLD_CONTEXT_RE =
+  /(?<!\p{L})(?:ngưỡng|mức\s+cảnh\s+báo)(?!\p{L})|\bthreshold\b/iu;
+const CLAUSE_SPLIT_RE = /(?<!\d)\.(?!\d)|[;!?]|,\s+|\s+(?:and|but|while|with|và|nhưng|còn|với)\s+/iu;
 const INTERNAL_COST_DRAFT_WORD_RE =
   /\b(?:gross\s+margin|labor\s+cost|actual\s+cost|burn\s+rate|runway)\b|(?:biên\s+lợi\s+nhuận|chi\s+phí\s+nhân\s+công|chi\s+phí\s+thực|tốc\s+độ\s+chi)/iu;
 
 function escapeRegexLiteral(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractLocalClause(text: string, idx: number, len: number): string {
+  const beforeRaw = text.slice(Math.max(0, idx - 48), idx);
+  const afterRaw = text.slice(idx + len, Math.min(text.length, idx + len + 24));
+  const beforeParts = beforeRaw.split(CLAUSE_SPLIT_RE);
+  const afterParts = afterRaw.split(CLAUSE_SPLIT_RE);
+  return `${beforeParts[beforeParts.length - 1] ?? ''}${text.slice(idx, idx + len)}${afterParts[0] ?? ''}`;
 }
 
 function violatesNegativeMarginSign(
@@ -606,16 +619,27 @@ function violatesNegativeMarginSign(
   for (const negField of [negAmount, negPct]) {
     if (!negField) continue;
     for (const form of decimalAllowedForms(negField, language)) {
-      if (nonMarginForms.has(form)) continue;
-      const re = new RegExp(`(?<!\\d)${escapeRegexLiteral(form)}(?!\\d)`, 'g');
+      const collidesWithNonMargin = nonMarginForms.has(form);
+      const re = new RegExp(`(?<!\\d[.,])(?<!\\d)${escapeRegexLiteral(form)}(?!\\d)(?![.,]\\d)`, 'g');
       let match: RegExpExecArray | null;
       while ((match = re.exec(text)) !== null) {
         const idx = match.index;
         const precededByMinus = idx > 0 && text[idx - 1] === '-';
         const localWindow = text.slice(Math.max(0, idx - 28), Math.min(text.length, idx + form.length + 20));
-        if (!precededByMinus && !NEGATIVE_MARGIN_WORD_RE.test(localWindow)) {
-          return true;
+        if (precededByMinus || NEGATIVE_MARGIN_WORD_RE.test(localWindow)) {
+          continue;
         }
+        if (collidesWithNonMargin) {
+          const localClause = extractLocalClause(text, idx, form.length);
+          if (!MARGIN_CONTEXT_WORD_RE.test(localClause)) {
+            continue;
+          }
+          const thresholdWindow = text.slice(Math.max(0, idx - 18), Math.min(text.length, idx + form.length + 16));
+          if (MARGIN_THRESHOLD_CONTEXT_RE.test(thresholdWindow)) {
+            continue;
+          }
+        }
+        return true;
       }
     }
   }

@@ -507,6 +507,68 @@ suite('Wave 25 Slice 2: Over-Budget & Margin Alerts, budget.threshold_crossed Au
       expect(wakeRun.rows[0]?.detail).toMatchObject({ reason: 'wake_mcp_agent_unsupported' });
     });
 
+    // Security regression: non-managers cannot observe or retry budget.threshold_crossed run rows, rule run-telemetry, or proposals.
+    const ownerRuns = await query<{ runs: Array<{ id: string; ruleId: string; triggerEvent: string; status: string }> }>(
+      org.orgId,
+      owner.userId,
+      'projects.automation.runs.list',
+      { projectId },
+    );
+    const ownerBudgetRun = ownerRuns.runs.find((r) => r.ruleId === rule.id && r.triggerEvent === 'budget.threshold_crossed');
+    expect(ownerBudgetRun).toBeDefined();
+    const memberRuns = await query<{ runs: Array<{ ruleId: string; triggerEvent: string }> }>(
+      org.orgId,
+      member.userId,
+      'projects.automation.runs.list',
+      { projectId },
+    );
+    expect(memberRuns.runs.some((r) => r.triggerEvent === 'budget.threshold_crossed')).toBe(false);
+    const viewerRuns = await query<{ runs: Array<{ ruleId: string; triggerEvent: string }> }>(
+      org.orgId,
+      viewer.userId,
+      'projects.automation.runs.list',
+      { projectId },
+    );
+    expect(viewerRuns.runs.some((r) => r.triggerEvent === 'budget.threshold_crossed')).toBe(false);
+
+    await expect(
+      exec(org.orgId, member.userId, 'projects.automation.run.retry', {
+        projectId,
+        runId: ownerBudgetRun!.id,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    const ownerRulesList = await query<{
+      rules: Array<{ id: string; lastRunAt: string | null; lastRunStatus: string | null; recentFailedCount: number }>;
+    }>(org.orgId, owner.userId, 'projects.automation.rule.list', { projectId });
+    const ownerBudgetRule = ownerRulesList.rules.find((r) => r.id === rule.id);
+    expect(ownerBudgetRule?.lastRunAt).not.toBeNull();
+    expect(ownerBudgetRule?.lastRunStatus).toBe('applied');
+
+    const memberRulesList = await query<{
+      rules: Array<{ id: string; lastRunAt: string | null; lastRunStatus: string | null; recentFailedCount: number }>;
+    }>(org.orgId, member.userId, 'projects.automation.rule.list', { projectId });
+    const memberBudgetRule = memberRulesList.rules.find((r) => r.id === rule.id);
+    expect(memberBudgetRule?.lastRunAt).toBeNull();
+    expect(memberBudgetRule?.lastRunStatus).toBeNull();
+    expect(memberBudgetRule?.recentFailedCount).toBe(0);
+
+    const viewerRulesList = await query<{
+      rules: Array<{ id: string; lastRunAt: string | null; lastRunStatus: string | null; recentFailedCount: number }>;
+    }>(org.orgId, viewer.userId, 'projects.automation.rule.list', { projectId });
+    const viewerBudgetRule = viewerRulesList.rules.find((r) => r.id === rule.id);
+    expect(viewerBudgetRule?.lastRunAt).toBeNull();
+    expect(viewerBudgetRule?.lastRunStatus).toBeNull();
+    expect(viewerBudgetRule?.recentFailedCount).toBe(0);
+
+    const memberProposals = await query<{ proposals: Array<{ ruleId: string | null }> }>(
+      org.orgId,
+      member.userId,
+      'projects.automation.proposal.list',
+      { projectId },
+    );
+    expect(memberProposals.proposals).toEqual([]);
+
     // 7) Upgraded @Vy Budget & Margin Risk Brief (manager gets cost/margin/runway; non-manager gets none; AI-off + AI-on grounded).
     const ownerSource = await query<ProjectBudgetHealthInputsSource>(
       org.orgId,

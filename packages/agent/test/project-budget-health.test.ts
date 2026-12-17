@@ -310,6 +310,70 @@ describe('project-budget-health coworker (Wave 17B Slice 3, #8348)', () => {
       ),
     ).toBeNull();
 
+    // Refuses flipped-sign negative margin even when magnitude collides with another metric (budgetHours/billableHours = 20.00).
+    const collidingInput: ProjectBudgetHealthBriefAgentInput = {
+      ...marginInput,
+      language: 'en',
+      metrics: {
+        ...negativeMarginMetrics,
+        billableHours: '20.00',
+        grossMarginPct: '-20.00',
+      },
+    };
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Total actual cost is 12,000,000.5 VND.',
+            'Gross margin is 20%.',
+            'Project has 1 overdue task.',
+          ],
+          draftSuggestion: null,
+        },
+        collidingInput,
+      ),
+    ).toBeNull();
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Tổng chi phí thực tế là 12.000.000,5 VND.',
+            'Biên lợi nhuận gộp đạt 20%.',
+            'Dự án có 1 việc quá hạn.',
+          ],
+          draftSuggestion: null,
+        },
+        { ...collidingInput, language: 'vi' },
+      ),
+    ).toBeNull();
+    // Still allows legitimate non-margin metric citation (20 billable hours / 20% threshold) alongside negative margin.
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Team logged 20 billable hours and total actual cost is 12,000,000.5 VND.',
+            'Gross margin is -20%, below the 20% threshold.',
+            'Project has 1 overdue task.',
+          ],
+          draftSuggestion: null,
+        },
+        collidingInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      verifyProjectBudgetHealthAiOutput(
+        {
+          sentences: [
+            'Dự án đã ghi 20 giờ tính phí với tổng chi phí thực tế 12.000.000,5 VND.',
+            'Biên lợi nhuận gộp là -20%, thấp hơn ngưỡng 20%.',
+            'Dự án có 1 việc quá hạn.',
+          ],
+          draftSuggestion: null,
+        },
+        { ...collidingInput, language: 'vi' },
+      ),
+    ).not.toBeNull();
+
     // Deterministic healthy brief omits margin claims when cost telemetry is absent (non-manager / zero-setup).
     const healthyNoCost = buildDeterministicProjectBudgetHealthBrief({
       ...sampleInput,
