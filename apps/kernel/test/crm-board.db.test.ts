@@ -148,6 +148,9 @@ suite('crm stages and board on PostgreSQL (#2226)', () => {
     // A stage added later starts at 0 until someone sets it.
     const added = await o.exec<PipelineStage[]>(o.owner, 'crm.stage.add', { name: 'Ký hợp đồng' });
     expect(added.find((s) => s.name === 'Ký hợp đồng')!.winProbability).toBe(0);
+    // Renaming an unset default stage keeps the percent it counted.
+    const renamed = await o.exec<PipelineStage[]>(o.owner, 'crm.stage.rename', { stageId: base[1]!.id, name: 'Đã gọi điện' });
+    expect(renamed.find((s) => s.id === base[1]!.id)!.winProbability).toBe(25);
     // Another org's stage is not this org's to set.
     const p = await org();
     await expect(p.exec(p.owner, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 5 })).rejects.toMatchObject({ code: 'STAGE_NOT_FOUND' });

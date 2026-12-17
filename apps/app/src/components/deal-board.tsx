@@ -361,7 +361,7 @@ export function DealBoard({
         </DialogContent>
       </Dialog>
       {failure !== null && <ErrorText>{errorMessage(failure)}</ErrorText>}
-      {board.data && (
+      {board.data && board.data.columns.length > 0 && (
         <p className="flex flex-wrap items-baseline gap-x-2 text-sm" data-testid="deal-board-forecast">
           <span className="text-muted-foreground">{t('board.forecastTitle')}</span>
           <MoneyText className="font-semibold text-foreground">{formatMoney(boardForecast(board.data), locale)}</MoneyText>

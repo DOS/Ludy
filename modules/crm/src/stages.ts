@@ -87,10 +87,17 @@ export const stageRename = defineCommand({
   target: (input) => ({ type: 'crm.stage', id: input.stageId }),
   handler: async (ctx, input): Promise<PipelineStage[]> => {
     const stages = await lockedStages(ctx);
-    if (!stages.some((s) => s.id === input.stageId)) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    const stage = stages.find((s) => s.id === input.stageId);
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
     const name = oneLine(input.name);
     if (!name) throw new DomainError('INVALID_STAGE_NAME', 422, 'Tên giai đoạn không được để trống');
-    await ctx.trx.updateTable('ludy_crm.pipeline_stage').set({ name, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.stageId).execute();
+    // An unset open stage counts the default of its name (#9551), so a rename keeps the percent it counted until now.
+    await ctx.trx
+      .updateTable('ludy_crm.pipeline_stage')
+      .set(stage.kind === 'open' ? { name, updated_at: ctx.now, win_probability: sql<number>`coalesce(win_probability, ${stage.winProbability}::smallint)` } : { name, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.stageId)
+      .execute();
     ctx.audit({ stageId: input.stageId });
     return loadStages(ctx);
   },
