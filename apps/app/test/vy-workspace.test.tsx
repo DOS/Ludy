@@ -12,7 +12,12 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
-  useOrgPermissions: () => ({ isSuccess: true, canUseVy: state.canUseVy }),
+  useOrgPermissions: () => ({ orgDetail: { isSuccess: true }, canUseVy: state.canUseVy }),
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  useNavigate: () => vi.fn(),
+  useParams: () => ({ slug: 'test-org' }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -152,7 +157,7 @@ describe('VyWorkspacePage', () => {
     expect(text).toContain('Task 2');
     // Task 1 (in_progress) should map to inProgress and show the corresponding badge text (Đang làm or equivalent)
     expect(text).toContain('Đang làm'); 
-    // Task 2 (todo) should map to needsInput and show Cần bạn (or equivalent)
-    expect(text).toContain('Cần bạn');
+    // Task 2 (todo) should map to needsInput and show Cần ý kiến (or equivalent)
+    expect(text).toContain('Cần ý kiến');
   });
 });

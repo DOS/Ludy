@@ -28,7 +28,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
   const statuses: TaskStatus[] = ['all', 'needsInput', 'inProgress', 'readyForReview', 'suggested', 'tracking'];
 
   return (
-    <div className="flex flex-col h-full bg-muted/20 border-t lg:border-t-0 lg:border-l border-border w-full lg:w-80 shrink-0">
+    <div className="flex flex-col lg:h-full max-h-[40vh] lg:max-h-none bg-muted/20 border-t lg:border-t-0 lg:border-l border-border w-full lg:w-80 shrink-0">
       <div className="p-4 border-b border-border flex items-center justify-between">
         <h2 className="font-semibold text-foreground">{t('title')}</h2>
       </div>
@@ -58,7 +58,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
                 type="button"
                 onClick={() => {
                   if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-                    (document as any).startViewTransition(() => {
+                    document.startViewTransition(() => {
                       flushSync(() => {
                         onSelectTask(task);
                       });
@@ -67,7 +67,7 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
                     onSelectTask(task);
                   }
                 }}
-                className="w-full text-left p-4 hover:bg-muted/50 transition-all motion-reduce:transition-none duration-300 ease-out flex flex-col gap-2 group [@container] motion-safe:starting:opacity-0 motion-safe:starting:translate-y-2 opacity-100 translate-y-0"
+                className="w-full text-left p-4 hover:bg-muted/50 transition-all motion-reduce:transition-none duration-300 ease-out flex flex-col gap-2 group @container motion-safe:starting:opacity-0 motion-safe:starting:translate-y-2 opacity-100 translate-y-0"
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-sm font-medium text-foreground group-hover:text-primary transition-colors motion-reduce:transition-none">

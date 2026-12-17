@@ -758,4 +758,3 @@ export function PeekSheet({
     </Sheet>
   );
 }
-
