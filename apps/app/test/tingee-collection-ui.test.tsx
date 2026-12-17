@@ -214,17 +214,27 @@ describe('tingee-collection pure helpers (#9533)', () => {
     expect(findActiveVirtualAccount([sampleVa({ status: 'closed' }), sampleVa({ status: 'active' })], 'partner', PARTY_ID)?.accountNumber).toBe(
       '88881234567890',
     );
+    const sandboxSnippet = buildReminderCollectionSnippet({
+      locale: 'vi',
+      paymentUrl: 'https://sandbox.tingee.ludy.local/pay/abc',
+      paymentProvider: 'sandbox',
+      va: sampleVa({ provider: 'sandbox' }),
+    });
+    expect(sandboxSnippet).toBe('');
+
     const viSnippet = buildReminderCollectionSnippet({
       locale: 'vi',
       paymentUrl: 'https://pay.tingee.vn/pay/abc',
-      va: sampleVa(),
+      paymentProvider: 'tingee',
+      va: sampleVa({ provider: 'tingee' }),
     });
     expect(viSnippet).toContain('https://pay.tingee.vn/pay/abc');
     expect(viSnippet).toContain('88881234567890');
     const enSnippet = buildReminderCollectionSnippet({
       locale: 'en',
       paymentUrl: 'https://pay.tingee.vn/pay/abc',
-      va: sampleVa(),
+      paymentProvider: 'tingee',
+      va: sampleVa({ provider: 'tingee' }),
     });
     expect(enSnippet).toContain('Quick payment link');
     expect(enSnippet).toContain('88881234567890');
@@ -295,7 +305,8 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
               buyerName="Công ty An Khang"
               amount="1500000"
               canEdit
-              preloadedIntents={[sampleIntent()]}
+              sandboxEnabled
+              preloadedIntents={[sampleIntent({ provider: 'tingee', paymentUrl: 'https://pay.tingee.vn/pay/abcdef0123456789' })]}
               onAppendReminderSnippet={(snippet) => appendedSnippets.push(snippet)}
             />
           </I18nProvider>
@@ -343,7 +354,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
       clickNode(appendBtn!);
     });
     expect(appendedSnippets).toHaveLength(1);
-    expect(appendedSnippets[0]).toContain('https://sandbox.tingee.ludy.local/pay/abcdef0123456789');
+    expect(appendedSnippets[0]).toContain('https://pay.tingee.vn/pay/abcdef0123456789');
 
     await act(async () => {
       root.unmount();
@@ -361,7 +372,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
       root.render(
         <QueryClientProvider client={state.qc}>
           <I18nProvider>
-            <PartnerVirtualAccountCard partyId={PARTY_ID} partyName="Công ty An Khang" canEdit />
+            <PartnerVirtualAccountCard partyId={PARTY_ID} partyName="Công ty An Khang" canEdit sandboxEnabled />
           </I18nProvider>
         </QueryClientProvider>,
       );
@@ -388,7 +399,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
       root.render(
         <QueryClientProvider client={state.qc}>
           <I18nProvider>
-            <PartnerVirtualAccountCard partyId={PARTY_ID} partyName="Công ty An Khang" canEdit />
+            <PartnerVirtualAccountCard partyId={PARTY_ID} partyName="Công ty An Khang" canEdit sandboxEnabled />
           </I18nProvider>
         </QueryClientProvider>,
       );

@@ -269,21 +269,24 @@ export function findActiveVirtualAccount(
 /**
  * Builds a deterministic, human-verifiable payment instruction snippet (never AI-invented)
  * that can be appended to a payment reminder closing alongside Ly's wording.
+ * Strictly excludes offline `sandbox` links and virtual accounts so fake local URLs or
+ * sandbox VA numbers are never sent to real customers.
  */
 export function buildReminderCollectionSnippet(params: {
   locale: 'vi' | 'en';
   paymentUrl?: string | null;
-  va?: Pick<VirtualAccountAssignmentView, 'bankCode' | 'accountNumber' | 'accountName'> | null;
+  paymentProvider?: PaymentCollectionProviderKey | null;
+  va?: Pick<VirtualAccountAssignmentView, 'provider' | 'bankCode' | 'accountNumber' | 'accountName'> | null;
 }): string {
   const parts: string[] = [];
-  if (params.paymentUrl) {
+  if (params.paymentUrl && params.paymentProvider === 'tingee') {
     parts.push(
       params.locale === 'vi'
         ? `Liên kết thanh toán nhanh (QR/Tingee): ${params.paymentUrl}`
         : `Quick payment link (QR/Tingee): ${params.paymentUrl}`,
     );
   }
-  if (params.va) {
+  if (params.va && params.va.provider === 'tingee') {
     parts.push(
       params.locale === 'vi'
         ? `Hoặc chuyển khoản vào tài khoản định danh (VA): ${params.va.bankCode} - ${params.va.accountNumber} (${params.va.accountName}).`

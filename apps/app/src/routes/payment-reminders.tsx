@@ -180,6 +180,8 @@ export function DraftCard({
   const lastFocusedErrorRef = useRef<unknown>(null);
   // Ly (the finance coworker) words the opening and the closing; the table, the total and the bank account stay the books'.
   const [hint, setHint] = useState('');
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const tc = useTranslations('tingeeCollection');
   // The person's own words before Ly's replaced them, for a way back.
   const [before, setBefore] = useState<{ lead: string; closing: string; aiLead: boolean; aiClosing: boolean } | null>(null);
   const wording = useMutation({
@@ -457,29 +459,48 @@ export function DraftCard({
           <TransferNote draft={draft} payToId={payToId} />
           {!sent && (
             <div className="mt-3 space-y-3">
-              <InvoiceCollectionPanel
-                inline
-                referenceKind={draft.invoices.length === 1 ? 'invoice' : 'manual'}
-                referenceId={draft.invoices.length === 1 ? draft.invoices[0]!.id : draft.partyId}
-                referenceLabel={oneLine(draft.invoices.length === 1 ? draft.invoices[0]!.number : draft.name, 50)}
-                partyId={draft.partyId}
-                buyerName={draft.name}
-                amount={draft.invoices.length === 1 ? draft.invoices[0]!.amountDue : draft.total}
-                canEdit={!disabled}
-                onAppendReminderSnippet={(snippet) => {
-                  const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
-                  onEdit({ closing: nextClosing.slice(0, PAYMENT_REMINDER_TEXT_MAX), aiClosing: false });
-                }}
-              />
-              <PartnerVirtualAccountCard
-                partyId={draft.partyId}
-                partyName={draft.name}
-                canEdit={!disabled}
-                onAppendReminderSnippet={(snippet) => {
-                  const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
-                  onEdit({ closing: nextClosing.slice(0, PAYMENT_REMINDER_TEXT_MAX), aiClosing: false });
-                }}
-              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                aria-expanded={collectionOpen}
+                onClick={() => setCollectionOpen((open) => !open)}
+                data-testid="reminder-tingee-collection-toggle"
+              >
+                {tc('invoice.triggerLabel')}
+              </Button>
+              {collectionOpen && (
+                <>
+                  <InvoiceCollectionPanel
+                    inline
+                    referenceKind={draft.invoices.length === 1 ? 'invoice' : 'manual'}
+                    referenceId={draft.invoices.length === 1 ? draft.invoices[0]!.id : draft.partyId}
+                    referenceLabel={oneLine(draft.invoices.length === 1 ? draft.invoices[0]!.number : draft.name, 50)}
+                    partyId={draft.partyId}
+                    buyerName={draft.name}
+                    amount={draft.invoices.length === 1 ? draft.invoices[0]!.amountDue : draft.total}
+                    canEdit={!disabled}
+                    onAppendReminderSnippet={(snippet) => {
+                      if (!snippet || words.closing.includes(snippet)) return;
+                      const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
+                      if (nextClosing.length > PAYMENT_REMINDER_TEXT_MAX) return;
+                      onEdit({ closing: nextClosing, aiClosing: false });
+                    }}
+                  />
+                  <PartnerVirtualAccountCard
+                    partyId={draft.partyId}
+                    partyName={draft.name}
+                    canEdit={!disabled}
+                    onAppendReminderSnippet={(snippet) => {
+                      if (!snippet || words.closing.includes(snippet)) return;
+                      const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;
+                      if (nextClosing.length > PAYMENT_REMINDER_TEXT_MAX) return;
+                      onEdit({ closing: nextClosing, aiClosing: false });
+                    }}
+                  />
+                </>
+              )}
             </div>
           )}
         </div>

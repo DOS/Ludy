@@ -17,6 +17,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText, MoneyText } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { getConfig } from '../../lib/auth.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
   TINGEE_BANK_CODES,
@@ -40,6 +41,7 @@ export interface InvoiceCollectionPanelProps {
   buyerName?: string | null | undefined;
   amount: string;
   canEdit: boolean;
+  sandboxEnabled?: boolean | undefined;
   inline?: boolean | undefined;
   preloadedIntents?: readonly PaymentCollectionIntentView[] | undefined;
   onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
@@ -53,6 +55,7 @@ export function InvoiceCollectionPanel({
   buyerName,
   amount,
   canEdit,
+  sandboxEnabled,
   inline = false,
   preloadedIntents,
   onAppendReminderSnippet,
@@ -60,6 +63,7 @@ export function InvoiceCollectionPanel({
   const t = useTranslations('tingeeCollection');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
+  const allowSandbox = sandboxEnabled ?? Boolean(getConfig().bankFeeds?.sandbox);
   const popoverId = useId();
   const bankSelectId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -201,6 +205,7 @@ export function InvoiceCollectionPanel({
   const reminderSnippet = buildReminderCollectionSnippet({
     locale,
     paymentUrl: activeIntent?.paymentUrl ?? null,
+    paymentProvider: activeIntent?.provider ?? null,
     va: activeInvoiceVa,
   });
 
@@ -236,7 +241,7 @@ export function InvoiceCollectionPanel({
         </div>
       </div>
 
-      {canEdit && (
+      {canEdit && allowSandbox && (
         <div className="space-y-1">
           <Label htmlFor={bankSelectId} className="text-xs text-muted-foreground">
             {t('invoice.bankLabel')}
@@ -257,8 +262,8 @@ export function InvoiceCollectionPanel({
         </div>
       )}
 
-      {canEdit && (
-        <div className="flex flex-wrap gap-2">
+      {canEdit && allowSandbox && (
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="default"
@@ -283,6 +288,9 @@ export function InvoiceCollectionPanel({
           >
             {t('invoice.assignVaButton')}
           </Button>
+          <Badge variant="outline" data-testid="invoice-sandbox-mode-badge">
+            {t('invoice.providerSandbox')}
+          </Badge>
         </div>
       )}
 
@@ -315,7 +323,14 @@ export function InvoiceCollectionPanel({
             )}
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">{t('invoice.amountLabel')}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">{t('invoice.amountLabel')}</span>
+                  {activeIntent.provider === 'sandbox' && (
+                    <Badge variant="outline" data-testid="invoice-intent-sandbox-badge">
+                      {t('invoice.providerSandbox')}
+                    </Badge>
+                  )}
+                </div>
                 <MoneyText className="text-sm font-semibold text-foreground">
                   {f.money(activeIntent.amount, activeIntent.currency)}
                 </MoneyText>
@@ -380,7 +395,12 @@ export function InvoiceCollectionPanel({
             <span className="text-xs font-medium text-foreground">
               {bankDisplayName(activeInvoiceVa.bankCode)} ({activeInvoiceVa.bankCode})
             </span>
-            <Badge variant="brand">{t(`status.${activeInvoiceVa.status}`)}</Badge>
+            <div className="flex items-center gap-1.5">
+              {activeInvoiceVa.provider === 'sandbox' && (
+                <Badge variant="outline">{t('invoice.providerSandbox')}</Badge>
+              )}
+              <Badge variant="brand">{t(`status.${activeInvoiceVa.status}`)}</Badge>
+            </div>
           </div>
           <CopyField
             label={t('invoice.vaNumberLabel')}
@@ -484,6 +504,7 @@ export interface PartnerVirtualAccountCardProps {
   partyId: string;
   partyName: string;
   canEdit: boolean;
+  sandboxEnabled?: boolean | undefined;
   onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
 }
 
@@ -491,10 +512,12 @@ export function PartnerVirtualAccountCard({
   partyId,
   partyName,
   canEdit,
+  sandboxEnabled,
   onAppendReminderSnippet,
 }: PartnerVirtualAccountCardProps) {
   const t = useTranslations('tingeeCollection');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const allowSandbox = sandboxEnabled ?? Boolean(getConfig().bankFeeds?.sandbox);
   const headingId = useId();
   const bankId = useId();
   const accountNameId = useId();
@@ -593,15 +616,18 @@ export function PartnerVirtualAccountCard({
             })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {onAppendReminderSnippet && (
+            {onAppendReminderSnippet && activeVa.provider === 'tingee' && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="min-h-11"
                 onClick={() => {
-                  onAppendReminderSnippet(buildReminderCollectionSnippet({ locale, va: activeVa }));
-                  setAppended(true);
+                  const snippet = buildReminderCollectionSnippet({ locale, va: activeVa });
+                  if (snippet) {
+                    onAppendReminderSnippet(snippet);
+                    setAppended(true);
+                  }
                 }}
                 data-testid="partner-va-append-reminder"
               >
@@ -631,7 +657,7 @@ export function PartnerVirtualAccountCard({
       ) : (
         <div className="mt-3 space-y-3" data-testid="partner-va-empty">
           <p className="text-xs text-subtle-foreground">{t('partnerVa.noneHint')}</p>
-          {canEdit && (
+          {canEdit && allowSandbox && (
             <div className="grid grid-cols-1 gap-2 @sm/partner-va:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor={bankId} className="text-xs text-muted-foreground">
@@ -666,19 +692,22 @@ export function PartnerVirtualAccountCard({
               </div>
             </div>
           )}
-          {canEdit && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="min-h-11"
-              loading={assignVa.isPending}
-              disabled={assignVa.isPending}
-              onClick={handleAssign}
-              data-testid="partner-va-assign-button"
-            >
-              {t('partnerVa.assignButton')}
-            </Button>
+          {canEdit && allowSandbox && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                loading={assignVa.isPending}
+                disabled={assignVa.isPending}
+                onClick={handleAssign}
+                data-testid="partner-va-assign-button"
+              >
+                {t('partnerVa.assignButton')}
+              </Button>
+              <Badge variant="outline">{t('invoice.providerSandbox')}</Badge>
+            </div>
           )}
         </div>
       )}
