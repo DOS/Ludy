@@ -3738,10 +3738,44 @@ export type AnalyticsAnomalyAlertTable = Refine<
   }
 >;
 
+// Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
+export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
+export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
+export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
+export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
+export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+
+export type MessengerChannelTable = Refine<
+  G.MessengerChannelTable,
+  {
+    kind: MessengerChannelKind;
+    object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerChannelMemberTable = Refine<
+  G.MessengerChannelMemberTable,
+  {
+    role: Generated<MessengerChannelMemberRole>;
+  }
+>;
+export type MessengerMessageTable = Refine<
+  G.MessengerMessageTable,
+  {
+    sender_kind: Generated<MessengerMessageSenderKind>;
+    object_type: MessengerObjectType | null;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_messenger.channel': MessengerChannelTable;
+  'ludy_messenger.channel_member': MessengerChannelMemberTable;
+  'ludy_messenger.message': MessengerMessageTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;

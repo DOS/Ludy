@@ -98,7 +98,7 @@ CREATE POLICY sales_target_delete ON ludy_crm.sales_target AS RESTRICTIVE FOR DE
   USING ((SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = sales_target.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN ('owner', 'admin')));
 
--- migration-lint: cross-module #9551 org_purge restates the full cross-module table list from 20270530130000_ludy_crm_enrichment_batch.sql to include ludy_crm.party_profile and ludy_crm.sales_target ahead of ludy_crm.party_attention_seen
+-- migration-lint: cross-module #9551 org_purge restates the full cross-module table list from 20270531110000_ludy_kernel_org_purge_messenger.sql to include ludy_crm.party_profile and ludy_crm.sales_target ahead of ludy_crm.party_attention_seen
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -136,6 +136,7 @@ DECLARE
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
+    'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_sign.api_key',

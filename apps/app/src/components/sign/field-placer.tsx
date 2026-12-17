@@ -299,12 +299,13 @@ export function FieldOverlayLayer({
         const signerName = signerNameById.get(field.signerId) ?? '';
         const palette = signerChipStyle(idx);
         const isSelected = field.localId === selectedFieldId;
+        const prefillPreview = field.fieldType === 'text' ? (field.prefillValue?.trim() ?? '') : '';
         return (
           <div
             key={field.localId}
             role="button"
             tabIndex={0}
-            aria-label={`${t(`fields.types.${field.fieldType}`)}${signerName ? ` - ${signerName}` : ''}`}
+            aria-label={`${field.label?.trim() || t(`fields.types.${field.fieldType}`)}${prefillPreview ? `: ${prefillPreview}` : ''}${signerName ? ` - ${signerName}` : ''}`}
             data-testid={`placed-field-${field.localId}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -338,6 +339,14 @@ export function FieldOverlayLayer({
                 </Badge>
               ) : null}
             </div>
+            {prefillPreview ? (
+              <div
+                className="truncate rounded-xs bg-background/85 px-1 text-xs font-medium text-foreground"
+                data-testid={`placed-field-prefill-${field.localId}`}
+              >
+                {prefillPreview}
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-1 overflow-hidden">
               <span className="truncate text-xs opacity-90">{signerName}</span>
               {editable ? (

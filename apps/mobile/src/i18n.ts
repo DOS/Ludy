@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The words of the app, Vietnamese first and English (issues #4880, #4881). Both languages have the same keys (checked in test).
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
+import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
@@ -1223,6 +1224,7 @@ const vi = {
   'meetings.detail.labels.error.limit': 'Mỗi cuộc họp chỉ được gắn tối đa 5 nhãn.',
   'meetings.detail.labels.error.notFound': 'Nhãn này không còn tồn tại trên máy chủ.',
   ...HR_MESSAGES_VI,
+  ...HR_ATTENDANCE_EXT_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_SHIFTS_MESSAGES.vi,
@@ -2443,6 +2445,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.labels.error.limit': 'A meeting can have at most 5 labels.',
   'meetings.detail.labels.error.notFound': 'This label no longer exists on the server.',
   ...HR_MESSAGES_EN,
+  ...HR_ATTENDANCE_EXT_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_SHIFTS_MESSAGES.en,
