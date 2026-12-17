@@ -155,7 +155,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
-    const trimmed = partySearchText.trim().slice(0, PARTY_SEARCH_QUERY_MAX);
+    const trimmed = partySearchText.trim();
     if (trimmed.length < PARTY_SEARCH_MIN_CHARS) {
       setDebouncedPartyQuery('');
       return;

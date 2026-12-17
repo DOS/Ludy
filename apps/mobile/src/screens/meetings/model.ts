@@ -87,13 +87,9 @@ export type MeetingLinkSuggested = Awaited<ReturnType<LudyClient['meetings']['li
 export type MeetingSuggestedParty = MeetingLinkSuggested['parties'][number];
 export type MeetingSuggestedDeal = MeetingLinkSuggested['deals'][number];
 export type MeetingPartyChoice = Awaited<ReturnType<LudyClient['crm']['parties']['search']>>[number];
-export type MeetingDealOption = Awaited<ReturnType<LudyClient['crm']['deals']['byParty']>>[number];
-export type MeetingProjectOption = Awaited<ReturnType<LudyClient['projects']['list']>>['projects'][number];
 export type MeetingLabelsResult = Awaited<ReturnType<LudyClient['meetings']['label']['list']>>;
 export type MeetingLabelItem = MeetingLabelsResult['labels'][number];
-export type MeetingLabelAddInput = Parameters<LudyClient['meetings']['label']['add']>[0];
 export type MeetingLabelAdded = Awaited<ReturnType<LudyClient['meetings']['label']['add']>>;
-export type MeetingLabelRemoveInput = Parameters<LudyClient['meetings']['label']['remove']>[0];
 export type MeetingLabelRemoved = Awaited<ReturnType<LudyClient['meetings']['label']['remove']>>;
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
 export type OrgMemberSummary = OrgSummary['members'][number];
@@ -3597,18 +3593,18 @@ export function canManageMeetingLinks(options: {
   );
 }
 
-export type VyLinkSuggestionsAvailability =
-  | 'available'
-  | 'ai-off'
-  | 'no-transcript'
-  | 'offline'
-  | 'hidden';
+export type VyLinkSuggestionsAvailability = 'available' | 'offline' | 'hidden';
 
+/**
+ * `meetings.links.suggest` runs deterministically on the kernel (`ai: 'off'`), matching both
+ * calendar invitees (even without a transcript) and transcript mentions (even with AI off).
+ * Any online non-viewer recorder can request proposals; nothing is ever auto-linked.
+ */
 export function resolveVyLinkSuggestionsAvailability(options: {
   isRecorder: boolean;
   role: OrgRole;
-  hasTranscript: boolean;
-  aiEnabled: boolean;
+  hasTranscript?: boolean;
+  aiEnabled?: boolean;
   isReadOnly?: boolean;
   accessRevoked?: boolean;
 }): VyLinkSuggestionsAvailability {
@@ -3618,20 +3614,14 @@ export function resolveVyLinkSuggestionsAvailability(options: {
   if (options.isReadOnly) {
     return 'offline';
   }
-  if (!options.aiEnabled) {
-    return 'ai-off';
-  }
-  if (!options.hasTranscript) {
-    return 'no-transcript';
-  }
   return 'available';
 }
 
 export function canRequestVyLinkSuggestions(options: {
   isRecorder: boolean;
   role: OrgRole;
-  hasTranscript: boolean;
-  aiEnabled: boolean;
+  hasTranscript?: boolean;
+  aiEnabled?: boolean;
   isReadOnly?: boolean;
   accessRevoked?: boolean;
 }): boolean {
@@ -3908,7 +3898,7 @@ export function filterAddableProjectChoices(input: {
 export type MeetingLabelProblem = 'empty' | 'too_long' | 'control' | 'address' | 'digits';
 
 /**
- * Matches `cleanLabelText` in `@ludy/kernel-contract/src/meeting-labels.ts`:
+ * Matches `cleanLabelText` in `packages/kernel-contract/src/meeting-labels.ts`:
  * normalizes NFC, collapses horizontal spaces/tabs/NBSP to one space, and trims ends.
  * Preserves line breaks so `validateMeetingLabel` can reject them as `'control'`.
  */
@@ -3917,14 +3907,14 @@ export function cleanMeetingLabelText(text: string): string {
 }
 
 /**
- * Case-folded deduplication key matching `labelKey` in `@ludy/kernel-contract/src/meeting-labels.ts`.
+ * Case-folded deduplication key matching `labelKey` in `packages/kernel-contract/src/meeting-labels.ts`.
  */
 export function meetingLabelKey(text: string): string {
   return cleanMeetingLabelText(text).toLowerCase();
 }
 
 /**
- * Exact client-side mirror of `labelProblem` in `@ludy/kernel-contract/src/meeting-labels.ts`:
+ * Exact client-side mirror of `labelProblem` in `packages/kernel-contract/src/meeting-labels.ts`:
  * rejects empty text, > 40 code points, control/bidi/invisible characters, `@`, and 7+ digit sequences (after NFKC).
  */
 export function validateMeetingLabel(text: string): MeetingLabelProblem | null {

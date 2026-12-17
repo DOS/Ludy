@@ -2047,7 +2047,7 @@ export async function removeMeetingLink(
 
 /**
  * Loads Vy's tainted contact and deal link proposals (`meetings.links.suggest`) for the meeting recorder.
- * Never auto-links any target; returns an empty tainted proposal cleanly when AI is off or no transcript exists.
+ * Works deterministically with AI off and from calendar invitees even without a transcript; never auto-links.
  */
 export async function loadMeetingLinkSuggestions(
   deps: MeetingActionDeps,
@@ -2055,25 +2055,14 @@ export async function loadMeetingLinkSuggestions(
     meetingId: string;
     isRecorder: boolean;
     role: OrgRole;
-    hasTranscript: boolean;
-    aiEnabled: boolean;
+    hasTranscript?: boolean;
+    aiEnabled?: boolean;
   },
 ): Promise<MeetingActionOutcome<MeetingLinkSuggested>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
   if (!input.isRecorder) return { ok: false, reason: 'auth' };
   if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
-  if (!input.aiEnabled || !input.hasTranscript) {
-    return {
-      ok: true,
-      value: {
-        tainted: true,
-        ai: 'off',
-        parties: [],
-        deals: [],
-      },
-    };
-  }
 
   try {
     const raw = await deps.client.meetings.links.suggest({ meetingId: input.meetingId });
@@ -2177,8 +2166,8 @@ export async function loadMeetingPartyDeals(
         const key = deal.id.toLowerCase();
         if (seenDeals.has(key)) continue;
         seenDeals.add(key);
-        const title = deal.title.trim();
-        const partyName = deal.partyName.trim();
+        const title = typeof deal.title === 'string' ? deal.title.trim() : '';
+        const partyName = typeof deal.partyName === 'string' ? deal.partyName.trim() : '';
         if (title.length === 0) continue;
         deals.push({
           id: deal.id,
@@ -2253,7 +2242,7 @@ export async function loadMeetingLinkableProjects(
     for (const proj of res.projects ?? []) {
       if (!proj || !isValidUuid(proj.id)) continue;
       const key = proj.id.toLowerCase();
-      const name = proj.name.trim();
+      const name = typeof proj.name === 'string' ? proj.name.trim() : '';
       if (name.length === 0 || seen.has(key)) continue;
       seen.add(key);
       out.push({ id: proj.id, name, status: proj.status });

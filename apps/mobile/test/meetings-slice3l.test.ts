@@ -550,7 +550,7 @@ describe('Mobile Meetings Slice 3l: entity links list, resolution, add, and remo
 });
 
 describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit human confirmation', () => {
-  it('computes availability cleanly across AI-off, no-transcript, offline, non-recorder, and viewer states', () => {
+  it('computes availability cleanly across recorder, AI-off, no-transcript, offline, non-recorder, and viewer states', () => {
     expect(
       resolveVyLinkSuggestionsAvailability({
         isRecorder: true,
@@ -567,6 +567,7 @@ describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit hum
         aiEnabled: true,
       }),
     ).toBe(true);
+    // Server meetings.link.suggest runs deterministically (ai: 'off') and matches calendar invitees even without a transcript.
     expect(
       resolveVyLinkSuggestionsAvailability({
         isRecorder: true,
@@ -574,7 +575,7 @@ describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit hum
         hasTranscript: true,
         aiEnabled: false,
       }),
-    ).toBe('ai-off');
+    ).toBe('available');
     expect(
       resolveVyLinkSuggestionsAvailability({
         isRecorder: true,
@@ -582,7 +583,7 @@ describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit hum
         hasTranscript: false,
         aiEnabled: true,
       }),
-    ).toBe('no-transcript');
+    ).toBe('available');
     expect(
       resolveVyLinkSuggestionsAvailability({
         isRecorder: true,
@@ -610,7 +611,7 @@ describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit hum
     ).toBe('hidden');
   });
 
-  it('never calls meetings.links.suggest when AI is off or transcript is absent, and never auto-links suggestions', async () => {
+  it('loads deterministic tainted proposals even with AI off or no transcript, enforces role/offline guards, and never auto-links suggestions', async () => {
     let suggestCalls = 0;
     let addCalls = 0;
     const suggestedPayload: MeetingLinkSuggested = {
@@ -641,30 +642,43 @@ describe('Mobile Meetings Slice 3l: Vy tainted link suggestions and explicit hum
       },
     } as unknown as LudyClient;
 
-    // AI off or no transcript -> clean empty tainted result, 0 RPC calls.
-    const aiOffRes = await loadMeetingLinkSuggestions(
-      { client },
-      { meetingId: MEETING_1, isRecorder: true, role: 'member', hasTranscript: true, aiEnabled: false },
-    );
-    expect(aiOffRes).toEqual({ ok: true, value: { tainted: true, ai: 'off', parties: [], deals: [] } });
-    const noTranscriptRes = await loadMeetingLinkSuggestions(
-      { client },
-      { meetingId: MEETING_1, isRecorder: true, role: 'member', hasTranscript: false, aiEnabled: true },
-    );
-    expect(noTranscriptRes).toEqual({
-      ok: true,
-      value: { tainted: true, ai: 'off', parties: [], deals: [] },
-    });
+    // Viewer, non-recorder, and offline are blocked before RPC.
+    expect(
+      await loadMeetingLinkSuggestions(
+        { client },
+        { meetingId: MEETING_1, isRecorder: true, role: 'viewer' },
+      ),
+    ).toEqual({ ok: false, reason: 'viewer' });
+    expect(
+      await loadMeetingLinkSuggestions(
+        { client },
+        { meetingId: MEETING_1, isRecorder: false, role: 'owner' },
+      ),
+    ).toEqual({ ok: false, reason: 'auth' });
+    expect(
+      await loadMeetingLinkSuggestions(
+        { client, isOffline: true },
+        { meetingId: MEETING_1, isRecorder: true, role: 'member' },
+      ),
+    ).toEqual({ ok: false, reason: 'offline' });
     expect(suggestCalls).toBe(0);
     expect(addCalls).toBe(0);
 
-    // Available -> fetches tainted proposals, NEVER auto-adds!
+    // Deterministic matching works with AI off and without a transcript (calendar invitees), NEVER auto-adds!
+    const aiOffRes = await loadMeetingLinkSuggestions(
+      { client },
+      { meetingId: MEETING_1, isRecorder: true, role: 'member', hasTranscript: false, aiEnabled: false },
+    );
+    expect(aiOffRes.ok).toBe(true);
+    expect(suggestCalls).toBe(1);
+    expect(addCalls).toBe(0);
+
     const liveRes = await loadMeetingLinkSuggestions(
       { client },
       { meetingId: MEETING_1, isRecorder: true, role: 'member', hasTranscript: true, aiEnabled: true },
     );
     expect(liveRes.ok).toBe(true);
-    expect(suggestCalls).toBe(1);
+    expect(suggestCalls).toBe(2);
     expect(addCalls).toBe(0);
 
     if (liveRes.ok) {
