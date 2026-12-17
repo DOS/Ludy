@@ -72,7 +72,7 @@ export const refreshHrEmployees = () => queryClient.invalidateQueries({ queryKey
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 export const HR_ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 export const HR_NUM_CELL = 'text-right font-sans tabular-nums whitespace-nowrap';
-export const HR_PHONE_TARGET = 'max-md:min-h-11 max-md:min-w-11';
+export const HR_PHONE_TARGET = 'max-md:min-h-11';
 export const HR_PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
@@ -1519,7 +1519,7 @@ export function Detail({
             type="button"
             variant="ghost"
             size="sm"
-            className={HR_PHONE_TARGET}
+            className={`${HR_PHONE_TARGET} max-md:min-w-11`}
             onClick={() => setEdit(blankEditDraft())}
             data-testid="hr-employee-edit"
           >

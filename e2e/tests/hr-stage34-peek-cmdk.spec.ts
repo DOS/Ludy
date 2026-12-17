@@ -37,10 +37,10 @@ const EMP_CUONG_NAME = 'Lê Hoàng Cường';
 const EMP_CUONG_TITLE = 'Trưởng nhóm Kỹ thuật S34';
 const EMP_ENDED_NAME = 'Phạm Văn Đã Nghỉ';
 
-const RAW_CCCD_AN = '079091009516';
-const RAW_BANK_AN = '0071009516001';
-const RAW_TAX_AN = '8951600001';
-const RAW_BHXH_AN = '7909516001';
+const RAW_CCCD_AN = '079000000001';
+const RAW_BANK_AN = '0071000000001';
+const RAW_TAX_AN = '8000000001';
+const RAW_BHXH_AN = '7900000001';
 const CERT_REF_AN = '03TNCN-S34-0001';
 
 const TOUCH_CONTROL_SELECTOR =
@@ -233,7 +233,7 @@ async function holdRpc(
     markSeen = resolve;
   });
   let held = false;
-  const continuations: Array<Promise<void>> = [];
+  const inflight: Array<Promise<void>> = [];
   const handler = async (route: Route) => {
     if (held) {
       await route.continue().catch(() => undefined);
@@ -241,10 +241,12 @@ async function holdRpc(
     }
     held = true;
     markSeen();
-    await gate;
-    const p = route.continue().catch(() => undefined);
-    continuations.push(p);
-    await p;
+    const task = (async () => {
+      await gate;
+      await route.continue().catch(() => undefined);
+    })();
+    inflight.push(task);
+    await task;
   };
   await page.route(`**${rpcPath}**`, handler);
   return {
@@ -252,7 +254,7 @@ async function holdRpc(
     seen,
     dispose: async () => {
       release();
-      await Promise.allSettled(continuations);
+      await Promise.allSettled(inflight);
       await page.unroute(`**${rpcPath}**`, handler);
     },
   };
@@ -770,7 +772,17 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       );
       await assertCoworkerBoundaries(page, '/hr/employees Peek Drawer');
 
-      // 1c. J / K stepping between rows while Peek Drawer is open (focus stays on tab trigger, not a text field).
+      // 1c. J / K stepping between rows while Peek Drawer is open (focus stays on tab trigger, not a text field),
+      // plus WCAG 2.1.4 text-input guard proving typing J/K inside an input never steps employees.
+      const depNameInput = detail.locator('#hr-dep-name');
+      await depNameInput.focus();
+      await expect(depNameInput).toBeFocused();
+      await page.keyboard.type('jk');
+      await expect(depNameInput).toHaveValue('jk');
+      await expect(detail).toContainText(orderedNames[0]!);
+      await expect(detail).toContainText('1 / 3');
+      await depNameInput.fill('');
+
       await detail.getByTestId('hr-employee-peek-tab-all').focus();
       await page.keyboard.press('j');
       await expect(detail).toContainText(orderedNames[1]!);
@@ -914,8 +926,13 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
         );
         await assertCoworkerBoundaries(page, 'Owner Cmd+K palette');
 
-        // Ended employee must not appear in active Cmd+K employee quick search.
+        // Ended employee must not appear in active Cmd+K employee quick search (await actual hr/team/directory response).
+        const endedSearchDone = page.waitForResponse(
+          (res) => res.url().includes('/api/rpc/hr/team/directory') && res.status() === 200,
+          { timeout: 10_000 },
+        );
         await ownerCombo.fill('pham van');
+        await endedSearchDone;
         await expect(ownerPalette.getByRole('status')).toHaveCount(0, { timeout: 10_000 });
         await expect(ownerPalette.getByRole('group', { name: 'Nhân viên' })).toHaveCount(0);
         await expect(ownerPalette).not.toContainText(EMP_ENDED_NAME);
@@ -967,7 +984,16 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
           memberPalette.getByRole('option', { name: /Mở bảng lương tháng/ }),
         ).toHaveCount(0);
 
+        const memberPaletteSearchDone = memberPage.waitForResponse(
+          (res) =>
+            (res.url().includes('/api/rpc/search/query') ||
+              res.url().includes('/api/rpc/notes/search') ||
+              res.url().includes('/api/rpc/projects/comms/search')) &&
+            res.status() === 200,
+          { timeout: 10_000 },
+        );
         await memberCombo.fill('nguyen an');
+        await memberPaletteSearchDone;
         await expect(memberPalette.getByRole('status')).toHaveCount(0, { timeout: 10_000 });
         await expect(memberPalette.getByRole('group', { name: 'Nhân viên' })).toHaveCount(0);
         await expect(memberPalette).not.toContainText(EMP_AN_NAME);
@@ -1029,7 +1055,16 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
           );
         }
 
+        const viewerPaletteSearchDone = viewerPage.waitForResponse(
+          (res) =>
+            (res.url().includes('/api/rpc/search/query') ||
+              res.url().includes('/api/rpc/notes/search') ||
+              res.url().includes('/api/rpc/projects/comms/search')) &&
+            res.status() === 200,
+          { timeout: 10_000 },
+        );
         await viewerCombo.fill('nguyen an');
+        await viewerPaletteSearchDone;
         await expect(viewerPalette.getByRole('status')).toHaveCount(0, { timeout: 10_000 });
         await expect(viewerPalette.getByRole('group', { name: 'Nhân viên' })).toHaveCount(0);
         await expect(viewerPalette).not.toContainText(EMP_AN_NAME);
@@ -1086,8 +1121,8 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       // Deterministic AI-off Ly variance explainer check + coworker boundaries on /hr/my.
       const variance = hub.getByTestId('hr-self-hub-variance');
       await variance.getByTestId('hr-self-hub-ly-explain').click();
-      await expect(variance.getByTestId('hr-self-hub-ly-error')).toHaveCount(0);
       await expect(variance.getByTestId('hr-self-hub-ly-result')).toBeVisible();
+      await expect(variance.getByTestId('hr-self-hub-ly-error')).toHaveCount(0);
       await assertCoworkerBoundaries(memberPage, '/hr/my with Ly explainer');
 
       // Section jumps under normal motion, then under prefers-reduced-motion: reduce.
@@ -1223,11 +1258,11 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       await page.keyboard.press('Control+k');
       await expectSettledVisible(palette, 'mobile 375px Cmd+K palette');
       await palette.getByRole('combobox').fill('nguyen an');
-      await expect(
-        palette.getByRole('group', { name: 'Nhân viên' }).getByRole('option', {
-          name: new RegExp(EMP_AN_NAME),
-        }),
-      ).toBeVisible({ timeout: 10_000 });
+      const mobileAnOption = palette.getByRole('group', { name: 'Nhân viên' }).getByRole('option', {
+        name: new RegExp(EMP_AN_NAME),
+      });
+      await expect(mobileAnOption).toBeVisible({ timeout: 10_000 });
+      await expect(palette.getByRole('status')).toHaveCount(0, { timeout: 10_000 });
       await assertZeroDocumentOverflow(page, 'mobile 375px Cmd+K palette');
       await assertMinTouchTargets(
         palette.locator('[role="combobox"], [role="option"]:visible'),
