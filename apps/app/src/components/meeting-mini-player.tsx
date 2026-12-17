@@ -1,18 +1,427 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sticky synced mini-player for Meeting Detail (#9221): transports, 10s step seek, accessible range scrub, speed selector, and Follow Transcript toggle.
-import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+// Sticky synced mini-player for Meeting Detail (#9221, #9649): transports, chapter markers & stepping,
+// active chapter readout, 10s step seek, accessible range scrub, speed selector, Follow Transcript toggle,
+// and WCAG 2.1.4-scoped playback keyboard shortcuts.
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
+import type { Chapters } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
-import type { PlaybackRate } from '../lib/playback.ts';
-import { FollowTranscriptIcon, Forward10Icon, PauseIcon, PlayIcon, Rewind10Icon } from './meeting-ux-icons.tsx';
+import { isImeComposing, type ImeKeyboardEventLike } from '../lib/ime.ts';
+import { PLAYBACK_RATES, type PlaybackRate } from '../lib/playback.ts';
+import {
+  FollowTranscriptIcon,
+  Forward10Icon,
+  KeyboardIcon,
+  NextChapterIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevChapterIcon,
+  Rewind10Icon,
+} from './meeting-ux-icons.tsx';
 import { PlaybackSpeed } from './playback-speed.tsx';
 import { clock } from './meeting-transcript.tsx';
 import '../styles/meetings-detail-ux.css';
 
 export const SEEK_STEP_SECONDS = 10;
 export const TIME_UPDATE_THROTTLE_MS = 250;
+export const CHAPTER_MARKER_MIN_GAP_PERCENT = 1.5;
+
+export interface MiniPlayerChapter {
+  id: string;
+  title: string;
+  startSeconds: number;
+}
+
+export interface MiniPlayerChapterMarker extends MiniPlayerChapter {
+  percent: number;
+}
+
+/**
+ * Selects only the chapters visible to the current caller from the already-loaded `chaptersGet` payload.
+ * Non-recorders strictly receive published chapters; recorders see their active draft if present, else published.
+ */
+export function selectVisibleMiniPlayerChapters(
+  chaptersData: Chapters | undefined,
+  isRecorder: boolean,
+  meetingId?: string,
+): MiniPlayerChapter[] {
+  if (!chaptersData) return [];
+  if (meetingId !== undefined && chaptersData.meetingId !== meetingId) return [];
+  const source = isRecorder && chaptersData.draft.length > 0 ? chaptersData.draft : chaptersData.published;
+  return source.map((chapter) => ({
+    id: chapter.id,
+    title: chapter.title,
+    startSeconds: chapter.startSeconds,
+  }));
+}
+
+/**
+ * Normalizes chapter items into a clean, strictly increasing list by `startSeconds`,
+ * dropping invalid timestamps, empty titles, out-of-range starts (when duration is known), and duplicates.
+ */
+export function normalizeMiniPlayerChapters(
+  chapters: readonly MiniPlayerChapter[] | undefined,
+  durationSeconds?: number | null,
+): MiniPlayerChapter[] {
+  if (!chapters || chapters.length === 0) return [];
+  const hasDuration =
+    durationSeconds !== undefined &&
+    durationSeconds !== null &&
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0;
+  const indexed: Array<{ chapter: MiniPlayerChapter; index: number }> = [];
+  for (let i = 0; i < chapters.length; i += 1) {
+    const item = chapters[i];
+    if (!item) continue;
+    const title = item.title.trim();
+    if (!title) continue;
+    if (!Number.isFinite(item.startSeconds) || item.startSeconds < 0) continue;
+    if (hasDuration && item.startSeconds > durationSeconds) continue;
+    indexed.push({
+      chapter: { id: item.id, title, startSeconds: item.startSeconds },
+      index: i,
+    });
+  }
+  indexed.sort((a, b) => a.chapter.startSeconds - b.chapter.startSeconds || a.index - b.index);
+  const deduped: MiniPlayerChapter[] = [];
+  for (const entry of indexed) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.startSeconds === entry.chapter.startSeconds) continue;
+    deduped.push(entry.chapter);
+  }
+  return deduped;
+}
+
+/**
+ * Computes scrub-bar tick marker positions (`[0, 100]` percent) for valid chapters within `[0, durationSeconds]`,
+ * suppressing overlapping ticks closer than `minGapPercent` to keep the scrub bar legible.
+ */
+export function computeChapterMarkers(
+  chapters: readonly MiniPlayerChapter[] | undefined,
+  durationSeconds: number,
+  minGapPercent = CHAPTER_MARKER_MIN_GAP_PERCENT,
+): MiniPlayerChapterMarker[] {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return [];
+  const normalized = normalizeMiniPlayerChapters(chapters, durationSeconds);
+  const gap = Number.isFinite(minGapPercent) && minGapPercent >= 0 ? minGapPercent : CHAPTER_MARKER_MIN_GAP_PERCENT;
+  const markers: MiniPlayerChapterMarker[] = [];
+  for (const chapter of normalized) {
+    const percent = sliderProgressPercent(chapter.startSeconds, durationSeconds);
+    const prev = markers[markers.length - 1];
+    if (prev && percent - prev.percent < gap) continue;
+    markers.push({ ...chapter, percent });
+  }
+  return markers;
+}
+
+/**
+ * Finds the index of the active chapter for `currentSeconds` in a normalized ascending chapter list,
+ * or `-1` when no chapters exist or playback is before the first chapter.
+ */
+export function findActiveChapterIndex(
+  chapters: readonly MiniPlayerChapter[],
+  currentSeconds: number | null,
+): number {
+  if (chapters.length === 0) return -1;
+  if (currentSeconds === null || !Number.isFinite(currentSeconds) || currentSeconds < 0) return -1;
+  for (let i = chapters.length - 1; i >= 0; i -= 1) {
+    const chapter = chapters[i];
+    if (chapter && currentSeconds >= chapter.startSeconds) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Resolves the clean monotonic previous or next chapter target relative to `currentSeconds`.
+ * Returns `null` when stepping before/at the first chapter (`prev`) or at/after the last chapter (`next`).
+ */
+export function resolveChapterStepTarget(
+  chapters: readonly MiniPlayerChapter[],
+  currentSeconds: number | null,
+  direction: 'prev' | 'next',
+): MiniPlayerChapter | null {
+  if (chapters.length === 0) return null;
+  const current = currentSeconds !== null && Number.isFinite(currentSeconds) && currentSeconds >= 0 ? currentSeconds : 0;
+  const activeIdx = findActiveChapterIndex(chapters, current);
+  if (direction === 'prev') {
+    if (activeIdx <= 0) return null;
+    return chapters[activeIdx - 1] ?? null;
+  }
+  const nextIdx = activeIdx + 1;
+  if (nextIdx >= chapters.length) return null;
+  return chapters[nextIdx] ?? null;
+}
+
+/** Steps playback speed one notch down or up across `PLAYBACK_RATES`, clamped at both ends. */
+export function stepPlaybackRate(current: PlaybackRate, direction: 'down' | 'up'): PlaybackRate {
+  const idx = PLAYBACK_RATES.indexOf(current);
+  const baseIdx = idx >= 0 ? idx : 0;
+  const nextIdx =
+    direction === 'down'
+      ? Math.max(0, baseIdx - 1)
+      : Math.min(PLAYBACK_RATES.length - 1, baseIdx + 1);
+  return PLAYBACK_RATES[nextIdx] ?? PLAYBACK_RATES[0];
+}
+
+export interface ShortcutElementLike {
+  tagName?: string | undefined;
+  isContentEditable?: boolean | undefined;
+  contains?: ((node: unknown) => boolean) | undefined;
+  closest?: ((selector: string) => ShortcutElementLike | null) | undefined;
+  getAttribute?: ((name: string) => string | null) | undefined;
+  hasAttribute?: ((name: string) => boolean) | undefined;
+  querySelectorAll?: ((selector: string) => Iterable<ShortcutElementLike>) | undefined;
+}
+
+export interface ShortcutDocumentLike {
+  body?: ShortcutElementLike | null | undefined;
+  documentElement?: ShortcutElementLike | null | undefined;
+  activeElement?: unknown;
+  querySelectorAll?: ((selector: string) => Iterable<ShortcutElementLike>) | undefined;
+}
+
+export interface ShortcutKeyEventLike extends ImeKeyboardEventLike {
+  key: string;
+  metaKey?: boolean | undefined;
+  ctrlKey?: boolean | undefined;
+  altKey?: boolean | undefined;
+  shiftKey?: boolean | undefined;
+  repeat?: boolean | undefined;
+  defaultPrevented?: boolean | undefined;
+  target?: unknown;
+}
+
+export interface MiniPlayerShortcutContext {
+  scopeElement: ShortcutElementLike | null | undefined;
+  activeElement?: unknown;
+  document?: ShortcutDocumentLike | null | undefined;
+  hasChapters: boolean;
+}
+
+export type MiniPlayerShortcutAction =
+  | { type: 'togglePlay' }
+  | { type: 'seekBy'; deltaSeconds: number }
+  | { type: 'stepRate'; direction: 'down' | 'up' }
+  | { type: 'stepChapter'; direction: 'prev' | 'next' }
+  | { type: 'toggleFollow' };
+
+const EDITABLE_GUARD_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="searchbox"]',
+  '[role="spinbutton"]',
+].join(', ');
+
+const OVERLAY_GUARD_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-slot="popover-content"]',
+  '[data-slot="sheet-content"]',
+  '[data-slot="dropdown-menu-content"]',
+  '[data-slot="select-content"]',
+].join(', ');
+
+const SPACE_INTERACTIVE_SELECTOR = [
+  'button',
+  'a',
+  'summary',
+  'input',
+  'select',
+  'textarea',
+  'audio',
+  'video',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="radio"]',
+  '[role="slider"]',
+].join(', ');
+
+const ARROW_INTERACTIVE_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  'audio',
+  'video',
+  '[role="slider"]',
+  '[role="tab"]',
+  '[role="tablist"]',
+  '[role="menu"]',
+  '[role="menubar"]',
+  '[role="listbox"]',
+  '[role="radiogroup"]',
+].join(', ');
+
+function asElementLike(value: unknown): ShortcutElementLike | null {
+  if (!value || typeof value !== 'object') return null;
+  return value as ShortcutElementLike;
+}
+
+function isBodyOrRoot(el: ShortcutElementLike | null, doc: ShortcutDocumentLike | null | undefined): boolean {
+  if (!el) return true;
+  if (doc && (el === doc.body || el === doc.documentElement)) return true;
+  const tag = el.tagName?.toUpperCase();
+  return tag === 'BODY' || tag === 'HTML';
+}
+
+function isEditableElement(el: ShortcutElementLike | null): boolean {
+  if (!el) return false;
+  if (el.isContentEditable === true) return true;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  const ce = el.getAttribute?.('contenteditable');
+  if (ce !== null && ce !== undefined && ce.toLowerCase() !== 'false') return true;
+  return Boolean(el.closest?.(EDITABLE_GUARD_SELECTOR));
+}
+
+const SPACE_INTERACTIVE_TAGS = new Set(['BUTTON', 'A', 'SUMMARY', 'INPUT', 'SELECT', 'TEXTAREA', 'AUDIO', 'VIDEO']);
+const SPACE_INTERACTIVE_ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbox', 'switch', 'radio', 'slider']);
+
+const ARROW_INTERACTIVE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'AUDIO', 'VIDEO']);
+const ARROW_INTERACTIVE_ROLES = new Set(['slider', 'tab', 'tablist', 'menu', 'menubar', 'listbox', 'radiogroup']);
+
+function isSpaceInteractiveElement(el: ShortcutElementLike | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag && SPACE_INTERACTIVE_TAGS.has(tag)) return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role && SPACE_INTERACTIVE_ROLES.has(role)) return true;
+  return Boolean(el.closest?.(SPACE_INTERACTIVE_SELECTOR));
+}
+
+function isArrowInteractiveElement(el: ShortcutElementLike | null): boolean {
+  if (!el) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag && ARROW_INTERACTIVE_TAGS.has(tag)) return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role && ARROW_INTERACTIVE_ROLES.has(role)) return true;
+  return Boolean(el.closest?.(ARROW_INTERACTIVE_SELECTOR));
+}
+
+function isInsideOverlay(el: ShortcutElementLike | null): boolean {
+  if (!el) return false;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role === 'dialog' || role === 'alertdialog' || role === 'menu' || role === 'listbox') return true;
+  const slot = el.getAttribute?.('data-slot');
+  if (
+    slot === 'popover-content' ||
+    slot === 'sheet-content' ||
+    slot === 'dropdown-menu-content' ||
+    slot === 'select-content'
+  ) {
+    return true;
+  }
+  return Boolean(el.closest?.(OVERLAY_GUARD_SELECTOR));
+}
+
+function isHiddenOrClosedOverlay(node: ShortcutElementLike): boolean {
+  if (node.hasAttribute?.('hidden')) return true;
+  if (node.getAttribute?.('aria-hidden') === 'true') return true;
+  if (node.getAttribute?.('data-state') === 'closed') return true;
+  if (node.hasAttribute?.('data-closed')) return true;
+  if (node.closest?.('[hidden], [inert]')) return true;
+  return false;
+}
+
+function hasOpenOverlay(doc: ShortcutDocumentLike | null | undefined): boolean {
+  if (!doc) return false;
+  const root = typeof doc.querySelectorAll === 'function' ? doc : doc.body;
+  if (!root || typeof root.querySelectorAll !== 'function') return false;
+  for (const node of root.querySelectorAll(OVERLAY_GUARD_SELECTOR)) {
+    if (!isHiddenOrClosedOverlay(node)) return true;
+  }
+  return false;
+}
+
+function isWithinShortcutScope(
+  scopeElement: ShortcutElementLike | null | undefined,
+  targetEl: ShortcutElementLike | null,
+  activeEl: ShortcutElementLike | null,
+  doc: ShortcutDocumentLike | null | undefined,
+): boolean {
+  if (!scopeElement) return false;
+  if (scopeElement.hasAttribute?.('hidden') || Boolean(scopeElement.closest?.('[hidden], [inert]'))) {
+    return false;
+  }
+  if (activeEl && !isBodyOrRoot(activeEl, doc)) {
+    if (!scopeElement.contains?.(activeEl)) return false;
+    if (targetEl && !isBodyOrRoot(targetEl, doc) && !scopeElement.contains?.(targetEl)) return false;
+    return true;
+  }
+  return Boolean(targetEl && !isBodyOrRoot(targetEl, doc) && scopeElement.contains?.(targetEl));
+}
+
+/**
+ * Resolves a WCAG 2.1.4-scoped mini-player keyboard shortcut action, or `null` when suppressed.
+ * Strictly requires focus/target inside `scopeElement` and suppresses inside form controls,
+ * contenteditable regions, open dialogs/popovers/menus, IME composition, and modifier combinations.
+ */
+export function resolveMiniPlayerShortcut(
+  event: ShortcutKeyEventLike,
+  context: MiniPlayerShortcutContext,
+): MiniPlayerShortcutAction | null {
+  if (event.defaultPrevented || event.repeat || isImeComposing(event)) return null;
+  if (event.metaKey || event.ctrlKey || event.altKey) return null;
+
+  const targetEl = asElementLike(event.target);
+  const activeEl = asElementLike(context.activeElement ?? context.document?.activeElement);
+
+  if (!isWithinShortcutScope(context.scopeElement, targetEl, activeEl, context.document)) {
+    return null;
+  }
+  if (isEditableElement(targetEl) || isEditableElement(activeEl)) return null;
+  if (isInsideOverlay(targetEl) || isInsideOverlay(activeEl)) return null;
+  if (hasOpenOverlay(context.document)) return null;
+
+  const key = event.key;
+  if (key === '[') return { type: 'stepRate', direction: 'down' };
+  if (key === ']') return { type: 'stepRate', direction: 'up' };
+
+  if (event.shiftKey) return null;
+
+  if (key === ' ') {
+    if (isSpaceInteractiveElement(targetEl) || isSpaceInteractiveElement(activeEl)) {
+      return null;
+    }
+    return { type: 'togglePlay' };
+  }
+
+  if (key === 'ArrowLeft') {
+    if (isArrowInteractiveElement(targetEl) || isArrowInteractiveElement(activeEl)) {
+      return null;
+    }
+    return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
+  }
+
+  if (key === 'ArrowRight') {
+    if (isArrowInteractiveElement(targetEl) || isArrowInteractiveElement(activeEl)) {
+      return null;
+    }
+    return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
+  }
+
+  const lower = key.toLowerCase();
+  if (lower === 'j') return { type: 'seekBy', deltaSeconds: -SEEK_STEP_SECONDS };
+  if (lower === 'l') return { type: 'seekBy', deltaSeconds: SEEK_STEP_SECONDS };
+  if (lower === 'p') return context.hasChapters ? { type: 'stepChapter', direction: 'prev' } : null;
+  if (lower === 'n') return context.hasChapters ? { type: 'stepChapter', direction: 'next' } : null;
+  if (lower === 'f') return { type: 'toggleFollow' };
+
+  return null;
+}
 
 /** Clamps a target seek timestamp safely to `[0, duration]` when duration is known and positive. */
 export function clampSeekSeconds(targetSeconds: number, durationSeconds?: number | null): number {
@@ -103,15 +512,18 @@ export function createTimeUpdateThrottler(
 export interface MeetingMiniPlayerProps {
   audioRef: RefObject<HTMLAudioElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
-  containerRef?: RefObject<HTMLElement | null>;
+  containerRef?: RefObject<HTMLElement | null> | undefined;
+  shortcutScopeRef?: RefObject<HTMLElement | null> | undefined;
+  shortcutsEnabled?: boolean | undefined;
+  chapters?: readonly MiniPlayerChapter[] | undefined;
   hasAudioSource: boolean;
   hasVideoSource: boolean;
-  isMediaLoading?: boolean;
+  isMediaLoading?: boolean | undefined;
   currentTimeSeconds: number | null;
   autoFollow: boolean;
   isPlaying: boolean;
   rate: PlaybackRate;
-  stickyClassName?: string;
+  stickyClassName?: string | undefined;
   onTimeChange: (seconds: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onSeekSeconds: (seconds: number) => void;
@@ -123,6 +535,9 @@ export function MeetingMiniPlayer({
   audioRef,
   videoRef,
   containerRef,
+  shortcutScopeRef,
+  shortcutsEnabled = true,
+  chapters,
   hasAudioSource,
   hasVideoSource,
   isMediaLoading = false,
@@ -138,12 +553,162 @@ export function MeetingMiniPlayer({
   onRateChange,
 }: MeetingMiniPlayerProps) {
   const t = useTranslations('meetings.detail.miniPlayer');
+  const shortcutsPanelId = useId();
   const [durationSeconds, setDurationSeconds] = useState<number>(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
   const activeElementRef = useRef<HTMLMediaElement | null>(null);
   const onTimeChangeRef = useRef(onTimeChange);
   onTimeChangeRef.current = onTimeChange;
   const onPlayingChangeRef = useRef(onPlayingChange);
   onPlayingChangeRef.current = onPlayingChange;
+
+  const setSectionNode = useCallback(
+    (node: HTMLElement | null) => {
+      sectionRef.current = node;
+      if (containerRef) {
+        (containerRef as { current: HTMLElement | null }).current = node;
+      }
+    },
+    [containerRef],
+  );
+
+  const hasDuration = Number.isFinite(durationSeconds) && durationSeconds > 0;
+  const displayCurrent = clampSeekSeconds(currentTimeSeconds ?? 0, hasDuration ? durationSeconds : undefined);
+
+  const playableChapters = useMemo(
+    () => normalizeMiniPlayerChapters(chapters, hasDuration ? durationSeconds : undefined),
+    [chapters, hasDuration, durationSeconds],
+  );
+  const chapterMarkers = useMemo(
+    () => computeChapterMarkers(playableChapters, durationSeconds),
+    [playableChapters, durationSeconds],
+  );
+  const activeChapterIndex = useMemo(
+    () => findActiveChapterIndex(playableChapters, displayCurrent),
+    [playableChapters, displayCurrent],
+  );
+  const activeChapter = activeChapterIndex >= 0 ? (playableChapters[activeChapterIndex] ?? null) : null;
+  const prevChapter = useMemo(
+    () => resolveChapterStepTarget(playableChapters, displayCurrent, 'prev'),
+    [playableChapters, displayCurrent],
+  );
+  const nextChapter = useMemo(
+    () => resolveChapterStepTarget(playableChapters, displayCurrent, 'next'),
+    [playableChapters, displayCurrent],
+  );
+
+  const togglePlayback = () => {
+    const elements = [audioRef.current, videoRef.current].filter((el): el is HTMLMediaElement => el !== null);
+    const playing = elements.find((el) => el.paused === false);
+    if (playing) {
+      playing.pause();
+      return;
+    }
+    const preferred =
+      (activeElementRef.current && elements.includes(activeElementRef.current) ? activeElementRef.current : null) ??
+      audioRef.current ??
+      videoRef.current;
+    if (!preferred) return;
+    activeElementRef.current = preferred;
+    void Promise.resolve(preferred.play?.()).catch(() => undefined);
+  };
+
+  const getBaseSeconds = () => {
+    const active = activeElementRef.current ?? audioRef.current ?? videoRef.current;
+    if (currentTimeSeconds !== null) return currentTimeSeconds;
+    if (active && Number.isFinite(active.currentTime)) return active.currentTime;
+    return 0;
+  };
+
+  const stepBy = (delta: number) => {
+    const next = clampSeekSeconds(getBaseSeconds() + delta, hasDuration ? durationSeconds : undefined);
+    onSeekSeconds(next);
+  };
+
+  const stepChapter = (direction: 'prev' | 'next') => {
+    const target = resolveChapterStepTarget(playableChapters, getBaseSeconds(), direction);
+    if (!target) return;
+    onSeekSeconds(clampSeekSeconds(target.startSeconds, hasDuration ? durationSeconds : undefined));
+  };
+
+  const stepRate = (direction: 'down' | 'up') => {
+    const nextRate = stepPlaybackRate(rate, direction);
+    if (nextRate !== rate) {
+      onRateChange(nextRate);
+    }
+  };
+
+  const shortcutHandlersRef = useRef({
+    togglePlayback,
+    stepBy,
+    stepChapter,
+    stepRate,
+    toggleFollow: () => onAutoFollowChange(!autoFollow),
+    closeShortcuts: () => setShortcutsOpen(false),
+    hasChapters: playableChapters.length > 0,
+    shortcutsOpen,
+  });
+  shortcutHandlersRef.current = {
+    togglePlayback,
+    stepBy,
+    stepChapter,
+    stepRate,
+    toggleFollow: () => onAutoFollowChange(!autoFollow),
+    closeShortcuts: () => setShortcutsOpen(false),
+    hasChapters: playableChapters.length > 0,
+    shortcutsOpen,
+  };
+
+  useEffect(() => {
+    if (!shortcutsEnabled || (!hasAudioSource && !hasVideoSource)) return;
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const scopeElement = (shortcutScopeRef?.current ?? sectionRef.current) as ShortcutElementLike | null;
+      const doc = document as unknown as ShortcutDocumentLike;
+      if (
+        event.key === 'Escape' &&
+        shortcutHandlersRef.current.shortcutsOpen &&
+        !isImeComposing(event) &&
+        isWithinShortcutScope(scopeElement, asElementLike(event.target), asElementLike(document.activeElement), doc)
+      ) {
+        event.preventDefault();
+        shortcutHandlersRef.current.closeShortcuts();
+        return;
+      }
+
+      const action = resolveMiniPlayerShortcut(event, {
+        scopeElement,
+        activeElement: document.activeElement,
+        document: doc,
+        hasChapters: shortcutHandlersRef.current.hasChapters,
+      });
+      if (!action) return;
+
+      event.preventDefault();
+      switch (action.type) {
+        case 'togglePlay':
+          shortcutHandlersRef.current.togglePlayback();
+          break;
+        case 'seekBy':
+          shortcutHandlersRef.current.stepBy(action.deltaSeconds);
+          break;
+        case 'stepRate':
+          shortcutHandlersRef.current.stepRate(action.direction);
+          break;
+        case 'stepChapter':
+          shortcutHandlersRef.current.stepChapter(action.direction);
+          break;
+        case 'toggleFollow':
+          shortcutHandlersRef.current.toggleFollow();
+          break;
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [shortcutsEnabled, hasAudioSource, hasVideoSource, shortcutScopeRef]);
 
   useEffect(() => {
     if (!hasAudioSource && !hasVideoSource) {
@@ -259,7 +824,7 @@ export function MeetingMiniPlayer({
     if (!isMediaLoading) return null;
     return (
       <section
-        ref={containerRef}
+        ref={setSectionNode}
         aria-label={t('regionLabel')}
         aria-busy="true"
         className={cn(
@@ -285,48 +850,18 @@ export function MeetingMiniPlayer({
     );
   }
 
-  const displayCurrent = clampSeekSeconds(currentTimeSeconds ?? 0, durationSeconds > 0 ? durationSeconds : undefined);
-  const hasDuration = Number.isFinite(durationSeconds) && durationSeconds > 0;
   const progress = sliderProgressPercent(displayCurrent, durationSeconds);
   const formattedCurrent = formatMiniPlayerTime(displayCurrent, '0:00');
   const formattedDuration = hasDuration ? formatMiniPlayerTime(durationSeconds, t('durationUnknown')) : t('durationUnknown');
-
-  const togglePlayback = () => {
-    const elements = [audioRef.current, videoRef.current].filter((el): el is HTMLMediaElement => el !== null);
-    const playing = elements.find((el) => el.paused === false);
-    if (playing) {
-      playing.pause();
-      return;
-    }
-    const preferred =
-      (activeElementRef.current && elements.includes(activeElementRef.current) ? activeElementRef.current : null) ??
-      audioRef.current ??
-      videoRef.current;
-    if (!preferred) return;
-    activeElementRef.current = preferred;
-    void Promise.resolve(preferred.play?.()).catch(() => undefined);
-  };
-
-  const stepBy = (delta: number) => {
-    const active = activeElementRef.current ?? audioRef.current ?? videoRef.current;
-    const base =
-      currentTimeSeconds !== null
-        ? currentTimeSeconds
-        : active && Number.isFinite(active.currentTime)
-          ? active.currentTime
-          : 0;
-    const next = clampSeekSeconds(base + delta, hasDuration ? durationSeconds : undefined);
-    onSeekSeconds(next);
-  };
-
   const sliderStyle = { '--slider-progress': `${progress}%` } as CSSProperties;
 
   return (
     <section
-      ref={containerRef}
+      ref={setSectionNode}
+      tabIndex={-1}
       aria-label={t('regionLabel')}
       className={cn(
-        'sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm',
+        'sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         stickyClassName,
       )}
       data-testid="meeting-mini-player"
@@ -369,6 +904,42 @@ export function MeetingMiniPlayer({
             <Forward10Icon className="size-3.5" />
             <span>{t('forward10')}</span>
           </Button>
+          {playableChapters.length > 0 && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-w-8 px-2 max-md:min-h-11 max-md:min-w-11"
+                disabled={prevChapter === null}
+                aria-disabled={prevChapter === null ? 'true' : undefined}
+                aria-label={
+                  prevChapter ? t('prevChapterWithTitle', { title: prevChapter.title }) : t('prevChapterDisabled')
+                }
+                title={prevChapter ? t('prevChapterWithTitle', { title: prevChapter.title }) : t('prevChapterDisabled')}
+                onClick={() => stepChapter('prev')}
+                data-testid="mini-player-prev-chapter"
+              >
+                <PrevChapterIcon className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-w-8 px-2 max-md:min-h-11 max-md:min-w-11"
+                disabled={nextChapter === null}
+                aria-disabled={nextChapter === null ? 'true' : undefined}
+                aria-label={
+                  nextChapter ? t('nextChapterWithTitle', { title: nextChapter.title }) : t('nextChapterDisabled')
+                }
+                title={nextChapter ? t('nextChapterWithTitle', { title: nextChapter.title }) : t('nextChapterDisabled')}
+                onClick={() => stepChapter('next')}
+                data-testid="mini-player-next-chapter"
+              >
+                <NextChapterIcon className="size-3.5" />
+              </Button>
+            </>
+          )}
           <span
             className="ml-auto font-mono text-xs text-muted-foreground tabular-nums"
             data-testid="mini-player-time"
@@ -377,40 +948,158 @@ export function MeetingMiniPlayer({
           </span>
         </div>
 
-        <input
-          type="range"
-          min={0}
-          max={hasDuration ? durationSeconds : 0}
-          step={0.1}
-          value={displayCurrent}
-          disabled={!hasDuration}
-          aria-label={t('seekLabel')}
-          aria-valuetext={t('seekValueText', { current: formattedCurrent, duration: formattedDuration })}
-          style={sliderStyle}
-          className="meetings-mini-player-slider"
-          onChange={(e) => {
-            const next = clampSeekSeconds(Number(e.target.value), hasDuration ? durationSeconds : undefined);
-            onSeekSeconds(next);
-          }}
-          data-testid="mini-player-seek"
-        />
+        {activeChapter && (
+          <div
+            className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+            data-testid="mini-player-active-chapter"
+          >
+            <span className="shrink-0 font-medium text-foreground/80">{t('nowPlayingLabel')}</span>
+            <span
+              className="min-w-0 truncate text-foreground"
+              title={activeChapter.title}
+              data-testid="mini-player-active-chapter-title"
+            >
+              {activeChapter.title}
+            </span>
+          </div>
+        )}
+
+        <div className="meetings-mini-player-scrub">
+          <input
+            type="range"
+            min={0}
+            max={hasDuration ? durationSeconds : 0}
+            step={0.1}
+            value={displayCurrent}
+            disabled={!hasDuration}
+            aria-label={t('seekLabel')}
+            aria-valuetext={t('seekValueText', { current: formattedCurrent, duration: formattedDuration })}
+            style={sliderStyle}
+            className="meetings-mini-player-slider"
+            onChange={(e) => {
+              const next = clampSeekSeconds(Number(e.target.value), hasDuration ? durationSeconds : undefined);
+              onSeekSeconds(next);
+            }}
+            data-testid="mini-player-seek"
+          />
+          {chapterMarkers.length > 0 && (
+            <div
+              className="meetings-mini-player-markers"
+              role="group"
+              aria-label={t('chapterMarkersLabel')}
+              data-testid="mini-player-chapter-markers"
+            >
+              {chapterMarkers.map((marker) => {
+                const isMarkerActive = activeChapter?.id === marker.id;
+                const markerTime = formatMiniPlayerTime(marker.startSeconds, '0:00');
+                const markerLabel = t('chapterMarkerLabel', { title: marker.title, time: markerTime });
+                return (
+                  <button
+                    key={marker.id}
+                    type="button"
+                    className="meetings-mini-player-chapter-marker"
+                    style={{ '--marker-percent': `${marker.percent}%` } as CSSProperties}
+                    aria-label={markerLabel}
+                    aria-current={isMarkerActive ? 'step' : undefined}
+                    title={`${markerTime} · ${marker.title}`}
+                    data-testid="mini-player-chapter-marker"
+                    data-chapter-id={marker.id}
+                    data-active={isMarkerActive ? 'true' : undefined}
+                    onClick={() => onSeekSeconds(clampSeekSeconds(marker.startSeconds, durationSeconds))}
+                  >
+                    <span className="meetings-mini-player-chapter-tick" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <PlaybackSpeed rate={rate} onChange={onRateChange} />
-          <Button
-            type="button"
-            size="sm"
-            variant={autoFollow ? 'secondary' : 'outline'}
-            aria-pressed={autoFollow}
-            aria-label={autoFollow ? t('followTranscriptOn') : t('followTranscriptOff')}
-            className="max-md:min-h-11"
-            onClick={() => onAutoFollowChange(!autoFollow)}
-            data-testid="mini-player-follow-toggle"
-          >
-            <FollowTranscriptIcon className="size-3.5" />
-            <span>{t('followTranscript')}</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={shortcutsOpen ? 'secondary' : 'ghost'}
+              aria-expanded={shortcutsOpen}
+              aria-controls={shortcutsPanelId}
+              aria-label={t('shortcutsToggleLabel')}
+              className="hidden h-7 px-2 text-xs text-muted-foreground md:inline-flex"
+              onClick={() => setShortcutsOpen((open) => !open)}
+              data-testid="mini-player-shortcuts-toggle"
+            >
+              <KeyboardIcon className="size-3.5" />
+              <span>{t('shortcutsButton')}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={autoFollow ? 'secondary' : 'outline'}
+              aria-pressed={autoFollow}
+              aria-label={autoFollow ? t('followTranscriptOn') : t('followTranscriptOff')}
+              className="max-md:min-h-11"
+              onClick={() => onAutoFollowChange(!autoFollow)}
+              data-testid="mini-player-follow-toggle"
+            >
+              <FollowTranscriptIcon className="size-3.5" />
+              <span>{t('followTranscript')}</span>
+            </Button>
+          </div>
         </div>
+
+        {shortcutsOpen && (
+          <div
+            id={shortcutsPanelId}
+            className="hidden rounded-lg border border-border/80 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground md:block"
+            data-testid="mini-player-shortcuts-legend"
+          >
+            <p className="mb-1.5 font-medium text-foreground">{t('shortcutsTitle')}</p>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <dt>{t('shortcutPlayPause')}</dt>
+                <dd>
+                  <kbd className="meetings-mini-player-kbd">Space</kbd>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt>{t('shortcutSeek')}</dt>
+                <dd className="flex items-center gap-1">
+                  <kbd className="meetings-mini-player-kbd">J</kbd>
+                  <span>/</span>
+                  <kbd className="meetings-mini-player-kbd">L</kbd>
+                  <span aria-hidden="true">·</span>
+                  <kbd className="meetings-mini-player-kbd">&larr;</kbd>
+                  <kbd className="meetings-mini-player-kbd">&rarr;</kbd>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt>{t('shortcutSpeed')}</dt>
+                <dd className="flex items-center gap-1">
+                  <kbd className="meetings-mini-player-kbd">[</kbd>
+                  <span>/</span>
+                  <kbd className="meetings-mini-player-kbd">]</kbd>
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt>{t('shortcutFollow')}</dt>
+                <dd>
+                  <kbd className="meetings-mini-player-kbd">F</kbd>
+                </dd>
+              </div>
+              {playableChapters.length > 0 && (
+                <div className="col-span-2 flex items-center justify-between gap-2">
+                  <dt>{t('shortcutChapters')}</dt>
+                  <dd className="flex items-center gap-1">
+                    <kbd className="meetings-mini-player-kbd">P</kbd>
+                    <span>/</span>
+                    <kbd className="meetings-mini-player-kbd">N</kbd>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </div>
+        )}
       </div>
     </section>
   );
