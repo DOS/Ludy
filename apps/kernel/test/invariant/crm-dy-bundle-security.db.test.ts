@@ -1456,7 +1456,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m0.id,
         sourceSnapshotToken: m0ConvToken,
         idempotencyKey: 'inv-edit-applied-prior-m0',
-        dealNote: { summary: 'Ghi chú độc lập từ tin m0', nextStep: null, dueOn: null },
+        dealNote: { summary: 'Ghi chú độc lập từ tin m0 edit-m0-valid@khach.test', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1532,11 +1532,26 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-applied-m1',
-        dealNote: { summary: 'OLD_M1_PRICE ghi chú đã áp dụng V1', nextStep: null, dueOn: null },
+        dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test ghi chú đã áp dụng V1', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
     await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedDependentM1.id, applyItems: ['deal_note'] });
+
+    const appliedConvScopedMcp = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.conversation_id,
+        sourceSnapshotToken: m1ConvPreEditToken,
+        idempotencyKey: 'inv-edit-applied-conv-mcp',
+        dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test ghi chú MCP conv V1', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedConvScopedMcp.id, applyItems: ['deal_note'] });
 
     const dismissedDependentM1 = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
@@ -1547,7 +1562,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-dismissed-m1',
-        dealNote: { summary: 'OLD_M1_PRICE gợi ý đã bỏ qua V1', nextStep: null, dueOn: null },
+        dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test gợi ý đã bỏ qua V1', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1562,7 +1577,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-partial-m1',
-        dealNote: { summary: 'OLD_M1_PRICE áp dụng một phần V1', nextStep: null, dueOn: null },
+        dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test áp dụng một phần V1', nextStep: null, dueOn: null },
         proposedTask: { title: 'Việc còn pending từ V1', description: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
@@ -1578,7 +1593,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-expired-m1',
-        dealNote: { summary: 'OLD_M1_PRICE gợi ý hết hạn V1', nextStep: null, dueOn: null },
+        dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test gợi ý hết hạn V1', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1606,7 +1621,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceOccurredAt: new Date().toISOString(),
         idempotencyKey: 'inv-edit-ctx-pending',
         contextMessageIds: [m1.id, m2.id],
-        items: { dealNote: { summary: 'OLD_M1_PRICE cần gửi báo giá', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
+        items: { dealNote: { summary: 'OLD_M1_PRICE edit-v1-leak@khach.test cần gửi báo giá', nextStep: null, dueOn: null }, replyDraft: null, proposedTask: null },
       },
       { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
     );
@@ -1619,7 +1634,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.conversation_id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-mcp-pending',
-        replyDraft: { subject: 'Re', body: 'OLD_M1_PRICE phản hồi', conversationId: m1.conversation_id },
+        replyDraft: { subject: 'Re', body: 'OLD_M1_PRICE edit-v1-leak@khach.test phản hồi', conversationId: m1.conversation_id },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1702,6 +1717,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         [
           appliedPriorM0.id,
           appliedDependentM1.id,
+          appliedConvScopedMcp.id,
           dismissedDependentM1.id,
           partialDependentM1.id,
           expiredDependentM1.id,
@@ -1715,6 +1731,9 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.status).toBe('applied');
     expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.decided_at).not.toBeNull();
     expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(editBundleRows.find((r) => r.id === appliedConvScopedMcp.id)?.status).toBe('applied');
+    expect(editBundleRows.find((r) => r.id === appliedConvScopedMcp.id)?.decided_at).not.toBeNull();
+    expect(editBundleRows.find((r) => r.id === appliedConvScopedMcp.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.status).toBe('dismissed');
     expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.decided_at).not.toBeNull();
     expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
@@ -1753,8 +1772,71 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       dealId: dealEdit.id,
       status: 'applied',
     });
-    expect(postEditApplied.bundles.find((b) => b.id === appliedPriorM0.id)?.items.dealNote?.summary).toBe('Ghi chú độc lập từ tin m0');
+    expect(postEditApplied.bundles.find((b) => b.id === appliedPriorM0.id)?.items.dealNote?.summary).toBe(
+      'Ghi chú độc lập từ tin m0 edit-m0-valid@khach.test',
+    );
     expect(postEditApplied.bundles.find((b) => b.id === appliedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(postEditApplied.bundles.find((b) => b.id === appliedConvScopedMcp.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
+    // kernel.personal_data.find (both CRM enabled and disabled, across owner & admin) and kernel.org.export.snapshot
+    // must never leak edited V1 items across dismissed/applied/partially_applied/expired/pending bundles while preserving
+    // independent m0 items and scrubbed tombstones.
+    const assertEditPersonalDataFind = async () => {
+      for (const finderId of [o.owner, o.admin]) {
+        const findEditedV1 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+          finderId,
+          'kernel.personal_data.find',
+          { value: 'edit-v1-leak@khach.test' },
+        );
+        expect(findEditedV1.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items')).toEqual([]);
+        const findPriorM0 = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+          finderId,
+          'kernel.personal_data.find',
+          { value: 'edit-m0-valid@khach.test' },
+        );
+        expect(findPriorM0.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items').map((m) => m.rowId)).toEqual([
+          appliedPriorM0.id,
+        ]);
+      }
+    };
+    await assertEditPersonalDataFind();
+
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'crm', enabled: false });
+    try {
+      await assertEditPersonalDataFind();
+
+      const editExportLines: string[] = [];
+      await worker.stream(
+        'kernel.org.export.snapshot',
+        { table: 'crm.dy_action_bundle' },
+        { actor: { type: 'system', component: 'export.edit.test' }, orgId: o.orgId },
+        async (batch) => {
+          const b = batch as { table: string; lines: string[] };
+          editExportLines.push(...b.lines);
+        },
+      );
+      for (const line of editExportLines) {
+        expect(line).not.toContain('OLD_M1_PRICE');
+        expect(line).not.toContain('edit-v1-leak@khach.test');
+      }
+      const editExportRows = editExportLines.map((line) => JSON.parse(line) as { id: string; status: string; items: unknown });
+      for (const depId of [
+        appliedDependentM1.id,
+        appliedConvScopedMcp.id,
+        dismissedDependentM1.id,
+        partialDependentM1.id,
+        expiredDependentM1.id,
+        pendingContextBuiltin.bundle.id,
+        pendingMcp.id,
+      ]) {
+        expect(editExportRows.find((r) => r.id === depId)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+      }
+      expect(JSON.stringify(editExportRows.find((r) => r.id === appliedPriorM0.id)?.items)).toContain(
+        'edit-m0-valid@khach.test',
+      );
+    } finally {
+      await o.exec(o.owner, 'kernel.org.set_app', { module: 'crm', enabled: true });
+    }
 
     // Stale V1 snapshot token read before m1 edit MUST be rejected with 409 CONTENT_CHANGED even with sourceId = convId.
     await expect(
