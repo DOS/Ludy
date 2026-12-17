@@ -19,7 +19,6 @@ const REGEX_PREV_KEYWORDS = new Set([
   'in',
   'instanceof',
   'new',
-  'of',
   'yield',
   'await',
   'else',
@@ -28,13 +27,13 @@ const REGEX_PREV_KEYWORDS = new Set([
 
 const canStartRegex = (maskedOut: readonly string[]): boolean => {
   let j = maskedOut.length - 1;
-  while (j >= 0 && /\s/.test(maskedOut[j])) j--;
+  while (j >= 0 && /\s/.test(maskedOut[j] ?? '')) j--;
   if (j < 0) return true;
-  const prev = maskedOut[j];
+  const prev = maskedOut[j] ?? '';
   if (/[([{},;:?!&|=+\-*%^~<>]/.test(prev)) return true;
   if (/[A-Za-z0-9_$]/.test(prev)) {
     let k = j;
-    while (k >= 0 && /[A-Za-z0-9_$]/.test(maskedOut[k])) k--;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(maskedOut[k] ?? '')) k--;
     return REGEX_PREV_KEYWORDS.has(maskedOut.slice(k + 1, j + 1).join(''));
   }
   return false;
@@ -54,12 +53,12 @@ const maskCommentsStringsAndRegex = (src: string): string => {
   };
 
   while (i < src.length) {
-    const ch = src[i];
-    const next = src[i + 1];
+    const ch = src.charAt(i);
+    const next = src.charAt(i + 1);
 
     if (ch === '/' && next === '/') {
-      while (i < src.length && src[i] !== '\n') {
-        pushBlank(src[i]);
+      while (i < src.length && src.charAt(i) !== '\n') {
+        pushBlank(src.charAt(i));
         i++;
       }
       continue;
@@ -69,12 +68,12 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       out.push(' ', ' ');
       i += 2;
       while (i < src.length) {
-        if (src[i] === '*' && src[i + 1] === '/') {
+        if (src.charAt(i) === '*' && src.charAt(i + 1) === '/') {
           out.push(' ', ' ');
           i += 2;
           break;
         }
-        pushBlank(src[i]);
+        pushBlank(src.charAt(i));
         i++;
       }
       continue;
@@ -85,13 +84,13 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       out.push(' ');
       i++;
       while (i < src.length) {
-        if (src[i] === '\\' && i + 1 < src.length) {
-          pushBlank(src[i]);
-          pushBlank(src[i + 1]);
+        if (src.charAt(i) === '\\' && i + 1 < src.length) {
+          pushBlank(src.charAt(i));
+          pushBlank(src.charAt(i + 1));
           i += 2;
           continue;
         }
-        const cur = src[i];
+        const cur = src.charAt(i);
         pushBlank(cur);
         i++;
         if (cur === quote) break;
@@ -103,20 +102,20 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       out.push(' ');
       i++;
       while (i < src.length) {
-        if (src[i] === '\\' && i + 1 < src.length) {
-          pushBlank(src[i]);
-          pushBlank(src[i + 1]);
+        if (src.charAt(i) === '\\' && i + 1 < src.length) {
+          pushBlank(src.charAt(i));
+          pushBlank(src.charAt(i + 1));
           i += 2;
           continue;
         }
-        if (src[i] === '$' && src[i + 1] === '{') {
+        if (src.charAt(i) === '$' && src.charAt(i + 1) === '{') {
           out.push(' ', '{');
           braceDepth++;
           templateBraceStack.push(braceDepth);
           i += 2;
           break;
         }
-        const cur = src[i];
+        const cur = src.charAt(i);
         pushBlank(cur);
         i++;
         if (cur === '`') break;
@@ -129,20 +128,20 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       i++;
       let inClass = false;
       while (i < src.length) {
-        if (src[i] === '\\' && i + 1 < src.length) {
-          pushBlank(src[i]);
-          pushBlank(src[i + 1]);
+        if (src.charAt(i) === '\\' && i + 1 < src.length) {
+          pushBlank(src.charAt(i));
+          pushBlank(src.charAt(i + 1));
           i += 2;
           continue;
         }
-        const cur = src[i];
+        const cur = src.charAt(i);
         if (cur === '[') inClass = true;
         else if (cur === ']') inClass = false;
         pushBlank(cur);
         i++;
         if (cur === '/' && !inClass) break;
       }
-      while (i < src.length && /[a-z]/i.test(src[i])) {
+      while (i < src.length && /[a-z]/i.test(src.charAt(i))) {
         out.push(' ');
         i++;
       }
@@ -164,20 +163,20 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       if (closingTemplate) {
         templateBraceStack.pop();
         while (i < src.length) {
-          if (src[i] === '\\' && i + 1 < src.length) {
-            pushBlank(src[i]);
-            pushBlank(src[i + 1]);
+          if (src.charAt(i) === '\\' && i + 1 < src.length) {
+            pushBlank(src.charAt(i));
+            pushBlank(src.charAt(i + 1));
             i += 2;
             continue;
           }
-          if (src[i] === '$' && src[i + 1] === '{') {
+          if (src.charAt(i) === '$' && src.charAt(i + 1) === '{') {
             out.push(' ', '{');
             braceDepth++;
             templateBraceStack.push(braceDepth);
             i += 2;
             break;
           }
-          const cur = src[i];
+          const cur = src.charAt(i);
           pushBlank(cur);
           i++;
           if (cur === '`') break;
@@ -193,23 +192,52 @@ const maskCommentsStringsAndRegex = (src: string): string => {
   return out.join('');
 };
 
-const extractMaskedFunctionBody = (maskedSrc: string, fnName: string): { count: number; body: string | null } => {
-  const sigRe = new RegExp(`\\bfunction\\s+${fnName}\\s*\\([^)]*\\)\\s*(?::\\s*[^{]+)?\\{`, 'g');
-  const matches = [...maskedSrc.matchAll(sigRe)];
-  if (matches.length !== 1) return { count: matches.length, body: null };
-  const match = matches[0];
-  const startIdx = match.index ?? 0;
-  const openIdx = startIdx + match[0].length - 1;
+const extractBalancedBlock = (src: string, openIdx: number, openChar: string, closeChar: string): string | null => {
+  if (src.charAt(openIdx) !== openChar) return null;
   let depth = 0;
-  for (let i = openIdx; i < maskedSrc.length; i++) {
-    const ch = maskedSrc[i];
-    if (ch === '{') depth++;
-    else if (ch === '}') {
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src.charAt(i);
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
       depth--;
-      if (depth === 0) return { count: 1, body: maskedSrc.slice(startIdx, i + 1) };
+      if (depth === 0) return src.slice(openIdx, i + 1);
     }
   }
-  return { count: 1, body: null };
+  return null;
+};
+
+const extractNavigationGuardBody = (maskedSrc: string): { count: number; body: string | null } => {
+  const matches = [...maskedSrc.matchAll(/\bfunction\s+isAllowedDesktopNavigationOrigin\s*\(/g)];
+  if (matches.length !== 1) return { count: matches.length, body: null };
+  const match = matches[0];
+  if (!match || match.index === undefined) return { count: 0, body: null };
+  const startIdx = match.index;
+  const openParenIdx = startIdx + match[0].length - 1;
+  const params = extractBalancedBlock(maskedSrc, openParenIdx, '(', ')');
+  if (params === null) return { count: 1, body: null };
+  let i = openParenIdx + params.length;
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let bodyOpenIdx = -1;
+  while (i < maskedSrc.length) {
+    const ch = maskedSrc.charAt(i);
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth--;
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth--;
+    else if (ch === '<') angleDepth++;
+    else if (ch === '>') angleDepth = Math.max(0, angleDepth - 1);
+    else if (ch === '{' && parenDepth === 0 && bracketDepth === 0 && angleDepth === 0) {
+      bodyOpenIdx = i;
+      break;
+    }
+    i++;
+  }
+  if (bodyOpenIdx < 0) return { count: 1, body: null };
+  const bodyBlock = extractBalancedBlock(maskedSrc, bodyOpenIdx, '{', '}');
+  if (bodyBlock === null) return { count: 1, body: null };
+  return { count: 1, body: maskedSrc.slice(startIdx, bodyOpenIdx + bodyBlock.length) };
 };
 
 describe('desktop security boundaries invariants', () => {
@@ -259,12 +287,12 @@ describe('desktop security boundaries invariants', () => {
     expect(mainSrc).not.toContain('sandbox: false');
     expect(mainSrc).not.toContain('webSecurity: false');
     const maskedMainSrc = maskCommentsStringsAndRegex(mainSrc);
-    const extractedGuard = extractMaskedFunctionBody(maskedMainSrc, 'isAllowedDesktopNavigationOrigin');
+    const extractedGuard = extractNavigationGuardBody(maskedMainSrc);
     expect(extractedGuard.count, 'isAllowedDesktopNavigationOrigin must not be declared more than once').toBeLessThanOrEqual(1);
     const workspaceFilePath = fileURLToPath(new URL('src/workspace-window.ts', DESKTOP_ROOT));
     if (extractedGuard.count === 1) {
       expect(extractedGuard.body, 'isAllowedDesktopNavigationOrigin body must be brace-balanced').not.toBeNull();
-      const guardBody = extractedGuard.body!;
+      const guardBody = extractedGuard.body ?? '';
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
       expect(mainSrc).toContain("contents.on('will-redirect', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
       expect(guardBody).toContain('isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)');
@@ -279,22 +307,36 @@ describe('desktop security boundaries invariants', () => {
       }
       expect(existsSync(workspaceFilePath), 'src/workspace-window.ts must exist when isAllowedDesktopNavigationOrigin is present').toBe(true);
     } else {
+      expect(existsSync(workspaceFilePath), 'The legacy navigation check applies only when src/workspace-window.ts is absent').toBe(false);
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
     }
     expect(mainSrc).toContain("contents.setWindowOpenHandler(() => ({ action: 'deny' }));");
 
     if (existsSync(workspaceFilePath)) {
       const workspaceSrc = readDesktopFile('src/workspace-window.ts');
-      const wsBrowserWindows = workspaceSrc.match(/new BrowserWindow\(/g) ?? [];
-      const wsHardenedWebPrefs =
-        workspaceSrc.match(/webPreferences:\s*\{\s*nodeIntegration:\s*false,\s*contextIsolation:\s*true,\s*sandbox:\s*true,\s*webviewTag:\s*false,\s*preload:\s*preloadPath,\s*\}/g) ?? [];
-      expect(wsBrowserWindows.length).toBeGreaterThanOrEqual(1);
-      expect(wsHardenedWebPrefs).toHaveLength(wsBrowserWindows.length);
-      expect(workspaceSrc).not.toContain('nodeIntegration: true');
-      expect(workspaceSrc).not.toContain('contextIsolation: false');
-      expect(workspaceSrc).not.toContain('sandbox: false');
-      expect(workspaceSrc).not.toContain('webSecurity: false');
-      expect(workspaceSrc).not.toContain('webviewTag: true');
+      const maskedWorkspaceSrc = maskCommentsStringsAndRegex(workspaceSrc);
+      const wsCtorMatches = [...maskedWorkspaceSrc.matchAll(/\bnew\s+BrowserWindow\s*\(/g)];
+      expect(wsCtorMatches.length).toBeGreaterThanOrEqual(1);
+      for (const ctorMatch of wsCtorMatches) {
+        const openParenIdx = (ctorMatch.index ?? 0) + ctorMatch[0].length - 1;
+        const ctorArgs = extractBalancedBlock(maskedWorkspaceSrc, openParenIdx, '(', ')');
+        expect(ctorArgs, 'workspace BrowserWindow constructor call must be balanced').not.toBeNull();
+        const webPrefsMatch = /\bwebPreferences\s*:\s*\{/.exec(ctorArgs ?? '');
+        expect(webPrefsMatch, 'workspace BrowserWindow must pass webPreferences').not.toBeNull();
+        const webPrefsOpenIdx = (webPrefsMatch?.index ?? 0) + (webPrefsMatch?.[0].length ?? 1) - 1;
+        const webPrefsBlock = extractBalancedBlock(ctorArgs ?? '', webPrefsOpenIdx, '{', '}');
+        expect(webPrefsBlock, 'workspace webPreferences block must be balanced').not.toBeNull();
+        expect(webPrefsBlock).toMatch(/\bnodeIntegration\s*:\s*false\b/);
+        expect(webPrefsBlock).toMatch(/\bcontextIsolation\s*:\s*true\b/);
+        expect(webPrefsBlock).toMatch(/\bsandbox\s*:\s*true\b/);
+        expect(webPrefsBlock).toMatch(/\bwebviewTag\s*:\s*false\b/);
+        expect(webPrefsBlock).toMatch(/\bpreload\s*:\s*preloadPath\b/);
+      }
+      expect(maskedWorkspaceSrc).not.toMatch(/\bnodeIntegration\s*:\s*true\b/);
+      expect(maskedWorkspaceSrc).not.toMatch(/\bcontextIsolation\s*:\s*false\b/);
+      expect(maskedWorkspaceSrc).not.toMatch(/\bsandbox\s*:\s*false\b/);
+      expect(maskedWorkspaceSrc).not.toMatch(/\bwebSecurity\s*:\s*false\b/);
+      expect(maskedWorkspaceSrc).not.toMatch(/\bwebviewTag\s*:\s*true\b/);
       expect(workspaceSrc).toContain("win.webContents.on('will-attach-webview'");
       expect(workspaceSrc).toContain("win.webContents.on('will-redirect'");
       expect(workspaceSrc).toContain('isWindowMainFrameSender(event, getWorkspaceWindow(), allowedOrigin)');
