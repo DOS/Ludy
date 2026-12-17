@@ -93,6 +93,8 @@ import {
   zSignEnvelopeSignerProgressResult,
   zSignEnvelopeFieldResponsesInput,
   zSignEnvelopeFieldResponsesResult,
+  zSignEnvelopePrepPagesInput,
+  zSignEnvelopePrepPagesResult,
   zSignPipelinePulseBriefInput,
   zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
@@ -346,6 +348,7 @@ export const signContract = {
     acknowledge_decline: oc.input(zSignEnvelopeAcknowledgeDeclineInput).output(zSignEnvelopeAcknowledgeDeclineResult),
     folder_set: oc.input(zSignEnvelopeFolderSetInput).output(zSignEnvelopeFolderSetResult),
     star_set: oc.input(zSignEnvelopeStarSetInput).output(zSignEnvelopeStarSetResult),
+    prep_pages: oc.input(zSignEnvelopePrepPagesInput).output(zSignEnvelopePrepPagesResult),
     document: {
       add: oc.input(zSignEnvelopeDocumentAddInput).output(zSignEnvelopeDocumentAddResult),
       remove: oc.input(zSignEnvelopeDocumentRemoveInput).output(zSignEnvelopeDocumentRemoveResult),
