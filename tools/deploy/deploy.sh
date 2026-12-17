@@ -4394,7 +4394,7 @@ MCP_OAUTH_LINES=()
 # Prints the names that fail, never a value. Returns 1 when anything fails.
 mcp_oauth_settings_load() {
   local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
-  declare -gA MCP_OAUTH_SET=()
+  declare -A MCP_OAUTH_SET=() 2>/dev/null || true; MCP_OAUTH_SET=()
   MCP_OAUTH_LINES=()
   if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
     err "the MCP OAuth settings file is not a readable regular file: $file"
@@ -4430,32 +4430,37 @@ mcp_oauth_settings_load() {
   fi
   ((bad == 0)) || return 1
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" != off ]; then
+  if [ -z "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then MCP_OAUTH_SET[OAUTH_SERVER]='off'; fi
+  if [ -z "${MCP_OAUTH_SET[OAUTH_JWKS]+x}" ]; then MCP_OAUTH_SET[OAUTH_JWKS]=''; fi
+  if [ -z "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]+x}" ]; then MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]=''; fi
+  if [ -z "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]=''; fi
+
+  if [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
     err 'OAUTH_SERVER must be on or off'
     bad=1
   fi
   
-  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
     if ! command -v jq >/dev/null || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; .crv == "P-256" and .kty == "EC" and .kid != null and .d != null))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
       err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
     err 'OAUTH_JWKS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
     if ! [[ "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" =~ ^[A-Za-z0-9+/=]{32,}(,[A-Za-z0-9+/=]{32,})*$ ]]; then
       err 'OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings (each at least 32 chars)'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
     err 'OAUTH_COOKIE_KEYS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" ]; then
     local challenge_re='^[ -~]{1,4096}$'
     if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
       err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
@@ -4471,6 +4476,7 @@ mcp_oauth_settings_load() {
       MCP_OAUTH_LINES+=("$key=${MCP_OAUTH_SET[$key]}")
     fi
   done
+  return 0
 }
 
 mcp_oauth_settings_summary() {
@@ -4652,10 +4658,10 @@ apply_env_settings() {
     for key in "${MCP_OAUTH_NON_SECRET_NAMES[@]}"; do
       managed[$key]=1
     done
-    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
       managed[OAUTH_JWKS]=1
     fi
-    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
       managed[OAUTH_COOKIE_KEYS]=1
     fi
   fi
