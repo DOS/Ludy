@@ -10,8 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { MessengerApprovalCardView, MessengerChannelView, MessengerMessageView } from '@ludy/kernel-contract';
-import { en } from '../src/i18n/messages/en.ts';
-import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildOptimisticMessage,
   detectVyMentionClient,
@@ -55,7 +54,7 @@ function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
       { client: qc },
       createElement(
         IntlProvider,
-        { locale, messages: locale === 'vi' ? viMessages : en },
+        { locale, messages: catalog(locale) },
         node,
       ),
     ),
