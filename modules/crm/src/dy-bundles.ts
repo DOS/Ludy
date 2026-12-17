@@ -499,11 +499,7 @@ async function verifyInboundBundleMessages(
     }
   }
   if (opts.expectedVersion !== null && srcMsgs.length > 0) {
-    const versionMsgs =
-      opts.contextIds.length > 0
-        ? opts.contextIds.map((id) => foundById.get(id)).filter((m): m is InboundContextMessageRow => m !== undefined)
-        : srcMsgs;
-    if (versionMsgs.length > 0 && computeInboundSourceVersion(versionMsgs) !== opts.expectedVersion) {
+    if (computeInboundSourceVersion(srcMsgs) !== opts.expectedVersion) {
       throw new DomainError('CONTENT_CHANGED', 409, opts.changedVersionText);
     }
   }
@@ -593,11 +589,7 @@ async function findStaleInboundBundleIds(
       continue;
     }
     if (row.source_version !== null && matched.length > 0) {
-      const versionMsgs =
-        contextIds.length > 0
-          ? contextIds.map((id) => convMap?.get(id)).filter((m): m is InboundContextMessageRow => m !== undefined)
-          : matched;
-      if (versionMsgs.length > 0 && computeInboundSourceVersion(versionMsgs) !== row.source_version) {
+      if (computeInboundSourceVersion(matched) !== row.source_version) {
         staleIds.add(row.id);
         continue;
       }
@@ -672,7 +664,7 @@ export async function stageDyBundleRow(
 
   const parsedItems = zDyBundleItems.parse(params.items);
   if (params.origin === 'mcp' && (!params.sourceSnapshotToken || params.sourceSnapshotToken.trim() === '')) {
-    throw new DomainError('VALIDATION_ERROR', 422, 'Thiếu mã kiểm tra ảnh chụp nguồn (sourceSnapshotToken)');
+    throw new DomainError('VALIDATION', 422, 'Thiếu mã kiểm tra ảnh chụp nguồn (sourceSnapshotToken)');
   }
   let resolvedSourceVersion: string | null = null;
   let storedContextMessageIds: string[] = [];

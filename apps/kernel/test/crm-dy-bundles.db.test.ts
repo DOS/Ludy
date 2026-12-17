@@ -601,6 +601,73 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     );
     expect(autoOffGen.outcome).toBe('staged_fallback');
     expect(autoOffModelCalls).toBe(0);
+
+    // Regression (#9313): when >= 6 customer inbound messages exist before processing the earliest event (anchor outside top-5 kept context),
+    // loadConversationInbound and verifyInboundBundleMessages must hash the exact same [sourceId, ...contextIds] set (no spurious CONTENT_CHANGED).
+    await rows(`UPDATE ludy_kernel.conversation_setting SET auto_draft = true WHERE org_id = $1`, [o.orgId]);
+    const partySix = await o.party('Chị Nga Sáu Tin', 'nga-six@khach.test');
+    const identSix = randomUUID();
+    const convSix = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'nga-six@khach.test', 'Chị Nga', $3)`,
+      [o.orgId, identSix, partySix],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'email', 'th-six-msgs', $4, $5, false, 'pending', 6, now(), now())`,
+      [o.orgId, convSix, o.emailConn, identSix, partySix],
+    );
+    const sixMsgIds = Array.from({ length: 6 }, () => randomUUID());
+    for (let i = 0; i < 6; i += 1) {
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, sender_verified, tainted)
+         VALUES ($1, $2, $3, $4, 'email', $5, 'in', now(), now(), 'contact', $6, true, true)`,
+        [o.orgId, sixMsgIds[i], convSix, o.emailConn, i + 1, `Tin nhắn thứ ${i + 1} của khách`],
+      );
+    }
+    const dealSix = await o.deal(partySix, 'Deal Sáu Tin Nhắn', convSix);
+    const evalSix = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      {
+        orgId: o.orgId,
+        eventId: randomUUID(),
+        sourceKind: 'deal_inbound',
+        payload: { ...basePayload, conversationId: convSix, messageId: sixMsgIds[0]!, partyId: partySix },
+      },
+    );
+    expect(evalSix).toEqual({ outcome: 'queued_ai', staged: 0, queued: 1, woken: 0 });
+    const genSixEvent = (
+      await rows<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type = 'crm.dy_bundle.generate_requested' AND payload ->> 'sourceId' = $2
+         ORDER BY created_at DESC LIMIT 1`,
+        [o.orgId, sixMsgIds[0]!],
+      )
+    )[0]!;
+    const sixWriter = new DyBundleWriter(AI_CONFIG, async () => ({
+      output: {
+        dealNoteSummary: 'Tổng hợp cả 6 tin nhắn từ khách hàng.',
+        dealNextStep: null,
+        replySubject: null,
+        replyBody: null,
+        taskTitle: null,
+        taskDescription: null,
+      },
+      usage: { inputTokens: 90, outputTokens: 40 },
+    }));
+    const genSix = await runDyBundleGenerate(
+      { runtime: worker, dyBundleWriter: sixWriter, meter: systemMeter(worker, {}) },
+      { orgId: o.orgId, ...(genSixEvent.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
+    );
+    expect(genSix).toEqual({ outcome: 'staged_ai', created: true });
+    const listedSix = await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: dealSix.id, status: 'pending' });
+    expect(listedSix.bundles).toHaveLength(1);
+    const approvedSix = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: listedSix.bundles[0]!.id,
+      applyItems: ['deal_note'],
+    });
+    expect(approvedSix.bundle.status).toBe('applied');
   });
 
   it('dispatches real-time zero-PII wake and suppresses duplicate built-in LLM generation when external sales wake grant is active', async () => {
