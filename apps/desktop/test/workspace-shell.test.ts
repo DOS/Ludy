@@ -99,7 +99,7 @@ describe('Workspace Shell', () => {
 
   it('origin allowlist enforcement', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results[0].value;
+    const win = vi.mocked(BrowserWindow).mock.results[0]?.value;
     const preventDefault = vi.fn();
     
     // Internal link
@@ -122,7 +122,7 @@ describe('Workspace Shell', () => {
 
   it('badge validation', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results[0].value;
+    const win = vi.mocked(BrowserWindow).mock.results[0]?.value;
     setupWorkspaceHandlers(config);
     
     const setBadge = vi.mocked(app.setBadgeCount);
@@ -144,7 +144,7 @@ describe('Workspace Shell', () => {
 
   it('notification bridge sanitization', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.results[0].value;
+    const win = vi.mocked(BrowserWindow).mock.results[0]?.value;
     setupWorkspaceHandlers(config);
 
     const fakeEvent = { sender: win.webContents };
@@ -159,7 +159,7 @@ describe('Workspace Shell', () => {
     
     // Simulating app will-quit
     const willQuitHandler = vi.mocked(app.once).mock.calls.find((c: any[]) => c[0] === 'will-quit')?.[1];
-    if (willQuitHandler) willQuitHandler({} as any);
+    if (willQuitHandler) (willQuitHandler as Function)();
     
     expect(globalShortcut.unregister).toHaveBeenCalledWith('CommandOrControl+Shift+Space');
   });
