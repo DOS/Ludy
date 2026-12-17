@@ -74,10 +74,6 @@ function parseMentions(raw: unknown): string[] {
   return raw.filter((v): v is string => typeof v === 'string');
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === '23505');
-}
-
 function toMessageView(
   row: MessageRow,
   reactions: MessengerReactionSummary[],
@@ -377,39 +373,38 @@ export const messengerMessageSend = defineCommand({
     const mentionsVy = detectVyMention(input.body);
     const mentions = [...new Set(input.mentions ?? [])];
 
-    let row: MessageRow;
-    try {
-      row = (await ctx.trx
-        .insertInto('ludy_messenger.message')
-        .values({
-          org_id: ctx.orgId,
-          channel_id: channel.id,
-          parent_message_id: input.parentMessageId ?? null,
-          sender_kind: 'user',
-          author_user_id: userId,
-          body: input.body,
-          mentions: JSON.stringify(mentions),
-          mentions_vy: mentionsVy,
-          object_type: input.objectType ?? null,
-          object_id: input.objectId ?? null,
-          approval_id: input.approvalId ?? null,
-          client_idempotency_key: input.clientIdempotencyKey ?? null,
-        })
-        .returning(MESSAGE_COLUMNS)
-        .executeTakeFirstOrThrow()) as MessageRow;
-    } catch (error: unknown) {
-      if (input.clientIdempotencyKey && isUniqueViolation(error)) {
-        const raced = await findExistingByKey();
-        if (raced) {
-          return {
-            message: toMessageView(raced, [], approvalCard),
-            deduplicated: true,
-            vyDispatch: { status: 'none', replyMessageId: null, note: null },
-          };
-        }
+    const inserted = (await ctx.trx
+      .insertInto('ludy_messenger.message')
+      .values({
+        org_id: ctx.orgId,
+        channel_id: channel.id,
+        parent_message_id: input.parentMessageId ?? null,
+        sender_kind: 'user',
+        author_user_id: userId,
+        body: input.body,
+        mentions: JSON.stringify(mentions),
+        mentions_vy: mentionsVy,
+        object_type: input.objectType ?? null,
+        object_id: input.objectId ?? null,
+        approval_id: input.approvalId ?? null,
+        client_idempotency_key: input.clientIdempotencyKey ?? null,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .returning(MESSAGE_COLUMNS)
+      .executeTakeFirst()) as MessageRow | undefined;
+
+    if (!inserted) {
+      const raced = await findExistingByKey();
+      if (raced) {
+        return {
+          message: toMessageView(raced, [], approvalCard),
+          deduplicated: true,
+          vyDispatch: { status: 'none', replyMessageId: null, note: null },
+        };
       }
-      throw error;
+      throw new DomainError('CONFLICT', 409, 'Message could not be recorded due to a concurrent write');
     }
+    const row = inserted;
 
     let vyStatus: 'none' | 'queued' | 'not_allowed' = 'none';
     let vyNote: string | null = null;
@@ -515,30 +510,29 @@ export const messengerMessageVyReply = defineCommand({
       }
     }
 
-    let row: MessageRow;
-    try {
-      row = (await ctx.trx
-        .insertInto('ludy_messenger.message')
-        .values({
-          org_id: ctx.orgId,
-          channel_id: channel.id,
-          parent_message_id: input.parentMessageId ?? null,
-          sender_kind: 'vy',
-          author_user_id: null,
-          body: input.body,
-          mentions: JSON.stringify([]),
-          mentions_vy: false,
-          client_idempotency_key: input.clientIdempotencyKey ?? null,
-        })
-        .returning(MESSAGE_COLUMNS)
-        .executeTakeFirstOrThrow()) as MessageRow;
-    } catch (error: unknown) {
-      if (input.clientIdempotencyKey && isUniqueViolation(error)) {
-        const raced = await findExisting();
-        if (raced) return toMessageView(raced, [], null);
-      }
-      throw error;
+    const inserted = (await ctx.trx
+      .insertInto('ludy_messenger.message')
+      .values({
+        org_id: ctx.orgId,
+        channel_id: channel.id,
+        parent_message_id: input.parentMessageId ?? null,
+        sender_kind: 'vy',
+        author_user_id: null,
+        body: input.body,
+        mentions: JSON.stringify([]),
+        mentions_vy: false,
+        client_idempotency_key: input.clientIdempotencyKey ?? null,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .returning(MESSAGE_COLUMNS)
+      .executeTakeFirst()) as MessageRow | undefined;
+
+    if (!inserted) {
+      const raced = await findExisting();
+      if (raced) return toMessageView(raced, [], null);
+      throw new DomainError('CONFLICT', 409, 'Vy reply could not be recorded due to a concurrent write');
     }
+    const row = inserted;
 
     ctx.audit({ channelId: channel.id, messageId: row.id, senderKind: 'vy' });
     return toMessageView(row, [], null);

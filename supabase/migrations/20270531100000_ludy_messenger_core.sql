@@ -127,15 +127,13 @@ CREATE TABLE IF NOT EXISTS ludy_messenger.message (
     FOREIGN KEY (org_id, approval_id) REFERENCES ludy_kernel.proposal (org_id, id) ON DELETE SET NULL (approval_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS message_idempotency_uq
-  ON ludy_messenger.message (
-    org_id,
-    channel_id,
-    sender_kind,
-    COALESCE(author_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
-    client_idempotency_key
-  )
-  WHERE client_idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS message_user_idempotency_uq
+  ON ludy_messenger.message (org_id, channel_id, author_user_id, client_idempotency_key)
+  WHERE sender_kind = 'user' AND author_user_id IS NOT NULL AND client_idempotency_key IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS message_vy_idempotency_uq
+  ON ludy_messenger.message (org_id, channel_id, client_idempotency_key)
+  WHERE sender_kind = 'vy' AND client_idempotency_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS message_channel_timeline_idx
   ON ludy_messenger.message (org_id, channel_id, id DESC)
@@ -574,6 +572,16 @@ CREATE POLICY messenger_channel_member_delete_guard ON ludy_messenger.channel_me
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (user_id = (SELECT ludy_kernel.ctx_user_id()) AND ludy_messenger.can_access_channel(org_id, channel_id))
     OR ludy_messenger.is_channel_owner(org_id, channel_id)
+    OR (
+      (SELECT ludy_messenger.caller_org_role()) IN ('owner', 'admin')
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_messenger.channel c
+         WHERE c.org_id = channel_member.org_id
+           AND c.id = channel_member.channel_id
+           AND c.kind = 'public'
+      )
+    )
   );
 
 -- message

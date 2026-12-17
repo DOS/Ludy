@@ -188,6 +188,7 @@ export const messengerChannelList = defineQuery({
         .where('m.org_id', '=', ctx.orgId)
         .where('m.channel_id', 'in', channelIds)
         .where('m.deleted_at', 'is', null)
+        .where(sql<boolean>`m.author_user_id IS DISTINCT FROM ${userId}::uuid`)
         .where((eb) =>
           eb.or([
             eb('rc.last_read_at', 'is', null),
@@ -256,7 +257,8 @@ export const messengerChannelGet = defineQuery({
       .select(sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('n'))
       .where('org_id', '=', ctx.orgId)
       .where('channel_id', '=', row.id)
-      .where('deleted_at', 'is', null);
+      .where('deleted_at', 'is', null)
+      .where(sql<boolean>`author_user_id IS DISTINCT FROM ${userId}::uuid`);
     if (cursor) {
       unreadQ = unreadQ.where('created_at', '>', cursor.last_read_at);
     }
@@ -491,16 +493,24 @@ export const messengerChannelArchive = defineCommand({
     }
 
     const now = new Date();
-    const updated = (await ctx.trx
-      .updateTable('ludy_messenger.channel')
-      .set({
-        archived_at: input.archived ? now : null,
-        updated_at: now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.id)
-      .returning(CHANNEL_COLUMNS)
-      .executeTakeFirstOrThrow()) as ChannelRow;
+    let updated: ChannelRow;
+    try {
+      updated = (await ctx.trx
+        .updateTable('ludy_messenger.channel')
+        .set({
+          archived_at: input.archived ? now : null,
+          updated_at: now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning(CHANNEL_COLUMNS)
+        .executeTakeFirstOrThrow()) as ChannelRow;
+    } catch (error: unknown) {
+      if (isUniqueViolation(error, 'channel_slug_active_uq')) {
+        throw new DomainError('CONFLICT', 409, 'Channel slug is already in use by another active channel');
+      }
+      throw error;
+    }
 
     ctx.audit({ channelId: updated.id, archived: input.archived });
     return toChannelView(updated, membership ? { role: membership.role } : undefined, 0);
@@ -572,23 +582,19 @@ export const messengerDmOpen = defineCommand({
 
     const dmKey = buildDmKey(selfId, input.peerUserId);
     const channelId = randomUUID();
-    let created = false;
-    try {
-      await ctx.trx
-        .insertInto('ludy_messenger.channel')
-        .values({
-          org_id: ctx.orgId,
-          id: channelId,
-          kind: 'dm',
-          name: 'Direct Message',
-          dm_key: dmKey,
-          created_by: selfId,
-        })
-        .execute();
-      created = true;
-    } catch (error: unknown) {
-      if (!isUniqueViolation(error, 'channel_dm_key_uq')) throw error;
-    }
+    const insertResult = await ctx.trx
+      .insertInto('ludy_messenger.channel')
+      .values({
+        org_id: ctx.orgId,
+        id: channelId,
+        kind: 'dm',
+        name: 'Direct Message',
+        dm_key: dmKey,
+        created_by: selfId,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .executeTakeFirst();
+    const created = Number(insertResult?.numInsertedOrUpdatedRows ?? 0) > 0;
 
     if (!created) {
       const raced = await sql<{ id: string | null }>`
