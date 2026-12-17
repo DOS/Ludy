@@ -274,43 +274,40 @@ async function resolveManagerConsoleScope(
 
   // Fallback for an unlinked non-manager member holding an active L1 delegation:
   // shift_visible_employees authorizes via is_active_operational_l1_delegate even when
-  // has_team_visibility is false. Never run when caller has active linked-employee or
-  // owner/admin visibility, where shift_visible_employees returns the entire entity roster.
-  const isActiveLinkedCaller = Boolean(
-    callerEmp && callerEmp.status === 'active' && callerEmp.erased_at === null,
-  );
-  if (
-    role === 'member' &&
-    !isActiveLinkedCaller &&
-    rawDeptMap.size === 0 &&
-    scopedDepartments.length === 0 &&
-    activeDelegations.length > 0
-  ) {
-    const delegationLeIds = [...new Set(activeDelegations.map((d) => d.legal_entity_id))];
-    for (const leId of delegationLeIds) {
-      const matchingDel = activeDelegations.find((d) => d.legal_entity_id === leId);
-      if (!matchingDel) continue;
-      const delInfo = delegationByScope.get(
-        delegationScopeKey(matchingDel.delegator_user_id, leId),
-      );
-      if (!delInfo || delInfo.legalEntityId !== leId) continue;
-      const { rows: visibleRows } = await sql<VisibleEmployeeRow>`
-        SELECT id, legal_entity_id, department_id, display_name, status
-          FROM ludy_hr.shift_visible_employees(${ctx.orgId}::uuid, ${leId}::uuid)
-      `.execute(ctx.trx);
-      for (const emp of visibleRows) {
-        if (!emp.department_id || emp.legal_entity_id !== leId || seenDeptIds.has(emp.department_id)) {
-          continue;
+  // has_team_visibility is false. Check actual has_team_visibility rather than
+  // rawDeptMap.size === 0 (an ended employee can still read their old dept via directDepts)
+  // or owner/admin roles, where shift_visible_employees returns the entire entity roster.
+  if (role === 'member' && scopedDepartments.length === 0 && activeDelegations.length > 0) {
+    const { rows: visRows } = await sql<{ visible: boolean }>`
+      SELECT ludy_hr.has_team_visibility(${ctx.orgId}::uuid, NULL::uuid) AS visible
+    `.execute(ctx.trx);
+    if (visRows[0]?.visible !== true) {
+      const delegationLeIds = [...new Set(activeDelegations.map((d) => d.legal_entity_id))];
+      for (const leId of delegationLeIds) {
+        const matchingDel = activeDelegations.find((d) => d.legal_entity_id === leId);
+        if (!matchingDel) continue;
+        const delInfo = delegationByScope.get(
+          delegationScopeKey(matchingDel.delegator_user_id, leId),
+        );
+        if (!delInfo || delInfo.legalEntityId !== leId) continue;
+        const { rows: visibleRows } = await sql<VisibleEmployeeRow>`
+          SELECT id, legal_entity_id, department_id, display_name, status
+            FROM ludy_hr.shift_visible_employees(${ctx.orgId}::uuid, ${leId}::uuid)
+        `.execute(ctx.trx);
+        for (const emp of visibleRows) {
+          if (!emp.department_id || emp.legal_entity_id !== leId || seenDeptIds.has(emp.department_id)) {
+            continue;
+          }
+          seenDeptIds.add(emp.department_id);
+          scopedDepartments.push({
+            id: emp.department_id,
+            legalEntityId: emp.legal_entity_id,
+            name: 'Phòng ban được ủy quyền',
+            viaDelegation: true,
+            delegatorUserId: delInfo.delegatorUserId,
+            delegatorName: delInfo.delegatorName,
+          });
         }
-        seenDeptIds.add(emp.department_id);
-        scopedDepartments.push({
-          id: emp.department_id,
-          legalEntityId: emp.legal_entity_id,
-          name: 'Phòng ban được ủy quyền',
-          viaDelegation: true,
-          delegatorUserId: delInfo.delegatorUserId,
-          delegatorName: delInfo.delegatorName,
-        });
       }
     }
   }

@@ -1163,10 +1163,18 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     };
 
     await addEntityEmp('Nhan Vien Entity A', o.staffA1, deptEntityA.departmentId, leA);
+    await addEntityEmp('Uy Quyen Cung Phong Entity A', o.staffA2, deptEntityA.departmentId, leA);
     // Link crossDelegate in deptOtherA (leA) and plainMember in deptEntityB (leB) so
     // team_org_chart_departments sees departments across all legal entities in the org.
     await addEntityEmp('Uy Quyen Lien Ket', o.crossDelegate, deptOtherA.departmentId, leA);
     await addEntityEmp('Uy Quyen Sai Phap Nhan', o.delegateA, deptOtherA.departmentId, leA);
+    const empEnded = await addEntityEmp('Nhan Vien Da Nghi', o.staffA3, deptOtherA.departmentId, leA);
+    await o.exec(
+      o.owner,
+      'hr.payroll.employee.end',
+      { employeeId: empEnded, endedOn: todayVn },
+      asMfa(o.owner),
+    );
     await addEntityEmp('Nhan Vien Entity B Thuong', o.plainMember, deptEntityB.departmentId, leB);
     await addEntityEmp('Nhan Vien Entity B', o.staffB1, deptEntityB.departmentId, leB);
 
@@ -1177,13 +1185,7 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
       days: '1',
       reason: 'Don nghi phep Entity A',
     });
-    const leaveB = await o.exec<HrSelfLeaveSubmitResult>(o.staffB1, 'hr.self.leave.request_submit', {
-      startOn: todayVn,
-      endOn: todayVn,
-      kind: 'unpaid_leave',
-      days: '1',
-      reason: 'Don nghi phep Entity B',
-    });
+    expect(leaveA.status).toBe('pending_l1');
 
     // Create active hr_operational delegations for mgrA strictly in Entity A before assigning
     // mgrA as manager of deptEntityB so delegation.legalEntityId is deterministically leA.
@@ -1194,6 +1196,18 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
       note: 'Uy quyen cho Entity A',
     });
     expect(delA.legalEntityId).toBe(leA);
+
+    const delSameDeptA = await o.exec<HrApprovalDelegationView>(
+      o.mgrA,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.staffA2,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen cung phong Entity A',
+      },
+    );
+    expect(delSameDeptA.legalEntityId).toBe(leA);
 
     const delUnlinkedA = await o.exec<HrApprovalDelegationView>(
       o.mgrA,
@@ -1207,11 +1221,32 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     );
     expect(delUnlinkedA.legalEntityId).toBe(leA);
 
-    // Manager M now manages both deptEntityA (leA) and deptEntityB (leB).
+    const delEndedA = await o.exec<HrApprovalDelegationView>(
+      o.mgrA,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.staffA3,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen nhan su da nghi viec cho Entity A',
+      },
+    );
+    expect(delEndedA.legalEntityId).toBe(leA);
+
+    // Manager M now manages both deptEntityA (leA) and deptEntityB (leB); submit leaveB after
+    // manager assignment so leaveB enters pending_l1 rather than pending_final.
     await o.exec(o.owner, 'hr.department.set_manager', {
       departmentId: deptEntityB.departmentId,
       managerUserId: o.mgrA,
     });
+    const leaveB = await o.exec<HrSelfLeaveSubmitResult>(o.staffB1, 'hr.self.leave.request_submit', {
+      startOn: todayVn,
+      endOn: todayVn,
+      kind: 'unpaid_leave',
+      days: '1',
+      reason: 'Don nghi phep Entity B',
+    });
+    expect(leaveB.status).toBe('pending_l1');
 
     // 1. Linked delegate sees ONLY deptEntityA and leaveA; deptEntityB / leaveB are excluded and 403.
     const linkedConsole = await o.query<HrTeamManagerConsoleResult>(
@@ -1287,12 +1322,49 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delUnlinkedA.id });
 
-    // Delegate can act on Entity A's surfaced approvalPayload via batch_decide.
+    // Ended employee (directDepts returns deptOtherA via is_self_department while has_team_visibility
+    // is false) still accesses delegated deptEntityA via fallback and stays blocked from deptEntityB.
+    const endedConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.staffA3,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(endedConsole.managesTeam).toBe(true);
+    expect(endedConsole.departments).toHaveLength(1);
+    expect(endedConsole.departments[0]).toMatchObject({
+      id: deptEntityA.departmentId,
+      legalEntityId: leA,
+      viaDelegation: true,
+      delegatorUserId: o.mgrA,
+    });
+    await expect(
+      o.query(o.staffA3, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delEndedA.id });
+
+    // Same-dept Entity A delegate sees ONLY deptEntityA and acts on leaveA via batch_decide.
+    const sameDeptConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.staffA2,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(sameDeptConsole.departments).toHaveLength(1);
+    expect(sameDeptConsole.departments[0]?.id).toBe(deptEntityA.departmentId);
+    expect(sameDeptConsole.pendingQueue.map((i) => i.id)).toEqual([leaveA.requestId]);
+    await expect(
+      o.query(o.staffA2, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     const batchA = await o.exec<HrApprovalsBatchDecideResult>(
-      o.crossDelegate,
+      o.staffA2,
       'hr.approvals.batch_decide',
       {
-        items: [linkedConsole.pendingQueue[0]!.approvalPayload],
+        items: [sameDeptConsole.pendingQueue[0]!.approvalPayload],
         decision: 'approve',
         note: 'Duyet don thuoc Entity A duoc uy quyen',
       },
@@ -1304,6 +1376,7 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
       status: 'pending_final',
       viaDelegation: true,
     });
+    await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delSameDeptA.id });
 
     // 3. Entity-mismatched delegation (mgrB manages deptOtherA in leA, delegation is in leB) grants zero access,
     // including when the delegate is linked in leB (must never trigger the unlinked fallback via v_linked).
