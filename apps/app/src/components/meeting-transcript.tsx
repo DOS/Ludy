@@ -1211,6 +1211,11 @@ export function MeetingTranscript({
     [query.data?.segments, marks.highlights],
   );
   const effectiveHighlightsOnly = highlightsOnly && marks.highlights.length > 0;
+  useEffect(() => {
+    if (highlightsOnly && marks.highlights.length === 0) {
+      setHighlightsOnly(false);
+    }
+  }, [highlightsOnly, marks.highlights.length]);
   const speakers = useMemo(() => aggregateSpeakers(query.data?.segments ?? []), [query.data?.segments]);
   const effectiveSpeaker = useMemo(
     () => (selectedSpeaker !== null && speakers.some((s) => s.label === selectedSpeaker) ? selectedSpeaker : null),
@@ -1353,6 +1358,7 @@ export function MeetingTranscript({
     () => (hasSearch && transcript ? transcript.segments.map((segment) => foldSegmentWords(segment.text)) : null),
     [hasSearch, transcript],
   );
+  const activeHighlights = effectiveHighlightsOnly ? marks.highlights : undefined;
   const visible = useMemo(
     () =>
       transcript
@@ -1363,12 +1369,12 @@ export function MeetingTranscript({
               speaker: effectiveSpeaker,
               query: searchQuery,
               highlightsOnly: effectiveHighlightsOnly,
-              highlights: marks.highlights,
+              ...(activeHighlights ? { highlights: activeHighlights } : {}),
             },
             preFoldedWords,
           )
         : [],
-    [transcript, lineFilter, effectiveSpeaker, searchQuery, effectiveHighlightsOnly, marks.highlights, preFoldedWords],
+    [transcript, lineFilter, effectiveSpeaker, searchQuery, effectiveHighlightsOnly, activeHighlights, preFoldedWords],
   );
   const isFiltered = lineFilter !== null || effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly;
   const clampedMatchIndex = visible.length > 0 ? Math.min(matchIndex, visible.length - 1) : 0;
@@ -1648,9 +1654,9 @@ export function MeetingTranscript({
             : isFiltered
               ? visible.length === 0
                 ? t('search.emptyFiltered')
-                : effectiveHighlightsOnly && effectiveSpeaker === null && !hasSearch
+                : effectiveHighlightsOnly && !hasSearch
                   ? t('filters.highlightsShowing', { count: visible.length })
-                  : effectiveSpeaker !== null && !hasSearch && !effectiveHighlightsOnly
+                  : effectiveSpeaker !== null && !hasSearch
                     ? t('speakerFilters.showing', { speaker: effectiveSpeaker, count: visible.length })
                     : null
               : null}

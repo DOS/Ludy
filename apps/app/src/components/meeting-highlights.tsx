@@ -18,7 +18,7 @@ import {
   countHighlightsByScope,
   filterHighlightsByScope,
   formatHighlightBullets,
-  formatHighlightLinesForNotes,
+  formatHighlightNoteLine,
   linesOf,
   type HighlightScope,
 } from '../lib/highlights.ts';
@@ -175,7 +175,9 @@ export function MeetingHighlights({
       }
       void refreshHighlights();
     },
-    onError: setError,
+    onError: (err, vars) => {
+      if (meetingIdRef.current === vars.targetMeetingId) setError(err);
+    },
   });
 
   const saveToNotes = useMutation({
@@ -271,7 +273,7 @@ export function MeetingHighlights({
             text={bulkCopyText}
             label={t('copyAll')}
             copiedLabel={t('copiedAll')}
-            copiedAnnouncement={t('copiedAllStatus', { count: String(visibleHighlights.length) })}
+            copiedAnnouncement={t('copiedAllStatus', { count: visibleHighlights.length })}
             variant="outline"
             disabled={visibleHighlights.length === 0 || bulkCopyText === ''}
             testId="highlights-copy-all"
@@ -331,7 +333,10 @@ export function MeetingHighlights({
             {visibleHighlights.map((h: Highlight) => {
               const lines = linesOf(h, segments);
               const shown = lines.slice(0, SHOWN_LINES);
-              const formattedNoteLines = isRecorder && lines.length > 0 ? formatHighlightLinesForNotes(h, segments) : [];
+              const formattedNoteLines =
+                isRecorder && lines.length > 0
+                  ? lines.map((line) => formatHighlightNoteLine(line)).filter((line) => line !== '')
+                  : [];
               const time = h.endSeconds > h.startSeconds ? `${clock(h.startSeconds)} - ${clock(h.endSeconds)}` : clock(h.startSeconds);
               const who = h.mine ? t('you') : (h.markedBy ?? t('aMember'));
               const itemFeedback = saveFeedback?.highlightId === h.id ? saveFeedback : null;

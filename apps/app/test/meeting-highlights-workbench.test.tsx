@@ -352,16 +352,21 @@ describe('MeetingHighlights & MeetingNotes workbench DOM flows (#9701)', () => {
     state.notesUpdatedAt = null;
   });
 
-  const originalNavigator = globalThis.navigator;
+  const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 
   beforeEach(() => {
     vi.useRealTimers();
   });
 
   afterEach(async () => {
-    vi.useRealTimers();
-    Object.defineProperty(globalThis, 'navigator', { value: originalNavigator, configurable: true, writable: true });
+    // Teardown scoped DOM first (LIFO) before restoring real timers so fake requestAnimationFrame stubs are not written back.
     await domHarness.teardownScopedDom();
+    vi.useRealTimers();
+    if (originalNavigatorDescriptor) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, 'navigator');
+    }
   });
 
   function mount(node: React.ReactNode, locale: 'vi' | 'en' = 'vi') {
@@ -612,23 +617,23 @@ describe('MeetingHighlights & MeetingNotes workbench DOM flows (#9701)', () => {
   });
 
   it('announces copied state via aria-live="polite", handles clipboard failure, and clears its reset timer on unmount', async () => {
+    let shouldFail = false;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        clipboard: {
+          writeText: vi.fn(async () => {
+            if (shouldFail) throw new Error('denied');
+          }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const { container, root, render } = mount(<CopyButton text="[00:10] Lan: Chốt giá" testId="unit-copy" />, 'en');
     vi.useFakeTimers();
     const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
     try {
-      let shouldFail = false;
-      Object.defineProperty(globalThis, 'navigator', {
-        value: {
-          clipboard: {
-            writeText: vi.fn(async () => {
-              if (shouldFail) throw new Error('denied');
-            }),
-          },
-        },
-        configurable: true,
-        writable: true,
-      });
-
-      const { container, root, render } = mount(<CopyButton text="[00:10] Lan: Chốt giá" testId="unit-copy" />, 'en');
       await render();
 
       const btn = container.querySelector('[data-testid="unit-copy"]');
@@ -667,6 +672,7 @@ describe('MeetingHighlights & MeetingNotes workbench DOM flows (#9701)', () => {
       });
     } finally {
       clearSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });
