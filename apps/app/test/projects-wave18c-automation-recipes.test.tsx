@@ -311,7 +311,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(allTab?.getAttribute('tabindex')).toBe('0');
     expect(slaTab?.getAttribute('aria-selected')).toBe('false');
     expect(slaTab?.getAttribute('tabindex')).toBe('-1');
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(16);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowRight moves from 'all' -> 'sla_alerts' and moves focus + roving tabIndex
     await pressKey(allTab, 'ArrowRight');
@@ -319,7 +319,8 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(slaTab?.getAttribute('tabindex')).toBe('0');
     expect(allTab?.getAttribute('tabindex')).toBe('-1');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(slaTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(5);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(6);
+    expect(byTestId(container, 'automation-template-card-budget_threshold_alert')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-overdue_2d_escalate')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-due_soon_2d_high_priority_remind')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-urgent_unassigned_alert')).not.toBeNull();
@@ -343,7 +344,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     await pressKey(gitTab, 'Home');
     expect(allTab?.getAttribute('aria-selected')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(allTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(16);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowLeft from 'all' wraps around to 'software_git'
     await pressKey(allTab, 'ArrowLeft');

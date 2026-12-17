@@ -378,6 +378,8 @@ function triggerTranslation(
       return t('automations.triggers.cycle_started');
     case 'milestone.completed':
       return t('automations.triggers.milestone_completed');
+    case 'budget.threshold_crossed':
+      return t('automations.triggers.budget_threshold_crossed');
   }
 }
 
@@ -682,9 +684,21 @@ export function ProjectAutomationStudio({
     }
     const toNoWakeTask = next === 'task.due_soon' || next === 'custom_field.changed';
     const wasNoWakeTask = triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed';
-    if (toMeeting !== isMeetingRule || toProjectLevel !== isProjectLevelRule || toNoWakeTask !== wasNoWakeTask) {
+    if (
+      toMeeting !== isMeetingRule ||
+      toProjectLevel !== isProjectLevelRule ||
+      toNoWakeTask !== wasNoWakeTask ||
+      next === 'budget.threshold_crossed'
+    ) {
       setActionRows((prev) =>
-        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)),
+        actionRowsForTrigger(next, prev, () => createDefaultActionDraftRowFor(next, nextRowId('act'), actionDefaults)).map(
+          (row) =>
+            next === 'budget.threshold_crossed' &&
+            row.type === 'notify_member' &&
+            (row.notifyTarget === 'assignee' || row.notifyTarget === 'creator')
+              ? { ...row, notifyTarget: 'project_owner' }
+              : row,
+        ),
       );
     }
   };
@@ -2238,7 +2252,11 @@ export function ProjectAutomationStudio({
                                 updateActionRow(row.id, { notifyTarget: e.target.value as ProjectAutomationNotifyTarget })
                               }
                             >
-                              {(['assignee', 'creator', 'project_owner', 'specific_member'] as const).map((nt) => (
+                              {(
+                                triggerEvent === 'budget.threshold_crossed'
+                                  ? (['project_owner', 'specific_member'] as const)
+                                  : (['assignee', 'creator', 'project_owner', 'specific_member'] as const)
+                              ).map((nt) => (
                                 <NativeSelectOption key={nt} value={nt}>
                                   {t(`automations.notifyTargets.${nt}`)}
                                 </NativeSelectOption>

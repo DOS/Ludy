@@ -64,6 +64,7 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   // Projects GitHub link hydration (#5158) and automation engine (#6621): park while Projects is off.
   'projects.github.': 'projects',
   'projects.automation.': 'projects',
+  'projects.budget.': 'projects',
   'projects.task.': 'projects',
   'projects.triage.': 'projects',
   'projects.cycle.': 'projects',

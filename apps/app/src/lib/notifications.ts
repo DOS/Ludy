@@ -147,7 +147,8 @@ export type ProjectAutomationAlertTriggerKey =
   | 'meeting_action_item_overdue'
   | 'goal_health_changed'
   | 'cycle_started'
-  | 'milestone_completed';
+  | 'milestone_completed'
+  | 'budget_threshold_crossed';
 
 export function projectAutomationTriggerKey(triggerEvent: string | undefined): ProjectAutomationAlertTriggerKey | 'other' {
   if (!triggerEvent || !(PROJECT_AUTOMATION_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)) return 'other';

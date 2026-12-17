@@ -105,6 +105,7 @@ import {
   WRITERS,
   assertCanManage,
   assertNotArchived,
+  canManageProject,
   loadProject,
   memberProfilesMap,
   taskNotFound,
@@ -1338,8 +1339,9 @@ export const projectAutomationRulesList = defineQuery({
   input: zProjectAutomationRulesListInput,
   access: READERS,
   handler: async (ctx, input) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const rows = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_rule')
       .select([
@@ -1369,8 +1371,11 @@ export const projectAutomationRulesList = defineQuery({
       string,
       { lastRunAt: string | null; lastRunStatus: ProjectAutomationRunStatus | null; recentFailedCount: number }
     >();
-    if (rows.length > 0) {
-      const ruleIds = rows.map((r) => r.id);
+    const visibleHealthRuleIds = isManager
+      ? rows.map((r) => r.id)
+      : rows.filter((r) => r.trigger_event !== 'budget.threshold_crossed').map((r) => r.id);
+    if (visibleHealthRuleIds.length > 0) {
+      const ruleIds = visibleHealthRuleIds;
       const sevenDaysAgo = new Date(Date.now() - 7 * DAY_MS);
       const { rows: healthRows } = await sql<{
         rule_id: string;
@@ -1387,6 +1392,7 @@ export const projectAutomationRulesList = defineQuery({
            WHERE org_id = ${ctx.orgId}::uuid
              AND project_id = ${project.id}::uuid
              AND rule_id = ANY(${ruleIds}::uuid[])
+             AND (${isManager} OR trigger_event <> 'budget.threshold_crossed')
            ORDER BY rule_id, created_at DESC, id DESC
         ),
         failed_counts AS (
@@ -1396,6 +1402,7 @@ export const projectAutomationRulesList = defineQuery({
            WHERE org_id = ${ctx.orgId}::uuid
              AND project_id = ${project.id}::uuid
              AND rule_id = ANY(${ruleIds}::uuid[])
+             AND (${isManager} OR trigger_event <> 'budget.threshold_crossed')
              AND status = 'failed'
              AND created_at >= ${sevenDaysAgo}::timestamptz
            GROUP BY rule_id
@@ -1417,7 +1424,8 @@ export const projectAutomationRulesList = defineQuery({
     }
 
     const rules = rows.map((row) => {
-      const health = healthByRuleId.get(row.id);
+      const maskCostTelemetry = !isManager && row.trigger_event === 'budget.threshold_crossed';
+      const health = maskCostTelemetry ? undefined : healthByRuleId.get(row.id);
       return {
         ...toRuleView(row),
         lastRunAt: health?.lastRunAt ?? null,
@@ -1470,7 +1478,7 @@ export const projectAutomationRuleCreate = defineCommand({
     const projectLevelProblem = projectAutomationProjectLevelRuleProblem(input.triggerEvent, input.conditions, input.actions);
     if (projectLevelProblem) {
       throw invalidRule(
-        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc, ngân sách) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
       );
     }
 
@@ -1649,7 +1657,7 @@ export const projectAutomationRuleUpdate = defineCommand({
     );
     if (nextProjectLevelProblem) {
       throw invalidRule(
-        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc, ngân sách) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
       );
     }
     assertTriggerSupportedActions(nextTriggerEvent, nextActionsRaw);
@@ -1814,8 +1822,9 @@ export const projectAutomationRunsList = defineQuery({
   input: zProjectAutomationRunsListInput,
   access: READERS,
   handler: async (ctx, input) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const limit = input.limit ?? PROJECT_AUTOMATION_RUNS_LIST_DEFAULT;
 
     let q = ctx.trx
@@ -1836,6 +1845,10 @@ export const projectAutomationRunsList = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
+
+    if (!isManager) {
+      q = q.where('trigger_event', '!=', 'budget.threshold_crossed');
+    }
 
     if (input.ruleId) {
       q = q.where('rule_id', '=', input.ruleId);
@@ -1925,8 +1938,9 @@ export const projectAutomationProposalsList = defineQuery({
   input: zProjectAutomationProposalsListInput,
   access: READERS,
   handler: async (ctx, input) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const limit = input.limit ?? PROJECT_AUTOMATION_PROPOSALS_LIST_DEFAULT;
 
     let q = ctx.trx
@@ -1953,6 +1967,28 @@ export const projectAutomationProposalsList = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
+
+    if (!isManager) {
+      q = q
+        .where(
+          sql<boolean>`NOT EXISTS (
+            SELECT 1
+              FROM ludy_projects.project_automation_run r
+             WHERE r.org_id = project_automation_proposal.org_id
+               AND r.id = project_automation_proposal.run_id
+               AND r.trigger_event = 'budget.threshold_crossed'
+          )`,
+        )
+        .where(
+          sql<boolean>`NOT EXISTS (
+            SELECT 1
+              FROM ludy_projects.project_automation_rule ar
+             WHERE ar.org_id = project_automation_proposal.org_id
+               AND ar.id = project_automation_proposal.rule_id
+               AND ar.trigger_event = 'budget.threshold_crossed'
+          )`,
+        );
+    }
 
     if (input.proposalId) {
       q = q.where('id', '=', input.proposalId);
@@ -3929,7 +3965,7 @@ async function executeProjectAutomationDispatch(
               case 'wake_mcp_agent': {
                 // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
                 if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
-                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) and Wave 23 triggers also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
+                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed, budget.threshold_crossed) and Wave 23 triggers also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
                 if (isProjectAutomationProjectLevelTrigger(triggerEvent)) break;
                 if (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed') break;
                 ruleWakes.push({
@@ -4016,7 +4052,9 @@ async function executeProjectAutomationDispatch(
         if (
           executedActions.length === 0 &&
           ruleVyActions.length === 0 &&
-          (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed')
+          (triggerEvent === 'task.due_soon' ||
+            triggerEvent === 'custom_field.changed' ||
+            triggerEvent === 'budget.threshold_crossed')
         ) {
           skippedRuns += 1;
           await recordAutomationRun(ctx, {
@@ -4240,7 +4278,7 @@ export const projectAutomationRunRetry = defineCommand({
   // Re-dispatches the rule through executeProjectAutomationDispatch across project_automation_run, project_automation_proposal, project_task, and ludy_kernel.task.
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectAutomationRunRetryResult> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
@@ -4266,7 +4304,11 @@ export const projectAutomationRunRetry = defineCommand({
       .forUpdate()
       .executeTakeFirst()) as RunRow | undefined;
 
-    if (!targetRun) {
+    if (
+      !targetRun ||
+      (targetRun.trigger_event === 'budget.threshold_crossed' &&
+        !canManageProject(ctx.role, userId, project.owner_user_id))
+    ) {
       throw new DomainError('PROJECT_AUTOMATION_RUN_NOT_FOUND', 404, 'Không tìm thấy lượt thực thi quy tắc tự động');
     }
     if (isProjectAutomationMeetingTrigger(targetRun.trigger_event)) {
