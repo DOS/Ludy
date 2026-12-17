@@ -1167,15 +1167,18 @@ export function MeetingTranscript({
   const [copiedSegmentId, setCopiedSegmentId] = useState<string | null>(null);
   const [copyStatusText, setCopyStatusText] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestSeqRef = useRef(0);
   // The line "show in context" opened: marked and scrolled to in the full transcript; `token` changes on each click.
   const [shown, setShown] = useState<{ id: string; token: number; since: number | undefined } | null>(null);
   useEffect(() => {
     return () => {
+      copyRequestSeqRef.current += 1;
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, []);
   // Switching meetings or orgs resets local transcript filters, search, and copy confirmation cleanly (#9662).
   useEffect(() => {
+    copyRequestSeqRef.current += 1;
     setLineFilter(null);
     setSelectedSpeaker(null);
     setSearchQuery('');
@@ -1251,9 +1254,11 @@ export function MeetingTranscript({
     failed: t('quoteCopyFailed'),
   };
   const handleCopyQuote = useCallback((segment: TranscriptSegment) => {
+    const seq = ++copyRequestSeqRef.current;
     const quote = formatTranscriptQuote(segment);
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
     void copyTranscriptQuote(quote, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -1262,6 +1267,7 @@ export function MeetingTranscript({
         setCopiedSegmentId(segment.id);
         setCopyStatusText(copyLabelsRef.current.copiedAt(clock(segment.startSeconds)));
         copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
           setCopiedSegmentId((curr) => (curr === segment.id ? null : curr));
           copyTimerRef.current = null;
         }, 2000);
@@ -1600,7 +1606,9 @@ export function MeetingTranscript({
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
           {lineFilter
             ? visible.length === 0
-              ? t('filters.none')
+              ? effectiveSpeaker !== null || hasSearch
+                ? t('search.emptyFiltered')
+                : t('filters.none')
               : t('filters.note', { count: visible.length })
             : isFiltered
               ? visible.length === 0

@@ -30,7 +30,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  state.client = new QC();
+  state.client = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
@@ -111,6 +111,10 @@ function setInputValue(input: FakeDomNode, value: string): void {
   if (input.type === '') input.type = 'search';
   setter?.call(input, value);
   input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
 }
 
 function seedTranscript(meetingId: string, transcript: Transcript): void {
@@ -210,6 +214,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
 
   afterEach(async () => {
     await domHarness.teardownScopedDom();
+    state.client.clear();
     vi.useRealTimers();
   });
 
@@ -434,7 +439,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
       // Copy draft line.
       await act(async () => {
         copyBtns[0]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        await flushMicrotasks();
       });
       expect(copiedTexts).toEqual(['[01:05] Anh Nam: Báo giá 2.500.000đ một tháng']);
       expect(container.querySelectorAll('[data-testid="transcript-copy-quote"]')[0]?.textContent).toBe(en.meetings.transcript.copiedQuote);
@@ -443,7 +448,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
       // Copy published line (>= 1 hour).
       await act(async () => {
         copyBtns[1]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        await flushMicrotasks();
       });
       expect(copiedTexts[1]).toBe('[01:02:05] Chị Lan: Chốt gửi hợp đồng thứ Sáu');
       expect(container.querySelector('[data-testid="transcript-copy-status"]')?.textContent).toBe('Copied quote at 1:02:05.');
@@ -452,7 +457,7 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
       shouldFailClipboard = true;
       await act(async () => {
         copyBtns[0]?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-        await Promise.resolve();
+        await flushMicrotasks();
       });
       expect(container.querySelector('[data-testid="transcript-copy-status"]')?.textContent).toBe(en.meetings.transcript.quoteCopyFailed);
       expect(state.rpcCalls).toEqual([]);
@@ -460,6 +465,77 @@ describe('MeetingTranscript search, speaker filter chips, and 1-click quote copy
       if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator);
       else delete (globalThis as Record<string, unknown>).navigator;
     }
+  });
+
+  it('supports Enter/Shift+Enter/Escape keyboard search navigation with IME guard and 0-match filter reset', async () => {
+    state.client.clear();
+    seedTranscript('m-kbd', {
+      meetingId: 'm-kbd',
+      isRecorder: false,
+      stage: 'published',
+      segments: [
+        makeSegment('k1', 0, 'Chị Lan', 'Báo giá đợt một là 2.500.000đ', 'published'),
+        makeSegment('k2', 30, 'Anh Nam', 'Báo giá đợt hai là 3.000.000đ', 'published'),
+      ],
+    });
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <MeetingTranscript meetingId="m-kbd" />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const input = container.querySelector('[data-testid="transcript-search-input"]')!;
+    await act(async () => {
+      setInputValue(input, 'bao gia');
+    });
+    expect(container.querySelector('[data-testid="transcript-search-count"]')?.textContent).toBe('1 / 2');
+
+    // IME composing Enter must not step matches.
+    await act(async () => {
+      input.dispatchEvent({ type: 'keydown', key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="transcript-search-count"]')?.textContent).toBe('1 / 2');
+
+    // Plain Enter steps forward; Shift+Enter steps backward.
+    await act(async () => {
+      input.dispatchEvent({ type: 'keydown', key: 'Enter', shiftKey: false, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="transcript-search-count"]')?.textContent).toBe('2 / 2');
+
+    await act(async () => {
+      input.dispatchEvent({ type: 'keydown', key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="transcript-search-count"]')?.textContent).toBe('1 / 2');
+
+    // Escape clears search query.
+    await act(async () => {
+      input.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(input.value).toBe('');
+
+    // 0-match search displays Reset filters button and recovers cleanly on click.
+    await act(async () => {
+      setInputValue(input, 'khongtontai');
+    });
+    expect(container.querySelector('[data-testid="transcript-search-count"]')?.textContent).toBe(viMessages.meetings.transcript.search.noMatches);
+    const resetBtn = container.querySelector('[data-testid="transcript-filters-reset"]');
+    expect(resetBtn).not.toBeNull();
+    await act(async () => {
+      resetBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(input.value).toBe('');
+    expect(container.querySelectorAll('[data-testid="transcript-line"]')).toHaveLength(2);
   });
 
   it('maintains VI/EN key parity and zero em dashes across all new transcript & action-item strings', () => {
@@ -492,6 +568,7 @@ describe('MeetingResults clickable action-item timestamps (#9662)', () => {
 
   afterEach(async () => {
     await domHarness.teardownScopedDom();
+    state.client.clear();
   });
 
   function seedResults(items: ActionItemView[]): void {
