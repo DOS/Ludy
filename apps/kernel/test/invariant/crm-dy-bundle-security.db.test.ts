@@ -19,7 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { buildFallbackDyBundle, type AiMeter } from '@ludy/agent';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { computeMcpSourceSnapshotToken, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   dyBundleConversationAdvisoryKey,
   type Deal,
@@ -3113,5 +3113,308 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       conversation_id: null,
       items: SENTINEL_ITEMS_OBJ,
     });
+  });
+
+  it('keeps minutesVersion parity across asked_aloud items and re-verifies version in-tx under lock against post-prefetch edits', async () => {
+    const o = await setupOrg();
+    const otherOrg = await setupOrg();
+    const partyId = await o.party('Chị Thảo AskedAloud', 'thao-asked@khach.test');
+    const dealAsked = await o.deal(partyId, 'Deal Meeting AskedAloud');
+    const dealRace = await o.deal(partyId, 'Deal Meeting Prefetch Race');
+    const mAsked = randomUUID();
+    const mRace = randomUUID();
+    const mAttendeeOnly = randomUUID();
+    const mDraftOnly = randomUUID();
+    const mExpiredRet = randomUUID();
+
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp có mục asked_aloud', 'vi', now() - interval '3 hours', now() - interval '2 hours', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $4, 'Cuộc họp kiểm tra race prefetch', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $5, 'Cuộc họp riêng người tham dự', 'vi', now() - interval '4 hours', now() - interval '3 hours', 600, $3,
+                 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $6, 'Cuộc họp bản nháp', 'vi', now() - interval '5 hours', now() - interval '4 hours', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $7, 'Cuộc họp hết hạn lưu chữ', 'vi', now() - interval '6 hours', now() - interval '5 hours', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1))`,
+      [o.orgId, mAsked, o.owner, mRace, mAttendeeOnly, mDraftOnly, mExpiredRet],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by)
+       VALUES ($1, $2, $3, $4), ($1, $5, $6, $4)`,
+      [o.orgId, mAsked, dealAsked.id, o.owner, mRace, dealRace.id],
+    );
+
+    // Seed published minutes on mAsked (clean + asked_aloud action items), mAttendeeOnly, mExpiredRet, and draft-only on mDraftOnly.
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mAsked,
+      summary: 'Thống nhất lộ trình triển khai gói SME.',
+      decisions: ['Duyệt tiến độ tuần tới'],
+    });
+    await rows(
+      `INSERT INTO ludy_meetings.action_item (
+         org_id, id, meeting_id, title, who_drafted, when_drafted, transcript_seconds, stage, status, tainted, flags
+       ) VALUES ($1, $2, $3, 'Gửi bảng báo giá chính thức', 'Mai', 'thứ năm', 10, 'draft', 'suggested', false, '[]'::jsonb),
+                ($1, $4, $3, 'Nhắc nhở gọi lại xác nhận', 'Tuấn', 'thứ sáu', 25, 'draft', 'suggested', false, '["asked_aloud"]'::jsonb)`,
+      [o.orgId, randomUUID(), mAsked, randomUUID()],
+    );
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mAsked, confirmed: true });
+
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mAttendeeOnly,
+      summary: 'Biên bản attendees-only bí mật.',
+      decisions: [],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mAttendeeOnly, confirmed: true });
+
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mDraftOnly,
+      summary: 'Biên bản chưa công bố.',
+      decisions: [],
+    });
+
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mExpiredRet,
+      summary: 'Biên bản đã hết hạn retention.',
+      decisions: [],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mExpiredRet, confirmed: true });
+
+    const ctxAsked = await rt.query<{ publishedMeetings: Array<{ id: string; sourceSnapshotToken: string }> }>(
+      'crm.mcp.deal_context',
+      { dealId: dealAsked.id, meetingId: mAsked },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    expect(ctxAsked.publishedMeetings.length).toBe(1);
+    const snapAsked = ctxAsked.publishedMeetings[0]!;
+    const visibleAsked = await rt.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>(
+      'meetings.mcp.visible_ids',
+      { meetingIds: [mAsked] },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    expect(visibleAsked.visibleIds).toEqual([mAsked]);
+    const readCtxVersion = visibleAsked.versionsById?.[mAsked] ?? null;
+    expect(readCtxVersion).toBeTruthy();
+
+    // Verify org_minutes_version_sha256 works in mcp_engage_write (where table RLS hides meeting_result),
+    // matches deal_context's sourceSnapshotToken & visible_ids minutesVersion across asked_aloud items,
+    // and returns NULL for wrong org, entity-scoped le_scope, attendees-only, draft, expired retention,
+    // meetings module switched off, member grant contexts, and user contexts.
+    const engageGrantId = o.engageActor.mcp!.grantId;
+    const memberGrantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Member Reader', 'member.example.test', ARRAY['ludy.member.read']::text[], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+      [o.orgId, memberGrantId, o.member, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
+    );
+
+    const checkAppDefiner = async (
+      setupFn: (c: pg.Client) => Promise<void>,
+      targetOrg = o.orgId,
+      targetMeeting = mAsked,
+    ) => {
+      const client = createDbClient({ connectionString: appUrl }, dbIds);
+      await client.connect();
+      try {
+        await client.query('BEGIN');
+        await setupFn(client);
+        const resultRowsRes = await client.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2`,
+          [targetOrg, targetMeeting],
+        );
+        const hashRes = await client.query<{ h: string | null }>(
+          `SELECT pg_catalog.encode(ludy_meetings.org_minutes_version_sha256($1::uuid, $2::uuid), 'hex') AS h`,
+          [targetOrg, targetMeeting],
+        );
+        await client.query('COMMIT');
+        return { visibleResults: Number(resultRowsRes.rows[0]?.n ?? 0), hash: hashRes.rows[0]?.h ?? null };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        await client.end();
+      }
+    };
+
+    const enterEngageWrite = async (c: pg.Client) => {
+      await c.query(`SELECT ludy_kernel.enter_mcp_company_write_context($1::uuid, $2::uuid, 'ludy.engage.write')`, [
+        o.orgId,
+        engageGrantId,
+      ]);
+    };
+
+    const writeCtxRes = await checkAppDefiner(enterEngageWrite);
+    expect(writeCtxRes.visibleResults).toBe(0);
+    expect(writeCtxRes.hash).toBe(readCtxVersion);
+    expect(
+      computeMcpSourceSnapshotToken({
+        orgId: o.orgId,
+        sourceKind: 'meeting_published',
+        scopeId: mAsked,
+        canonicalVersion: writeCtxRes.hash!,
+      }),
+    ).toBe(snapAsked.sourceSnapshotToken);
+
+    // Negative controls on org_minutes_version_sha256 under mcp_engage_write: cross-org, entity-scoped, attendees, draft, expired, module off.
+    expect((await checkAppDefiner(enterEngageWrite, otherOrg.orgId, mAsked)).hash).toBeNull();
+    expect((await checkAppDefiner(enterEngageWrite, o.orgId, mAttendeeOnly)).hash).toBeNull();
+    expect((await checkAppDefiner(enterEngageWrite, o.orgId, mDraftOnly)).hash).toBeNull();
+    expect((await checkAppDefiner(enterEngageWrite, o.orgId, mExpiredRet)).hash).toBeNull();
+
+    const entityScopedRes = await inAdminTx(async (admin) => {
+      const fakeEntity = randomUUID();
+      await admin.query(`SELECT ludy_kernel.ctx_write($1::jsonb)`, [
+        JSON.stringify({
+          v: 1,
+          org: o.orgId,
+          actor: 'agent',
+          user: null,
+          role: 'owner',
+          agent: engageGrantId,
+          run: null,
+          position: null,
+          module: 'kernel',
+          max_risk: 'R1',
+          tainted: true,
+          le_scope: [fakeEntity],
+          flags: [],
+          kind: 'mcp_engage_write',
+          grantor: o.owner,
+          scope: 'ludy.engage.write',
+        }),
+      ]);
+      await admin.query('SET LOCAL ROLE ludy_tenant');
+      const r = await admin.query<{ h: string | null }>(
+        `SELECT pg_catalog.encode(ludy_meetings.org_minutes_version_sha256($1::uuid, $2::uuid), 'hex') AS h`,
+        [o.orgId, mAsked],
+      );
+      return r.rows[0]?.h ?? null;
+    });
+    expect(entityScopedRes).toBeNull();
+
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'meetings', enabled: false });
+    try {
+      expect((await checkAppDefiner(enterEngageWrite, o.orgId, mAsked)).hash).toBeNull();
+    } finally {
+      await o.exec(o.owner, 'kernel.org.set_app', { module: 'meetings', enabled: true });
+    }
+
+    await rows(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [o.orgId]);
+    try {
+      const memberCtxRes = await checkAppDefiner(async (c) => {
+        await c.query(`SELECT ludy_kernel.enter_mcp_member_context($1::uuid, $2::uuid)`, [o.orgId, memberGrantId]);
+      });
+      expect(memberCtxRes.hash).toBeNull();
+    } finally {
+      await rows(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [o.orgId]);
+    }
+
+    const userCtxRes = await checkAppDefiner(async (c) => {
+      await enterUser(c, o.owner, o.orgId);
+    });
+    expect(userCtxRes.hash).toBeNull();
+
+    // MCP stage succeeds with asked_aloud present, and list/find/export/approve all stay consistent (no false CONTENT_CHANGED).
+    const stagedAsked = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealAsked.id,
+        sourceKind: 'meeting_published',
+        sourceId: mAsked,
+        sourceSnapshotToken: snapAsked.sourceSnapshotToken,
+        idempotencyKey: 'inv-asked-aloud-parity',
+        dealNote: { summary: 'Asked-aloud parity thao-asked@khach.test', nextStep: 'Gửi bảng báo giá', dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const listAsked = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealAsked.id });
+    expect(listAsked.bundles.map((b) => b.id)).toEqual([stagedAsked.id]);
+
+    const findAsked = await o.exec<{ matches: Array<{ column: string; rowId: string | null }> }>(
+      o.admin,
+      'kernel.personal_data.find',
+      { value: 'thao-asked@khach.test' },
+    );
+    expect(findAsked.matches.filter((m) => m.column === 'ludy_crm.dy_action_bundle.items').map((m) => m.rowId)).toEqual([
+      stagedAsked.id,
+    ]);
+
+    const askedExportLines: string[] = [];
+    await worker.stream(
+      'kernel.org.export.snapshot',
+      { table: 'crm.dy_action_bundle' },
+      { actor: { type: 'system', component: 'export.asked_aloud.test' }, orgId: o.orgId },
+      async (batch) => {
+        const b = batch as { table: string; lines: string[] };
+        askedExportLines.push(...b.lines);
+      },
+    );
+    const askedExportRow = askedExportLines
+      .map((line) => JSON.parse(line) as { id: string; items: { dealNote?: { summary: string } } })
+      .find((r) => r.id === stagedAsked.id);
+    expect(askedExportRow?.items.dealNote?.summary).toBe('Asked-aloud parity thao-asked@khach.test');
+
+    const approvedAsked = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', {
+      bundleId: stagedAsked.id,
+      applyItems: ['deal_note'],
+    });
+    expect(approvedAsked.bundle.status).toBe('applied');
+
+    // Race check: mcpPrefetch runs before the write lock and caches V1; while blocked on meetings.dy_bundle SHARED lock,
+    // an update republishes V1 -> V2; in-tx org_minutes_version_sha256 MUST detect V2 under lock and fail with 409 CONTENT_CHANGED.
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mRace,
+      summary: 'Bản V1 trước khi bị sửa trong lúc race',
+      decisions: ['Quyết định V1'],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRace, confirmed: true });
+    const v1RaceToken = await meetingSnapToken(o.orgId, o.engageActor, dealRace.id, mRace);
+
+    let raceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inAdminTx(async (admin) => {
+      await admin.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        `meetings.dy_bundle:${o.orgId.toLowerCase()}:${mRace.toLowerCase()}`,
+      ]);
+      raceOutcome = rt
+        .execute(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: dealRace.id,
+            sourceKind: 'meeting_published',
+            sourceId: mRace,
+            sourceSnapshotToken: v1RaceToken,
+            idempotencyKey: 'inv-mcp-prefetch-repub-race',
+            dealNote: { summary: 'V1 stale note must reject', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      await admin.query(
+        `UPDATE ludy_meetings.meeting_result
+            SET summary = '[đã xóa] Bản V2 mới', updated_at = updated_at + interval '1 second'
+          WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+        [o.orgId, mRace],
+      );
+    });
+    const raceResult = await raceOutcome!;
+    expect(raceResult.ok).toBe(false);
+    if (!raceResult.ok) expect(raceResult.error).toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND idempotency_key LIKE '%inv-mcp-prefetch-repub-race'`,
+          [o.orgId],
+        )
+      ).length,
+    ).toBe(0);
   });
 });

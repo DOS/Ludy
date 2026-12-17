@@ -171,17 +171,17 @@ export async function readPublishedMeetingSnapshots(
   }>`
     SELECT m.id AS meeting_id,
            m.title AS meeting_title,
-           pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
+           pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
            r.id AS result_id,
            pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
            r.updated_at AS published_at,
            COALESCE((
-             SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+             SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text)
              FROM ludy_meetings.action_item a
              WHERE a.org_id = m.org_id
                AND a.meeting_id = m.id
                AND a.stage = 'published'
-               AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+               AND a.flags = '[]'::jsonb
            ), '[]'::jsonb) AS action_items
     FROM ludy_meetings.meeting m
     JOIN ludy_meetings.meeting_result r
@@ -260,17 +260,17 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
     }>`
       SELECT m.id AS meeting_id,
              m.title AS meeting_title,
-             pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
+             pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
              m.visibility,
              r.id AS result_id,
              pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
              COALESCE((
-               SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+               SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text)
                FROM ludy_meetings.action_item a
                WHERE a.org_id = m.org_id
                  AND a.meeting_id = m.id
                  AND a.stage = 'published'
-                 AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+                 AND a.flags = '[]'::jsonb
              ), '[]'::jsonb) AS action_items
       FROM ludy_meetings.meeting m
       JOIN ludy_meetings.meeting_result r
@@ -343,6 +343,18 @@ export async function filterOrgPublishedMeetingIds(
     WHERE ludy_meetings.is_org_minutes_meeting(${orgId}::uuid, u.id)
     ORDER BY u.ord`.execute(trx);
   return rows.map((r) => r.id);
+}
+
+/** Reads canonical zero-text minutesVersion SHA-256 hex for one org-visible published meeting in company-MCP contexts (#9313). */
+export async function readOrgPublishedMinutesVersionHash(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+): Promise<string | null> {
+  const { rows } = await sql<{ version_bytes: Uint8Array | null }>`
+    SELECT ludy_meetings.org_minutes_version_sha256(${orgId}::uuid, ${meetingId}::uuid) AS version_bytes`.execute(trx);
+  const bytes = rows[0]?.version_bytes;
+  return bytes ? Buffer.from(bytes).toString('hex') : null;
 }
 
 export const dyBundleSourceQueries = [dyBundleMeetingSourceQuery, dyBundleMeetingsVisibleForUserQuery];

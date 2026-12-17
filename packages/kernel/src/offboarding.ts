@@ -728,15 +728,15 @@ export const exportSnapshot = defineQuery({
           }>`
             SELECT m.id AS meeting_id,
                    m.title AS meeting_title,
-                   pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
+                   pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
                    r.id AS result_id,
                    pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
                    COALESCE((
-                     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+                     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text)
                      FROM ludy_kernel.meeting_action_item_export_rows() a
                      WHERE a.org_id = m.org_id
                        AND a.meeting_id = m.id
-                       AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+                       AND a.flags = '[]'::jsonb
                    ), '[]'::jsonb) AS action_items
             FROM ludy_kernel.meeting_export_rows() m
             JOIN ludy_kernel.meeting_result_export_rows() r

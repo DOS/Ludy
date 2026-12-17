@@ -810,10 +810,8 @@ export async function stageDyBundleRow(
       if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(sourceMeetingId))) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
-      const version =
-        live.value.versionsById?.[sourceMeetingId] ??
-        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[sourceMeetingId] : undefined) ??
-        null;
+      // Always read live version inside the locked write transaction (never fall back to pre-tx mcpPrefetch) (#9313).
+      const version = live.value.versionsById?.[sourceMeetingId] ?? null;
       if (!version) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }

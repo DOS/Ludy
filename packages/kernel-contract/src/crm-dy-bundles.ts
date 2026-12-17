@@ -4,7 +4,6 @@
 // behind a zero-cost deterministic gate and waits for explicit human approval (`crm.dy_bundle.approve`). Dy NEVER
 // auto-writes CRM records or auto-sends customer messages/emails.
 import { z } from 'zod';
-import { holdsContactDetail } from './contact-detail.ts';
 import { zId } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -285,12 +284,14 @@ export function dyBundlePartyEraseAdvisoryKey(orgId: string): string {
   return `crm.dy_bundle_party_erase:${orgId.toLowerCase()}`;
 }
 
-const cutMinutesField = (value: string, max: number): string =>
-  Array.from(value.replace(/\s+/gu, ' ').trim())
-    .slice(0, max)
-    .join('');
+const utf8Hex = (value: string): string => {
+  const bytes = new TextEncoder().encode(value);
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+};
 
-/** Canonical JSON payload serialized prior to SHA-256 minutesVersion digesting across meetings & kernel (#9313). */
+/** Canonical UTF-8 hex payload serialized identically in PostgreSQL and TypeScript prior to SHA-256 minutesVersion digesting across meetings & kernel (#9313). */
 export function serializeMeetingMinutesVersionPayload(params: {
   meetingId: string;
   meetingTitle: string;
@@ -300,17 +301,19 @@ export function serializeMeetingMinutesVersionPayload(params: {
   publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
 }): string {
   const items = [...params.publishedActionItems]
+    .map((a) => ({ id: a.id.toLowerCase(), title: a.title }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((a) => ({ id: a.id, title: cutMinutesField(a.title, 200) }))
-    .filter((a) => a.title !== '' && !holdsContactDetail(a.title));
-  return JSON.stringify({
-    meetingId: params.meetingId,
-    meetingTitle: cutMinutesField(params.meetingTitle, 200),
-    meetingUpdatedAt: params.meetingUpdatedAt,
-    resultId: params.resultId,
-    resultUpdatedAt: params.resultUpdatedAt,
+    .map((a) => `${a.id}:${utf8Hex(a.title)}`)
+    .join(',');
+  return [
+    'v2',
+    params.meetingId.toLowerCase(),
+    utf8Hex(params.meetingTitle),
+    params.meetingUpdatedAt,
+    params.resultId.toLowerCase(),
+    params.resultUpdatedAt,
     items,
-  });
+  ].join('|');
 }
 
 /** Canonical zero-PII scrubbed jsonb sentinel payload for Dy Action Bundle tombstones (#9313). */

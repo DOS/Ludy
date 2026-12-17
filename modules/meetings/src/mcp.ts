@@ -19,7 +19,11 @@ import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
-import { filterOrgPublishedMeetingIds, readPublishedMeetingSnapshots } from './dy-bundle-source.ts';
+import {
+  filterOrgPublishedMeetingIds,
+  readOrgPublishedMinutesVersionHash,
+  readPublishedMeetingSnapshots,
+} from './dy-bundle-source.ts';
 import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 
@@ -472,16 +476,22 @@ export const mcpMeetingVisibleIds = defineQuery({
     const meetingSnapshots: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }> = [];
     for (const id of visibleIds) {
       const snap = snapshots.get(id);
-      if (!snap) continue;
-      versionsById[id] = snap.minutesVersion;
-      if (meetingSnapshots.length < 5) {
-        meetingSnapshots.push({
-          id: snap.id,
-          title: plainLine(snap.title, TITLE_MAX),
-          publishedAt: snap.publishedAt,
-          minutesVersion: snap.minutesVersion,
-        });
+      if (snap) {
+        versionsById[id] = snap.minutesVersion;
+        if (meetingSnapshots.length < 5) {
+          meetingSnapshots.push({
+            id: snap.id,
+            title: plainLine(snap.title, TITLE_MAX),
+            publishedAt: snap.publishedAt,
+            minutesVersion: snap.minutesVersion,
+          });
+        }
+        continue;
       }
+      // In sealed write contexts (mcp_engage_write under lockShare: true), table RLS omits meeting/meeting_result;
+      // re-read live minutesVersion via org_minutes_version_sha256 under the active meetings.dy_bundle lock (#9313).
+      const liveHash = await readOrgPublishedMinutesVersionHash(ctx.trx, ctx.orgId, id);
+      if (liveHash) versionsById[id] = liveHash;
     }
     return { visibleIds, versionsById, meetingSnapshots };
   },

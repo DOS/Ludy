@@ -77,15 +77,15 @@ BEGIN
       ) sub
     ), '[]'::jsonb),
     'publishedActionKeys', COALESCE((
-      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+      SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text)
       FROM ludy_meetings.action_item a
       WHERE a.org_id = m.org_id
         AND a.meeting_id = m.id
         AND a.stage = 'published'
-        AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+        AND a.flags = '[]'::jsonb
     ), '[]'::jsonb),
     'snapshotStamp', pg_catalog.jsonb_build_object(
-      'meetingUpdatedAt', m.updated_at,
+      'meetingUpdatedAt', pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
       'resultUpdatedAt', r.updated_at,
       'latestActionUpdatedAt', (
         SELECT pg_catalog.max(a.updated_at)
@@ -282,3 +282,71 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_meetings.meeting_copies_clear(uuid) TO ludy_tenant, ludy_app, ludy_worker;
+
+-- Zero-text canonical minutesVersion SHA-256 scalar definer for org-visible published meetings (#9313).
+-- Enables write-context re-verification under meetings.dy_bundle locks without exposing meeting rows
+-- outside read-context RLS. Never emits text, PII, or non-org/draft/expired meeting existence.
+CREATE OR REPLACE FUNCTION ludy_meetings.org_minutes_version_sha256(p_org_id uuid, p_meeting_id uuid)
+RETURNS bytea
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_verified jsonb := ludy_kernel.ctx_verified();
+  v_hash bytea;
+BEGIN
+  IF v_org IS NULL OR p_org_id IS DISTINCT FROM v_org THEN
+    RETURN NULL;
+  END IF;
+  IF ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'agent' THEN
+    RETURN NULL;
+  END IF;
+  IF NOT pg_catalog.coalesce('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]), false) THEN
+    RETURN NULL;
+  END IF;
+  IF NULLIF(v_verified ->> 'grantor', '') IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT pg_catalog.sha256(
+    pg_catalog.convert_to(
+      'v2|' ||
+      m.id::text || '|' ||
+      pg_catalog.encode(pg_catalog.convert_to(m.title, 'UTF8'), 'hex') || '|' ||
+      pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' ||
+      r.id::text || '|' ||
+      pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '|' ||
+      COALESCE((
+        SELECT pg_catalog.string_agg(
+          a.id::text || ':' || pg_catalog.encode(pg_catalog.convert_to(a.title, 'UTF8'), 'hex'),
+          ',' ORDER BY a.id::text
+        )
+        FROM ludy_meetings.action_item a
+        WHERE a.org_id = m.org_id
+          AND a.meeting_id = m.id
+          AND a.stage = 'published'
+          AND a.flags = '[]'::jsonb
+      ), ''),
+      'UTF8'
+    )
+  )
+  INTO v_hash
+  FROM ludy_meetings.meeting m
+  JOIN ludy_meetings.meeting_result r
+    ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+  WHERE m.org_id = v_org
+    AND m.id = p_meeting_id
+    AND ludy_kernel.org_app_on(m.org_id, 'meetings')
+    AND m.visibility = 'org'
+    AND (m.text_retention_date IS NULL OR m.text_retention_date > ((pg_catalog.now() AT TIME ZONE 'UTC') + interval '7 hours')::date);
+  RETURN v_hash;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_meetings.org_minutes_version_sha256(uuid, uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT rolname FROM pg_catalog.pg_roles WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user AND rolname NOT IN ('ludy_tenant', 'ludy_app') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.org_minutes_version_sha256(uuid, uuid) FROM %I', r.rolname);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_meetings.org_minutes_version_sha256(uuid, uuid) TO ludy_tenant;
