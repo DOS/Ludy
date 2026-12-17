@@ -133,17 +133,17 @@ ALTER TABLE ludy_finance.payment_collection_webhook_event ENABLE ALWAYS TRIGGER 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.payment_collection_intent;
 CREATE POLICY le_scope ON ludy_finance.payment_collection_intent AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
-  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])));
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.virtual_account_assignment;
 CREATE POLICY le_scope ON ludy_finance.virtual_account_assignment AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
-  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])));
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.payment_collection_webhook_event;
 CREATE POLICY le_scope ON ludy_finance.payment_collection_webhook_event AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
-  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])));
+  WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
 -- 5. Composite indexes for webhook matching, list queries, and document_request listing.
 CREATE INDEX IF NOT EXISTS payment_collection_intent_org_va_idx
