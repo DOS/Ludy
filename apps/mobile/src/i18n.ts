@@ -9,6 +9,7 @@ import { HR_PAYROLL_CLOSE_MESSAGES } from './screens/hr/i18n-payroll-close.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
 import { HR_PEOPLE_DOCS_MESSAGES } from './screens/hr/i18n-people-docs.ts';
 import { HR_RECRUITING_MESSAGES } from './screens/hr/i18n-recruiting.ts';
+import { HR_SELF_GROWTH_MESSAGES } from './screens/hr/i18n-self-growth.ts';
 import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
@@ -1444,6 +1445,7 @@ const vi = {
   ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_PEOPLE_DOCS_MESSAGES.vi,
   ...HR_RECRUITING_MESSAGES.vi,
+  ...HR_SELF_GROWTH_MESSAGES.vi,
   ...HR_SHIFTS_MESSAGES.vi,
   ...HR_TEAM_MESSAGES.vi,
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
@@ -2879,6 +2881,7 @@ const en: Record<MessageKey, string> = {
   ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_PEOPLE_DOCS_MESSAGES.en,
   ...HR_RECRUITING_MESSAGES.en,
+  ...HR_SELF_GROWTH_MESSAGES.en,
   ...HR_SHIFTS_MESSAGES.en,
   ...HR_TEAM_MESSAGES.en,
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
