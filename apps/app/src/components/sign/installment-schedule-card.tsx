@@ -172,7 +172,7 @@ export function InstallmentScheduleCard({
   const paymentCollectionQuery = useQuery({
     ...(paymentCollectionEnabled
       ? orpc.paymentCollection.listIntents.queryOptions({
-          input: { referenceIds: installmentCodes, limit: 50 },
+          input: { referenceIds: installmentCodes, limit: 100 },
         })
       : {
           queryKey: ['paymentCollection', 'listIntents', 'disabled'] as const,
@@ -826,7 +826,7 @@ export function InstallmentScheduleCard({
             {items.map((item) => {
               const linkedIntent = collectionIntentByCode.get(item.paymentCode) ?? null;
               const effectiveQr =
-                linkedIntent?.status === 'paid'
+                item.status !== 'pending' || linkedIntent?.status === 'paid'
                   ? null
                   : (linkedIntent?.status === 'pending' ? linkedIntent.qrData : null) ?? item.emvcoPayload;
               const qrSvg =
@@ -1117,9 +1117,15 @@ export function PublicInstallmentScheduleCard({
         ) : null}
         {installments.map((item) => {
           const pc = item.paymentCollection ?? null;
-          const effectiveQrPayload = (pc && pc.status === 'pending' && pc.qrData) || item.emvcoPayload || null;
-          const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
           const isPaid = item.status === 'paid' || pc?.status === 'paid';
+          const effectiveQrPayload =
+            isPaid || item.status === 'waived'
+              ? null
+              : (pc && pc.status === 'pending' && pc.qrData) || item.emvcoPayload || null;
+          const pcPayUrl =
+            !isPaid && item.status === 'pending' && pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl)
+              ? pc.paymentUrl
+              : null;
           const qrSvg =
             expandedSeq === item.seq && effectiveQrPayload
               ? safeQrSvgPath(effectiveQrPayload, SIGN_QR_QUIET_ZONE)
