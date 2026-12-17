@@ -81,7 +81,8 @@ describe('which paths are docs (#9454)', () => {
       tracked.filter((md) => md === prefix || md.startsWith(prefix)).filter((md) => isDocPath(md)).map((md) => `${md} (read by ${file}): add it to READ_BY_CODE in tools/ci/docs-only.mjs`),
     );
     expect(open).toEqual([]);
-  });
+    // The scan reads every tracked source file (about 2 to 3 s locally), past Vitest's 5 s default on a busy shard.
+  }, 30_000);
 
   it('is docs-only only for a non-empty list of docs paths', () => {
     expect(isDocsOnly(['docs/plan/vy.md', 'README.md'])).toBe(true);

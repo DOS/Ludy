@@ -45,7 +45,8 @@ export function isDocsOnly(paths) {
 }
 
 function git(args, cwd) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  // git's own messages never reach the log (stderr ignored): only the counts this file prints do.
+  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
