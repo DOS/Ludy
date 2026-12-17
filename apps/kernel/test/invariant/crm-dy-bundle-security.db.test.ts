@@ -1867,23 +1867,40 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const approvedV2 = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', { bundleId: postRepubList.bundles[0]!.id });
     expect(approvedV2.bundle.status).toBe('applied');
 
-    // Non-pending V1 bundles (dismissed, applied, expired) are hidden at 0ms from crm.dy_bundle.list on V3 republish
+    // Non-pending V1 bundles (dismissed, applied, partially_applied, expired) are hidden at 0ms from crm.dy_bundle.list on V2 republish
     // and scrubbed to SENTINEL_ITEMS_OBJ (while preserving status and decided_at) once invalidate_republished runs.
     const dealPubExtra = await o.deal(partyId, 'Deal Republish Non-Pending');
+    const mRepubNp = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Cuộc họp công bố lại trạng thái đã xử lý', 'vi', now() - interval '2 hours', now() - interval '1 hour', 900, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, mRepubNp, o.owner],
+    );
     await rows(
       `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
-      [o.orgId, mRepub, dealPubExtra.id, o.owner],
+      [o.orgId, mRepubNp, dealPubExtra.id, o.owner],
     );
-    const v2SnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepub);
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mRepubNp,
+      summary: 'Bản V1 chưa rà soát: chiết khấu 40%.',
+      decisions: ['Ưu đãi tạm thời'],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepubNp, confirmed: true });
+
+    const npSnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepubNp);
     const npDismissed = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealPubExtra.id,
         sourceKind: 'meeting_published',
-        sourceId: mRepub,
-        sourceSnapshotToken: v2SnapToken,
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-dismissed',
-        dealNote: { summary: 'V2_REMOVED_DISMISSED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_DISMISSED mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1893,23 +1910,37 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       {
         dealId: dealPubExtra.id,
         sourceKind: 'meeting_published',
-        sourceId: mRepub,
-        sourceSnapshotToken: v2SnapToken,
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-applied',
-        dealNote: { summary: 'V2_REMOVED_APPLIED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_APPLIED mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
     await o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: npApplied.id, applyItems: ['deal_note'] });
+    const npPartial = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npSnapToken,
+        idempotencyKey: 'inv-repub-np-partial',
+        dealNote: { summary: 'V1_REMOVED_PARTIAL mật', nextStep: null, dueOn: null },
+        proposedTask: { title: 'Việc công khai chuẩn', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: npPartial.id, applyItems: ['deal_note'] });
     const npExpired = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealPubExtra.id,
         sourceKind: 'meeting_published',
-        sourceId: mRepub,
-        sourceSnapshotToken: v2SnapToken,
+        sourceId: mRepubNp,
+        sourceSnapshotToken: npSnapToken,
         idempotencyKey: 'inv-repub-np-expired',
-        dealNote: { summary: 'V2_REMOVED_EXPIRED mật', nextStep: null, dueOn: null },
+        dealNote: { summary: 'V1_REMOVED_EXPIRED mật', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
@@ -1927,32 +1958,33 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     });
 
     await o.exec(o.owner, 'meetings.summary.save', {
-      meetingId: mRepub,
-      summary: 'Bản V3 cuối cùng: loại bỏ hoàn toàn nội dung cũ.',
-      decisions: ['Bản V3 sạch'],
+      meetingId: mRepubNp,
+      summary: 'Bản V2 đã sửa: giá niêm yết chuẩn.',
+      decisions: ['Bản V2 sạch'],
     });
-    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepub, confirmed: true });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepubNp, confirmed: true });
 
-    // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V2 text across any status.
+    // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V1 text across any status.
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'dismissed' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'applied' })).bundles).toEqual([]);
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'partially_applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'expired' })).bundles).toEqual([]);
 
-    const pubEvents3 = await rows<{ id: string }>(
+    const pubEventsNp = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event
         WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
         ORDER BY created_at DESC, id DESC LIMIT 1`,
-      [o.orgId, mRepub],
+      [o.orgId, mRepubNp],
     );
     await runDyBundleEval(
       { runtime: worker, hasAiWriter: false, wakeEnabled: false },
-      { orgId: o.orgId, eventId: pubEvents3[0]!.id, sourceKind: 'meeting_published' },
+      { orgId: o.orgId, eventId: pubEventsNp[0]!.id, sourceKind: 'meeting_published' },
     );
 
     const npRowsAfter = await rows<{ id: string; status: string; decided_at: Date | null; items: unknown }>(
       `SELECT id, status, decided_at, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-      [o.orgId, [npDismissed.id, npApplied.id, npExpired.id]],
+      [o.orgId, [npDismissed.id, npApplied.id, npPartial.id, npExpired.id]],
     );
     expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.status).toBe('dismissed');
     expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.decided_at).not.toBeNull();
@@ -1960,13 +1992,18 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(npRowsAfter.find((r) => r.id === npApplied.id)?.status).toBe('applied');
     expect(npRowsAfter.find((r) => r.id === npApplied.id)?.decided_at).not.toBeNull();
     expect(npRowsAfter.find((r) => r.id === npApplied.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(npRowsAfter.find((r) => r.id === npPartial.id)?.status).toBe('partially_applied');
+    expect(npRowsAfter.find((r) => r.id === npPartial.id)?.decided_at).not.toBeNull();
+    expect(npRowsAfter.find((r) => r.id === npPartial.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.status).toBe('expired');
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.decided_at).toBeNull();
     expect(npRowsAfter.find((r) => r.id === npExpired.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
 
     const npListAfter = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id });
-    const npTombstones = npListAfter.bundles.filter((row) => row.id === npDismissed.id || row.id === npApplied.id);
-    expect(npTombstones.map((b) => b.id).sort()).toEqual([npDismissed.id, npApplied.id].sort());
+    const npTombstones = npListAfter.bundles.filter(
+      (row) => row.id === npDismissed.id || row.id === npApplied.id || row.id === npPartial.id,
+    );
+    expect(npTombstones.map((b) => b.id).sort()).toEqual([npDismissed.id, npApplied.id, npPartial.id].sort());
     for (const b of npTombstones) {
       expect(b.items).toEqual(SENTINEL_ITEMS_OBJ);
     }
