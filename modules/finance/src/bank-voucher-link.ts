@@ -374,7 +374,7 @@ export const bankLinkVoucher = defineCommand({
       voucher_id: voucher.id,
       code,
     });
-    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [line.id], voucher.id);
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [line.id]);
     return { linkId: inserted.id, bankLineId: line.id, voucherId: voucher.id, code };
   },
 });

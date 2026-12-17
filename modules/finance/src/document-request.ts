@@ -7,15 +7,17 @@ import {
   zDocumentRequestListInput,
   zDocumentRequestByBankLinesInput,
 } from '@ludy/kernel-contract';
-import { ApplicationError, DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
 export const documentRequestCreate = defineCommand({
   name: 'finance.document_request.create',
   input: zDocumentRequestCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
   async handler(ctx, payload) {
     if (payload.bankLineIds.length > 50) {
-      throw new ApplicationError('bank_lines_limit_exceeded', 'Maximum 50 bank lines allowed per request');
+      throw new DomainError('bank_lines_limit_exceeded', 400, 'Maximum 50 bank lines allowed per request');
     }
 
     if (payload.channel === 'email' && !ctx.proposalId) {
@@ -32,7 +34,7 @@ export const documentRequestCreate = defineCommand({
       .execute();
 
     if (existing.length > 0) {
-      throw new ApplicationError('document_request_conflict', 'Some bank lines already have an active document request');
+      throw new DomainError('document_request_conflict', 409, 'Some bank lines already have an active document request');
     }
 
     const dueDate = (payload.dueDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()).slice(0, 10);
@@ -79,6 +81,8 @@ export const documentRequestCreate = defineCommand({
 export const documentRequestCancel = defineCommand({
   name: 'finance.document_request.cancel',
   input: zDocumentRequestCancelInput,
+  risk: 'R1',
+  sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
   async handler(ctx, payload) {
     const req = await ctx.trx
@@ -89,7 +93,7 @@ export const documentRequestCancel = defineCommand({
       .where('status', 'in', ['draft', 'sent', 'partially_received'])
       .returning('id')
       .executeTakeFirst();
-    if (!req) throw new ApplicationError('not_found', 'Yêu cầu không tồn tại hoặc không thể hủy');
+    if (!req) throw new DomainError('not_found', 404, 'Yêu cầu không tồn tại hoặc không thể hủy');
 
     await ctx.trx
       .updateTable('ludy_finance.document_request_item')
@@ -106,6 +110,8 @@ export const documentRequestCancel = defineCommand({
 export const documentRequestRemind = defineCommand({
   name: 'finance.document_request.remind',
   input: zDocumentRequestRemindInput,
+  risk: 'R1',
+  sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
   async handler(ctx, payload) {
     const req = await ctx.trx
@@ -120,7 +126,7 @@ export const documentRequestRemind = defineCommand({
       .returning(['id', 'channel'])
       .executeTakeFirst();
       
-    if (!req) throw new ApplicationError('not_found', 'Yêu cầu không khả dụng');
+    if (!req) throw new DomainError('not_found', 404, 'Yêu cầu không khả dụng');
     
     if (req.channel === 'email' && !ctx.proposalId) {
       throw new DomainError('FORBIDDEN', 403, 'Gửi email nhắc nhở cần đề xuất được duyệt');
@@ -184,12 +190,12 @@ export const documentRequestQueries = [
   documentRequestByBankLines,
 ];
 
-export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], _matchedDocumentId?: string) {
+export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], matchedDocumentId?: string) {
   if (!bankLineIds.length) return;
 
   const items = await trx
     .updateTable('ludy_finance.document_request_item')
-    .set({ status: 'matched', resolved_at: new Date(), matched_document_id: null  })
+    .set({ status: 'matched', resolved_at: new Date(), matched_document_id: matchedDocumentId ?? null })
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
     .where('status', 'in', ['pending', 'received'])

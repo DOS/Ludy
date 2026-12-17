@@ -612,7 +612,7 @@ export async function recordVoucherPayload(
       : null;
   const matchedBankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
   if (matchedBankLineIds.length > 0) {
-    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, matchedBankLineIds, voucher.id);
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, matchedBankLineIds);
   }
 
   ctx.audit({

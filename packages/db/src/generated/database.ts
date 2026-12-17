@@ -1869,11 +1869,6 @@ export interface FinanceBankFeedListedAccountTable {
 }
 
 /** ludy_finance.bank_line */
-
-
-
-
-/** ludy_finance.bank_line */
 export interface FinanceBankLineTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
