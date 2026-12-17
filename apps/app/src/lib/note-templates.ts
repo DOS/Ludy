@@ -277,3 +277,30 @@ export function computeNoteVersionDiff(
     lines,
   };
 }
+
+export interface NoteVersionLineDelta {
+  addedLines: number;
+  removedLines: number;
+}
+
+/**
+ * Computes per-version line deltas (+N / -M) for a newest-first snapshot list by diffing each
+ * snapshot against its immediate older predecessor (or an empty document for the oldest retained snapshot).
+ */
+export function computeVersionLineDeltas(
+  versions: ReadonlyArray<{ id: string; title: string; body: string; tags: readonly string[] }>,
+): ReadonlyMap<string, NoteVersionLineDelta> {
+  const deltas = new Map<string, NoteVersionLineDelta>();
+  const emptySnapshot = { title: '', body: '', tags: [] as readonly string[] };
+  for (let i = 0; i < versions.length; i += 1) {
+    const version = versions[i];
+    if (!version) continue;
+    const predecessor = versions[i + 1] ?? emptySnapshot;
+    const diff = computeNoteVersionDiff(predecessor, version);
+    deltas.set(version.id, {
+      addedLines: diff.addedLines,
+      removedLines: diff.removedLines,
+    });
+  }
+  return deltas;
+}
