@@ -140,14 +140,14 @@ export function VyWorkspacePage() {
         
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="text-center text-sm text-muted-foreground mt-10">
-            Trợ lý Vy (AI-Native Workspace) đang hoạt động.
+            {gmName} (AI-Native Workspace) đang hoạt động.
           </div>
           {/* Messages will render here chronologically */}
         </div>
 
         {/* Persistent IME-safe bottom composer */}
         <div className="shrink-0 border-t border-border bg-card p-4">
-          <label htmlFor="vy-workspace-composer" className="sr-only">Nhập nội dung gửi Vy...</label>
+          <label htmlFor="vy-workspace-composer" className="sr-only">Nhập nội dung gửi {gmName}...</label>
           <div className="flex items-end gap-2 max-w-4xl mx-auto w-full">
             <Textarea
               id="vy-workspace-composer"
@@ -155,7 +155,7 @@ export function VyWorkspacePage() {
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              placeholder="Hỏi Vy hoặc ra lệnh công việc..."
+              placeholder={`Hỏi ${gmName} hoặc ra lệnh công việc...`}
               rows={2}
               disabled={isSending}
               className="min-h-[3rem] resize-none flex-1 [field-sizing:content]"
