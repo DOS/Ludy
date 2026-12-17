@@ -94,11 +94,18 @@ describe.runIf(runHere)('deploy.sh check-mcp-oauth', () => {
     expect(res.stderr).toContain('OAUTH_COOKIE_KEYS is required when OAUTH_SERVER is on');
   });
 
-  it('rejects invalid JWKS', () => {
-    const jwks = JSON.stringify({ keys: [{ kty: 'RSA', crv: 'P-256' }] });
-    const res = check(`OAUTH_SERVER=on\nOAUTH_JWKS=${jwks}\nOAUTH_COOKIE_KEYS=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n`);
-    expect(res.status).toBe(2);
-    expect(res.stderr).toContain('OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d');
+  it('rejects invalid JWKS (wrong key type, empty kid, non-string d, or dollar interpolation)', () => {
+    const badJwks = [
+      JSON.stringify({ keys: [{ kty: 'RSA', crv: 'P-256' }] }),
+      JSON.stringify({ keys: [{ kty: 'EC', crv: 'P-256', kid: '', d: '789' }] }),
+      JSON.stringify({ keys: [{ kty: 'EC', crv: 'P-256', kid: '1', d: false }] }),
+      JSON.stringify({ keys: [{ kty: 'EC', crv: 'P-256', kid: '$POSTGRES_PASSWORD', d: '789' }] }),
+    ];
+    for (const jwks of badJwks) {
+      const res = check(`OAUTH_SERVER=on\nOAUTH_JWKS=${jwks}\nOAUTH_COOKIE_KEYS=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n`);
+      expect(res.status, jwks).toBe(2);
+      expect(res.stderr, jwks).toContain('OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including non-empty string kid and d');
+    }
   });
 
   it('rejects invalid cookie keys', () => {
@@ -107,10 +114,12 @@ describe.runIf(runHere)('deploy.sh check-mcp-oauth', () => {
     expect(res.stderr).toContain('OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings (each at least 32 chars)');
   });
 
-  it('rejects invalid token', () => {
-    const res = check('OPENAI_APPS_CHALLENGE_TOKEN=invalidétoken\n');
-    expect(res.status).toBe(2);
-    expect(res.stderr).toContain('OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token');
+  it('rejects invalid or dotenv-unsafe challenge tokens', () => {
+    for (const bad of ['invalidétoken', '${POSTGRES_PASSWORD}', 'token # comment', 'token with space', '"quoted"']) {
+      const res = check(`OPENAI_APPS_CHALLENGE_TOKEN=${bad}\n`);
+      expect(res.status, bad).toBe(2);
+      expect(res.stderr, bad).toContain('OPENAI_APPS_CHALLENGE_TOKEN must be a safe dotenv token');
+    }
   });
 });
 

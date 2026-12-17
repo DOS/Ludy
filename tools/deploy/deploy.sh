@@ -4444,8 +4444,8 @@ mcp_oauth_settings_load() {
     if ! command -v jq >/dev/null; then
       err 'jq is required to validate OAUTH_JWKS'
       bad=1
-    elif ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; .crv == "P-256" and .kty == "EC" and .kid != null and .d != null))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
-      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
+    elif [[ "${MCP_OAUTH_SET[OAUTH_JWKS]}" == *'$'* ]] || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; type == "object" and .crv == "P-256" and .kty == "EC" and (.kid | type == "string" and length > 0) and (.d | type == "string" and length > 0)))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
+      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including non-empty string kid and d'
       bad=1
     fi
   elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
@@ -4464,9 +4464,9 @@ mcp_oauth_settings_load() {
   fi
 
   if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
-    local challenge_re='^[ -~]{1,4096}$'
-    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
-      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
+    local challenge_re='^[A-Za-z0-9._:+/=-]+$'
+    if ((${#MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]} > 4096)) || ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
+      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a safe dotenv token (1-4096 chars of A-Za-z0-9._:+/=-)'
       bad=1
     fi
   fi
@@ -4636,7 +4636,7 @@ auth_settings_probe() {
 }
 
 # apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1]: writes AUTH_LINES,
-# LUDY_MODULES=<list>, and/or MEETINGS_AI_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
+# LUDY_MODULES=<list>, MEETINGS_AI_LINES, and/or MCP_OAUTH_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
 # next to it (mode 600).
 # Returns 0 (done, or the file already had exactly these settings: then no copy is made), 1 (nothing changed) or 2 (the write
 # failed and the file could not be put back: the copy is kept and named).
