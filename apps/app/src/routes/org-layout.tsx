@@ -814,7 +814,7 @@ export function OrgLayout() {
 
   return (
     <TooltipProvider>
-    <div className="flex min-h-full flex-col bg-background">
+    <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
       <a
         href="#main-content"
@@ -871,8 +871,22 @@ export function OrgLayout() {
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <AppRail slug={slug} apps={apps} currentAppId={screenApp ?? null} badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }} appDots={{ marketing: unread !== null }} vyOpen={vyDrawerOpen} onOpenVy={() => { setVyPrompt(null); setVyDrawerOpen((prev) => !prev); }} canUseVy={canUseVy} gmName={gmName} />
+      <div className="flex min-h-0 w-full min-w-0 flex-1">
+        <AppRail
+          variant="desktop"
+          slug={slug}
+          apps={apps}
+          currentAppId={screenApp ?? null}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+          appDots={{ marketing: unread !== null }}
+          vyOpen={vyDrawerOpen}
+          onOpenVy={() => {
+            setVyPrompt(null);
+            setVyDrawerOpen((prev) => !prev);
+          }}
+          canUseVy={canUseVy}
+          gmName={gmName}
+        />
         <aside
           ref={desktopSidebarRef}
           data-testid="desktop-sidebar"
@@ -882,16 +896,34 @@ export function OrgLayout() {
             'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
             sidebarCollapsed
               ? 'pointer-events-none w-0 border-r-0 opacity-0'
-              : 'w-52 border-r border-sidebar-border opacity-100',
+              : 'w-48 border-r border-sidebar-border opacity-100',
           )}
         >
-          <div className="flex min-h-0 w-52 flex-1 flex-col">
+          <div className="flex min-h-0 w-48 flex-1 flex-col">
             {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
           </div>
         </aside>
         <div className="min-w-0 flex-1 overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
-            {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            <div className="flex min-h-0 flex-1">
+              <AppRail
+                variant="drawer"
+                slug={slug}
+                apps={apps}
+                currentAppId={screenApp ?? null}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+                appDots={{ marketing: unread !== null }}
+                vyOpen={vyDrawerOpen}
+                onOpenVy={() => {
+                  setMenuOpen(false);
+                  setVyPrompt(null);
+                  setVyDrawerOpen((prev) => !prev);
+                }}
+                canUseVy={canUseVy}
+                gmName={gmName}
+              />
+              {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            </div>
           </NavDrawer>
           {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
           <main
@@ -900,7 +932,7 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full outline-none print:max-w-none print:p-0 max-md:pb-20',
+              'mx-auto w-full outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
             )}
           >

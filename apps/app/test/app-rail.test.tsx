@@ -83,9 +83,14 @@ describe('AppRail', () => {
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
     expect(activeCount).toBe(1);
 
-    // Test 44px mobile targets are rendered
-    expect(html).toContain('min-height:44px');
-    expect(html).toContain('min-width:44px');
+    // Expanded desktop rail uses md:w-[200px] and never puts aria-hidden="true" on visible labels
+    expect(html).toContain('md:w-[200px]');
+    expect(html).toContain('<span class="truncate text-sm font-medium">Vy</span>');
+    expect(html).toContain('<span class="truncate text-sm font-medium">apps.teamwork</span>');
+    expect(html).not.toContain('aria-hidden="true" class="truncate text-sm font-medium"');
+
+    // Badge pill span carries aria-hidden="true"
+    expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
 
   it('aggregates multiple numeric badges cleanly', () => {
@@ -119,6 +124,7 @@ describe('AppRail', () => {
     
     expect(html).toContain('5');
     expect(html).toContain('aria-label="apps.teamwork (5)"');
+    expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>5<\/span>/);
   });
 
   it('does not render Vy when canUseVy is false', () => {
@@ -139,7 +145,7 @@ describe('AppRail', () => {
     expect(html).not.toContain('Vy');
   });
 
-  it('renders collapsed state correctly', () => {
+  it('renders collapsed desktop state at 48px (md:w-12) with 40px icon buttons', () => {
     mockCollapsed = true;
     const html = renderToStaticMarkup(
       <AppRail
@@ -154,8 +160,35 @@ describe('AppRail', () => {
         gmName="Vy"
       />
     );
+    expect(html).toContain('hidden');
+    expect(html).toContain('md:flex');
+    expect(html).toContain('md:w-12');
+    expect(html).toContain('h-10 w-10');
+    expect(html).not.toContain('md:w-[200px]');
+    expect(html).not.toContain('max-md:fixed');
+  });
+
+  it('renders drawer variant with 44px touch targets and no fixed overlay', () => {
+    mockCollapsed = false;
+    const html = renderToStaticMarkup(
+      <AppRail
+        variant="drawer"
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{ tasks: 2 }}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
     expect(html).toContain('w-14');
-    expect(html).not.toContain('w-[240px]');
+    expect(html).toContain('min-h-[44px] min-w-[44px]');
+    expect(html).not.toContain('max-md:fixed');
+    expect(html).toContain('aria-label="apps.teamwork (2)"');
+    expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
   
   it('Overview is exclusively active when currentAppId is null on home', () => {

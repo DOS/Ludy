@@ -1739,7 +1739,7 @@ export function ShellNav({
                 </>
               )}
             </>
-          ) : (
+          ) : !isDrawer ? (
             <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
               {TOP_ITEMS.map((item) => {
                 const isOverviewCurrent = item.to === currentTo;
@@ -1783,7 +1783,7 @@ export function ShellNav({
                 );
               })}
             </ul>
-          )}
+          ) : null}
         </div>
         {showProjectsCustomize && (
           <div className="border-t border-sidebar-border pt-2">

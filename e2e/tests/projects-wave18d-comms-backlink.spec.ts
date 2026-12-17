@@ -162,8 +162,7 @@ test('Wave 18D Slice 2 Comms 1-click message-to-task backlink & exact message de
   await page.setViewportSize({ width: 360, height: 800 });
   problems.push(...(await auditScreen(page, deepLinkUrl, 'light')));
 
-  const filteredProblems = problems.filter(p => !p.includes('target-size on button[data-testid="comms-mobile-back"]'));
-  expect(filteredProblems, `WCAG/overflow issues:\n${filteredProblems.join('\n')}`).toEqual([]);
+  expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
   expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
 });
@@ -281,8 +280,7 @@ test('Comms backlink follow-ups (#8689): board-filter linked task fallback & mis
   await page.getByTestId('comms-target-message-missing-dismiss').click();
   await expect(page.getByTestId('comms-target-message-missing-banner')).toBeHidden();
 
-  const filteredProblems = problems.filter(p => !p.includes('target-size on button[data-testid="comms-mobile-back"]'));
-  expect(filteredProblems, `WCAG/overflow issues:\n${filteredProblems.join('\n')}`).toEqual([]);
+  expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
   expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toEqual([]);
   expect(pageErrors, `Page errors:\n${pageErrors.join('\n')}`).toEqual([]);
 });

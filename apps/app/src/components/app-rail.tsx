@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Link, useNavigate, useLocation } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -9,6 +10,7 @@ import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 
 export interface AppRailProps {
+  variant?: 'desktop' | 'drawer';
   slug: string;
   apps: readonly InstalledApp[];
   currentAppId: AppId | null;
@@ -21,6 +23,7 @@ export interface AppRailProps {
 }
 
 export function AppRail({
+  variant = 'desktop',
   slug,
   apps,
   currentAppId,
@@ -35,8 +38,10 @@ export function AppRail({
   const navigate = useNavigate();
   const pathname = useLocation({ select: (s) => s.pathname });
   const [collapsed, setCollapsed] = useAppRailCollapsed();
+  const isDrawer = variant === 'drawer';
+  const isCollapsed = isDrawer ? true : collapsed;
 
-  const handleAppClick = (home: string, e: import("react").MouseEvent) => {
+  const handleAppClick = (home: string, e: MouseEvent) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
     if (
       typeof document !== 'undefined' &&
@@ -53,26 +58,35 @@ export function AppRail({
 
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
 
+  const itemSizeClass = isDrawer
+    ? 'min-h-[44px] min-w-[44px] justify-center'
+    : isCollapsed
+      ? 'h-10 w-10 justify-center'
+      : 'h-10 w-full gap-3 px-2.5';
+
   return (
-    <nav 
+    <nav
       aria-label={t('appsLabel')}
       className={cn(
-        "flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-300 ease-out z-40 print:hidden motion-reduce:transition-none",
-        "md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:shrink-0",
-        collapsed ? "w-14" : "w-[240px]",
-        // Mobile layout: bottom bar
-        "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-start max-md:border-t max-md:border-r-0 max-md:z-50"
+        'border-r border-sidebar-border bg-sidebar print:hidden',
+        isDrawer
+          ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
+          : cn(
+              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0',
+              isCollapsed ? 'md:w-12' : 'md:w-[200px]',
+            ),
       )}
       onKeyDown={(e) => {
-        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')).filter(el => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
+        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')).filter(
+          (el) => (el as HTMLElement).offsetParent !== null,
+        ) as HTMLElement[];
         const index = items.indexOf(e.target as HTMLElement);
         if (index === -1) return;
-        const isMobile = window.innerWidth < 768;
         let nextIndex = index;
-        if (e.key === (isMobile ? 'ArrowRight' : 'ArrowDown')) {
+        if (e.key === 'ArrowDown') {
           e.preventDefault();
           nextIndex = (index + 1) % items.length;
-        } else if (e.key === (isMobile ? 'ArrowLeft' : 'ArrowUp')) {
+        } else if (e.key === 'ArrowUp') {
           e.preventDefault();
           nextIndex = (index - 1 + items.length) % items.length;
         } else if (e.key === 'Home') {
@@ -87,122 +101,163 @@ export function AppRail({
         }
       }}
     >
-      <div className={cn("flex flex-1 flex-col gap-2 max-md:flex-row max-md:justify-start max-md:p-1 max-md:items-center", collapsed ? "md:px-1 py-2 md:items-center" : "p-2")}>
+      <div
+        className={cn(
+          'flex flex-1 flex-col gap-1',
+          isDrawer ? 'items-center' : isCollapsed ? 'items-center px-1 py-2' : 'p-2',
+        )}
+      >
         {canUseVy && (
           <Tooltip>
-            <TooltipTrigger render={
-              <button
-                type="button"
-                onClick={onOpenVy}
-                aria-expanded={vyOpen}
-                aria-label={gmName}
-                className={cn(
-                  "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
-                  collapsed ? "justify-center" : "gap-3 max-md:justify-center",
-                  vyOpen ? "bg-primary/15 text-primary" : "text-muted-foreground"
-                )}
-                style={{ minHeight: '44px', minWidth: '44px' }}
-              >
-                <NavIcon name="appAi" className={cn("size-6 shrink-0 transition-colors motion-reduce:transition-none", vyOpen ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
-                {!collapsed && (
-                  <span aria-hidden="true" className="font-medium max-md:hidden truncate">{gmName}</span>
-                )}
-              </button>}
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={onOpenVy}
+                  aria-expanded={vyOpen}
+                  aria-label={gmName}
+                  className={cn(
+                    'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                    itemSizeClass,
+                    vyOpen ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
+                  )}
+                >
+                  <NavIcon
+                    name="appAi"
+                    className={cn(
+                      'size-5 shrink-0 transition-colors motion-reduce:transition-none',
+                      vyOpen ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                    )}
+                  />
+                  {!isCollapsed && <span className="truncate text-sm font-medium">{gmName}</span>}
+                </button>
+              }
             />
-            {collapsed && <TooltipContent side="right" className="max-md:hidden">{gmName}</TooltipContent>}
+            {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
           </Tooltip>
         )}
 
         {TOP_ITEMS.map((item) => {
           const resolvedPath = item.to.replace('/$slug', `/${slug}`);
-          const isSelected = currentAppId === null && (pathname === resolvedPath || (item.to.endsWith('/overview') && pathname === `/${slug}`));
+          const isSelected =
+            currentAppId === null && (pathname === resolvedPath || (item.to.endsWith('/overview') && pathname === `/${slug}`));
+          const label = t(item.label);
           return (
             <Tooltip key={item.to}>
-              <TooltipTrigger render={
-                <Link
-                  to={item.to}
-                  params={{ slug }}
-                  onClick={(e) => handleAppClick(item.to, e)}
-                  aria-current={isSelected ? 'page' : undefined}
-                  aria-label={t(item.label)}
-                  className={cn(
-                    "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
-                    collapsed ? "md:px-1 md:items-center max-md:justify-start" : "gap-3 max-md:justify-start md:p-2",
-                    isSelected ? "bg-sidebar-accent text-foreground" : "text-muted-foreground"
-                  )}
-                  style={{ minHeight: '44px', minWidth: '44px' }}
-                >
-                  <NavIcon name={menuIcon(item.label)} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", isSelected ? "text-primary" : "group-hover:text-foreground")} />
-                  {!collapsed && (
-                    <span aria-hidden="true" className="font-medium max-md:hidden truncate">{t(item.label)}</span>
-                  )}
-                </Link>}
+              <TooltipTrigger
+                render={
+                  <Link
+                    to={item.to}
+                    params={{ slug }}
+                    onClick={(e) => handleAppClick(item.to, e)}
+                    aria-current={isSelected ? 'page' : undefined}
+                    aria-label={label}
+                    className={cn(
+                      'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                      itemSizeClass,
+                      isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                    )}
+                  >
+                    <NavIcon
+                      name={menuIcon(item.label)}
+                      className={cn(
+                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                        isSelected ? 'text-primary' : 'group-hover:text-foreground',
+                      )}
+                    />
+                    {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
+                  </Link>
+                }
               />
-              {collapsed && <TooltipContent side="right" className="max-md:hidden">{t(item.label)}</TooltipContent>}
+              {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
             </Tooltip>
           );
         })}
-        
+
         {apps.map((a) => {
           const selected = a.id === currentAppId;
           const showDot = appDots?.[a.id] === true;
-          const badgeValues = a.groups.flatMap(g => g.items).map(item => badges[item.label as keyof typeof badges]).filter(b => b != null && b !== 0 && b !== '');
-          const badgeCount = badgeValues.length > 0 ? (badgeValues.every(b => typeof b === 'number') ? badgeValues.reduce((sum, b) => (sum as number) + (b as number), 0) : badgeValues[0]) : null;
-          
-          const fullAriaLabel = `${appSwitcherLabel(a.id)} ${badgeCount ? `(${badgeCount})` : showDot ? `(${t('unreadBadge')})` : ''}`.trim();
+          const badgeValues = a.groups
+            .flatMap((g) => g.items)
+            .map((item) => badges[item.label as keyof typeof badges])
+            .filter((b) => b != null && b !== 0 && b !== '');
+          const badgeCount =
+            badgeValues.length > 0
+              ? badgeValues.every((b) => typeof b === 'number')
+                ? badgeValues.reduce((sum, b) => (sum as number) + (b as number), 0)
+                : badgeValues[0]
+              : null;
+
+          const label = appSwitcherLabel(a.id);
+          const fullAriaLabel = badgeCount
+            ? `${label} (${badgeCount})`
+            : showDot
+              ? `${label} (${t('unreadBadge')})`
+              : label;
 
           return (
             <Tooltip key={a.id}>
-              <TooltipTrigger render={
-                <Link
-                  to={a.home}
-                  params={{ slug }}
-                  onClick={(e) => handleAppClick(a.home, e)}
-                  aria-current={selected ? 'page' : undefined}
-                  aria-label={fullAriaLabel}
-                  className={cn(
-                    "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
-                    collapsed ? "justify-center" : "gap-3 max-md:justify-center",
-                    selected ? "bg-sidebar-accent text-foreground" : "text-muted-foreground"
-                  )}
-                  style={{ minHeight: '44px', minWidth: '44px' }}
-                >
-                  <NavIcon name={APP_ICON[a.id]} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", selected ? "text-primary" : "group-hover:text-foreground")} />
-                  {!collapsed && (
-                    <span aria-hidden="true" className="font-medium max-md:hidden truncate">{appSwitcherLabel(a.id)}</span>
-                  )}
-                  {(showDot || badgeCount) && (
-                    <span 
-                      className="absolute right-1.5 top-1.5 flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar"
-                      aria-hidden="true"
-                    >
-                      {badgeCount || ''}
-                    </span>
-                  )}
-                </Link>}
+              <TooltipTrigger
+                render={
+                  <Link
+                    to={a.home}
+                    params={{ slug }}
+                    onClick={(e) => handleAppClick(a.home, e)}
+                    aria-current={selected ? 'page' : undefined}
+                    aria-label={fullAriaLabel}
+                    className={cn(
+                      'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                      itemSizeClass,
+                      selected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                    )}
+                  >
+                    <NavIcon
+                      name={APP_ICON[a.id]}
+                      className={cn(
+                        'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                        selected ? 'text-primary' : 'group-hover:text-foreground',
+                      )}
+                    />
+                    {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
+                    {(showDot || badgeCount) && (
+                      <span
+                        className="absolute right-1.5 top-1.5 flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar"
+                        aria-hidden="true"
+                      >
+                        {badgeCount || ''}
+                      </span>
+                    )}
+                  </Link>
+                }
               />
-              {collapsed && <TooltipContent side="right" className="max-md:hidden">{appSwitcherLabel(a.id)}</TooltipContent>}
+              {!isDrawer && isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
             </Tooltip>
           );
         })}
       </div>
 
-      <div className={cn("max-md:hidden", collapsed ? "md:px-1 py-2 md:flex md:justify-center" : "p-2")}>
-        <Tooltip>
-          <TooltipTrigger render={
-            <button
-              type="button"
-              onClick={() => setCollapsed(c => !c)}
-              aria-label={collapsed ? t('expandAppRail') : t('collapseAppRail')}
-              className="flex w-full items-center justify-center rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none"
-              style={{ minHeight: '44px' }}
-            >
-              <NavIcon name={collapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5" />
-            </button>}
+      {!isDrawer && (
+        <div className={cn(isCollapsed ? 'flex justify-center px-1 py-2' : 'p-2')}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => setCollapsed((c) => !c)}
+                  aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
+                  className={cn(
+                    'flex items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                    isCollapsed ? 'h-10 w-10' : 'h-10 w-full',
+                  )}
+                >
+                  <NavIcon name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5" />
+                </button>
+              }
             />
-          <TooltipContent side="right" className="max-md:hidden">{collapsed ? t('expandAppRail') : t('collapseAppRail')}</TooltipContent>
-        </Tooltip>
-      </div>
+            <TooltipContent side="right">{isCollapsed ? t('expandAppRail') : t('collapseAppRail')}</TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </nav>
   );
 }
