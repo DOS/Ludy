@@ -63,7 +63,7 @@ export function AppRail({
         "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-start max-md:border-t max-md:border-r-0 max-md:z-50"
       )}
       onKeyDown={(e) => {
-        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')) as HTMLElement[];
+        const items = Array.from(e.currentTarget.querySelectorAll('a[href], button:not([disabled])')).filter(el => (el as HTMLElement).offsetParent !== null) as HTMLElement[];
         const index = items.indexOf(e.target as HTMLElement);
         if (index === -1) return;
         const isMobile = window.innerWidth < 768;

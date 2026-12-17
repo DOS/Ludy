@@ -86,6 +86,39 @@ describe('AppRail', () => {
     expect(html).toContain('min-width:44px');
   });
 
+  it('aggregates multiple numeric badges cleanly', () => {
+    mockCollapsed = false;
+    const mockMultiBadgeApps: InstalledApp[] = [
+      { 
+        id: 'teamwork' as AppId, 
+        home: '/$slug/tasks' as NavItem['to'], 
+        groups: [
+          { id: 'group1' as AppGroupId, items: [
+            { to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem,
+            { to: '/$slug/approvals', label: 'approvals' as any, module: 'kernel' } as NavItem,
+          ]}
+        ] 
+      },
+    ];
+    
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockMultiBadgeApps}
+        currentAppId={null}
+        badges={{ tasks: 2, approvals: 3 }}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    
+    expect(html).toContain('5');
+    expect(html).toContain('aria-label="apps.teamwork (5)"');
+  });
+
   it('does not render Vy when canUseVy is false', () => {
     mockCollapsed = false;
     const html = renderToStaticMarkup(
