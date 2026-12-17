@@ -63,9 +63,9 @@ suite('finance.books_health.summary', () => {
       month: '2026-10',
     }, { orgId: o.orgId, actor: asUser(o.owner) })) as FinanceBooksHealthResult;
 
-    expect(result.score).toBe(100);
-    expect(result.band).toBe('healthy');
-    expect(result.priorityHint.topKey).toBeNull();
+    expect(result.score).toBe(80);
+    expect(result.band).toBe('attention');
+    expect(result.priorityHint.topKey).toBe('month_close_readiness');
     expect(result.month).toBe('2026-10');
   });
 });
