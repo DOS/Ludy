@@ -26,16 +26,16 @@ const REGEX_PREV_KEYWORDS = new Set([
   'do',
 ]);
 
-const canStartRegex = (src: string, idx: number): boolean => {
-  let j = idx - 1;
-  while (j >= 0 && /\s/.test(src[j])) j--;
+const canStartRegex = (maskedOut: readonly string[]): boolean => {
+  let j = maskedOut.length - 1;
+  while (j >= 0 && /\s/.test(maskedOut[j])) j--;
   if (j < 0) return true;
-  const prev = src[j];
-  if (/[([{,;:?!&|=+\-*%^~<>]/.test(prev)) return true;
+  const prev = maskedOut[j];
+  if (/[([{},;:?!&|=+\-*%^~<>]/.test(prev)) return true;
   if (/[A-Za-z0-9_$]/.test(prev)) {
     let k = j;
-    while (k >= 0 && /[A-Za-z0-9_$]/.test(src[k])) k--;
-    return REGEX_PREV_KEYWORDS.has(src.slice(k + 1, j + 1));
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(maskedOut[k])) k--;
+    return REGEX_PREV_KEYWORDS.has(maskedOut.slice(k + 1, j + 1).join(''));
   }
   return false;
 };
@@ -124,7 +124,7 @@ const maskCommentsStringsAndRegex = (src: string): string => {
       continue;
     }
 
-    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex(src, i)) {
+    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex(out)) {
       out.push(' ');
       i++;
       let inClass = false;
