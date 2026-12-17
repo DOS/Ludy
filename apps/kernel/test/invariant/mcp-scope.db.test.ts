@@ -144,6 +144,8 @@ const REACHABLE = [
   'crm.mcp.sales_week_summary:ludy.read',
   // Reusable CRM quote item presets (#9084; graduated from CRM_READS in Step 1, step 0 was #9094): read-only list of org quote item presets (id, name, description, unit, unitPrice decimal string, vatRate, active, tainted: true; zero customer PII) for all roles matching crm.mcp.quotes.
   'crm.mcp.quote_presets:ludy.read',
+  // Lightweight non-PII per-rep writing style memory read for Dy drafts (#9314; graduated from CRM_READS in Step 1, step 0 was #9697): salutation, lengthPref, scrubbed defaultSignOff <= 120 chars, closed-vocabulary styleHints, tainted: true; gated to company grants of owner/admin holding `ludy.engage.write`.
+  'crm.mcp.rep_style_get:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -289,12 +291,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.zns_unknown:ludy.read` (#8428): graduated into REACHABLE in Step 1 (Step 0 was #8663); pinned in test/invariant/mcp-wake-crm-zns-unknown.db.test.ts.
 // `crm.mcp.quote_presets:ludy.read` (#9084): graduated into REACHABLE in Step 1 (Step 0 was #9094).
 // `crm.mcp.deal_context:ludy.read` (#9313): graduated into REACHABLE in Step 1.
+// `crm.mcp.rep_style_get:ludy.read` (#9314, step 0 #9697): graduated into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #9314 (Step 0): lightweight non-PII per-rep writing style read (salutation, lengthPref, scrubbed defaultSignOff <= 120 chars, closed-vocabulary styleHints, tainted: true) gated to company grants holding `ludy.engage.write`.
-  'crm.mcp.rep_style_get:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
