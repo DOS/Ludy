@@ -412,19 +412,19 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
   it('covers rep_style_profile.default_sign_off in PDPL personal_data.find/erase (with shortNumber guard) and org_purge', async () => {
     await rt.execute<RepStyleProfile>(
       'crm.rep_style.set',
-      { salutation: 'auto', lengthPref: 'balanced', defaultSignOff: 'Minh Sales - 0987654321 - ext 123456' },
+      { salutation: 'auto', lengthPref: 'balanced', defaultSignOff: 'Minh Sales - 0987654321 - ext 12345678' },
       { actor: asUser(memberA2), orgId: orgA },
     );
 
-    // Short-number guard: erasing a short number (< 7 digits) must NOT wipe free-text default_sign_off.
+    // Short-number guard: erasing a short number (8-9 digits, < 10) must NOT wipe free-text default_sign_off.
     const shortErase = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
       'kernel.personal_data.erase',
-      { value: '123456' },
+      { value: '12345678' },
       { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(shortErase.erased.some((e) => e.column === 'ludy_crm.rep_style_profile.default_sign_off')).toBe(false);
     const afterShort = await rt.query<RepStyleProfile>('crm.rep_style.get', {}, { actor: asUser(memberA2), orgId: orgA });
-    expect(afterShort.defaultSignOff).toBe('Minh Sales - 0987654321 - ext 123456');
+    expect(afterShort.defaultSignOff).toBe('Minh Sales - 0987654321 - ext 12345678');
 
     const found = await rt.execute<{ matches: Array<{ column: string }> }>(
       'kernel.personal_data.find',
@@ -483,9 +483,9 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
         `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
-      await wc.query('COMMIT');
       expect(r.rows[0]?.outcome).toBe('ok');
       expect(r.rows[0]?.counts.deleted['ludy_crm.rep_style_profile']).toBe(1);
+      await wc.query('ROLLBACK');
     } finally {
       await wc.end();
     }
