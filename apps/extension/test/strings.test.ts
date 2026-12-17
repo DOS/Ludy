@@ -59,6 +59,23 @@ describe('popup strings', () => {
     }
   });
 
+  it('includes live quick-tag, countdown, and recent filter strings with required placeholders and zero em dashes (#9708)', () => {
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.recNoteTimestampTitle).toContain('{time}');
+      expect(strings.recNoteTimestampFrozenTitle).toContain('{time}');
+      expect(strings.recNotesCount).toContain('{count}');
+      expect(strings.agendaCountdown.inMinutes).toContain('{minutes}');
+      expect(strings.agendaCountdown.inHours).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{minutes}');
+      expect(Object.keys(strings.recentFilters).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      expect(Object.keys(strings.recentFilterEmpty).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      for (const value of texts(strings)) {
+        expect(value).not.toContain('\u2014');
+      }
+    }
+  });
+
   it.each([
     ['en', ENGLISH],
     ['en-US', ENGLISH],

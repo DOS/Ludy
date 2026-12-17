@@ -7,6 +7,40 @@ export const LIVE_NOTES_SESSION_KEY = 'ludy-extension-live-notes';
 export const LIVE_NOTES_SESSION_MAX = 20;
 export const LIVE_NOTE_TEXT_MAX = 500;
 
+export type LiveNoteQuickTagId = 'decision' | 'action' | 'question';
+export type LiveNoteQuickTagLang = 'vi' | 'en';
+
+export interface LiveNoteQuickTagSpec {
+  readonly id: LiveNoteQuickTagId;
+  readonly elementId: string;
+  readonly labels: Readonly<Record<LiveNoteQuickTagLang, string>>;
+  readonly prefixes: Readonly<Record<LiveNoteQuickTagLang, string>>;
+}
+
+export const LIVE_NOTE_QUICK_TAGS: readonly LiveNoteQuickTagSpec[] = [
+  {
+    id: 'decision',
+    elementId: 'rec-tag-decision',
+    labels: { vi: 'Quyết định', en: 'Decision' },
+    prefixes: { vi: '[Quyết định] ', en: '[Decision] ' },
+  },
+  {
+    id: 'action',
+    elementId: 'rec-tag-action',
+    labels: { vi: 'Việc cần làm', en: 'Action' },
+    prefixes: { vi: '[Việc cần làm] ', en: '[Action] ' },
+  },
+  {
+    id: 'question',
+    elementId: 'rec-tag-question',
+    labels: { vi: 'Câu hỏi', en: 'Question' },
+    prefixes: { vi: '[Câu hỏi] ', en: '[Question] ' },
+  },
+] as const;
+
+const LEADING_QUICK_TAG_RE =
+  /^\s*\[(Quyết định|Việc cần làm|Câu hỏi|Decision|Action|Question)\](?:\s+|$)/;
+
 export interface LiveNoteSessionEntry {
   elapsedSeconds: number;
   stamp: string;
@@ -47,6 +81,57 @@ export function cleanQuickNoteText(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, LIVE_NOTE_TEXT_MAX);
+}
+
+/** Detects which canonical quick-tag prefix (VI or EN) currently leads a note draft, if any. */
+export function detectLiveNoteQuickTagId(
+  text: string,
+  _lang: LiveNoteQuickTagLang = 'vi',
+): LiveNoteQuickTagId | null {
+  const match = LEADING_QUICK_TAG_RE.exec(text);
+  if (!match) return null;
+  const label = match[1];
+  const found = LIVE_NOTE_QUICK_TAGS.find((tag) => tag.labels.vi === label || tag.labels.en === label);
+  return found ? found.id : null;
+}
+
+/**
+ * Inserts or replaces a leading quick-tag prefix in the requested language without stacking duplicates,
+ * recognizing both VI and EN canonical prefixes while preserving unrelated [bracket] text and user body.
+ */
+export function applyLiveNoteQuickTagPrefix(
+  text: string,
+  tagId: LiveNoteQuickTagId,
+  lang: LiveNoteQuickTagLang = 'vi',
+): string {
+  const tag = LIVE_NOTE_QUICK_TAGS.find((item) => item.id === tagId);
+  if (!tag) return text;
+  const stripped = text.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
+  return `${tag.prefixes[lang]}${stripped}`.slice(0, LIVE_NOTE_TEXT_MAX);
+}
+
+/**
+ * Formats session live notes and bookmarks into chronological plain text for 1-click clipboard copy.
+ * Returns an empty string when there are no entries.
+ */
+export function formatSessionLiveNotesForCopy(
+  entries: readonly LiveNoteSessionEntry[],
+  bookmarkLabel?: string,
+): string {
+  if (entries.length === 0) return '';
+  const cleanBookmarkLabel = typeof bookmarkLabel === 'string' ? cleanQuickNoteText(bookmarkLabel) : '';
+  const ordered = [...entries].sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
+  const lines: string[] = [];
+  for (const entry of ordered) {
+    const stamp = entry.stamp.trim() || formatElapsedStamp(entry.elapsedSeconds);
+    if (entry.isBookmark) {
+      lines.push(cleanBookmarkLabel ? `${stamp} ★ ${cleanBookmarkLabel}` : `${stamp} ★`);
+      continue;
+    }
+    const body = cleanQuickNoteText(entry.text);
+    lines.push(body ? `${stamp} ${body}` : stamp);
+  }
+  return lines.join('\n');
 }
 
 function parseEntry(raw: unknown): LiveNoteSessionEntry | null {

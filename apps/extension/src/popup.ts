@@ -7,7 +7,7 @@ import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddr
 import { MEETINGS_CORE_PERMISSIONS, originsToRemove, permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
 import { cleanExtractedRoomTitle, detectActiveMeetingTab, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
-import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
+import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, formatAgendaCountdown, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
 import {
   connectUrl,
   deviceName,
@@ -22,9 +22,13 @@ import {
 import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
 import {
   appendSessionLiveNote,
+  applyLiveNoteQuickTagPrefix,
   cleanQuickNoteText,
   clearSessionLiveNotes,
+  detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatSessionLiveNotesForCopy,
+  LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
   loadSessionLiveNotes,
   type LiveNoteSessionEntry,
@@ -81,12 +85,16 @@ import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY,
 import {
   applyRecentMeetingServerStatus,
   clearRecentMeetingsForOrg,
+  countRecentMeetings,
+  filterRecentMeetings,
   loadRecentMeetings,
   meetingWebUrl,
+  RECENT_MEETING_FILTER_IDS,
   recentMeetingsAccountKey,
   recentMeetingsToCheck,
   recordRecentMeeting,
   type RecentMeetingEntry,
+  type RecentMeetingFilterId,
 } from './recent-meetings.ts';
 
 const root = document.getElementById('root') as HTMLElement;
@@ -167,6 +175,7 @@ const verifiedLegacyInFlight = new Set<string>();
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
 let recentRefreshSeq = 0;
+let recentFilter: RecentMeetingFilterId = 'all';
 let liveNotesMeetingId: string | null = null;
 let liveNotesEntries: LiveNoteSessionEntry[] = [];
 let liveNoteDraftText = '';
@@ -174,6 +183,7 @@ let liveNoteDraftSeconds: number | null = null;
 let liveNoteStatus = '';
 let liveNoteStatusError = false;
 let liveNoteBusy = false;
+let liveNotesCopyOpSeq = 0;
 const captureDrafts = createCaptureDraftStore();
 
 function resetLiveNoteState(): void {
@@ -184,12 +194,14 @@ function resetLiveNoteState(): void {
   liveNoteStatus = '';
   liveNoteStatusError = false;
   liveNoteBusy = false;
+  liveNotesCopyOpSeq += 1;
 }
 
 function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
   recentRefreshingAccounts.clear();
   recentRefreshSeq += 1;
+  recentFilter = 'all';
 }
 
 function resetLinkTargetsState(clearDraft = false): void {
@@ -328,12 +340,14 @@ function recordingBanner(
   const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor(elapsedMsNow() / 1000)));
   const clock = h('span', { class: isPaused ? 'rec rec-paused' : 'rec' });
   let bookmarkBtn: HTMLButtonElement | null = null;
+  let syncComposerTimestamp: (() => void) | null = null;
   const updateClock = () => {
     const elapsedMs = elapsedMsNow();
     clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatClock(elapsedMs)}`;
     if (bookmarkBtn) {
       bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
     }
+    syncComposerTimestamp?.();
   };
 
   const liveNotesNodes: Node[] = [];
@@ -345,7 +359,11 @@ function recordingBanner(
       liveNoteDraftSeconds = null;
       liveNoteStatus = '';
       liveNoteStatusError = false;
+      liveNotesCopyOpSeq += 1;
     }
+
+    const lang = popupLang();
+    const initialDisabled = liveNoteBusy || stopping || pauseBusy;
 
     const statusEl = h(
       'p',
@@ -358,6 +376,33 @@ function recordingBanner(
       },
       liveNoteStatus,
     );
+    const notesCountEl = h('span', { id: 'rec-notes-count', class: 'rec-notes-count' });
+    const copyNotesBtn = h(
+      'button',
+      {
+        id: 'rec-notes-copy',
+        type: 'button',
+        class: 'btn-ghost btn-xs',
+        'aria-label': T.recNotesCopyLabel,
+      },
+      T.recNotesCopy,
+    ) as HTMLButtonElement;
+    const notesHeaderEl = h(
+      'div',
+      {
+        id: 'rec-notes-header',
+        class: 'rec-notes-header',
+        hidden: liveNotesEntries.length === 0,
+      },
+      notesCountEl,
+      copyNotesBtn,
+    );
+    const syncNotesHeader = (entries: readonly LiveNoteSessionEntry[]) => {
+      notesHeaderEl.hidden = entries.length === 0;
+      notesCountEl.textContent = T.recNotesCount.replace('{count}', String(entries.length));
+    };
+    syncNotesHeader(liveNotesEntries);
+
     const listEl = h('ul', {
       id: 'rec-notes-list',
       class: 'rec-notes-list',
@@ -366,13 +411,34 @@ function recordingBanner(
     });
     renderLiveNoteList(listEl, liveNotesEntries);
 
+    const timestampEl = h('span', {
+      id: 'rec-note-timestamp',
+      class: 'rec-note-timestamp',
+      'data-frozen': liveNoteDraftSeconds !== null ? 'true' : 'false',
+    });
+    const tagButtons = LIVE_NOTE_QUICK_TAGS.map((tag) => {
+      const btn = h(
+        'button',
+        {
+          id: tag.elementId,
+          type: 'button',
+          class: 'rec-tag-chip',
+          'aria-pressed': 'false',
+          disabled: initialDisabled,
+        },
+        tag.labels[lang],
+      ) as HTMLButtonElement;
+      return { tag, el: btn };
+    });
+
     const noteInput = h('input', {
       id: 'rec-note-input',
       type: 'text',
       maxlength: String(LIVE_NOTE_TEXT_MAX),
       value: liveNoteDraftText,
-      disabled: liveNoteBusy || stopping,
+      disabled: initialDisabled,
       'aria-label': T.recQuickNoteLabel,
+      'aria-describedby': 'rec-note-timestamp',
       placeholder: T.recQuickNotePlaceholder,
     }) as HTMLInputElement;
     const saveBtn = h(
@@ -381,7 +447,7 @@ function recordingBanner(
         id: 'rec-note-save',
         type: 'button',
         class: 'btn-secondary btn-sm',
-        disabled: liveNoteBusy || stopping,
+        disabled: initialDisabled,
       },
       T.recQuickNoteSave,
     ) as HTMLButtonElement;
@@ -391,16 +457,40 @@ function recordingBanner(
         id: 'rec-bookmark',
         type: 'button',
         class: 'btn-secondary btn-sm btn-block',
-        disabled: liveNoteBusy || stopping,
+        disabled: initialDisabled,
       },
       T.recBookmark.replace('{time}', formatElapsedStamp(elapsedSecondsNow())),
     ) as HTMLButtonElement;
+
+    const syncTimestampBadge = () => {
+      const isFrozen = liveNoteDraftSeconds !== null;
+      const anchorSeconds = liveNoteDraftSeconds ?? elapsedSecondsNow();
+      const stamp = formatElapsedStamp(anchorSeconds);
+      timestampEl.textContent = stamp;
+      timestampEl.setAttribute('data-frozen', isFrozen ? 'true' : 'false');
+      timestampEl.setAttribute(
+        'title',
+        (isFrozen ? T.recNoteTimestampFrozenTitle : T.recNoteTimestampTitle).replace('{time}', stamp),
+      );
+    };
+    syncComposerTimestamp = syncTimestampBadge;
+
+    const syncNoteComposerUi = () => {
+      syncTimestampBadge();
+      const activeTagId = detectLiveNoteQuickTagId(noteInput.value, lang);
+      for (const { tag, el } of tagButtons) {
+        el.setAttribute('aria-pressed', activeTagId === tag.id ? 'true' : 'false');
+      }
+    };
 
     const syncControlsDisabled = (busy: boolean) => {
       const disabled = busy || stopping || pauseBusy;
       if (bookmarkBtn) bookmarkBtn.disabled = disabled;
       noteInput.disabled = disabled;
       saveBtn.disabled = disabled;
+      for (const { el } of tagButtons) {
+        el.disabled = disabled;
+      }
     };
 
     const setStatus = (msg: string, isError: boolean) => {
@@ -411,8 +501,24 @@ function recordingBanner(
       statusEl.hidden = !msg;
     };
 
+    const copySessionNotes = async () => {
+      const payload = formatSessionLiveNotesForCopy(liveNotesEntries, T.recBookmarkLabel);
+      if (!payload) return;
+      const opSeq = ++liveNotesCopyOpSeq;
+      const targetMeetingId = recording.meetingId;
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(payload);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      if (opSeq !== liveNotesCopyOpSeq || liveNotesMeetingId !== targetMeetingId || !statusEl.isConnected) return;
+      setStatus(copied ? T.recNotesCopied : T.recNotesCopyFailed, !copied);
+    };
+
     const submitAppend = async (isBookmark: boolean) => {
-      if (liveNoteBusy || stopping) return;
+      if (liveNoteBusy || stopping || pauseBusy) return;
       const cleanText = isBookmark ? '' : cleanQuickNoteText(noteInput.value);
       if (!isBookmark && !cleanText) return;
       const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
@@ -440,10 +546,12 @@ function recordingBanner(
         }
         liveNotesEntries = nextEntries;
         renderLiveNoteList(listEl, liveNotesEntries);
+        syncNotesHeader(liveNotesEntries);
         if (!isBookmark) {
           liveNoteDraftText = '';
           liveNoteDraftSeconds = null;
           noteInput.value = '';
+          syncNoteComposerUi();
         }
         setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
       } catch (error) {
@@ -454,12 +562,28 @@ function recordingBanner(
         liveNoteBusy = false;
         if (noteInput.isConnected) {
           syncControlsDisabled(false);
+          syncNoteComposerUi();
           if (!isBookmark) noteInput.focus();
         } else if (liveNotesMeetingId === recording.meetingId) {
           void render();
         }
       }
     };
+
+    for (const { tag, el } of tagButtons) {
+      el.addEventListener('click', () => {
+        if (liveNoteBusy || stopping || pauseBusy) return;
+        if (liveNoteDraftSeconds === null) {
+          liveNoteDraftSeconds = elapsedSecondsNow();
+        }
+        noteInput.value = applyLiveNoteQuickTagPrefix(noteInput.value, tag.id, lang);
+        liveNoteDraftText = noteInput.value;
+        syncNoteComposerUi();
+        noteInput.focus();
+        const end = noteInput.value.length;
+        noteInput.setSelectionRange?.(end, end);
+      });
+    }
 
     noteInput.addEventListener('input', () => {
       liveNoteDraftText = noteInput.value;
@@ -468,6 +592,7 @@ function recordingBanner(
       } else if (noteInput.value.trim().length === 0) {
         liveNoteDraftSeconds = null;
       }
+      syncNoteComposerUi();
     });
     noteInput.addEventListener('keydown', (ev: KeyboardEvent) => {
       if (ev.key === 'Enter') {
@@ -477,14 +602,28 @@ function recordingBanner(
     });
     saveBtn.addEventListener('click', () => void submitAppend(false));
     bookmarkBtn.addEventListener('click', () => void submitAppend(true));
+    copyNotesBtn.addEventListener('click', () => void copySessionNotes());
+
+    syncNoteComposerUi();
 
     liveNotesNodes.push(
       h(
         'div',
         { class: 'rec-notes', id: 'rec-notes' },
         bookmarkBtn,
+        h(
+          'div',
+          { class: 'rec-note-tools' },
+          h(
+            'div',
+            { class: 'rec-tag-chips', role: 'group', 'aria-label': T.recQuickTagGroupLabel },
+            ...tagButtons.map(({ el }) => el),
+          ),
+          timestampEl,
+        ),
         h('div', { class: 'rec-note-row' }, noteInput, saveBtn),
         statusEl,
+        notesHeaderEl,
         listEl,
       ),
     );
@@ -579,6 +718,7 @@ async function syncSessionLiveNotes(
     liveNoteDraftSeconds = null;
     liveNoteStatus = '';
     liveNoteStatusError = false;
+    liveNotesCopyOpSeq += 1;
   }
   liveNotesEntries = loaded;
 }
@@ -1915,13 +2055,121 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   });
   if (!accountKey) return [];
   const items = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
-  if (items.length === 0) return [];
+  if (items.length === 0) {
+    recentFilter = 'all';
+    return [];
+  }
+  if (items.length < 2) {
+    recentFilter = 'all';
+  }
 
   onMount.push(() => {
     void refreshRecentMeetings(state, me, token, items, false);
     setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
   });
   const refreshing = recentRefreshingAccounts.has(accountKey);
+
+  const buildRecentItem = (item: RecentMeetingEntry): HTMLElement => {
+    const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
+    const timeText = formatRecentRecordedAt(item.recordedAtMs);
+    const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
+    const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
+    return h(
+      'li',
+      { class: 'recent-item', 'data-meeting-id': item.meetingId },
+      h(
+        'div',
+        { class: 'recent-main' },
+        h('span', { class: 'recent-title', title: item.title }, item.title),
+        h(
+          'div',
+          { class: 'recent-meta' },
+          h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
+          metaParts ? h('span', {}, metaParts) : null,
+        ),
+      ),
+      openUrl
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn-secondary btn-sm recent-open',
+              'aria-label': `${T.recentOpen}: ${item.title}`,
+              onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+            },
+            T.recentOpen,
+          )
+        : null,
+    );
+  };
+
+  const showFilters = items.length >= 2;
+  const counts = countRecentMeetings(items);
+  const initialVisible = filterRecentMeetings(items, recentFilter);
+
+  const listEl = h(
+    'ul',
+    { class: 'recent-list', id: 'recent-list', hidden: initialVisible.length === 0 },
+    ...initialVisible.map(buildRecentItem),
+  );
+  const emptyEl = h(
+    'p',
+    {
+      class: 'note recent-empty',
+      id: 'recent-empty',
+      role: 'status',
+      hidden: initialVisible.length > 0,
+    },
+    initialVisible.length === 0 ? T.recentFilterEmpty[recentFilter] : '',
+  );
+
+  const filterButtons = new Map<RecentMeetingFilterId, HTMLButtonElement>();
+  const applyFilter = (nextFilter: RecentMeetingFilterId) => {
+    recentFilter = nextFilter;
+    const visible = filterRecentMeetings(items, recentFilter);
+    listEl.replaceChildren(...visible.map(buildRecentItem));
+    listEl.hidden = visible.length === 0;
+    emptyEl.textContent = visible.length === 0 ? T.recentFilterEmpty[recentFilter] : '';
+    emptyEl.hidden = visible.length > 0;
+    for (const [id, btn] of filterButtons) {
+      const active = id === recentFilter;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.className = active ? 'recent-filter-pill is-active' : 'recent-filter-pill';
+    }
+  };
+
+  const filtersBar = showFilters
+    ? h(
+        'div',
+        {
+          class: 'recent-filters',
+          id: 'recent-filters',
+          role: 'group',
+          'aria-label': T.recentFiltersLabel,
+        },
+        ...RECENT_MEETING_FILTER_IDS.map((filterId) => {
+          const active = recentFilter === filterId;
+          const count = counts[filterId];
+          const label = T.recentFilters[filterId];
+          const btn = h(
+            'button',
+            {
+              type: 'button',
+              id: `recent-filter-${filterId}`,
+              class: active ? 'recent-filter-pill is-active' : 'recent-filter-pill',
+              'aria-pressed': active ? 'true' : 'false',
+              'aria-label': `${label} (${count})`,
+              'data-filter': filterId,
+              onclick: () => applyFilter(filterId),
+            },
+            h('span', { class: 'recent-filter-label' }, label),
+            h('span', { class: 'recent-filter-count', 'aria-hidden': 'true' }, String(count)),
+          ) as HTMLButtonElement;
+          filterButtons.set(filterId, btn);
+          return btn;
+        }),
+      )
+    : null;
 
   const recentToggle = h('button', {
     type: 'button',
@@ -1932,47 +2180,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   const recentBody = h(
     'div',
     { class: 'disclosure-grid', id: 'recent-meetings-body' },
-    h(
-      'div',
-      { class: 'disclosure-inner' },
-      h(
-        'ul',
-        { class: 'recent-list' },
-        ...items.map((item) => {
-          const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
-          const timeText = formatRecentRecordedAt(item.recordedAtMs);
-          const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
-          const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
-          return h(
-            'li',
-            { class: 'recent-item', 'data-meeting-id': item.meetingId },
-            h(
-              'div',
-              { class: 'recent-main' },
-              h('span', { class: 'recent-title', title: item.title }, item.title),
-              h(
-                'div',
-                { class: 'recent-meta' },
-                h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
-                metaParts ? h('span', {}, metaParts) : null,
-              ),
-            ),
-            openUrl
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'btn-secondary btn-sm recent-open',
-                    'aria-label': `${T.recentOpen}: ${item.title}`,
-                    onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
-                  },
-                  T.recentOpen,
-                )
-              : null,
-          );
-        }),
-      ),
-    ),
+    h('div', { class: 'disclosure-inner' }, filtersBar, listEl, emptyEl),
   );
   const recentCtrl = createPopupDisclosureController({
     toggle: recentToggle,
@@ -2153,6 +2361,7 @@ async function agendaView(
   const account = activeAccount(state);
   const orgSlug = account && account.orgId === me.orgId ? account.orgSlug : undefined;
 
+  const nowMs = Date.now();
   const agendaToggle = h('button', {
     type: 'button',
     class: 'btn-ghost btn-xs disclosure-toggle',
@@ -2171,13 +2380,22 @@ async function agendaView(
         ...next.events.map((event) => {
           const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
           const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
+          const countdown = formatAgendaCountdown(event.startsAt, event.endsAt, nowMs, T.agendaCountdown);
           return h(
             'li',
             { class: 'agenda-item' },
             h(
               'div',
               { class: 'agenda-event' },
-              h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
+              h(
+                'span',
+                { class: 'agenda-event-main' },
+                agendaLine(T.agendaLine, T.agendaUntitled, event),
+                countdown ? ' ' : null,
+                countdown
+                  ? h('span', { class: 'agenda-countdown', 'data-tone': countdown.tone }, countdown.label)
+                  : null,
+              ),
               h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
             ),
             prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
