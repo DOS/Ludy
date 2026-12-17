@@ -26,6 +26,7 @@ import {
   filterActiveUpcomingAgendaEvents,
   formatUpcomingEventTimeWindow,
   MEETING_TITLE_MAX,
+  nextUpcomingExpiryDelayMs,
   resolveUpcomingMeetingsCardState,
   sanitizeUpcomingAgendaList,
   UPCOMING_AGENDA_PREVIEW_LIMIT,
@@ -204,6 +205,8 @@ describe('Mobile Meetings Slice 3j upcoming calendar model normalization & forma
       AGENDA_3,
     ]);
     expect(filterActiveUpcomingAgendaEvents([ended, ongoing, upcoming])).toHaveLength(3);
+    expect(nextUpcomingExpiryDelayMs([ended, ongoing, upcoming], nowMs)).toBe(45 * 60_000 + 250);
+    expect(nextUpcomingExpiryDelayMs([ended], nowMs)).toBeNull();
 
     expect(agendaJoinUrlPlatformLabel('https://meet.google.com/abc-defg-hij')).toBe('Google Meet');
     expect(agendaJoinUrlPlatformLabel('https://zoom.us/j/123456789')).toBe('Zoom');
@@ -774,15 +777,17 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drain1.items[0]?.agendaId).toBeUndefined();
     expect(drain1.items[0]?.agendaLinkFailed).toBe(true);
 
-    // Case 2: existing serverMeetingId deleted on server (MEETING_NOT_FOUND) -> preserves agendaId for retry.
+    // Case 2: existing serverMeetingId deleted on server (MEETING_NOT_FOUND during media upload) -> never links agenda prematurely, preserves agendaId for retry.
     clearCaptureConfigCache();
     const kv2 = memoryStore();
     const store2 = createMeetingRecordingQueueStore(kv2);
-    let linkAttempt = 0;
     const linkedOnRetry: unknown[] = [];
     const { fn: fetchFn2 } = scriptedFetch({
       [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: false })],
-      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [jsonResponse(200, { fileId: FILE_1 })],
+      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [
+        jsonResponse(404, { code: 'MEETING_NOT_FOUND', message: 'Meeting gone' }),
+        jsonResponse(200, { fileId: FILE_1 }),
+      ],
     });
     const controller2 = createMeetingRecordingController({
       store: store2,
@@ -793,10 +798,6 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
             create: async () => ({ meetingId: MEETING_1 }),
             agenda: {
               link: async (payload: unknown) => {
-                linkAttempt += 1;
-                if (linkAttempt === 1) {
-                  throw Object.assign(new Error('gone'), { code: 'MEETING_NOT_FOUND', status: 404 });
-                }
                 linkedOnRetry.push(payload);
                 return payload;
               },
@@ -838,13 +839,15 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     }));
 
     const firstFail = await controller2.drain(SCOPE);
+    expect(linkedOnRetry).toHaveLength(0);
     expect(firstFail.items[0]?.status).toBe('failed');
     expect(firstFail.items[0]?.retryable).toBe(true);
     expect(firstFail.items[0]?.agendaId).toBe(AGENDA_2);
 
     const retried = await controller2.retryItem(SCOPE, firstFail.items[0]!.id, { isOffline: true });
     expect(retried[0]?.status).toBe('queued');
-    expect(retried[0]?.agendaLinked).toBeUndefined();
+    expect(retried[0]?.serverMeetingId).toBeNull();
+    expect(retried[0]?.serverFileId).toBeNull();
     const afterRetry = await controller2.drain(SCOPE, { force: true });
     expect(afterRetry.items[0]?.status).toBe('uploaded');
     expect(afterRetry.items[0]?.agendaId).toBeUndefined();
@@ -921,12 +924,14 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drainA.items[0]?.status).toBe('uploaded');
     expect(drainA.items[0]?.agendaId).toBeUndefined();
 
-    // (b) agenda.link 401 UNAUTHORIZED halts drain and keeps item queued with agendaId intact.
+    // (b) agenda.link 401 UNAUTHORIZED halts drain AFTER audio upload and preserves serverFileId + agendaId cleanly.
+    clearCaptureConfigCache();
     const kvB = memoryStore();
     const storeB = createMeetingRecordingQueueStore(kvB);
     let authKernelNotified = 0;
     const { fn: fetchFnB } = scriptedFetch({
       [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: false })],
+      [`${SERVER}/api/meetings/${MEETING_1}/media`]: [jsonResponse(200, { fileId: FILE_1 })],
     });
     const controllerB = createMeetingRecordingController({
       store: storeB,
@@ -975,6 +980,7 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drainB.stoppedReason).toBe('auth');
     expect(authKernelNotified).toBe(1);
     expect(drainB.items[0]?.status).toBe('queued');
+    expect(drainB.items[0]?.serverFileId).toBe(FILE_1);
     expect(drainB.items[0]?.agendaId).toBe(AGENDA_2);
 
     // (c) AGENDA_NOT_FOUND clears agendaId and still uploads audio cleanly.
@@ -1030,14 +1036,14 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     expect(drainC.items[0]?.status).toBe('uploaded');
     expect(drainC.items[0]?.agendaId).toBeUndefined();
 
-    // (d) Transient 503 on agenda.link stops as transient retry (preserving serverMeetingId and agendaId), then succeeds on retry and links agendaId cleanly.
+    // (d) Transient 503 on agenda.link after audio upload preserves serverMeetingId, serverFileId, and agendaId; retry skips BOTH meetings.create and /media upload and links agendaId cleanly.
     clearCaptureConfigCache();
     const kvD = memoryStore();
     const storeD = createMeetingRecordingQueueStore(kvD);
     let linkAttemptD = 0;
     const linkCallsD: unknown[] = [];
     let createCallsD = 0;
-    const { fn: fetchFnD } = scriptedFetch({
+    const { fn: fetchFnD, calls: fetchCallsD } = scriptedFetch({
       [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: false })],
       [`${SERVER}/api/meetings/${MEETING_1}/media`]: [jsonResponse(200, { fileId: FILE_1 })],
     });
@@ -1093,17 +1099,19 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     const failTransientLink = await controllerD.drain(SCOPE);
     expect(failTransientLink.items[0]?.status).toBe('queued');
     expect(failTransientLink.items[0]?.serverMeetingId).toBe(MEETING_1);
+    expect(failTransientLink.items[0]?.serverFileId).toBe(FILE_1);
     expect(failTransientLink.items[0]?.agendaId).toBe(AGENDA_1);
 
     const finishRetry = await controllerD.drain(SCOPE, { force: true });
     expect(createCallsD).toBe(1);
+    expect(fetchCallsD.filter((c) => c.url.endsWith('/media'))).toHaveLength(1);
     expect(linkCallsD).toEqual([{ agendaId: AGENDA_1, meetingId: MEETING_1 }]);
     expect(finishRetry.uploadedCount).toBe(1);
     expect(finishRetry.items[0]?.status).toBe('uploaded');
     expect(finishRetry.items[0]?.agendaId).toBeUndefined();
     expect(finishRetry.items[0]?.agendaLinkFailed).toBeUndefined();
 
-    // (e) agenda.link succeeds BEFORE audio upload hits transient 503 -> retains agendaId and marks agendaLinked: true on queued item so duplicate Record CTA stays disabled; retry skips agenda.link and strips both on uploaded.
+    // (e) Audio upload hits transient 503 BEFORE agenda.link -> calendar event is NEVER prematurely linked; retry completes media upload, links agendaId once, and clears agendaId on uploaded.
     clearCaptureConfigCache();
     const kvE = memoryStore();
     const storeE = createMeetingRecordingQueueStore(kvE);
@@ -1138,7 +1146,7 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
     await controllerE.enqueue(
       SCOPE,
       {
-        title: 'Họp đã gắn chờ audio',
+        title: 'Họp chờ tải audio trước khi gắn lịch',
         language: 'vi',
         visibility: 'attendees',
         consentMethod: 'told_at_start',
@@ -1157,18 +1165,18 @@ describe('Mobile Meetings Slice 3j one-tap record prefill & active-recording ove
       { isOffline: true },
     );
 
-    const linkedThenMediaFail = await controllerE.drain(SCOPE);
-    expect(linkCallsE).toEqual([{ agendaId: AGENDA_2, meetingId: MEETING_1 }]);
-    expect(linkedThenMediaFail.items[0]?.status).toBe('queued');
-    expect(linkedThenMediaFail.items[0]?.agendaLinked).toBe(true);
-    expect(linkedThenMediaFail.items[0]?.agendaId).toBe(AGENDA_2);
+    const mediaFailFirst = await controllerE.drain(SCOPE);
+    expect(linkCallsE).toHaveLength(0);
+    expect(mediaFailFirst.items[0]?.status).toBe('queued');
+    expect(mediaFailFirst.items[0]?.serverFileId).toBeNull();
+    expect(mediaFailFirst.items[0]?.agendaId).toBe(AGENDA_2);
 
     const finishMediaRetry = await controllerE.drain(SCOPE, { force: true });
-    expect(linkCallsE).toHaveLength(1);
+    expect(linkCallsE).toEqual([{ agendaId: AGENDA_2, meetingId: MEETING_1 }]);
     expect(finishMediaRetry.uploadedCount).toBe(1);
     expect(finishMediaRetry.items[0]?.status).toBe('uploaded');
+    expect(finishMediaRetry.items[0]?.serverFileId).toBe(FILE_1);
     expect(finishMediaRetry.items[0]?.agendaId).toBeUndefined();
-    expect(finishMediaRetry.items[0]?.agendaLinked).toBeUndefined();
   });
 });
 
@@ -1244,12 +1252,14 @@ describe('Mobile Meetings Slice 3j React Query cleanup, component wiring, access
     expect(listSource).toContain('upcomingAgendaQuery.data.enabled');
     expect(listSource).toContain('upcomingAgendaQuery.data.events.length > 0');
     expect(listSource).toContain("qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] })");
-    expect(listSource).toContain('linkedAgendaQueueIdsRef');
+    expect(listSource).toContain('nextUpcomingExpiryDelayMs');
+    expect(listSource).toContain('agendaClockMs');
 
-    // RecordMeetingScreen: prefill uses resolveRecordPrefillDraft, consumedPrefillRef guard, hides unlink when active, and propagates agendaId cleanly.
+    // RecordMeetingScreen: prefill uses resolveRecordPrefillDraft, consumedPrefillRef + titleDirtyRef guards, hides unlink when active, and propagates agendaId cleanly.
     expect(recordSource).toContain('resolveRecordPrefillDraft');
     expect(recordSource).toContain('resetFormAfterSave');
     expect(recordSource).toContain('titleRef.current');
+    expect(recordSource).toContain('titleDirtyRef');
     expect(recordSource).toContain('pendingAgendaIdRef.current');
     expect(recordSource).toContain('consumedPrefillRef');
     expect(recordSource).toContain('activeMetaHere === null && busyAction === null');

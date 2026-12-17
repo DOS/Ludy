@@ -917,6 +917,28 @@ export function filterActiveUpcomingAgendaEvents(
   });
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * Returns milliseconds until the earliest upcoming or ongoing event ends (clamped for 32-bit timers),
+ * or null when no event has a future end timestamp.
+ */
+export function nextUpcomingExpiryDelayMs(
+  events: readonly UpcomingAgendaEvent[],
+  nowMs: number,
+): number | null {
+  if (!Number.isFinite(nowMs)) return null;
+  let earliestEndMs = Number.POSITIVE_INFINITY;
+  for (const event of events) {
+    const endMs = Date.parse(event.endsAt);
+    if (!Number.isNaN(endMs) && endMs > nowMs && endMs < earliestEndMs) {
+      earliestEndMs = endMs;
+    }
+  }
+  if (!Number.isFinite(earliestEndMs)) return null;
+  return Math.min(Math.max(1, earliestEndMs - nowMs + 250), MAX_TIMER_DELAY_MS);
+}
+
 /**
  * Formats an upcoming calendar event's localized start/end window without em or en dashes.
  */

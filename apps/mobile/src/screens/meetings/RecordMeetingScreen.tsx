@@ -327,6 +327,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const uploadedIdsRef = useRef<Set<string>>(new Set());
   const titleRef = useRef(title);
   titleRef.current = title;
+  const titleDirtyRef = useRef(false);
   const pendingAgendaIdRef = useRef(pendingAgendaId);
   pendingAgendaIdRef.current = pendingAgendaId;
   const lastHandledPrefillRef = useRef<RecordMeetingPrefill | null | undefined>(props.initialPrefill);
@@ -338,6 +339,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (prevTenantScopeRef.current !== tenantScopeKey) {
       prevTenantScopeRef.current = tenantScopeKey;
       if (activeStore.get() === null) {
+        titleDirtyRef.current = false;
         setTitle('');
         setPendingAgendaId(null);
       }
@@ -346,27 +348,27 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   useEffect(() => {
     if (!props.initialPrefill) {
-      lastHandledPrefillRef.current = null;
-      consumedPrefillRef.current = null;
       return;
     }
     if (lastHandledPrefillRef.current !== props.initialPrefill) {
       lastHandledPrefillRef.current = props.initialPrefill;
-      const hasLive = activeStore.get() !== null;
-      const isBusy =
-        recorderStatus.state === 'recording' ||
-        recorderStatus.state === 'paused' ||
-        busyAction !== null;
-      const resolved = resolveRecordPrefillDraft({
-        hasActiveRecording: hasLive,
-        isRecorderBusy: isBusy,
-        currentTitle: titleRef.current,
-        currentAgendaId: pendingAgendaIdRef.current,
-        prefill: props.initialPrefill,
-      });
-      if (resolved.applied) {
-        setTitle(resolved.title);
-        setPendingAgendaId(resolved.agendaId);
+      if (!titleDirtyRef.current) {
+        const hasLive = activeStore.get() !== null;
+        const isBusy =
+          recorderStatus.state === 'recording' ||
+          recorderStatus.state === 'paused' ||
+          busyAction !== null;
+        const resolved = resolveRecordPrefillDraft({
+          hasActiveRecording: hasLive,
+          isRecorderBusy: isBusy,
+          currentTitle: titleRef.current,
+          currentAgendaId: pendingAgendaIdRef.current,
+          prefill: props.initialPrefill,
+        });
+        if (resolved.applied) {
+          setTitle(resolved.title);
+          setPendingAgendaId(resolved.agendaId);
+        }
       }
     }
     if (consumedPrefillRef.current !== props.initialPrefill) {
@@ -657,6 +659,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   function resetFormAfterSave() {
+    titleDirtyRef.current = false;
     setTitle('');
     setPendingAgendaId(null);
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
@@ -1068,7 +1071,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             <TextInput
               accessibilityLabel={t('meetings.record.meetingTitleLabel')}
               value={title}
-              onChangeText={setTitle}
+              onChangeText={(nextTitle) => {
+                titleDirtyRef.current = true;
+                setTitle(nextTitle);
+              }}
               maxLength={MEETING_TITLE_MAX}
               placeholder={t('meetings.record.meetingTitlePlaceholder')}
               placeholderTextColor={palette.muted}

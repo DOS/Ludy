@@ -23,6 +23,7 @@ export interface UpcomingMeetingsCardProps {
   locale: Locale;
   isRecordingActive: boolean;
   pendingAgendaIds?: ReadonlySet<string>;
+  nowMs?: number;
   onOpenMeeting: (meetingId: string) => void;
   onRecordEvent: (event: UpcomingAgendaEvent) => void;
 }
@@ -35,6 +36,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
     locale,
     isRecordingActive,
     pendingAgendaIds,
+    nowMs,
     onOpenMeeting,
     onRecordEvent,
   } = props;
@@ -48,7 +50,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
     isRecordingActive,
     expanded,
     pendingAgendaIds,
-    nowMs: Date.now(),
+    ...(nowMs !== undefined ? { nowMs } : {}),
   });
 
   if (cardState.visibleEvents.length === 0) {

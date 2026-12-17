@@ -513,6 +513,7 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
+    onMediaUploaded?: (meetingId: string, fileId: string) => Promise<void>;
     onAgendaLinked?: (status: 'linked' | 'skipped') => Promise<void>;
     onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },
@@ -536,31 +537,33 @@ export async function uploadMeetingRecordingToServer(
     return { ok: false, kind: 'transient', code: 'NO_TOKEN', retryAfterSeconds: null };
   }
 
+  const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
+  let fileId = isValidUuid(input.item.serverFileId) ? input.item.serverFileId.toLowerCase() : null;
   const useStreamUri = !input.memoryBytes && canStreamLocalAudioUri(input.item, deps.streamLocalFileInFormData);
   let audioBytes: Uint8Array | null = null;
   let audioSizeBytes = input.item.sizeBytes;
-  if (useStreamUri) {
-    if (audioSizeBytes <= 0) {
-      return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
+  if (!fileId) {
+    if (useStreamUri) {
+      if (audioSizeBytes <= 0) {
+        return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
+      }
+      if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
+        return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
+      }
+    } else {
+      const loaded = await resolveAudioBytes(input.item, input.memoryBytes, deps.blobPort);
+      if (!loaded.ok) {
+        return { ok: false, kind: 'permanent', code: loaded.code, retryAfterSeconds: null };
+      }
+      audioBytes = loaded.bytes;
+      audioSizeBytes = loaded.bytes.byteLength;
     }
-    if (audioSizeBytes > MAX_MEETING_AUDIO_BYTES) {
-      return { ok: false, kind: 'permanent', code: 'TOO_LARGE', retryAfterSeconds: null };
-    }
-  } else {
-    const loaded = await resolveAudioBytes(input.item, input.memoryBytes, deps.blobPort);
-    if (!loaded.ok) {
-      return { ok: false, kind: 'permanent', code: loaded.code, retryAfterSeconds: null };
-    }
-    audioBytes = loaded.bytes;
-    audioSizeBytes = loaded.bytes.byteLength;
   }
 
-  const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
-  const needsAgendaLink = pendingAgendaId !== null && input.item.agendaLinked !== true;
   let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
   const client =
-    !meetingId || needsAgendaLink || remainingNotes.length > 0
+    !meetingId || pendingAgendaId !== null || remainingNotes.length > 0
       ? deps.createClient(origin, input.scope.orgSlug, token)
       : null;
 
@@ -584,36 +587,6 @@ export async function uploadMeetingRecordingToServer(
 
   if (!meetingId) {
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
-  }
-
-  if (pendingAgendaId && needsAgendaLink) {
-    const linkAgenda = client?.meetings?.agenda?.link;
-    if (typeof linkAgenda === 'function') {
-      if (input.isActive && !input.isActive()) {
-        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
-      }
-      try {
-        await linkAgenda({ agendaId: pendingAgendaId, meetingId });
-        await input.onAgendaLinked?.('linked');
-      } catch (error) {
-        const classified = classifyRpcError(error, deps.onKernelError);
-        if (
-          classified.kind === 'auth' ||
-          classified.kind === 'mfa' ||
-          classified.kind === 'transient' ||
-          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF') ||
-          (classified.kind === 'permanent' && classified.code === 'MEETING_NOT_FOUND')
-        ) {
-          return classified;
-        }
-        // Best-effort link matching Web: permanent calendar/link conflicts (e.g. AGENDA_EVENT_LINKED 409,
-        // AGENDA_NOT_FOUND 404) mark the link as skipped so audio upload never gets blocked while the
-        // completed queue card surfaces feedback to the user; transient/auth errors return above to retry.
-        await input.onAgendaLinked?.('skipped');
-      }
-    } else {
-      await input.onAgendaLinked?.('skipped');
-    }
   }
 
   if (remainingNotes.length > 0) {
@@ -650,57 +623,98 @@ export async function uploadMeetingRecordingToServer(
     }
   }
 
-  if (input.isActive && !input.isActive()) {
-    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  if (!fileId) {
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+
+    const headers: Record<string, string> = {
+      ...requestHeaders(token, input.scope.orgSlug),
+      'x-idempotency-key': input.item.idempotencyKey,
+    };
+
+    const getServerConfig =
+      deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
+    const serverConfig = await getServerConfig(origin);
+
+    let mediaOutcome: MeetingRecordingUploadOutcome;
+    if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
+      mediaOutcome = await uploadStagedAudio({
+        origin,
+        headers,
+        meetingId,
+        item: input.item,
+        bytes: audioBytes,
+        streamLocalFileInFormData: useStreamUri,
+        fetchFn: deps.fetchFn,
+        onKernelError: deps.onKernelError,
+      });
+    } else {
+      const direct = await uploadDirectAudio({
+        origin,
+        headers,
+        meetingId,
+        item: input.item,
+        bytes: audioBytes,
+        streamLocalFileInFormData: useStreamUri,
+        fetchFn: deps.fetchFn,
+        onKernelError: deps.onKernelError,
+      });
+
+      if ('retryWithStaged' in direct) {
+        mediaOutcome = await uploadStagedAudio({
+          origin,
+          headers,
+          meetingId,
+          item: input.item,
+          bytes: audioBytes,
+          streamLocalFileInFormData: useStreamUri,
+          fetchFn: deps.fetchFn,
+          onKernelError: deps.onKernelError,
+        });
+      } else {
+        mediaOutcome = direct;
+      }
+    }
+
+    if (!mediaOutcome.ok) {
+      return mediaOutcome;
+    }
+
+    fileId = mediaOutcome.fileId;
+    await input.onMediaUploaded?.(meetingId, fileId);
   }
 
-  const headers: Record<string, string> = {
-    ...requestHeaders(token, input.scope.orgSlug),
-    'x-idempotency-key': input.item.idempotencyKey,
-  };
-
-  const getServerConfig =
-    deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
-  const serverConfig = await getServerConfig(origin);
-
-  if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
-    return uploadStagedAudio({
-      origin,
-      headers,
-      meetingId,
-      item: input.item,
-      bytes: audioBytes,
-      streamLocalFileInFormData: useStreamUri,
-      fetchFn: deps.fetchFn,
-      onKernelError: deps.onKernelError,
-    });
+  // Link the calendar event only AFTER audio bytes have uploaded safely so failed/discarded
+  // audio uploads never leave the calendar event attached to an audio-less empty meeting.
+  if (pendingAgendaId) {
+    const linkAgenda = client?.meetings?.agenda?.link;
+    if (typeof linkAgenda === 'function') {
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      try {
+        await linkAgenda({ agendaId: pendingAgendaId, meetingId });
+        await input.onAgendaLinked?.('linked');
+      } catch (error) {
+        const classified = classifyRpcError(error, deps.onKernelError);
+        if (
+          classified.kind === 'auth' ||
+          classified.kind === 'mfa' ||
+          classified.kind === 'transient' ||
+          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF') ||
+          (classified.kind === 'permanent' && classified.code === 'MEETING_NOT_FOUND')
+        ) {
+          return classified;
+        }
+        await input.onAgendaLinked?.('skipped');
+      }
+    } else {
+      await input.onAgendaLinked?.('skipped');
+    }
   }
 
-  const direct = await uploadDirectAudio({
-    origin,
-    headers,
-    meetingId,
-    item: input.item,
-    bytes: audioBytes,
-    streamLocalFileInFormData: useStreamUri,
-    fetchFn: deps.fetchFn,
-    onKernelError: deps.onKernelError,
-  });
-
-  if ('retryWithStaged' in direct) {
-    return uploadStagedAudio({
-      origin,
-      headers,
-      meetingId,
-      item: input.item,
-      bytes: audioBytes,
-      streamLocalFileInFormData: useStreamUri,
-      fetchFn: deps.fetchFn,
-      onKernelError: deps.onKernelError,
-    });
-  }
-
-  return direct;
+  return { ok: true, meetingId, fileId };
 }
 
 export type EnqueueMeetingRecordingResult =
@@ -948,6 +962,28 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 writeOpts(scope, startEpoch),
               );
             },
+            onMediaUploaded: async (uploadedMeetingId, uploadedFileId) => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (!target || (target.serverMeetingId === uploadedMeetingId && target.serverFileId === uploadedFileId)) {
+                    return { items: current, write: false, result: undefined };
+                  }
+                  return {
+                    items: current.map((i) =>
+                      i.id === itemId
+                        ? { ...i, serverMeetingId: uploadedMeetingId, serverFileId: uploadedFileId, updatedAt: deps.now() }
+                        : i,
+                    ),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
             onAgendaLinked: async (linkStatus) => {
               if (!isActive(scope, startEpoch)) return;
               await deps.store.update(
@@ -957,20 +993,16 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                   if (!target) {
                     return { items: current, write: false, result: undefined };
                   }
+                  const { agendaId: _clearedAgenda, agendaLinkFailed: _clearedFailed, ...rest } = target;
                   if (linkStatus === 'linked') {
-                    if (target.agendaLinked === true && target.agendaLinkFailed !== true) {
-                      return { items: current, write: false, result: undefined };
-                    }
-                    const { agendaLinkFailed: _clearedFailed, ...rest } = target;
                     return {
                       items: current.map((i) =>
-                        i.id === itemId ? { ...rest, agendaLinked: true, updatedAt: deps.now() } : i,
+                        i.id === itemId ? { ...rest, updatedAt: deps.now() } : i,
                       ),
                       write: true,
                       result: undefined,
                     };
                   }
-                  const { agendaId: _clearedAgenda, agendaLinked: _clearedLinked, ...rest } = target;
                   return {
                     items: current.map((i) =>
                       i.id === itemId ? { ...rest, agendaLinkFailed: true, updatedAt: deps.now() } : i,
@@ -1030,7 +1062,6 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
               const {
                 pendingNotes: _clearedNotes,
                 agendaId: _clearedAgenda,
-                agendaLinked: _clearedLinked,
                 ...rest
               } = target;
               const updated: QueuedMeetingRecording = {
@@ -1335,13 +1366,12 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (!target || target.status === 'uploaded' || target.status === 'uploading') {
             return { items: current, write: false, result: undefined };
           }
-          // After "the meeting is gone", the retry starts over: no meeting id, and a new create key (the old one would return the same erased meeting for 7 days).
+          // After "the meeting is gone", the retry starts over: no meeting id, no uploaded file id, and a new create key (the old one would return the same erased meeting for 7 days).
           const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
-          const { agendaLinked: _resetLinked, agendaLinkFailed: _resetFailed, ...baseTarget } = target;
-          const base = startOver ? baseTarget : target;
+          const { agendaLinkFailed: _resetFailed, ...baseTarget } = target;
           const updated: QueuedMeetingRecording = {
-            ...base,
-            ...(startOver ? { serverMeetingId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
+            ...baseTarget,
+            ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
             status: 'queued',
             attempts: 0,
             nextRetryAt: null,

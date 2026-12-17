@@ -71,6 +71,7 @@ import {
   mergeSearchHitPages,
   nextMeetingCursor,
   nextTranscriptSearchOffset,
+  nextUpcomingExpiryDelayMs,
   normalizeMeetingSearchQuery,
   resolveMeetingsListAccessState,
   safeMeetingErrorKey,
@@ -157,6 +158,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
+  const [agendaClockMs, setAgendaClockMs] = useState(() => Date.now());
 
   const mountedRef = useRef(true);
   const debouncedQueryRef = useRef('');
@@ -165,7 +167,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
   const uploadedQueueIdsRef = useRef<Set<string>>(new Set());
-  const linkedAgendaQueueIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -200,7 +201,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setRecordPrefill(null);
     setPendingAgendaIds(new Set());
     uploadedQueueIdsRef.current.clear();
-    linkedAgendaQueueIdsRef.current.clear();
+    setAgendaClockMs(Date.now());
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
@@ -285,13 +286,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       setPendingUploadCount(0);
       setPendingAgendaIds(new Set());
       uploadedQueueIdsRef.current.clear();
-      linkedAgendaQueueIdsRef.current.clear();
       return;
     }
     let cancelled = false;
     let initialized = false;
     uploadedQueueIdsRef.current.clear();
-    linkedAgendaQueueIdsRef.current.clear();
     const syncCount = () => {
       void meetingRecordingController.load(recordingScope).then((items) => {
         if (cancelled) return;
@@ -299,18 +298,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         setPendingUploadCount(pending);
         const queuedAgenda = new Set<string>();
         let sawNewUpload = false;
-        let sawNewAgendaLink = false;
         for (const item of items) {
           if ((item.status === 'queued' || item.status === 'uploading') && item.agendaId) {
             queuedAgenda.add(item.agendaId.toLowerCase());
-          }
-          if (item.agendaLinked === true) {
-            if (!initialized) {
-              linkedAgendaQueueIdsRef.current.add(item.id);
-            } else if (!linkedAgendaQueueIdsRef.current.has(item.id)) {
-              linkedAgendaQueueIdsRef.current.add(item.id);
-              sawNewAgendaLink = true;
-            }
           }
           if (item.status === 'uploaded') {
             if (!initialized) {
@@ -323,11 +313,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         }
         initialized = true;
         setPendingAgendaIds(queuedAgenda);
-        if (sawNewUpload) {
-          handleRecordingUploaded();
-        } else if (sawNewAgendaLink) {
-          void qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] });
-        }
+        if (sawNewUpload) handleRecordingUploaded();
       });
     };
     syncCount();
@@ -535,6 +521,48 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     }
   }, [qc, upcomingAgendaQueryKey, isReadOnly, listScopeBlocked]);
 
+  useEffect(() => {
+    if (upcomingAgendaQuery.isSuccess || (isActiveTab && !recordingOpen && !selectedMeetingId)) {
+      setAgendaClockMs(Date.now());
+    }
+  }, [upcomingAgendaQuery.isSuccess, upcomingAgendaQuery.dataUpdatedAt, isActiveTab, recordingOpen, selectedMeetingId]);
+
+  const upcomingEventsForExpiry = useMemo(
+    () =>
+      !isReadOnly &&
+      !listScopeBlocked &&
+      isActiveTab &&
+      subTab === 'meetings' &&
+      debouncedQuery === '' &&
+      !recordingOpen &&
+      !selectedMeetingId &&
+      upcomingAgendaQuery.isSuccess &&
+      upcomingAgendaQuery.data.enabled
+        ? filterActiveUpcomingAgendaEvents(upcomingAgendaQuery.data.events, agendaClockMs)
+        : [],
+    [
+      isReadOnly,
+      listScopeBlocked,
+      isActiveTab,
+      subTab,
+      debouncedQuery,
+      recordingOpen,
+      selectedMeetingId,
+      upcomingAgendaQuery.isSuccess,
+      upcomingAgendaQuery.data,
+      agendaClockMs,
+    ],
+  );
+
+  useEffect(() => {
+    const delayMs = nextUpcomingExpiryDelayMs(upcomingEventsForExpiry, agendaClockMs);
+    if (delayMs === null) return;
+    const timer = setTimeout(() => {
+      setAgendaClockMs(Date.now());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [upcomingEventsForExpiry, agendaClockMs]);
+
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -704,6 +732,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   }, [isBlocked]);
 
   function handleRefreshMeetings() {
+    setAgendaClockMs(Date.now());
     setChildRevocationReason(null);
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
@@ -726,6 +755,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (activeRecordingStore.get() !== null) return;
     if (event.meetingId) {
       handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    const endMs = Date.parse(event.endsAt);
+    if (!Number.isNaN(endMs) && endMs <= Date.now()) {
+      setAgendaClockMs(Date.now());
       return;
     }
     if (pendingAgendaIds.has(event.id.toLowerCase())) return;
@@ -910,7 +944,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       ? upcomingAgendaQuery.data
       : null;
   const activeUpcomingEvents = upcomingAgendaData
-    ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, Date.now())
+    ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, agendaClockMs)
     : [];
 
   return (
@@ -1015,6 +1049,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 locale={locale}
                 isRecordingActive={isRecordingActive}
                 pendingAgendaIds={pendingAgendaIds}
+                nowMs={agendaClockMs}
                 onOpenMeeting={handleOpenMeetingById}
                 onRecordEvent={handleRecordUpcomingEvent}
               />
