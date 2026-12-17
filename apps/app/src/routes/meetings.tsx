@@ -74,6 +74,7 @@ import {
 } from '../lib/transcript-file.ts';
 import {
   EMPTY_MEETING_FILTER,
+  clearOrgScopedMeetingFilters,
   countActiveMeetingFilters,
   entityChoicesOf,
   filterAndSortMeetings,
@@ -82,8 +83,10 @@ import {
   isMeetingsTab,
   labelChoicesOf,
   labelsByMeetingOf,
+  parseMeetingsFilterUrl,
   parseMeetingsTab,
   sliceMeetingRowBadges,
+  syncMeetingsFilterUrl,
   syncMeetingsTabUrl,
   type MeetingListFilter,
   type MeetingMediaFilter,
@@ -697,6 +700,7 @@ export function MeetingsPage() {
     }
   };
   const [initialLocation] = useState(readInitialLocation);
+  const [initialUrlState] = useState(() => parseMeetingsFilterUrl(initialLocation.search));
 
   // The weekly notice's mail and push open the page with ?tool=digest (#4967), and Vy deep-links open ?tool=ask. Any other value, or none, opens nothing.
   const [startTool] = useState<UtilityTool | null>(() => parseMeetingsTool(initialLocation.search));
@@ -715,6 +719,63 @@ export function MeetingsPage() {
   const revealedAskRef = useRef(false);
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
+  const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setFilter((cur) => clearOrgScopedMeetingFilters(cur));
+  }
+  const nonSearchSyncKey = (f: MeetingListFilter, s: MeetingSort): string =>
+    JSON.stringify([
+      f.status,
+      f.visibility,
+      f.media,
+      f.platform,
+      f.label,
+      f.partyId,
+      f.dealId,
+      f.projectId,
+      f.mineOnly,
+      f.hasOpenActions,
+      f.dateRange,
+      s,
+    ]);
+  const lastSyncedUrlRef = useRef<{ search: string; rest: string }>({
+    search: initialUrlState.filter.search.trim(),
+    rest: nonSearchSyncKey(initialUrlState.filter, initialUrlState.sort),
+  });
+  useEffect(() => {
+    const nextSearch = filter.search.trim();
+    const nextRest = nonSearchSyncKey(filter, sort);
+    const prev = lastSyncedUrlRef.current;
+    if (nextSearch === prev.search && nextRest === prev.rest) return;
+    const searchOnlyChange = nextRest === prev.rest && nextSearch !== '';
+    if (searchOnlyChange) {
+      let cancelled = false;
+      const timer = setTimeout(() => {
+        if (cancelled) return;
+        syncMeetingsFilterUrl({ filter, sort });
+        lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+      }, 150);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+    syncMeetingsFilterUrl({ filter, sort });
+    lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    return undefined;
+  }, [filter, sort]);
+  const flushSearchUrlSync = () => {
+    const nextSearch = filter.search.trim();
+    const nextRest = nonSearchSyncKey(filter, sort);
+    if (nextSearch !== lastSyncedUrlRef.current.search || nextRest !== lastSyncedUrlRef.current.rest) {
+      syncMeetingsFilterUrl({ filter, sort });
+      lastSyncedUrlRef.current = { search: nextSearch, rest: nextRest };
+    }
+  };
   useEffect(() => {
     const activateAskDeepLink = () => {
       setActiveTab('recorded');
@@ -748,6 +809,13 @@ export function MeetingsPage() {
       if (nextTool !== null) {
         setOpenedTools((prev) => (prev.has(nextTool) ? prev : new Set([...prev, nextTool])));
       }
+      const nextUrlState = parseMeetingsFilterUrl(nextSearch);
+      lastSyncedUrlRef.current = {
+        search: nextUrlState.filter.search.trim(),
+        rest: nonSearchSyncKey(nextUrlState.filter, nextUrlState.sort),
+      };
+      setFilter(nextUrlState.filter);
+      setSort(nextUrlState.sort);
       scrolledAskRef.current = false;
       revealedAskRef.current = false;
       const isAsk = nextTool === 'ask';
@@ -808,9 +876,6 @@ export function MeetingsPage() {
     if (value !== 'recorded') clearAskToolUrl();
     syncMeetingsTabUrl(value);
   };
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [filter, setFilter] = useState<MeetingListFilter>(EMPTY_MEETING_FILTER);
-  const [sort, setSort] = useState<MeetingSort>('started_desc');
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
@@ -857,6 +922,7 @@ export function MeetingsPage() {
 
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
+  const currentUserId = useQuery(orpc.me.get.queryOptions()).data?.userId ?? null;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const meetingsQuery = useQuery(orpc.meetings.list.queryOptions({ input: { limit: 200 } }));
@@ -922,7 +988,10 @@ export function MeetingsPage() {
   const listedMeetings = entityMatches ?? allMeetings;
   // The labels of the rows listed (each row carries its own): the entity filter's rows may not all be among the unfiltered list's.
   const labelsByMeeting = useMemo(() => labelsByMeetingOf(listedMeetings), [listedMeetings]);
-  const filteredMeetings = useMemo(() => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds), [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds]);
+  const filteredMeetings = useMemo(
+    () => filterAndSortMeetings(listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, { currentUserId }),
+    [listedMeetings, filter, sort, labelsByMeeting, entityMatchIds, currentUserId],
+  );
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
 
@@ -1241,6 +1310,7 @@ export function MeetingsPage() {
                     placeholder={t('searchPlaceholder')}
                     value={filter.search}
                     onChange={(e) => setFilter((cur) => ({ ...cur, search: e.target.value }))}
+                    onBlur={flushSearchUrlSync}
                     className="max-md:min-h-11"
                   />
                 </div>
@@ -1442,7 +1512,15 @@ export function MeetingsPage() {
                           size="sm"
                           className="max-md:min-h-11"
                           data-testid="meetings-filter-reset"
-                          onClick={() => setFilter((cur) => ({ ...EMPTY_MEETING_FILTER, search: cur.search }))}
+                          onClick={() =>
+                            setFilter((cur) => ({
+                              ...EMPTY_MEETING_FILTER,
+                              search: cur.search,
+                              mineOnly: cur.mineOnly,
+                              hasOpenActions: cur.hasOpenActions,
+                              dateRange: cur.dateRange,
+                            }))
+                          }
                         >
                           {t('filters.reset')}
                         </Button>
@@ -1465,9 +1543,6 @@ export function MeetingsPage() {
                   <NativeSelectOption value="duration_desc">{t('sort.durationDesc')}</NativeSelectOption>
                 </NativeSelect>
               }
-              hasActiveFilters={filterOrSearchActive}
-              onClearAll={() => setFilter(EMPTY_MEETING_FILTER)}
-              clearLabel={t('filters.reset')}
               activeChips={
                 activeChips.length > 0 && meetingsQuery.data !== undefined ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1488,6 +1563,70 @@ export function MeetingsPage() {
                 ) : undefined
               }
             />
+            <div
+              role="group"
+              aria-label={t('filters.quickTriageGroup')}
+              data-testid="meetings-quick-triage"
+              className="flex flex-wrap items-center gap-2"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={filter.mineOnly ? 'secondary' : 'outline'}
+                aria-pressed={filter.mineOnly}
+                className="max-md:min-h-11"
+                data-testid="meetings-preset-mine"
+                onClick={() => setFilter((cur) => ({ ...cur, mineOnly: !cur.mineOnly }))}
+              >
+                {t('filters.presetMine')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={filter.hasOpenActions ? 'secondary' : 'outline'}
+                aria-pressed={filter.hasOpenActions}
+                className="max-md:min-h-11"
+                data-testid="meetings-preset-open-actions"
+                onClick={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
+              >
+                {t('filters.presetOpenActions')}
+              </Button>
+              {(
+                [
+                  ['7d', 'filters.presetRange7d'],
+                  ['30d', 'filters.presetRange30d'],
+                  ['this_month', 'filters.presetRangeThisMonth'],
+                ] as const
+              ).map(([rangeKey, labelKey]) => {
+                const active = filter.dateRange === rangeKey;
+                return (
+                  <Button
+                    key={rangeKey}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'secondary' : 'outline'}
+                    aria-pressed={active}
+                    className="max-md:min-h-11"
+                    data-testid={`meetings-preset-range-${rangeKey}`}
+                    onClick={() => setFilter((cur) => ({ ...cur, dateRange: cur.dateRange === rangeKey ? 'all' : rangeKey }))}
+                  >
+                    {t(labelKey)}
+                  </Button>
+                );
+              })}
+              {filterOrSearchActive && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:min-h-11 text-muted-foreground hover:text-foreground"
+                  data-testid="meetings-quick-triage-reset"
+                  onClick={() => setFilter(EMPTY_MEETING_FILTER)}
+                >
+                  {t('filters.reset')}
+                </Button>
+              )}
+            </div>
             <p
               role="status"
               className={filterOrSearchActive && meetingsQuery.data !== undefined ? 'text-xs text-muted-foreground' : 'sr-only'}
