@@ -258,6 +258,7 @@ export const EXPORT_TABLES = {
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
+  'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },

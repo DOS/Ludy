@@ -19,7 +19,7 @@ import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote,
 import { CONVERSATION_INTENTS, ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpEnrichmentProposeExternal, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDossierAttachResearch, mcpEnrichmentProposeExternal, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -327,6 +327,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['shipmentId', 'status'],
       },
       project: (v) => pick(v, ['shipmentId', 'status']),
+    }),
+    tool({
+      name: 'ludy_crm_dossier_attach_research',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Attach cited public web research to a partner company dossier',
+      description: `Appends 1 to 10 cited public research findings (press, listed-company financials, funding rounds, corporate structure, or public legal filings) onto an existing partner company dossier (dossierId from an engage.dossier_requested wake event or ludy_crm_dossier_get). Every finding requires a public HTTPS sourceUrl, sourceName, title, summary, and category; never fabricate unlisted SME revenue or shareholder tables. Appended entries are stamped tainted: true and actorOrigin: "mcp", never modify deck claims or verified MST/website facts, and never write to CRM company cards directly (a person reviews and applies fields in Ludy). ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpDossierAttachResearch,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          dossierId: ID,
+          attachedCount: { type: 'integer' },
+          totalResearchCount: { type: 'integer' },
+          tainted: { enum: [true] },
+          actorOrigin: { enum: ['mcp'] },
+        },
+        required: ['dossierId', 'attachedCount', 'totalResearchCount', 'tainted', 'actorOrigin'],
+      },
+      project: (v) => pick(v, ['dossierId', 'attachedCount', 'totalResearchCount', 'tainted', 'actorOrigin']),
     }),
     tool({
       name: 'ludy_ads_campaign_draft_save',
