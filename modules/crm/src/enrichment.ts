@@ -38,6 +38,15 @@ import { isEnterpriseTaxCode, readTaxLookupCacheBatch, readTaxLookupSwitch } fro
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { emailDomainOf, taxCodesIn } from './company-suggest.ts';
 import {
+  extractDeterministicSignatureCandidates,
+  findSuppressedEmailSet,
+  foldCompanyKey,
+  type SignatureBookingInput,
+  type SignatureMessageInput,
+  type SignatureOrgCompanyRef,
+  type SignatureQuoteInput,
+} from './enrichment-signature.ts';
+import {
   extractDeterministicProfileCandidates,
   type ProfileSuggestBooking,
   type ProfileSuggestChannelIdentity,
@@ -50,6 +59,7 @@ const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const EMAIL_MAX_LENGTH = 254;
 const ADDRESS_MAX_LENGTH = 500;
+const COMPANY_NAME_MAX_LENGTH = 300;
 const COVERAGE_KIND_BATCH_CAP = 500;
 
 function isEmpty(value: string | null | undefined): boolean {
@@ -171,7 +181,7 @@ export interface EnrichmentAiSourceOutput {
 
 async function computePreviewBatch(
   ctx: QueryContext,
-  options: { kind: 'all' | 'person' | 'organization'; limit: number; includeDriftCheck?: boolean },
+  options: { kind: 'all' | 'person' | 'organization'; limit: number; includeDriftCheck?: boolean; partyId?: string },
 ): Promise<EnrichmentPreviewQueryResult> {
   const taxLookupEnabled = await readTaxLookupSwitch(ctx.trx, ctx.orgId);
 
@@ -179,6 +189,7 @@ async function computePreviewBatch(
     options.kind === 'all'
       ? sql`p.kind IN ('person', 'organization')`
       : sql`p.kind = ${options.kind}`;
+  const partyIdFilter = options.partyId ? sql`AND p.id = ${options.partyId}::uuid` : sql``;
 
   const driftMonitorFilter =
     options.includeDriftCheck === true && taxLookupEnabled
@@ -212,6 +223,7 @@ async function computePreviewBatch(
       OR p.company_id IS NULL
       OR NULLIF(pg_catalog.btrim(COALESCE(p.website, '')), '') IS NULL
       OR NULLIF(pg_catalog.btrim(COALESCE(p.job_title, '')), '') IS NULL
+      OR NULLIF(pg_catalog.btrim(COALESCE(p.tax_code, '')), '') IS NULL
       OR NULLIF(pg_catalog.btrim(COALESCE(p.address, '')), '') IS NULL
     ))
     OR (p.kind = 'organization' AND (
@@ -242,7 +254,17 @@ async function computePreviewBatch(
       AND p.erased_at IS NULL
       AND p.name <> ${ERASED_PARTY_NAME}
       AND ${kindFilter}
+      ${partyIdFilter}
       AND ${missingFilter}
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.mail_suppression ms
+        WHERE ms.org_id = p.org_id
+          AND ms.lifted_at IS NULL
+          AND ms.reason = 'erasure'
+          AND p.email IS NOT NULL
+          AND pg_catalog.btrim(p.email) <> ''
+          AND ms.to_hash = ludy_kernel.mail_address_hash(p.email)
+      )
     ORDER BY
       CASE WHEN EXISTS (
         SELECT 1 FROM ludy_crm.deal d
@@ -268,16 +290,48 @@ async function computePreviewBatch(
 
   const partyIds = partyRows.map((r) => r.id);
 
-  // Exclude parties that have erased contact points (PDPL erasure guard).
-  const { rows: erasedCpRows } = await sql<{ party_id: string }>`
-    SELECT DISTINCT cp.party_id
-    FROM ludy_kernel.contact_point cp
-    WHERE cp.org_id = ${ctx.orgId}::uuid
-      AND cp.party_id = ANY(${partyIds}::uuid[])
-      AND cp.erased_at IS NOT NULL
+  // Resolve duplicate clusters and exclude any canonical party whose cluster has PDPL erasure (party, contact_point, or mail_suppression reason = 'erasure').
+  const { rows: clusterRows } = await sql<{ id: string; canonical_id: string; erased: boolean }>`
+    SELECT
+      p.id,
+      COALESCE(p.duplicate_of, p.id) AS canonical_id,
+      (
+        p.erased_at IS NOT NULL
+        OR p.name = ${ERASED_PARTY_NAME}
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.contact_point cp
+          WHERE cp.org_id = p.org_id AND cp.party_id = p.id AND cp.erased_at IS NOT NULL
+        )
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.mail_suppression ms
+          WHERE ms.org_id = p.org_id
+            AND ms.lifted_at IS NULL
+            AND ms.reason = 'erasure'
+            AND (
+              (p.email IS NOT NULL AND pg_catalog.btrim(p.email) <> '' AND ms.to_hash = ludy_kernel.mail_address_hash(p.email))
+              OR EXISTS (
+                SELECT 1 FROM ludy_kernel.contact_point cpe
+                WHERE cpe.org_id = p.org_id
+                  AND cpe.party_id = p.id
+                  AND cpe.kind = 'email'
+                  AND ms.to_hash = ludy_kernel.mail_address_hash(cpe.value_norm)
+              )
+            )
+        )
+      ) AS erased
+    FROM ludy_kernel.party p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND (p.id = ANY(${partyIds}::uuid[]) OR p.duplicate_of = ANY(${partyIds}::uuid[]))
   `.execute(ctx.trx);
-  const erasedPartyIds = new Set(erasedCpRows.map((r) => r.party_id));
-  const activeParties = partyRows.filter((p) => !erasedPartyIds.has(p.id));
+
+  const erasedCanonicals = new Set<string>();
+  const clusterMemberToCanonical = new Map<string, string>();
+  for (const row of clusterRows) {
+    if (row.erased) erasedCanonicals.add(row.canonical_id);
+    clusterMemberToCanonical.set(row.id, row.canonical_id);
+  }
+
+  const activeParties = partyRows.filter((p) => !erasedCanonicals.has(p.id));
   if (activeParties.length === 0) {
     return {
       items: [],
@@ -287,6 +341,9 @@ async function computePreviewBatch(
     };
   }
   const activeIds = activeParties.map((p) => p.id);
+  const allLookupIds = [...clusterMemberToCanonical.entries()]
+    .filter(([, canon]) => !erasedCanonicals.has(canon))
+    .map(([memberId]) => memberId);
 
   // Verified contact points (email / phone) for human-verified protection flags.
   const { rows: verifiedCpRows } = await sql<{ party_id: string; kind: string }>`
@@ -348,7 +405,7 @@ async function computePreviewBatch(
       JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
       LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.party_id = ANY(${activeIds}::uuid[])
+        AND c.party_id = ANY(${allLookupIds}::uuid[])
         AND c.party_linked_by = 'person'
     ) ranked
     WHERE ranked.rn <= 10
@@ -357,10 +414,11 @@ async function computePreviewBatch(
   const identitiesByParty = new Map<string, ProfileSuggestChannelIdentity[]>();
   for (const c of convRows) {
     if (c.erased_at !== null || !c.external_user_id) continue;
-    let list = identitiesByParty.get(c.party_id);
+    const canonId = clusterMemberToCanonical.get(c.party_id) ?? c.party_id;
+    let list = identitiesByParty.get(canonId);
     if (!list) {
       list = [];
-      identitiesByParty.set(c.party_id, list);
+      identitiesByParty.set(canonId, list);
     }
     if (c.kind === 'email' && !c.sender_unverified) {
       list.push({ conversationId: c.id, sourceKind: 'email_sender', value: c.external_user_id });
@@ -369,54 +427,79 @@ async function computePreviewBatch(
     }
   }
 
-  // Batch load newest inbound messages per party (bounded to 10 per party).
+  // Batch load newest inbound messages per party (bounded to 10 per party, under caller RLS and erased-identity guard).
   const { rows: msgRows } = await sql<{
     party_id: string;
     id: string;
     conversation_id: string;
+    conversation_kind: string;
+    sender_unverified: boolean;
+    external_user_id: string | null;
     head: string;
     tail: string;
     body_len: number;
   }>`
-    SELECT ranked.party_id, ranked.id, ranked.conversation_id, ranked.head, ranked.tail, ranked.body_len
+    SELECT ranked.party_id, ranked.id, ranked.conversation_id, ranked.conversation_kind, ranked.sender_unverified, ranked.external_user_id, ranked.head, ranked.tail, ranked.body_len
     FROM (
       SELECT
         c.party_id,
         m.id,
         m.conversation_id,
-        pg_catalog.left(COALESCE(m.body, ''), 2000) AS head,
-        pg_catalog.right(COALESCE(m.body, ''), 1500) AS tail,
+        c.kind AS conversation_kind,
+        c.sender_unverified,
+        i.external_user_id,
+        pg_catalog.left(COALESCE(m.body, ''), 6000) AS head,
+        pg_catalog.right(COALESCE(m.body, ''), 2000) AS tail,
         pg_catalog.char_length(COALESCE(m.body, ''))::int AS body_len,
-        ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.id DESC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.sent_at DESC, m.id DESC) AS rn
       FROM ludy_kernel.conversation_message m
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
       LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
       WHERE c.org_id = ${ctx.orgId}::uuid
-        AND c.party_id = ANY(${activeIds}::uuid[])
+        AND c.party_id = ANY(${allLookupIds}::uuid[])
         AND c.party_linked_by = 'person'
         AND (i.id IS NULL OR i.erased_at IS NULL)
         AND m.direction = 'in'
         AND m.platform_removed_at IS NULL
+        AND m.hidden_at IS NULL
+        AND COALESCE(m.body, '') <> ''
     ) ranked
     WHERE ranked.rn <= 10
   `.execute(ctx.trx);
 
   const messagesByParty = new Map<string, ProfileSuggestMessage[]>();
+  const sigMessagesByParty = new Map<string, SignatureMessageInput[]>();
   for (const m of msgRows) {
-    let list = messagesByParty.get(m.party_id);
+    const canonId = clusterMemberToCanonical.get(m.party_id) ?? m.party_id;
+    let list = messagesByParty.get(canonId);
     if (!list) {
       list = [];
-      messagesByParty.set(m.party_id, list);
+      messagesByParty.set(canonId, list);
     }
     list.push({
       id: m.id,
       conversationId: m.conversation_id,
-      head: m.head,
-      tail: m.body_len > 2000 ? m.tail : '',
+      head: m.head.slice(0, 2000),
+      tail: m.body_len > 2000 ? m.tail.slice(-1500) : '',
+    });
+
+    let sigList = sigMessagesByParty.get(canonId);
+    if (!sigList) {
+      sigList = [];
+      sigMessagesByParty.set(canonId, sigList);
+    }
+    sigList.push({
+      id: m.id,
+      conversationId: m.conversation_id,
+      conversationKind: m.conversation_kind,
+      senderUnverified: m.sender_unverified,
+      externalUserId: m.external_user_id,
+      body: m.body_len > 6000 ? `${m.head}\n${m.tail}` : m.head,
     });
   }
 
-  // Batch load confirmed bookings visible to the caller (matching modules/crm/src/bookings.ts loadBookings scope).
+  // Batch load confirmed bookings visible to the caller (matching modules/crm/src/bookings.ts loadBookings scope)
+  // and org-owned quotes (accepted, sent, draft) for signature/document contact extraction (#9547).
   const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   const bookingAccessFilter = canReadAllOrgBookings(ctx)
     ? sql`true`
@@ -431,42 +514,82 @@ async function computePreviewBatch(
         )`
       : sql`false`;
 
-  const { rows: bookingRows } = await sql<{
-    party_id: string;
-    id: string;
-    title: string;
-    email: string | null;
-    phone: string | null;
-    note: string | null;
-  }>`
-    SELECT ranked.party_id, ranked.id, ranked.title, ranked.email, ranked.phone, ranked.note
-    FROM (
-      SELECT
-        b.party_id,
-        b.id,
-        et.title,
-        b.email,
-        b.phone,
-        b.note,
-        ROW_NUMBER() OVER (PARTITION BY b.party_id ORDER BY b.starts_at DESC, b.id DESC) AS rn
-      FROM ludy_crm.booking b
-      JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
-      LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
-      WHERE b.org_id = ${ctx.orgId}::uuid
-        AND b.party_id = ANY(${activeIds}::uuid[])
-        AND b.party_unverified = false
-        AND b.status = 'confirmed'
-        AND ${bookingAccessFilter}
-    ) ranked
-    WHERE ranked.rn <= 5
-  `.execute(ctx.trx);
+  const [{ rows: bookingRows }, { rows: quoteRows }] = await Promise.all([
+    sql<{
+      party_id: string;
+      id: string;
+      title: string;
+      visitor_name: string | null;
+      email: string | null;
+      phone: string | null;
+      note: string | null;
+    }>`
+      SELECT ranked.party_id, ranked.id, ranked.title, ranked.visitor_name, ranked.email, ranked.phone, ranked.note
+      FROM (
+        SELECT
+          b.party_id,
+          b.id,
+          et.title,
+          b.visitor_name,
+          b.email,
+          b.phone,
+          b.note,
+          ROW_NUMBER() OVER (PARTITION BY b.party_id ORDER BY b.starts_at DESC, b.id DESC) AS rn
+        FROM ludy_crm.booking b
+        JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
+        LEFT JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND b.party_id = ANY(${allLookupIds}::uuid[])
+          AND b.party_unverified = false
+          AND b.status = 'confirmed'
+          AND ${bookingAccessFilter}
+      ) ranked
+      WHERE ranked.rn <= 5
+    `.execute(ctx.trx),
+    sql<{
+      party_id: string;
+      id: string;
+      number: string | null;
+      status: string;
+      buyer_name: string | null;
+      buyer_tax_code: string | null;
+      buyer_address: string | null;
+      buyer_email: string | null;
+      remarks: string | null;
+    }>`
+      SELECT ranked.party_id, ranked.id, ranked.number, ranked.status, ranked.buyer_name, ranked.buyer_tax_code, ranked.buyer_address, ranked.buyer_email, ranked.remarks
+      FROM (
+        SELECT
+          q.party_id,
+          q.id,
+          q.number,
+          q.status,
+          q.buyer_name,
+          q.buyer_tax_code,
+          q.buyer_address,
+          q.buyer_email,
+          q.remarks,
+          ROW_NUMBER() OVER (
+            PARTITION BY q.party_id
+            ORDER BY CASE WHEN q.status = 'accepted' THEN 0 WHEN q.status = 'sent' THEN 1 ELSE 2 END, q.updated_at DESC, q.id DESC
+          ) AS rn
+        FROM ludy_crm.quote q
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND q.party_id = ANY(${allLookupIds}::uuid[])
+          AND q.status IN ('accepted', 'sent', 'draft')
+      ) ranked
+      WHERE ranked.rn <= 3
+    `.execute(ctx.trx),
+  ]);
 
   const bookingsByParty = new Map<string, ProfileSuggestBooking[]>();
+  const sigBookingsByParty = new Map<string, SignatureBookingInput[]>();
   for (const b of bookingRows) {
-    let list = bookingsByParty.get(b.party_id);
+    const canonId = clusterMemberToCanonical.get(b.party_id) ?? b.party_id;
+    let list = bookingsByParty.get(canonId);
     if (!list) {
       list = [];
-      bookingsByParty.set(b.party_id, list);
+      bookingsByParty.set(canonId, list);
     }
     list.push({
       id: b.id,
@@ -475,12 +598,47 @@ async function computePreviewBatch(
       phone: b.phone,
       note: b.note,
     });
+
+    let sigList = sigBookingsByParty.get(canonId);
+    if (!sigList) {
+      sigList = [];
+      sigBookingsByParty.set(canonId, sigList);
+    }
+    sigList.push({
+      id: b.id,
+      title: b.title,
+      visitorName: b.visitor_name,
+      email: b.email,
+      phone: b.phone,
+      note: b.note,
+    });
   }
 
-  // Load org companies for person -> company matching (email domain and written tax code).
+  const sigQuotesByParty = new Map<string, SignatureQuoteInput[]>();
+  for (const q of quoteRows) {
+    const canonId = clusterMemberToCanonical.get(q.party_id) ?? q.party_id;
+    let sigList = sigQuotesByParty.get(canonId);
+    if (!sigList) {
+      sigList = [];
+      sigQuotesByParty.set(canonId, sigList);
+    }
+    sigList.push({
+      id: q.id,
+      number: q.number,
+      status: q.status,
+      buyerName: q.buyer_name,
+      buyerTaxCode: q.buyer_tax_code,
+      buyerAddress: q.buyer_address,
+      buyerEmail: q.buyer_email,
+      remarks: q.remarks,
+    });
+  }
+
+  // Load org companies for person -> company matching (email domain, MST, and signature company names).
   const hasPersonsMissingCompany = activeParties.some((p) => p.kind === 'person' && p.company_id === null);
   const companiesByDomain = new Map<string, OrgCompanyRef>();
   const companiesByTaxBase = new Map<string, OrgCompanyRef>();
+  const sigOrgCompanies: SignatureOrgCompanyRef[] = [];
   if (hasPersonsMissingCompany) {
     const { rows: orgCompanies } = await sql<OrgCompanyRef>`
       SELECT p.id, p.name, p.email, p.website, p.tax_code
@@ -495,6 +653,13 @@ async function computePreviewBatch(
     `.execute(ctx.trx);
 
     for (const company of orgCompanies) {
+      sigOrgCompanies.push({
+        id: company.id,
+        name: company.name,
+        email: company.email,
+        website: company.website,
+        taxCode: company.tax_code,
+      });
       const eDomain = emailDomainOf(company.email);
       if (eDomain && !companiesByDomain.has(eDomain)) {
         companiesByDomain.set(eDomain, company);
@@ -512,6 +677,58 @@ async function computePreviewBatch(
       }
     }
   }
+
+  // Load taken tax codes in the org when any party is missing a tax code, plus suppressed email hashes across sources.
+  const takenTaxCodes = new Set<string>();
+  if (activeParties.some((p) => isEmpty(p.tax_code))) {
+    const { rows: taxRows } = await sql<{ tax_code: string }>`
+      SELECT p.tax_code
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.tax_code IS NOT NULL
+        AND pg_catalog.btrim(p.tax_code) <> ''
+    `.execute(ctx.trx);
+    for (const row of taxRows) {
+      const norm = normalizeTaxCode(row.tax_code);
+      if (norm) takenTaxCodes.add(norm);
+    }
+  }
+
+  const candidateEmailsToCheck = new Set<string>();
+  const collectEmailsFromText = (text: string | null | undefined) => {
+    if (!text) return;
+    for (const match of text.matchAll(/[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
+      candidateEmailsToCheck.add(match[0].toLowerCase());
+    }
+  };
+  for (const ids of identitiesByParty.values()) {
+    for (const i of ids) {
+      if (i.sourceKind === 'email_sender') collectEmailsFromText(i.value);
+    }
+  }
+  for (const msgs of sigMessagesByParty.values()) {
+    for (const m of msgs) {
+      collectEmailsFromText(m.externalUserId);
+      collectEmailsFromText(m.body);
+    }
+  }
+  for (const quotes of sigQuotesByParty.values()) {
+    for (const q of quotes) {
+      collectEmailsFromText(q.buyerEmail);
+      collectEmailsFromText(q.remarks);
+    }
+  }
+  for (const bookings of sigBookingsByParty.values()) {
+    for (const b of bookings) {
+      collectEmailsFromText(b.email);
+      collectEmailsFromText(b.note);
+    }
+  }
+  const suppressedEmails =
+    candidateEmailsToCheck.size > 0
+      ? await findSuppressedEmailSet(ctx, [...candidateEmailsToCheck])
+      : new Set<string>();
+  const effectiveExcludedEmails = [...new Set([...excludedEmails, ...suppressedEmails])];
 
   // Load cached Vietnam MST lookup entries for B2B organizations (both missing address and address drift monitor).
   const orgsWithEnterpriseTax = activeParties.filter(
@@ -569,6 +786,7 @@ async function computePreviewBatch(
         currentValue: currentFieldValue(candidate.field),
         proposedValue: candidate.proposedValue,
         ...(candidate.proposedLabel !== undefined ? { proposedLabel: candidate.proposedLabel } : {}),
+        ...(candidate.createCompany === true ? { createCompany: true } : {}),
         isHumanVerified: isFieldHumanVerified(candidate.field),
         tainted: true,
       });
@@ -592,24 +810,30 @@ async function computePreviewBatch(
       channelIdentities: identitiesByParty.get(party.id) ?? [],
       bookings: bookingsByParty.get(party.id) ?? [],
       messages: messagesByParty.get(party.id) ?? [],
-      excludedEmails,
+      excludedEmails: effectiveExcludedEmails,
       excludedDomains,
       excludedLocalTokens,
     });
 
+    // Tier 1: verified email / WhatsApp sender channel identities take precedence.
+    const deferredProfileFields: typeof profileResult.fields = [];
     for (const f of profileResult.fields) {
-      const mappedField = mapProfileFieldToEnrichmentField(f.field);
-      pushCandidate({
-        field: mappedField,
-        source: mapProfileSourceToEnrichmentSource(f.sourceKind),
-        sourceLabel: f.excerpt || f.value,
-        proposedValue: f.value,
-      });
+      if (f.sourceKind === 'email_sender' || f.sourceKind === 'whatsapp_sender') {
+        const mappedField = mapProfileFieldToEnrichmentField(f.field);
+        if (mappedField === 'email' && suppressedEmails.has(f.value.trim().toLowerCase())) continue;
+        pushCandidate({
+          field: mappedField,
+          source: mapProfileSourceToEnrichmentSource(f.sourceKind),
+          sourceLabel: f.excerpt || f.value,
+          proposedValue: f.value,
+        });
+      } else {
+        deferredProfileFields.push(f);
+      }
     }
 
-    // 2. First-party company suggestion for persons missing company_id.
+    // 2. First-party company suggestion for persons missing company_id (tax code / domain -> existing company).
     if (party.kind === 'person' && party.company_id === null) {
-      // 2a. Tax code written in person's inbound messages matching an org company.
       const msgs = messagesByParty.get(party.id) ?? [];
       let matchedCompany: { company: OrgCompanyRef; source: EnrichmentSource; label: string } | null = null;
       for (const m of msgs) {
@@ -624,7 +848,6 @@ async function computePreviewBatch(
         if (matchedCompany) break;
       }
 
-      // 2b. Person email domain matching an existing company in the org.
       if (!matchedCompany) {
         const personDomain = emailDomainOf(party.email);
         if (personDomain && !excludedDomains.includes(personDomain)) {
@@ -662,7 +885,8 @@ async function computePreviewBatch(
       }
     }
 
-    // 4. Vietnam MST lookup (cached hit or uncached candidate for optional live lookup, including address drift).
+    // 4. Cached Vietnam MST lookup for B2B organizations (runs before document/signature address so authoritative registry wins).
+    let pendingUncachedMst: UncachedTaxLookupParty | null = null;
     if (party.kind === 'organization') {
       const normTax = normalizeTaxCode(party.tax_code ?? '');
       if (isEnterpriseTaxCode(normTax)) {
@@ -685,16 +909,72 @@ async function computePreviewBatch(
             }
           }
         } else if (taxLookupEnabled && (isEmpty(party.address) || options.includeDriftCheck === true)) {
-          uncachedTaxLookupParties.push({
+          pendingUncachedMst = {
             partyId: party.id,
             partyName: party.name,
             partyVersion: party.version,
             taxCode: normTax,
             storedAddress: party.address,
             isHumanVerified: isFieldHumanVerified('address'),
-          });
+          };
         }
       }
+    }
+
+    // 5. Structured quotes, confirmed bookings, and VN/EN email signature extraction (#9547).
+    const signatureDrafts = extractDeterministicSignatureCandidates({
+      party: {
+        id: party.id,
+        kind: party.kind,
+        name: party.name,
+        email: party.email,
+        phone: party.phone,
+        taxCode: party.tax_code,
+        jobTitle: party.job_title,
+        address: party.address,
+        website: party.website,
+        companyId: party.company_id,
+      },
+      messages: sigMessagesByParty.get(party.id) ?? [],
+      quotes: sigQuotesByParty.get(party.id) ?? [],
+      bookings: sigBookingsByParty.get(party.id) ?? [],
+      orgCompanies: sigOrgCompanies,
+      takenTaxCodes,
+      excludedEmails: effectiveExcludedEmails,
+      excludedDomains,
+      excludedLocalTokens,
+    });
+
+    for (const draft of signatureDrafts) {
+      if (draft.field === 'email' && suppressedEmails.has(draft.proposedValue.trim().toLowerCase())) continue;
+      if (draft.field === 'tax_code' && party.kind === 'person') {
+        // Guard against misclassifying already-known org tax code as person's own MST if taken.
+        if (takenTaxCodes.has(draft.proposedValue)) continue;
+      }
+      pushCandidate({
+        field: draft.field,
+        source: draft.source,
+        sourceLabel: draft.sourceLabel,
+        proposedValue: draft.proposedValue,
+        ...(draft.proposedLabel !== undefined ? { proposedLabel: draft.proposedLabel } : {}),
+        ...(draft.createCompany === true ? { createCompany: true } : {}),
+      });
+    }
+
+    // 6. Fallback generic profile-suggest fields (bookings & inline conversation messages) for still-empty fields.
+    for (const f of deferredProfileFields) {
+      const mappedField = mapProfileFieldToEnrichmentField(f.field);
+      if (mappedField === 'email' && suppressedEmails.has(f.value.trim().toLowerCase())) continue;
+      pushCandidate({
+        field: mappedField,
+        source: mapProfileSourceToEnrichmentSource(f.sourceKind),
+        sourceLabel: f.excerpt || f.value,
+        proposedValue: f.value,
+      });
+    }
+
+    if (pendingUncachedMst && !seenFields.has('address')) {
+      uncachedTaxLookupParties.push(pendingUncachedMst);
     }
   }
 
@@ -1023,6 +1303,7 @@ export const enrichmentPreviewCandidates = defineQuery({
       kind: input.kind,
       limit,
       includeDriftCheck: input.includeTaxLookup,
+      ...(input.partyId ? { partyId: input.partyId } : {}),
     });
   },
 });
@@ -1286,35 +1567,83 @@ export const enrichmentApply = defineCommand({
           if (party.kind !== 'person') {
             throw new DomainError('INVALID_COMPANY_TARGET', 422, 'Chỉ gán công ty cho hồ sơ người liên hệ');
           }
-          const parsedCompanyId = zId.safeParse(item.value);
-          if (!parsedCompanyId.success) {
-            throw new DomainError('INVALID_COMPANY_ID', 422, 'Mã công ty không hợp lệ');
+          if (item.createCompany === true) {
+            const companyName = cleanOneLine(item.value, COMPANY_NAME_MAX_LENGTH);
+            if (!companyName || companyName.length < 2) {
+              throw new DomainError('INVALID_COMPANY_NAME', 422, 'Tên công ty không hợp lệ');
+            }
+            const targetKey = foldCompanyKey(companyName);
+            const orgRows = await ctx.trx
+              .selectFrom('ludy_kernel.party')
+              .select(['id', 'name'])
+              .where('org_id', '=', ctx.orgId)
+              .where('kind', '=', 'organization')
+              .where('duplicate_of', 'is', null)
+              .where('erased_at', 'is', null)
+              .where('name', '<>', ERASED_PARTY_NAME)
+              .limit(500)
+              .execute();
+            const existingOrg = orgRows.find((r) => foldCompanyKey(r.name) === targetKey);
+            if (existingOrg) {
+              if (party.company_id !== null && party.company_id.toLowerCase() === existingOrg.id.toLowerCase()) {
+                skippedCount += 1;
+                continue;
+              }
+              guardVerifiedOverwrite(party.company_id, existingOrg.id);
+              patch.company_id = existingOrg.id;
+            } else {
+              guardVerifiedOverwrite(party.company_id, companyName);
+              // Insert without RETURNING because party_link_new runs in a BEFORE/AFTER trigger (#1280/#1538).
+              const newCompanyId = randomUUID();
+              await ctx.trx
+                .insertInto('ludy_kernel.party')
+                .values({
+                  id: newCompanyId,
+                  org_id: ctx.orgId,
+                  kind: 'organization',
+                  name: companyName,
+                  source_trust: 'user',
+                  created_at: ctx.now,
+                  updated_at: ctx.now,
+                })
+                .execute();
+              await ctx.activity('kernel.party', newCompanyId, 'party.created', 'Tạo công ty từ gợi ý làm giàu dữ liệu');
+              patch.company_id = newCompanyId;
+            }
+            appliedFields.push('company');
+            auditFields.add('company');
+            auditSources.add(item.source);
+          } else {
+            const parsedCompanyId = zId.safeParse(item.value);
+            if (!parsedCompanyId.success) {
+              throw new DomainError('INVALID_COMPANY_ID', 422, 'Mã công ty không hợp lệ');
+            }
+            const companyId = parsedCompanyId.data.toLowerCase();
+            if (party.company_id !== null && party.company_id.toLowerCase() === companyId) {
+              skippedCount += 1;
+              continue;
+            }
+            guardVerifiedOverwrite(party.company_id, companyId);
+            const targetCompany = await ctx.trx
+              .selectFrom('ludy_kernel.party')
+              .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', companyId)
+              .executeTakeFirst();
+            if (
+              !targetCompany ||
+              targetCompany.kind !== 'organization' ||
+              targetCompany.duplicate_of !== null ||
+              targetCompany.erased_at !== null ||
+              targetCompany.name === ERASED_PARTY_NAME
+            ) {
+              throw new DomainError('COMPANY_NOT_FOUND', 404, 'Không tìm thấy công ty đích trong tổ chức');
+            }
+            patch.company_id = targetCompany.id;
+            appliedFields.push('company');
+            auditFields.add('company');
+            auditSources.add(item.source);
           }
-          const companyId = parsedCompanyId.data.toLowerCase();
-          if (party.company_id !== null && party.company_id.toLowerCase() === companyId) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.company_id, companyId);
-          const targetCompany = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', companyId)
-            .executeTakeFirst();
-          if (
-            !targetCompany ||
-            targetCompany.kind !== 'organization' ||
-            targetCompany.duplicate_of !== null ||
-            targetCompany.erased_at !== null ||
-            targetCompany.name === ERASED_PARTY_NAME
-          ) {
-            throw new DomainError('COMPANY_NOT_FOUND', 404, 'Không tìm thấy công ty đích trong tổ chức');
-          }
-          patch.company_id = targetCompany.id;
-          appliedFields.push('company');
-          auditFields.add('company');
-          auditSources.add(item.source);
         } else if (item.field === 'job_title') {
           const jobTitle = normalizePartyJobTitle(item.value);
           if (!jobTitle) {

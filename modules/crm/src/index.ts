@@ -161,8 +161,36 @@ export {
   type PartyHygieneDbResult,
   type UncachedMstMonitorParty,
 } from './hygiene.ts';
+export {
+  buildPartySignatureAiSnippets,
+  coreCompanyKey,
+  enrichmentSignatureAiSource,
+  enrichmentSignatureAudit,
+  enrichmentSignatureCommands,
+  enrichmentSignatureQueries,
+  extractDeterministicSignatureCandidates,
+  extractSignatureLines,
+  findSuppressedEmailSet,
+  foldAsciiLower,
+  foldCompanyKey,
+  matchOrgCompanyRef,
+  SIGNATURE_EXCLUDED_WEB_HOSTS,
+  stripEmailQuotedTail,
+  stripSignatureHtml,
+  type EnrichmentSignatureAiSourceOutput,
+  type ExtractSignatureCandidatesInput,
+  type SignatureAiPartySource,
+  type SignatureAiSnippetSource,
+  type SignatureBookingInput,
+  type SignatureCandidateDraft,
+  type SignatureMessageInput,
+  type SignatureOrgCompanyRef,
+  type SignaturePartyInput,
+  type SignatureQuoteInput,
+} from './enrichment-signature.ts';
+import { enrichmentSignatureCommands, enrichmentSignatureQueries } from './enrichment-signature.ts';
 import { hygieneQueries } from './hygiene.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...dealAnalyticsQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...hygieneQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePresetCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands, ...enrichmentCommands, ...enrichmentSignatureCommands];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...dealAnalyticsQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, ...quotePresetQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries, ...enrichmentQueries, ...enrichmentSignatureQueries, ...hygieneQueries];
 export { crmManifest } from './manifest.ts';

@@ -41,8 +41,10 @@ export type EnrichmentField = (typeof ENRICHMENT_FIELDS)[number];
 export const ENRICHMENT_SOURCES = [
   'email_sender',
   'whatsapp_sender',
-  'conversation_message',
+  'email_signature',
+  'quote',
   'booking',
+  'conversation_message',
   'company_domain',
   'company_tax_code',
   'vietnam_mst_lookup',
@@ -118,6 +120,8 @@ export const zCrmEnrichmentPreviewInput = z.strictObject({
   kind: z.enum(['all', 'person', 'organization']).default('all'),
   limit: z.number().int().min(1).max(ENRICHMENT_PREVIEW_MAX_PARTIES).default(25),
   includeTaxLookup: z.boolean().default(false),
+  includeAiSignature: z.boolean().default(false),
+  partyId: zId.optional(),
 });
 export type CrmEnrichmentPreviewInput = z.infer<typeof zCrmEnrichmentPreviewInput>;
 
@@ -133,6 +137,8 @@ export const zCrmEnrichmentCandidate = z.strictObject({
   currentValue: z.string().max(1000).nullable(),
   proposedValue: z.string().min(1).max(1000),
   proposedLabel: z.string().max(300).nullable().optional(),
+  createCompany: z.boolean().optional(),
+  refinedByAi: z.boolean().optional(),
   isHumanVerified: z.boolean(),
   tainted: z.literal(true),
 });
@@ -144,8 +150,25 @@ export const zCrmEnrichmentPreviewOutput = z.strictObject({
   taxLookupEnabled: z.boolean(),
   taxLookupApplied: z.boolean(),
   taxLookupStopReason: z.enum(['rate_limit', 'unavailable', 'disabled']).nullable().optional(),
+  aiSignatureState: z.enum(ENRICHMENT_AI_STATES).nullable().optional(),
+  aiSignatureApplied: z.boolean().optional(),
 });
 export type CrmEnrichmentPreviewOutput = z.infer<typeof zCrmEnrichmentPreviewOutput>;
+
+export const zCrmEnrichmentSignatureInput = z.strictObject({
+  kind: z.enum(['all', 'person', 'organization']).default('all'),
+  limit: z.number().int().min(1).max(10).default(5),
+  partyId: zId.optional(),
+});
+export type CrmEnrichmentSignatureInput = z.infer<typeof zCrmEnrichmentSignatureInput>;
+
+export const zCrmEnrichmentSignatureOutput = z.strictObject({
+  ai: z.enum(ENRICHMENT_AI_STATES),
+  items: z.array(zCrmEnrichmentCandidate),
+  partiesScanned: z.number().int().min(0),
+  tainted: z.literal(true),
+});
+export type CrmEnrichmentSignatureOutput = z.infer<typeof zCrmEnrichmentSignatureOutput>;
 
 export const zCrmEnrichmentWebsiteProbeInput = z.strictObject({
   url: z.string().trim().min(1).max(500),
@@ -173,6 +196,7 @@ export const zCrmEnrichmentApplyItem = z.strictObject({
   value: z.string().trim().min(1).max(1000),
   source: z.enum(ENRICHMENT_SOURCES),
   confirmOverwriteVerified: z.boolean().optional(),
+  createCompany: z.boolean().optional(),
 });
 export type CrmEnrichmentApplyItem = z.infer<typeof zCrmEnrichmentApplyItem>;
 

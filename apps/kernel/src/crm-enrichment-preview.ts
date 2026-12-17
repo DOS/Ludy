@@ -30,6 +30,10 @@ import {
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { EnrichmentPreviewQueryResult, HygieneSummaryPrepared, PartyHygieneDbResult } from '@ludy/mod-crm';
 import type { MxHealthChecker } from './crm-enrichment-mx.ts';
+import {
+  runCrmEnrichmentSignatureRefinement,
+  type CrmEnrichmentSignatureAi,
+} from './crm-enrichment-signature.ts';
 
 const LIVE_MST_LOOKUP_CAP = 10;
 const ADDRESS_MAX_LENGTH = 500;
@@ -49,6 +53,7 @@ export interface RunEnrichmentPreviewInput {
   runtime: Runtime;
   adapter: PartyTaxLookupOptions | undefined;
   defaultLimiter: TaxLookupLimiter;
+  signatureAi?: CrmEnrichmentSignatureAi | null | undefined;
   orgId: string;
   actor: UserActor;
   input: CrmEnrichmentPreviewInput;
@@ -169,6 +174,7 @@ export async function runCrmEnrichmentPreview({
   runtime,
   adapter,
   defaultLimiter,
+  signatureAi,
   orgId,
   actor,
   input,
@@ -182,72 +188,99 @@ export async function runCrmEnrichmentPreview({
 
   const items: CrmEnrichmentCandidate[] = [...prepared.items];
   const provider = adapter?.provider ?? offTaxLookupProvider;
+  let taxLookupEnabled = prepared.taxLookupEnabled && provider.id !== 'off';
+  let taxLookupApplied = false;
+  let taxLookupStopReason: CrmEnrichmentPreviewOutput['taxLookupStopReason'] = null;
 
-  if (!input.includeTaxLookup || prepared.uncachedTaxLookupParties.length === 0) {
-    return {
-      items,
-      partiesScanned: prepared.partiesScanned,
-      taxLookupEnabled: prepared.taxLookupEnabled && provider.id !== 'off',
-      taxLookupApplied: false,
-      taxLookupStopReason: null,
-    };
+  if (input.includeTaxLookup && prepared.uncachedTaxLookupParties.length > 0) {
+    if (!taxLookupEnabled) {
+      taxLookupEnabled = false;
+      taxLookupApplied = false;
+      taxLookupStopReason = 'disabled';
+    } else {
+      // 2. Opt-in live Vietnam MST lookup outside any DB transaction (bounded, rate-limited).
+      const targetParties = prepared.uncachedTaxLookupParties.slice(0, LIVE_MST_LOOKUP_CAP);
+      const { fetchedByCode, stopReason } = await performBoundedMstBatchLookup({
+        runtime,
+        adapter,
+        defaultLimiter,
+        orgId,
+        actor,
+        taxCodes: targetParties.map((p) => p.taxCode),
+      });
+
+      let addedFromLiveLookup = 0;
+      for (const p of targetParties) {
+        const entry = fetchedByCode.get(p.taxCode);
+        if (!entry || !entry.found || entry.household) continue;
+        const address = cleanAddress(entry.address);
+        if (!address) continue;
+        const isMissing = !p.storedAddress || p.storedAddress.trim() === '';
+        if (!isMissing && !hasMstAddressDrift(p.storedAddress, address)) continue;
+        const mstStatus = classifyMstOperatingStatus(entry.statusText);
+        const label =
+          isMstRiskStatus(mstStatus) && entry.statusText ? `MST ${p.taxCode} · ${entry.statusText}` : `MST ${p.taxCode}`;
+        addedFromLiveLookup += 1;
+        items.push({
+          id: `${p.partyId}:address:vietnam_mst_lookup`,
+          partyId: p.partyId,
+          partyKind: 'organization',
+          partyName: p.partyName,
+          partyVersion: p.partyVersion,
+          field: 'address',
+          source: 'vietnam_mst_lookup',
+          sourceLabel: label,
+          currentValue: p.storedAddress ?? null,
+          proposedValue: address,
+          isHumanVerified: p.isHumanVerified,
+          tainted: true,
+        });
+      }
+
+      taxLookupEnabled = true;
+      taxLookupApplied = addedFromLiveLookup > 0;
+      taxLookupStopReason = stopReason;
+    }
   }
 
-  if (!prepared.taxLookupEnabled || provider.id === 'off') {
-    return {
-      items,
-      partiesScanned: prepared.partiesScanned,
-      taxLookupEnabled: false,
-      taxLookupApplied: false,
-      taxLookupStopReason: 'disabled',
-    };
-  }
-
-  // 2. Opt-in live Vietnam MST lookup outside any DB transaction (bounded, rate-limited).
-  const targetParties = prepared.uncachedTaxLookupParties.slice(0, LIVE_MST_LOOKUP_CAP);
-  const { fetchedByCode, stopReason } = await performBoundedMstBatchLookup({
-    runtime,
-    adapter,
-    defaultLimiter,
-    orgId,
-    actor,
-    taxCodes: targetParties.map((p) => p.taxCode),
-  });
-
-  let addedFromLiveLookup = 0;
-  for (const p of targetParties) {
-    const entry = fetchedByCode.get(p.taxCode);
-    if (!entry || !entry.found || entry.household) continue;
-    const address = cleanAddress(entry.address);
-    if (!address) continue;
-    const isMissing = !p.storedAddress || p.storedAddress.trim() === '';
-    if (!isMissing && !hasMstAddressDrift(p.storedAddress, address)) continue;
-    const mstStatus = classifyMstOperatingStatus(entry.statusText);
-    const label =
-      isMstRiskStatus(mstStatus) && entry.statusText ? `MST ${p.taxCode} · ${entry.statusText}` : `MST ${p.taxCode}`;
-    addedFromLiveLookup += 1;
-    items.push({
-      id: `${p.partyId}:address:vietnam_mst_lookup`,
-      partyId: p.partyId,
-      partyKind: 'organization',
-      partyName: p.partyName,
-      partyVersion: p.partyVersion,
-      field: 'address',
-      source: 'vietnam_mst_lookup',
-      sourceLabel: label,
-      currentValue: p.storedAddress ?? null,
-      proposedValue: address,
-      isHumanVerified: p.isHumanVerified,
-      tainted: true,
-    });
+  // 3. Opt-in bounded Dy LLM signature/quote/booking refinement outside DB transactions (#9547).
+  let aiSignatureState: CrmEnrichmentPreviewOutput['aiSignatureState'] = null;
+  let aiSignatureApplied = false;
+  if (input.includeAiSignature) {
+    if (!signatureAi) {
+      aiSignatureState = 'off';
+    } else {
+      const sigRes = await runCrmEnrichmentSignatureRefinement({
+        ai: signatureAi,
+        runtime,
+        orgId,
+        actor,
+        input: {
+          kind: input.kind,
+          limit: Math.min(input.limit, 10),
+          ...(input.partyId ? { partyId: input.partyId } : {}),
+        },
+      });
+      aiSignatureState = sigRes.ai;
+      const existingKeys = new Set(items.map((item) => `${item.partyId}:${item.field}`));
+      for (const candidate of sigRes.items) {
+        const key = `${candidate.partyId}:${candidate.field}`;
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        items.push(candidate);
+        aiSignatureApplied = true;
+      }
+    }
   }
 
   return {
     items,
     partiesScanned: prepared.partiesScanned,
-    taxLookupEnabled: true,
-    taxLookupApplied: addedFromLiveLookup > 0,
-    taxLookupStopReason: stopReason,
+    taxLookupEnabled,
+    taxLookupApplied,
+    taxLookupStopReason,
+    aiSignatureState,
+    aiSignatureApplied,
   };
 }
 
