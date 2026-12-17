@@ -300,15 +300,28 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const defaultMime = effectiveKind === 'video' ? 'video/webm' : 'audio/webm';
   let activeRecorder: MediaRecorder | null = initialRecorder;
   let activeWriter: RecordingWriter = initialWriter;
+  let syncingMime = false;
+  const bufferedChunks: Array<{ data: Blob; elapsedMs: number }> = [];
   let resolveStopped!: () => void;
   const stopped = new Promise<void>((resolve) => {
     resolveStopped = resolve;
   });
 
+  const flushBufferedChunks = (): void => {
+    for (const chunk of bufferedChunks.splice(0)) {
+      void activeWriter.addChunk(chunk.data, chunk.elapsedMs).catch(() => fireLost('storage_full'));
+    }
+  };
+
   const attachRecorderHandlers = (rec: MediaRecorder): void => {
     rec.ondataavailable = (event) => {
       if (activeRecorder !== rec) return;
-      void activeWriter.addChunk(event.data, clock.elapsedMs(deps.now())).catch(() => fireLost('storage_full'));
+      const elapsedMs = clock.elapsedMs(deps.now());
+      if (syncingMime) {
+        bufferedChunks.push({ data: event.data, elapsedMs });
+        return;
+      }
+      void activeWriter.addChunk(event.data, elapsedMs).catch(() => fireLost('storage_full'));
     };
     rec.addEventListener(
       'stop',
@@ -348,6 +361,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   };
 
   const cleanupFailedStart = async (runningRec?: MediaRecorder): Promise<{ ok: false; reason: 'setup' }> => {
+    syncingMime = false;
+    bufferedChunks.length = 0;
     activeRecorder = null;
     if (runningRec) {
       runningRec.ondataavailable = null;
@@ -381,10 +396,13 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
 
   let recorderStarted = false;
   attachRecorderHandlers(initialRecorder);
+  syncingMime = true;
   try {
     initialRecorder.start(5000);
     recorderStarted = true;
   } catch {
+    syncingMime = false;
+    bufferedChunks.length = 0;
     activeRecorder = null;
     initialRecorder.ondataavailable = null;
     if (initialRecorder.state !== 'inactive') {
@@ -395,12 +413,14 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       }
     }
   }
-  if (recorderStarted && initialRecorder.mimeType) {
+  if (recorderStarted) {
     try {
-      await syncWriterMimeType(initialRecorder.mimeType);
+      if (initialRecorder.mimeType) await syncWriterMimeType(initialRecorder.mimeType);
     } catch {
       return cleanupFailedStart(initialRecorder);
     }
+    syncingMime = false;
+    flushBufferedChunks();
   }
 
   if (!recorderStarted) {
@@ -420,10 +440,13 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       }
       activeRecorder = candidate;
       attachRecorderHandlers(candidate);
+      syncingMime = true;
       try {
         candidate.start(5000);
         recorderStarted = true;
       } catch {
+        syncingMime = false;
+        bufferedChunks.length = 0;
         activeRecorder = null;
         candidate.ondataavailable = null;
         if (candidate.state !== 'inactive') {
@@ -435,13 +458,13 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         }
         continue;
       }
-      if (candidate.mimeType) {
-        try {
-          await syncWriterMimeType(candidate.mimeType);
-        } catch {
-          return cleanupFailedStart(candidate);
-        }
+      try {
+        if (candidate.mimeType) await syncWriterMimeType(candidate.mimeType);
+      } catch {
+        return cleanupFailedStart(candidate);
       }
+      syncingMime = false;
+      flushBufferedChunks();
       break;
     }
   }
