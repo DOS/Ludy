@@ -207,4 +207,18 @@ describe('buildVoucherPrintLinesFromJournal', () => {
       { debitAccount: '331', creditAccount: null, amount: '10', currency: 'VND', memo: 'Base' },
     ]);
   });
+
+  it('prints a foreign-currency cash payment with FX gain without fabricating a receipt line', () => {
+    const rows: JournalLineForPrint[] = [
+      { account_code: '331', debit: '2450000', credit: '0', memo: 'Pay supplier' },
+      { account_code: '515', debit: '0', credit: '49000', memo: 'FX gain' },
+      { account_code: '1121', debit: '0', credit: '2401000', memo: 'Bank' },
+    ];
+    const lines = buildVoucherPrintLinesFromJournal(rows, 'VND');
+
+    expect(lines.some((l) => l.debitAccount === '1121')).toBe(false);
+    expect(lines.every((l) => l.debitAccount === '331' && l.creditAccount !== null)).toBe(true);
+    expect(sum(lines.map((l) => l.amount)).toString()).toBe('2450000');
+    expect(lines.find((l) => l.creditAccount === '1121')?.amount).toBe('2401000');
+  });
 });

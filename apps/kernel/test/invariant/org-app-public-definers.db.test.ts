@@ -65,6 +65,41 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
   ],
+  [
+    'ludy_messenger.caller_org_role()',
+    'sealed-context RLS helper reading the authenticated caller role from tenant_member using ctx_org_id and ctx_user_id only; never bypasses MODULE_OFF (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.can_access_channel(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, and caller channel membership via ctx_user_id; returns boolean only (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.can_bootstrap_channel_creator(uuid,uuid)',
+    'transaction-scoped sealed-context RLS helper allowing a brand-new private/DM channel creator to insert their initial owner membership in the creating transaction only (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.can_manage_channel_members(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id, and channel ownership/public-channel role for membership writes; returns boolean only (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.is_channel_member(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking whether ctx_user_id belongs to a channel in ctx_org_id; never accepts an arbitrary user id (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.is_channel_owner(uuid,uuid)',
+    'non-recursive sealed-context RLS helper checking whether ctx_user_id owns a channel in ctx_org_id; never accepts an arbitrary user id (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_messenger.reopen_dm_channel(uuid)',
+    'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
+    { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
