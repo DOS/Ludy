@@ -2034,3 +2034,5 @@ function securityAlerts(config: Config): { target: WebhookTarget | null; thresho
     return { target: null, thresholds };
   }
 }
+
+export * from './payment-collection-hook.ts';

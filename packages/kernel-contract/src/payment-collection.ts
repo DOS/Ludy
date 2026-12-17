@@ -2,7 +2,7 @@
 import { z } from 'zod';
 
 export const CreatePaymentIntentSchema = z.object({
-  amount: z.string().regex(/^\d+(\.\d+)?$/),
+  amount: z.string().regex(/^(?!0(\.0+)?$)\d+(\.\d+)?$/),
   currency: z.string(),
   referenceId: z.string()
 });

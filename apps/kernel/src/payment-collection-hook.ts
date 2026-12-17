@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { TingeePaymentCollection, TINGEE_HOSTS } from '@ludy/payment-collection/tingee';
+import { allowlistedFetch } from '@ludy/channel';
 
 export async function handlePaymentCollectionWebhook(req: Request, secret: string) {
   const timestamp = req.headers.get('x-request-timestamp') || '';
@@ -7,9 +8,7 @@ export async function handlePaymentCollectionWebhook(req: Request, secret: strin
   const body = await req.text();
   
   // Uses allowlistedFetch under the hood for strictly outbound requests to TINGEE_HOSTS
-  // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-  // @ts-ignore
-  const fetchFn = typeof allowlistedFetch !== 'undefined' ? allowlistedFetch(TINGEE_HOSTS) : fetch;
+  const fetchFn = allowlistedFetch(TINGEE_HOSTS, fetch);
   const provider = new TingeePaymentCollection(fetchFn, secret);
   
   if (!provider.verifyWebhook(signature, timestamp, body, secret)) {

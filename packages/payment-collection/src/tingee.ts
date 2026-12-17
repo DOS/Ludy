@@ -9,23 +9,23 @@ export const TINGEE_HOSTS: readonly string[] = [TINGEE_PRODUCTION_HOST];
 export class TingeePaymentCollection implements PaymentCollectionProvider {
   constructor(private readonly fetchFn: typeof fetch, private readonly secretToken: string) {}
   
-  async createLink(amount: string, reference: string) {
+  async createLink(_amount: string, _reference: string) {
     // Only payment link creation.
     return { url: '', qrCode: '' };
   }
   
-  async createVirtualAccount(reference: string) {
+  async createVirtualAccount(_reference: string) {
     return { accountId: '', bankName: '' };
   }
   
-  async closeVirtualAccount(accountId: string) {
+  async closeVirtualAccount(_accountId: string) {
     return;
   }
   
   verifyWebhook(signature: string, timestamp: string, body: string, secret: string): boolean {
     const payload = timestamp + ':' + body;
     const hmac = createHmac('sha512', secret).update(payload).digest('hex');
-    if (hmac.length !== signature.length) return false;
-    return timingSafeEqual(Buffer.from(hmac), Buffer.from(signature));
+    if (hmac.length !== 128 || signature.length !== 128) return false;
+    return timingSafeEqual(Buffer.from(hmac, 'hex'), Buffer.from(signature, 'hex'));
   }
 }
