@@ -294,7 +294,7 @@ export const en: Dictionary = {
         ]
       },
       {
-        key: 'hr' as const, name: 'Ludy HR', shortLabel: 'HR', coworker: N.gm,
+        key: 'hr' as const, name: 'Ludy HR', shortLabel: 'HR', coworker: N.finance,
         short: 'Attendance, leave approvals, contracts and payroll.',
         bullets: [
           'Manage staff records, attendance, and leave approvals with zero clutter.',
