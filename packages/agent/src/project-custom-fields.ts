@@ -10,31 +10,40 @@ import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
   escapePromptFences,
-  hasAddress,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
-  hasNegativeNumberSign,
-  hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasPromptTagOrFenceLeak,
-  hasUngroundedMoneyOrIdToken,
-  hasUngroundedMoneyOrScaleWords,
   plainLine,
 } from './injection-guards.ts';
 import { AiBudgetExhaustedError, AiMeterMissingError, metered } from './meter.ts';
+import {
+  PROJECT_FIELD_AI_REASON_MAX,
+  PROJECT_FIELD_CURRENCY_PATTERN,
+  PROJECT_FIELD_DECIMAL_PATTERN,
+  PROJECT_FIELD_DEFAULT_CURRENCY,
+  PROJECT_FIELD_KEY_PATTERN,
+  PROJECT_FIELD_LABEL_MAX,
+  PROJECT_FIELD_LANGUAGE,
+  PROJECT_FIELD_MAX,
+  PROJECT_FIELD_OPTION_COLORS,
+  PROJECT_FIELD_TEXT_MAX,
+  foldVietnamese,
+  isSafeAdvisoryText,
+  verifyFieldOptions,
+  type ProjectFieldAiMode,
+  type ProjectFieldOption,
+} from './project-field-shared.ts';
 
 // Mirrors of @ludy/kernel-contract custom field bounds, types, and validators (packages/agent keeps zero dependency on kernel-contract).
-const PROJECT_CUSTOM_FIELDS_MAX = 15;
-const PROJECT_CUSTOM_FIELD_NAME_MAX = 50;
-const PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX = 60;
-const PROJECT_CUSTOM_FIELD_OPTIONS_MAX = 30;
-const PROJECT_CUSTOM_FIELD_TEXT_MAX = 500;
-const PROJECT_CUSTOM_FIELD_AI_REASON_MAX = 240;
-const PROJECT_CUSTOM_FIELD_KEY_PATTERN = /^[a-z][a-z0-9_]{1,39}$/;
-const PROJECT_CUSTOM_FIELD_OPTION_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
-const PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN = /^-?\d{1,14}(\.\d{1,4})?$/;
-const PROJECT_CUSTOM_FIELD_CURRENCY_PATTERN = /^[A-Z]{3}$/;
-const PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY = 'VND';
+const PROJECT_CUSTOM_FIELDS_MAX = PROJECT_FIELD_MAX;
+const PROJECT_CUSTOM_FIELD_NAME_MAX = PROJECT_FIELD_LABEL_MAX;
+const PROJECT_CUSTOM_FIELD_TEXT_MAX = PROJECT_FIELD_TEXT_MAX;
+const PROJECT_CUSTOM_FIELD_AI_REASON_MAX = PROJECT_FIELD_AI_REASON_MAX;
+const PROJECT_CUSTOM_FIELD_KEY_PATTERN = PROJECT_FIELD_KEY_PATTERN;
+const PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN = PROJECT_FIELD_DECIMAL_PATTERN;
+const PROJECT_CUSTOM_FIELD_CURRENCY_PATTERN = PROJECT_FIELD_CURRENCY_PATTERN;
+const PROJECT_CUSTOM_FIELD_DEFAULT_CURRENCY = PROJECT_FIELD_DEFAULT_CURRENCY;
 
 const PROJECT_CUSTOM_FIELD_TYPES = [
   'text',
@@ -48,29 +57,8 @@ const PROJECT_CUSTOM_FIELD_TYPES = [
 ] as const;
 type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
 
-const PROJECT_CUSTOM_FIELD_OPTION_COLORS = [
-  'neutral',
-  'primary',
-  'warning',
-  'proposal',
-  'success',
-  'destructive',
-  'label-red',
-  'label-orange',
-  'label-yellow',
-  'label-green',
-  'label-teal',
-  'label-blue',
-  'label-purple',
-  'label-pink',
-] as const;
-type ProjectCustomFieldOptionColor = (typeof PROJECT_CUSTOM_FIELD_OPTION_COLORS)[number];
-
-interface ProjectCustomFieldOption {
-  key: string;
-  label: string;
-  colorToken: ProjectCustomFieldOptionColor;
-}
+const PROJECT_CUSTOM_FIELD_OPTION_COLORS = PROJECT_FIELD_OPTION_COLORS;
+type ProjectCustomFieldOption = ProjectFieldOption;
 
 interface ProjectCustomFieldWriteValue {
   textValue?: string | null | undefined;
@@ -81,7 +69,7 @@ interface ProjectCustomFieldWriteValue {
   optionKeys?: string[] | null | undefined;
 }
 
-type ProjectCustomFieldAiMode = 'ai' | 'deterministic';
+type ProjectCustomFieldAiMode = ProjectFieldAiMode;
 
 interface ProjectCustomFieldAiSchemaSuggestion {
   key: string;
@@ -138,9 +126,7 @@ function normalizeSafeHttpUrl(raw: string): string | null {
 
 const MAX_DECIMAL_ABS = new Decimal('100000000000000');
 const MAX_SCHEMA_SUGGESTIONS = 5;
-const LANGUAGE = { vi: 'Vietnamese', en: 'English' } as const;
-const MARKDOWN_OR_URL_RE = /(?:^#{1,6}\s|```|https?:\/\/|www\.)/iu;
-const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
+const LANGUAGE = PROJECT_FIELD_LANGUAGE;
 
 export interface ProjectCustomFieldSchemaSuggestInput {
   locale: 'vi' | 'en';
@@ -253,28 +239,6 @@ export interface SuggestProjectCustomFieldSchemaOptions {
 export interface SuggestProjectCustomFieldFillOptions {
   generate?: ProjectCustomFieldFillGenerator | null | undefined;
   onUsage?: ((usage: AiUsage) => void) | undefined;
-}
-
-function foldVietnamese(raw: string): string {
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'd')
-    .toLowerCase();
-}
-
-function isSafeAdvisoryText(raw: string): boolean {
-  if (hasInvisibleFormat(raw)) return false;
-  if (hasPromptTagOrFenceLeak(raw) || hasPromptMarkupLeak(raw)) return false;
-  if (MARKDOWN_OR_URL_RE.test(raw) || raw.includes('](')) return false;
-  if (hasAutonomousActionDirective(raw)) return false;
-  if (hasNegativeNumberSign(raw)) return false;
-  if (NON_ASCII_DIGIT_RE.test(raw)) return false;
-  if (hasUngroundedMoneyOrScaleWords(raw)) return false;
-  if (hasUngroundedMoneyOrIdToken(raw, [])) return false;
-  if (hasObfuscatedContactOrLink(raw) || hasAddress(raw)) return false;
-  return true;
 }
 
 function isSafeExtractedTextValue(raw: string): boolean {
@@ -727,24 +691,10 @@ export function verifyProjectCustomFieldSchemaAiOutput(
     const isChoice = raw.fieldType === 'select' || raw.fieldType === 'multi_select';
     let cleanedOptions: ProjectCustomFieldOption[] | undefined;
     if (isChoice) {
-      if (!Array.isArray(raw.options) || raw.options.length === 0) continue;
-      const optSeen = new Set<string>();
-      const opts: ProjectCustomFieldOption[] = [];
-      for (const opt of raw.options.slice(0, PROJECT_CUSTOM_FIELD_OPTIONS_MAX)) {
-        if (!opt || typeof opt.key !== 'string' || typeof opt.label !== 'string') return null;
-        if (!isSafeAdvisoryText(opt.label)) return null;
-        const optKey = opt.key.trim().toLowerCase();
-        const optLabel = plainLine(opt.label, PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX);
-        if (!PROJECT_CUSTOM_FIELD_OPTION_KEY_PATTERN.test(optKey) || !optLabel || optSeen.has(optKey)) continue;
-        optSeen.add(optKey);
-        const colorToken: ProjectCustomFieldOptionColor =
-          opt.colorToken && PROJECT_CUSTOM_FIELD_OPTION_COLORS.includes(opt.colorToken)
-            ? opt.colorToken
-            : 'neutral';
-        opts.push({ key: optKey, label: optLabel, colorToken });
-      }
-      if (opts.length === 0) continue;
-      cleanedOptions = opts;
+      const checkedOpts = verifyFieldOptions(raw.options);
+      if (checkedOpts === 'poisoned') return null;
+      if (checkedOpts === 'skip') continue;
+      cleanedOptions = checkedOpts;
     }
 
     seenKeys.add(key);

@@ -14991,6 +14991,7 @@ export const vi = {
       editConflict: 'Việc cần làm này đã thay đổi khi bạn đang sửa. Hãy tải lại bản mới nhất trước khi lưu.',
       editLocked: 'Việc cần làm này đã được chia sẻ, tạo việc hoặc bỏ qua nên không thể sửa nữa.',
       editReloadLatest: 'Tải lại bản mới nhất',
+      editPendingBulkGuard: 'Hãy hoàn tất hoặc hủy sửa việc đang mở trước khi tạo việc hoặc chia sẻ.',
       draft: 'Bản nháp',
       accepted: 'Đã tạo việc',
       dismissed: 'Đã bỏ qua',
@@ -25289,6 +25290,7 @@ export const vi = {
       projects_goal_checkin_draft: 'Soạn bản nháp cập nhật tiến độ mục tiêu hàng tuần bằng Vy',
       projects_custom_fields_schema_suggest: 'Gợi ý bộ trường tùy chỉnh cho dự án bằng Vy',
       projects_custom_fields_fill_suggest: 'Gợi ý điền trường tùy chỉnh trống trên công việc bằng Vy',
+      projects_meta_fields_schema_suggest: 'Gợi ý trường thông tin dự án dùng chung toàn công ty bằng {gm}',
       projects_comms_thread_digest: 'Tóm tắt chủ đề thảo luận dự án và đề xuất công việc bằng Vy',
       projects_comms_decision_note_draft: 'Soạn bản nháp ghi chú quyết định từ chủ đề thảo luận dự án bằng Vy',
       projects_comms_blocker_summary: 'Tổng hợp điểm nghẽn từ check-in dự án hàng tuần bằng {gm}',
@@ -29342,6 +29344,19 @@ export const vi = {
       vyDraftDisclosureFallback: 'Gợi ý tự động từ dữ liệu dự án: hãy kiểm tra trước khi lưu',
       checkinLatestNoteLabel: 'Ghi chú gần nhất',
       checkinHasNoteBadge: 'Có ghi chú',
+      overviewCard: {
+        title: 'Mục tiêu & Check-in tuần này',
+        subtitle: 'Các mục tiêu cần chú ý hoặc quá hạn cập nhật sẽ được ưu tiên hiển thị trước.',
+        staleCountBadge: '{count, plural, other {# quá hạn cập nhật}}',
+        atRiskCountBadge: '{count, plural, other {# cần chú ý}}',
+        openGoalsLink: 'Mở tất cả OKR',
+        stalePill: '>7 ngày chưa cập nhật',
+        krTag: 'KR',
+        parentGoalPrefix: 'Thuộc: {title}',
+        checkinBtn: 'Check-in',
+        checkinAriaLabel: 'Check-in mục tiêu {title}',
+        moreCountHint: 'Đang hiển thị {shown} trên {total} mục tiêu chưa lưu trữ.',
+      },
     },
   },
   tasks: {
@@ -34362,6 +34377,13 @@ export const vi = {
       CUSTOM_FIELD_VALUE_INVALID: 'Giá trị nhập không hợp lệ với kiểu dữ liệu của trường',
       CUSTOM_FIELD_NAME_TAKEN: 'Tên trường tùy chỉnh đã tồn tại trong dự án',
       CUSTOM_FIELD_KEY_TAKEN: 'Mã trường tùy chỉnh đã được sử dụng trong dự án',
+      PROJECT_META_FIELDS_MAX: 'Mỗi tổ chức chỉ có tối đa 15 trường thông tin dự án đang hoạt động',
+      META_FIELD_NOT_FOUND: 'Không tìm thấy trường thông tin dự án này',
+      META_FIELD_ARCHIVED: 'Trường thông tin dự án này đã được lưu trữ nên không thể chỉnh sửa',
+      META_FIELD_VALUE_INVALID: 'Giá trị nhập không hợp lệ với kiểu dữ liệu của trường',
+      META_FIELD_LABEL_TAKEN: 'Tên trường thông tin dự án đã tồn tại trong tổ chức',
+      META_FIELD_KEY_TAKEN: 'Mã trường thông tin dự án đã được sử dụng trong tổ chức',
+      META_FIELD_OPTION_IN_USE: 'Không thể xóa lựa chọn đang được sử dụng trên một hoặc nhiều dự án',
       PROJECT_AUTOMATION_RULE_NOT_FOUND: 'Không tìm thấy quy tắc tự động này trong dự án',
       PROJECT_AUTOMATION_PROPOSAL_NOT_FOUND: 'Không tìm thấy đề xuất cần duyệt này trong dự án',
       PROJECT_AUTOMATION_INVALID_RULE: 'Cấu hình quy tắc tự động không hợp lệ',
@@ -36440,6 +36462,7 @@ export const vi = {
       },
     },
     finance: {
+      books_health: { summary: "Xem sức khỏe sổ sách" },
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',
       },
@@ -39597,6 +39620,15 @@ export const vi = {
       member: {
         add: 'Thêm thành viên vào dự án',
         remove: 'Gỡ thành viên khỏi dự án',
+      },
+      meta_field: {
+        ai_schema_source: 'Đọc thông tin trường và dự án để {gm} gợi ý trường thông tin dự án',
+        archive: 'Lưu trữ trường thông tin dự án của tổ chức',
+        create: 'Tạo trường thông tin dự án của tổ chức',
+        list: 'Xem danh sách trường thông tin dự án của tổ chức',
+        reorder: 'Sắp xếp lại thứ tự trường thông tin dự án',
+        set_value: 'Cập nhật giá trị trường thông tin trên dự án',
+        update: 'Cập nhật trường thông tin dự án của tổ chức',
       },
       member_completed_tasks: 'Đọc các công việc đã hoàn thành của thành viên để đánh giá thử việc',
       milestone: {
@@ -47477,6 +47509,17 @@ export const vi = {
     },
     retry: 'Thử lại',
     loading: 'Đang tải số liệu phân tích...',
+  },
+  booksHealth: {
+    title: "Sức khỏe sổ sách",
+    error: "Không thể lấy thông tin sức khỏe sổ sách.",
+    items: {
+      unmatched_bank_lines: "Khớp sổ phụ ngân hàng",
+      missing_purchase_invoices: "Hóa đơn mua vào",
+      pending_proposals: "Duyệt đề xuất",
+      tax_risk_blockers: "Rủi ro thuế",
+      month_close_readiness: "Khóa sổ",
+    }
   },
 } as const;
 

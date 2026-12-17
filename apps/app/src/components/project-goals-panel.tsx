@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 13 Slice 1 (#6619, ADR-0066): Unified Projects Goals / OKR Bridge UI, org toggle, and project/milestone alignment selectors.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
 import {
@@ -21,6 +21,7 @@ import {
   type ProjectGoalCheckinItem,
   type ProjectGoalHealth,
   type ProjectGoalLinkView,
+  type ProjectGoalListResult,
   type ProjectGoalMetricType,
   type ProjectGoalProgressMode,
   type ProjectGoalStatus,
@@ -48,6 +49,18 @@ import { Switch } from '@ludy/ui/components/switch';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  createOrgScopedKeepPreviousData,
+  getCacheEpoch,
+  invalidateQueriesWithOptimisticGuard,
+} from '../lib/cache-epoch.ts';
+import {
+  isSameOrgContext,
+  isSameQueryCacheEntry,
+  readLiveOrgSlug,
+  wasObservedCacheCleared,
+  type ObservedQueryEntry,
+} from '../lib/notes-cache-guard.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { Empty, ErrorText } from './ui.tsx';
@@ -208,11 +221,40 @@ function formatGoalMetricSummary(
   return `${current} / ${goal.targetValue}${unitSuffix}`;
 }
 
-function clampProgressPct(pctText: string): number {
+export function clampProgressPct(pctText: string): number {
   const n = Number(pctText);
   if (!Number.isFinite(n) || n <= 0) return 0;
   if (n >= 100) return 100;
   return Math.round(n);
+}
+
+export function formatGoalProgressMeta(
+  g: Pick<ProjectGoalView, 'progressMode' | 'visibleDoneCount' | 'visibleTotalCount' | 'metricType' | 'currentValue' | 'targetValue' | 'unit'>,
+  t: ReturnType<typeof useTranslations<'projects'>>,
+  f: ReturnType<typeof useFormat>,
+): string {
+  if (g.progressMode === 'auto_tasks') {
+    return t('goals.progressTasksCount', {
+      done: String(g.visibleDoneCount),
+      total: String(g.visibleTotalCount),
+    });
+  }
+  if (g.progressMode === 'auto_milestones') {
+    return t('goals.progressMilestonesCount', {
+      done: String(g.visibleDoneCount),
+      total: String(g.visibleTotalCount),
+    });
+  }
+  if (g.progressMode === 'auto_children') {
+    return t('goals.progressChildrenCount', {
+      done: String(g.visibleDoneCount),
+      total: String(g.visibleTotalCount),
+    });
+  }
+  if (g.progressMode === 'metric') {
+    return formatGoalMetricSummary(g, f) ?? t('goals.progressModes.metric');
+  }
+  return t('goals.progressManualLabel');
 }
 
 export function computeHrOkrDriftPct(
@@ -418,9 +460,352 @@ export function ProjectGoalLinksBreakdown({
 
 async function invalidateGoalQueries(): Promise<void> {
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
-    queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+    invalidateQueriesWithOptimisticGuard(queryClient, { queryKey: orpc.projects.key() }),
+    invalidateQueriesWithOptimisticGuard(queryClient, { queryKey: orpc.tasks.key() }),
   ]);
+}
+
+function collectLoadedGoalListEntries(): ObservedQueryEntry[] {
+  if (typeof queryClient.getQueryCache !== 'function') return [];
+  const prefix = orpc.projects.goal.list.key();
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: prefix })
+    .filter((entry) => isSameQueryCacheEntry(queryClient, entry.queryKey, entry))
+    .map((entry) => ({ key: entry.queryKey, entry }));
+}
+
+function patchGoalInListCache(key: QueryKey, updatedGoal: ProjectGoalView, observedEntry: unknown): void {
+  if (!observedEntry || !isSameQueryCacheEntry(queryClient, key, observedEntry)) return;
+  queryClient.setQueryData<ProjectGoalListResult>(key, (prev) => {
+    if (!prev) return prev;
+    return {
+      ...prev,
+      goals: prev.goals.map((item) => (item.id === updatedGoal.id ? updatedGoal : item)),
+    };
+  });
+}
+
+interface ProjectGoalCheckinDialogProps {
+  goal: ProjectGoalView | null;
+  onClose: () => void;
+  onGoalUpdated?: ((goal: ProjectGoalView) => void) | undefined;
+  onAfterCheckin?: ((goal: ProjectGoalView) => Promise<void> | void) | undefined;
+  orgSlug?: string | undefined;
+  closeOnSuccess?: boolean | undefined;
+}
+
+function ProjectGoalCheckinDialogBody({
+  goal,
+  onClose,
+  onGoalUpdated,
+  onAfterCheckin,
+  orgSlug,
+  closeOnSuccess = false,
+}: Omit<ProjectGoalCheckinDialogProps, 'goal'> & { goal: ProjectGoalView }) {
+  const t = useTranslations('projects');
+  const locale = useLocale();
+  const checkinHealthId = useId();
+  const checkinCurrentValId = useId();
+  const checkinManualPctId = useId();
+  const checkinNoteId = useId();
+
+  const resolvedOrg = orgSlug ?? readLiveOrgSlug() ?? '';
+  const activeSlugRef = useRef(resolvedOrg);
+  activeSlugRef.current = orgSlug ?? readLiveOrgSlug() ?? '';
+  const goalIdRef = useRef<string | null>(goal.id);
+  goalIdRef.current = goal.id;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>(goal.health);
+  const [checkinCurrentValue, setCheckinCurrentValue] = useState(goal.currentValue ?? '');
+  const [checkinManualPct, setCheckinManualPct] = useState(goal.manualProgressPct);
+  const [checkinNote, setCheckinNote] = useState('');
+  const [checkinDraftMeta, setCheckinDraftMeta] = useState<{ usedAi: boolean } | null>(null);
+
+  const checkinsQueryOptions = orpc.projects.goal.checkins.queryOptions({ input: { goalId: goal.id } });
+  const checkinsQueryFn = checkinsQueryOptions.queryFn;
+  const checkinsQuery = useQuery({
+    ...checkinsQueryOptions,
+    ...(typeof checkinsQueryFn === 'function'
+      ? {
+          queryFn: async (ctx: Parameters<typeof checkinsQueryFn>[0]) => {
+            const originOrg = activeSlugRef.current;
+            const originEpoch = getCacheEpoch(queryClient);
+            const result = await checkinsQueryFn(ctx);
+            if (
+              getCacheEpoch(queryClient) !== originEpoch ||
+              (originOrg && !isSameOrgContext(originOrg, activeSlugRef))
+            ) {
+              throw new Error('Stale org context');
+            }
+            return result;
+          },
+        }
+      : {}),
+    ...(resolvedOrg
+      ? { placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedOrg, () => readLiveOrgSlug()) }
+      : {}),
+  });
+
+  const submitCheckin = useMutation(
+    orpc.projects.goal.checkin.mutationOptions({
+      onMutate: () => ({
+        originOrg: activeSlugRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+        observedEntries: collectLoadedGoalListEntries(),
+      }),
+      onSuccess: async (res, _vars, context) => {
+        const originOrg = context?.originOrg ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        const observed = context?.observedEntries ?? [];
+        if (
+          getCacheEpoch(queryClient) !== originEpoch ||
+          (originOrg && !isSameOrgContext(originOrg, activeSlugRef)) ||
+          wasObservedCacheCleared(queryClient, observed)
+        ) {
+          return;
+        }
+        for (const { key, entry } of observed) {
+          patchGoalInListCache(key, res.goal, entry);
+        }
+        if (mountedRef.current) {
+          setCheckinHealth(res.goal.health);
+          setCheckinCurrentValue(res.goal.currentValue ?? '');
+          setCheckinManualPct(res.goal.manualProgressPct);
+          setCheckinNote('');
+          setCheckinDraftMeta(null);
+          onGoalUpdated?.(res.goal);
+          if (closeOnSuccess) {
+            onClose();
+          }
+        }
+        await invalidateGoalQueries();
+        if (
+          !mountedRef.current ||
+          getCacheEpoch(queryClient) !== originEpoch ||
+          (originOrg && !isSameOrgContext(originOrg, activeSlugRef))
+        ) {
+          return;
+        }
+        await onAfterCheckin?.(res.goal);
+      },
+    }),
+  );
+
+  const draftCheckin = useMutation(
+    orpc.projects.goal.draftCheckin.mutationOptions({
+      onMutate: () => ({
+        originOrg: activeSlugRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: (res, _vars, context) => {
+        const originOrg = context?.originOrg ?? '';
+        const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
+        if (
+          !mountedRef.current ||
+          goalIdRef.current !== res.goalId ||
+          getCacheEpoch(queryClient) !== originEpoch ||
+          (originOrg && !isSameOrgContext(originOrg, activeSlugRef))
+        ) {
+          return;
+        }
+        setCheckinHealth(res.suggestedHealth);
+        setCheckinNote(res.summary);
+        setCheckinDraftMeta({ usedAi: res.usedAi });
+      },
+    }),
+  );
+
+  const handleSubmitCheckin = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    submitCheckin.mutate({
+      goalId: goal.id,
+      health: checkinHealth,
+      note: checkinNote.trim() || null,
+      ...(goal.progressMode === 'metric'
+        ? { currentValue: checkinCurrentValue.trim() || null }
+        : {}),
+      ...(goal.progressMode === 'manual' && checkinManualPct.trim()
+        ? { manualProgressPct: checkinManualPct.trim() }
+        : {}),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <form onSubmit={handleSubmitCheckin} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor={checkinHealthId}>{t('goals.healthLabel')}</Label>
+            <NativeSelect
+              id={checkinHealthId}
+              value={checkinHealth}
+              onChange={(e) => setCheckinHealth(e.target.value as ProjectGoalHealth)}
+              className="min-h-11"
+              data-testid="project-goal-checkin-health"
+            >
+              {PROJECT_GOAL_HEALTHS.map((h) => (
+                <NativeSelectOption key={h} value={h}>
+                  {t(`goals.healths.${h}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+
+          {goal.progressMode === 'metric' && (
+            <div className="space-y-1">
+              <Label htmlFor={checkinCurrentValId}>{t('goals.metricCurrentLabel')}</Label>
+              <Input
+                id={checkinCurrentValId}
+                type="number"
+                step="0.0001"
+                value={checkinCurrentValue}
+                onChange={(e) => setCheckinCurrentValue(e.target.value)}
+                className="min-h-11 tabular-nums"
+                data-testid="project-goal-checkin-current-value"
+              />
+            </div>
+          )}
+
+          {goal.progressMode === 'manual' && (
+            <div className="space-y-1">
+              <Label htmlFor={checkinManualPctId}>{t('goals.manualPctLabel')}</Label>
+              <Input
+                id={checkinManualPctId}
+                type="number"
+                min={0}
+                max={100}
+                step="0.01"
+                value={checkinManualPct}
+                onChange={(e) => setCheckinManualPct(e.target.value)}
+                className="min-h-11 tabular-nums"
+                data-testid="project-goal-checkin-manual-pct"
+              />
+            </div>
+          )}
+        </div>
+
+        <GoalCheckinVyDraftBar
+          pending={draftCheckin.isPending}
+          draftMeta={checkinDraftMeta}
+          onDraft={() =>
+            draftCheckin.mutate({
+              goalId: goal.id,
+              locale: locale === 'en' ? 'en' : 'vi',
+            })
+          }
+        />
+
+        {draftCheckin.error && <ErrorText>{errorMessage(draftCheckin.error)}</ErrorText>}
+
+        <div className="space-y-1">
+          <Label htmlFor={checkinNoteId}>{t('goals.checkinNoteLabel')}</Label>
+          <Textarea
+            id={checkinNoteId}
+            rows={3}
+            maxLength={PROJECT_GOAL_CHECKIN_NOTE_MAX}
+            value={checkinNote}
+            onChange={(e) => setCheckinNote(e.target.value)}
+            placeholder={t('goals.checkinNotePlaceholder')}
+            data-testid="project-goal-checkin-note"
+          />
+        </div>
+
+        {submitCheckin.error && <ErrorText>{errorMessage(submitCheckin.error)}</ErrorText>}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" className="min-h-11" onClick={onClose}>
+            {t('goals.cancelBtn')}
+          </Button>
+          <Button
+            type="submit"
+            className="min-h-11"
+            disabled={submitCheckin.isPending}
+            data-testid="project-goal-checkin-submit"
+          >
+            {t('goals.checkinSubmit')}
+          </Button>
+        </DialogFooter>
+      </form>
+
+      {goal.lastCheckinNote && (
+        <div
+          className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
+          data-testid="project-goal-checkin-latest-note"
+        >
+          <p className="font-medium text-muted-foreground">{t('goals.checkinLatestNoteLabel')}</p>
+          <p className="whitespace-pre-wrap text-foreground">{goal.lastCheckinNote}</p>
+        </div>
+      )}
+
+      <div className="space-y-2 border-t border-border pt-3">
+        <p className="text-xs font-medium text-muted-foreground">{t('goals.checkinHistoryHeading')}</p>
+        {checkinsQuery.error ? (
+          <ErrorText>{errorMessage(checkinsQuery.error)}</ErrorText>
+        ) : (
+          <GoalCheckinHistoryList
+            checkins={checkinsQuery.data?.checkins ?? []}
+            loading={checkinsQuery.isLoading}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Reusable Goal check-in dialog with Vy AI drafting, deterministic fallback, and cross-org cache safety (#9478).
+ * Dialog form, query, and mutation state are lazily mounted only while open (#9293).
+ */
+export function ProjectGoalCheckinDialog({
+  goal,
+  onClose,
+  onGoalUpdated,
+  onAfterCheckin,
+  orgSlug,
+  closeOnSuccess = false,
+}: ProjectGoalCheckinDialogProps) {
+  const t = useTranslations('projects');
+  const tc = useTranslations('common');
+
+  const resolvedOrg = orgSlug ?? readLiveOrgSlug() ?? '';
+
+  return (
+    <Dialog
+      open={goal !== null}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="project-goal-checkin-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('goals.checkinDialogTitle')}</DialogTitle>
+          <DialogDescription>
+            {goal ? `${goal.title} · ${t('goals.checkinDialogDesc')}` : t('goals.checkinDialogDesc')}
+          </DialogDescription>
+        </DialogHeader>
+        {goal && (
+          <ProjectGoalCheckinDialogBody
+            key={`${resolvedOrg}:${goal.id}`}
+            goal={goal}
+            onClose={onClose}
+            onGoalUpdated={onGoalUpdated}
+            onAfterCheckin={onAfterCheckin}
+            orgSlug={orgSlug}
+            closeOnSuccess={closeOnSuccess}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export function ProjectsGoalsToggleControl({
@@ -544,7 +929,6 @@ export function GoalOwnerSelectField({
 export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
-  const locale = useLocale();
   const f = useFormat();
 
   const quarterFilterId = useId();
@@ -564,14 +948,8 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const [linkProjectId, setLinkProjectId] = useState('');
   const [linkMilestoneId, setLinkMilestoneId] = useState('');
   const [linkTaskId, setLinkTaskId] = useState('');
-  const [checkinGoal, setCheckinGoal] = useState<ProjectGoalView | null>(null);
-  const checkinGoalIdRef = useRef<string | null>(null);
-  checkinGoalIdRef.current = checkinGoal?.id ?? null;
-  const [checkinHealth, setCheckinHealth] = useState<ProjectGoalHealth>('on_track');
-  const [checkinCurrentValue, setCheckinCurrentValue] = useState('');
-  const [checkinManualPct, setCheckinManualPct] = useState('');
-  const [checkinNote, setCheckinNote] = useState('');
-  const [checkinDraftMeta, setCheckinDraftMeta] = useState<{ usedAi: boolean } | null>(null);
+  const [checkinState, setCheckinState] = useState<{ slug: string; goal: ProjectGoalView } | null>(null);
+  const checkinGoal = checkinState?.slug === (orgSlug ?? '') ? checkinState.goal : null;
 
   // Form state for create / edit dialog
   const titleInputId = useId();
@@ -591,10 +969,6 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const linkProjectSelectId = useId();
   const linkMilestoneSelectId = useId();
   const linkTaskSelectId = useId();
-  const checkinHealthId = useId();
-  const checkinCurrentValId = useId();
-  const checkinManualPctId = useId();
-  const checkinNoteId = useId();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -636,10 +1010,6 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   const boardForLinkQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: linkProjectId } }),
     enabled: linkingGoalId !== null && Boolean(linkProjectId),
-  });
-  const checkinsQuery = useQuery({
-    ...orpc.projects.goal.checkins.queryOptions({ input: { goalId: checkinGoal?.id ?? '' } }),
-    enabled: checkinGoal !== null,
   });
 
   const data = goalsQuery.data;
@@ -706,28 +1076,6 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     }),
   );
 
-  const submitCheckin = useMutation(
-    orpc.projects.goal.checkin.mutationOptions({
-      onSuccess: async (res) => {
-        setCheckinGoal(res.goal);
-        setCheckinNote('');
-        setCheckinDraftMeta(null);
-        await invalidateGoalQueries();
-      },
-    }),
-  );
-
-  const draftCheckin = useMutation(
-    orpc.projects.goal.draftCheckin.mutationOptions({
-      onSuccess: (res) => {
-        if (checkinGoalIdRef.current !== res.goalId) return;
-        setCheckinHealth(res.suggestedHealth);
-        setCheckinNote(res.summary);
-        setCheckinDraftMeta({ usedAi: res.usedAi });
-      },
-    }),
-  );
-
   const openCreateDialog = (parentObjective: ProjectGoalView | null = null) => {
     setEditingGoal(null);
     setParentObjectiveForDialog(parentObjective);
@@ -774,13 +1122,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
   };
 
   const openCheckinDialog = (goal: ProjectGoalView) => {
-    setCheckinGoal(goal);
-    setCheckinHealth(goal.health);
-    setCheckinCurrentValue(goal.currentValue ?? '');
-    setCheckinManualPct(goal.manualProgressPct);
-    setCheckinNote('');
-    setCheckinDraftMeta(null);
-    draftCheckin.reset();
+    setCheckinState({ slug: orgSlug ?? '', goal });
   };
 
   const handleSubmitGoal = (e: FormEvent<HTMLFormElement>) => {
@@ -858,23 +1200,6 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     }
   };
 
-  const handleSubmitCheckin = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!checkinGoal) return;
-    submitCheckin.mutate({
-      goalId: checkinGoal.id,
-      health: checkinHealth,
-      note: checkinNote.trim() || null,
-      ...(checkinGoal.progressMode === 'metric'
-        ? { currentValue: checkinCurrentValue.trim() || null }
-        : {}),
-      ...(checkinGoal.progressMode === 'manual' && checkinManualPct.trim()
-        ? { manualProgressPct: checkinManualPct.trim() }
-        : {}),
-      idempotencyKey: crypto.randomUUID(),
-    });
-  };
-
   if (goalsQuery.isLoading) {
     return (
       <div className="py-8 text-sm text-muted-foreground" data-testid="project-goals-loading">
@@ -922,30 +1247,7 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
     ? PROJECT_GOAL_PROGRESS_MODES.filter((m) => m !== 'auto_children')
     : PROJECT_GOAL_PROGRESS_MODES;
 
-  const renderProgressMeta = (g: ProjectGoalView): string => {
-    if (g.progressMode === 'auto_tasks') {
-      return t('goals.progressTasksCount', {
-        done: String(g.visibleDoneCount),
-        total: String(g.visibleTotalCount),
-      });
-    }
-    if (g.progressMode === 'auto_milestones') {
-      return t('goals.progressMilestonesCount', {
-        done: String(g.visibleDoneCount),
-        total: String(g.visibleTotalCount),
-      });
-    }
-    if (g.progressMode === 'auto_children') {
-      return t('goals.progressChildrenCount', {
-        done: String(g.visibleDoneCount),
-        total: String(g.visibleTotalCount),
-      });
-    }
-    if (g.progressMode === 'metric') {
-      return formatGoalMetricSummary(g, f) ?? t('goals.progressModes.metric');
-    }
-    return t('goals.progressManualLabel');
-  };
+  const renderProgressMeta = (g: ProjectGoalView): string => formatGoalProgressMeta(g, t, f);
 
   const renderLinkForm = (goalId: string) => (
     <form
@@ -1881,141 +2183,12 @@ export function ProjectGoalsPanel({ orgSlug }: { orgSlug?: string | undefined } 
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={checkinGoal !== null}
-        onOpenChange={(next) => {
-          if (!next) setCheckinGoal(null);
-        }}
-      >
-        <DialogContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="project-goal-checkin-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('goals.checkinDialogTitle')}</DialogTitle>
-            <DialogDescription>
-              {checkinGoal ? `${checkinGoal.title} · ${t('goals.checkinDialogDesc')}` : t('goals.checkinDialogDesc')}
-            </DialogDescription>
-          </DialogHeader>
-          {checkinGoal && (
-            <div className="space-y-4">
-              <form onSubmit={handleSubmitCheckin} className="space-y-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <Label htmlFor={checkinHealthId}>{t('goals.healthLabel')}</Label>
-                    <NativeSelect
-                      id={checkinHealthId}
-                      value={checkinHealth}
-                      onChange={(e) => setCheckinHealth(e.target.value as ProjectGoalHealth)}
-                      className="min-h-11"
-                      data-testid="project-goal-checkin-health"
-                    >
-                      {PROJECT_GOAL_HEALTHS.map((h) => (
-                        <NativeSelectOption key={h} value={h}>
-                          {t(`goals.healths.${h}`)}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </div>
-
-                  {checkinGoal.progressMode === 'metric' && (
-                    <div className="space-y-1">
-                      <Label htmlFor={checkinCurrentValId}>{t('goals.metricCurrentLabel')}</Label>
-                      <Input
-                        id={checkinCurrentValId}
-                        type="number"
-                        step="0.0001"
-                        value={checkinCurrentValue}
-                        onChange={(e) => setCheckinCurrentValue(e.target.value)}
-                        className="min-h-11 tabular-nums"
-                        data-testid="project-goal-checkin-current-value"
-                      />
-                    </div>
-                  )}
-
-                  {checkinGoal.progressMode === 'manual' && (
-                    <div className="space-y-1">
-                      <Label htmlFor={checkinManualPctId}>{t('goals.manualPctLabel')}</Label>
-                      <Input
-                        id={checkinManualPctId}
-                        type="number"
-                        min={0}
-                        max={100}
-                        step="0.01"
-                        value={checkinManualPct}
-                        onChange={(e) => setCheckinManualPct(e.target.value)}
-                        className="min-h-11 tabular-nums"
-                        data-testid="project-goal-checkin-manual-pct"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <GoalCheckinVyDraftBar
-                  pending={draftCheckin.isPending}
-                  draftMeta={checkinDraftMeta}
-                  onDraft={() =>
-                    draftCheckin.mutate({
-                      goalId: checkinGoal.id,
-                      locale: locale === 'en' ? 'en' : 'vi',
-                    })
-                  }
-                />
-
-                {draftCheckin.error && <ErrorText>{errorMessage(draftCheckin.error)}</ErrorText>}
-
-                <div className="space-y-1">
-                  <Label htmlFor={checkinNoteId}>{t('goals.checkinNoteLabel')}</Label>
-                  <Textarea
-                    id={checkinNoteId}
-                    rows={3}
-                    maxLength={PROJECT_GOAL_CHECKIN_NOTE_MAX}
-                    value={checkinNote}
-                    onChange={(e) => setCheckinNote(e.target.value)}
-                    placeholder={t('goals.checkinNotePlaceholder')}
-                    data-testid="project-goal-checkin-note"
-                  />
-                </div>
-
-                {submitCheckin.error && <ErrorText>{errorMessage(submitCheckin.error)}</ErrorText>}
-
-                <DialogFooter>
-                  <Button type="button" variant="outline" className="min-h-11" onClick={() => setCheckinGoal(null)}>
-                    {t('goals.cancelBtn')}
-                  </Button>
-                  <Button
-                    type="submit"
-                    className="min-h-11"
-                    disabled={submitCheckin.isPending}
-                    data-testid="project-goal-checkin-submit"
-                  >
-                    {t('goals.checkinSubmit')}
-                  </Button>
-                </DialogFooter>
-              </form>
-
-              {checkinGoal.lastCheckinNote && (
-                <div
-                  className="space-y-1 rounded-md border border-border bg-muted/20 p-2.5 text-xs"
-                  data-testid="project-goal-checkin-latest-note"
-                >
-                  <p className="font-medium text-muted-foreground">{t('goals.checkinLatestNoteLabel')}</p>
-                  <p className="whitespace-pre-wrap text-foreground">{checkinGoal.lastCheckinNote}</p>
-                </div>
-              )}
-
-              <div className="space-y-2 border-t border-border pt-3">
-                <p className="text-xs font-medium text-muted-foreground">{t('goals.checkinHistoryHeading')}</p>
-                {checkinsQuery.error ? (
-                  <ErrorText>{errorMessage(checkinsQuery.error)}</ErrorText>
-                ) : (
-                  <GoalCheckinHistoryList
-                    checkins={checkinsQuery.data?.checkins ?? []}
-                    loading={checkinsQuery.isLoading}
-                  />
-                )}
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <ProjectGoalCheckinDialog
+        goal={checkinGoal}
+        orgSlug={orgSlug}
+        onClose={() => setCheckinState(null)}
+        onGoalUpdated={(nextGoal) => setCheckinState({ slug: orgSlug ?? '', goal: nextGoal })}
+      />
 
       <ConfirmDialog
         open={confirmDelete !== null}

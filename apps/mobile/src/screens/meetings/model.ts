@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure data model, minutes formatting, action-item acceptance state, and safe error classification for mobile Meetings (issue #4889, Slice 3a).
 
-import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { hashKey, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import {
   normalizeServerUrl,
@@ -2033,6 +2033,121 @@ export function resolveCitedSegmentTarget(
     isExactSegment: false,
     seekSeconds,
   };
+}
+
+/**
+ * Deterministic fingerprint of loaded transcript content (stage, count, line IDs, speakers, and text)
+ * so AskVyMeetingCard clears cached answers and ignores stale in-flight requests on redaction or speaker rename.
+ */
+export function buildTranscriptContentSignature(
+  transcript: Pick<MeetingTranscript, 'stage' | 'segments'> | null | undefined,
+): string {
+  if (!transcript) return 'none';
+  let hash = 2166136261;
+  const push = (str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  push(transcript.stage);
+  push(`:${transcript.segments.length}:`);
+  for (const seg of transcript.segments) {
+    push(`${seg.id}:${seg.stage}:${seg.startSeconds}:${seg.endSeconds}:${seg.speakerLabel}:${seg.text}\0`);
+  }
+  return `${transcript.stage}:${transcript.segments.length}:${(hash >>> 0).toString(16)}`;
+}
+
+export function shouldResetAskVyForTranscriptChange(
+  prevSignature: string | undefined,
+  nextSignature: string | undefined,
+): boolean {
+  return Boolean(prevSignature && prevSignature !== 'none' && nextSignature !== prevSignature);
+}
+
+export type CitationJumpAction =
+  | {
+      kind: 'jump';
+      target: { segmentId: string | null; isExactSegment: boolean; seekSeconds: number };
+    }
+  | { kind: 'defer'; seekSeconds: number }
+  | { kind: 'unavailable'; reason: 'offline' | 'error' | 'empty'; seekSeconds: number };
+
+/**
+ * Decides whether tapping an Ask Vy citation chip can jump immediately, should defer while
+ * transcript segments finish loading, or should guide the user to reload.
+ */
+export function resolveCitationJumpAction(input: {
+  segments: readonly Pick<MeetingTranscriptSegment, 'id' | 'startSeconds' | 'endSeconds'>[];
+  citation: { segmentId?: string | null; startSeconds: number };
+  isTranscriptLoading: boolean;
+  isTranscriptError: boolean;
+  isOffline: boolean;
+}): CitationJumpAction {
+  const seekSeconds =
+    typeof input.citation.startSeconds === 'number' &&
+    Number.isFinite(input.citation.startSeconds) &&
+    input.citation.startSeconds >= 0
+      ? input.citation.startSeconds
+      : 0;
+  if (input.segments.length > 0) {
+    return {
+      kind: 'jump',
+      target: resolveCitedSegmentTarget(input.segments, input.citation),
+    };
+  }
+  if (input.isOffline) {
+    return { kind: 'unavailable', reason: 'offline', seekSeconds };
+  }
+  if (input.isTranscriptLoading) {
+    return { kind: 'defer', seekSeconds };
+  }
+  if (input.isTranscriptError) {
+    return { kind: 'unavailable', reason: 'error', seekSeconds };
+  }
+  return { kind: 'unavailable', reason: 'empty', seekSeconds };
+}
+
+/**
+ * Updates cached `transcript-search` hit pages for the active `(serverUrl, orgSlug, userId)` scope
+ * when a draft speaker label is renamed so search results never show stale speaker names.
+ */
+export function updateTranscriptSearchSpeakerCache(
+  qc: Pick<QueryClient, 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    oldLabel: string;
+    newName: string;
+  },
+): void {
+  qc.setQueriesData<InfiniteData<MeetingSearchResult>>(
+    { queryKey: ['meetings', 'transcript-search', input.serverUrl, input.orgSlug, input.userId ?? ''] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!page || !Array.isArray(page.hits)) return page;
+        let pageChanged = false;
+        const hits = page.hits.map((hit) => {
+          if (
+            hit.meetingId === input.meetingId &&
+            hit.stage === 'draft' &&
+            hit.speakerLabel === input.oldLabel
+          ) {
+            pageChanged = true;
+            changed = true;
+            return { ...hit, speakerLabel: input.newName };
+          }
+          return hit;
+        });
+        return pageChanged ? { ...page, hits } : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
 }
 
 export function canRenameMeetingSpeaker(options: {

@@ -14970,6 +14970,7 @@ export const en = {
       editConflict: 'This action item changed while you were editing. Reload the latest version before saving.',
       editLocked: 'This action item was already published, accepted, or dismissed and can no longer be edited.',
       editReloadLatest: 'Reload latest',
+      editPendingBulkGuard: 'Finish or cancel the open action item edit before creating tasks or sharing.',
       draft: 'Draft',
       accepted: 'Task made',
       dismissed: 'Dismissed',
@@ -25266,6 +25267,7 @@ export const en = {
       projects_goal_checkin_draft: 'Drafting a weekly project goal check-in update with Vy',
       projects_custom_fields_schema_suggest: 'Suggesting custom field schema for a project with Vy',
       projects_custom_fields_fill_suggest: 'Suggesting empty custom field values on a project task with Vy',
+      projects_meta_fields_schema_suggest: 'Suggesting organization-wide project meta field schema with {gm}',
       projects_comms_thread_digest: 'Summarizing a project discussion thread and suggesting tasks with Vy',
       projects_comms_decision_note_draft: 'Drafting a structured Decision Note from a project discussion thread with Vy',
       projects_comms_blocker_summary: 'Summarizing weekly project check-in blockers with {gm}',
@@ -29319,6 +29321,19 @@ export const en = {
       vyDraftDisclosureFallback: 'Automatic suggestion from project data: review before saving',
       checkinLatestNoteLabel: 'Latest note',
       checkinHasNoteBadge: 'Note recorded',
+      overviewCard: {
+        title: 'OKRs & Weekly Check-in',
+        subtitle: 'Goals overdue for check-in or needing attention are prioritized first.',
+        staleCountBadge: '{count, plural, one {# overdue check-in} other {# overdue check-ins}}',
+        atRiskCountBadge: '{count, plural, one {# needs attention} other {# need attention}}',
+        openGoalsLink: 'View all OKRs',
+        stalePill: '>7d without check-in',
+        krTag: 'KR',
+        parentGoalPrefix: 'Objective: {title}',
+        checkinBtn: 'Check-in',
+        checkinAriaLabel: 'Check-in goal {title}',
+        moreCountHint: 'Showing {shown} of {total} non-archived goals.',
+      },
     },
   },
   tasks: {
@@ -34341,6 +34356,13 @@ export const en = {
       CUSTOM_FIELD_VALUE_INVALID: 'This custom field value is invalid for the field type.',
       CUSTOM_FIELD_NAME_TAKEN: 'A custom field with this name already exists in the project.',
       CUSTOM_FIELD_KEY_TAKEN: 'A custom field with this key already exists in the project.',
+      PROJECT_META_FIELDS_MAX: 'Each organization can have at most 15 active project meta fields.',
+      META_FIELD_NOT_FOUND: 'This project meta field was not found in the organization.',
+      META_FIELD_ARCHIVED: 'This project meta field has been archived and cannot be edited.',
+      META_FIELD_VALUE_INVALID: 'This value is invalid for the project meta field type.',
+      META_FIELD_LABEL_TAKEN: 'A project meta field with this label already exists in the organization.',
+      META_FIELD_KEY_TAKEN: 'A project meta field with this key already exists in the organization.',
+      META_FIELD_OPTION_IN_USE: 'Cannot remove an option that is currently used on one or more projects.',
       PROJECT_AUTOMATION_RULE_NOT_FOUND: 'This automation rule was not found in the project.',
       PROJECT_AUTOMATION_PROPOSAL_NOT_FOUND: 'This automation proposal was not found in the project.',
       PROJECT_AUTOMATION_INVALID_RULE: 'The automation rule configuration is invalid.',
@@ -36416,6 +36438,7 @@ export const en = {
       },
     },
     finance: {
+      books_health: { summary: "View books health" },
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',
       },
@@ -39573,6 +39596,15 @@ export const en = {
       member: {
         add: 'Add a member to a project',
         remove: 'Remove a member from a project',
+      },
+      meta_field: {
+        ai_schema_source: 'Read project and field context for {gm} project meta field suggestions',
+        archive: 'Archive an organization project meta field',
+        create: 'Create an organization project meta field',
+        list: 'List organization project meta fields',
+        reorder: 'Reorder organization project meta fields',
+        set_value: 'Set or clear a project meta field value',
+        update: 'Update an organization project meta field',
       },
       member_completed_tasks: 'Read completed tasks of a member for probation review',
       milestone: {
@@ -47473,6 +47505,17 @@ export const en = {
     currency: 'Currency',
     memo: 'Memo',
     sign: 'Sign & name',
+  },
+  booksHealth: {
+    title: "Books Health",
+    error: "Failed to load books health.",
+    items: {
+      unmatched_bank_lines: "Bank Match",
+      missing_purchase_invoices: "Purchase Invoices",
+      pending_proposals: "Pending Proposals",
+      tax_risk_blockers: "Tax Risks",
+      month_close_readiness: "Month Close",
+    }
   },
 } as const satisfies CatalogShape<Messages>;
 

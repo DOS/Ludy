@@ -28,6 +28,7 @@ import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadHrSelfProfile } from './attendance-actions.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
+import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import {
   canAccessHrSelfService,
   hrFailureMessageKey,
@@ -48,10 +49,11 @@ interface HrWorkspaceScreenProps {
   isReadOnly?: boolean;
 }
 
-type HrSubTab = 'attendance';
+type HrSubTab = 'attendance' | 'requests';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
+  { id: 'requests', labelKey: 'hr.tabs.requests' },
 ];
 
 export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
@@ -104,6 +106,22 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     [serverUrl, orgSlug, userId],
   );
 
+  function clearChildHrQueries() {
+    qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
+  }
+
+  function handleChildScopeRevoked(reason: 'module-disabled' | 'auth' | 'not-linked' | 'forbidden') {
+    clearChildHrQueries();
+    if (reason === 'not-linked') {
+      setChildRevokedReason('not-linked');
+      void profileQuery.refetch();
+      return;
+    }
+    setChildRevokedReason(reason);
+  }
+
   const profileQuery = useQuery<HrSelfProfile, Error & { reason?: HrActionFailureReason }>({
     queryKey: profileQueryKey,
     queryFn: async ({ signal }) => {
@@ -133,8 +151,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           outcome.reason === 'not-linked' ||
           outcome.reason === 'forbidden'
         ) {
-          qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
-          qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+          clearChildHrQueries();
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
       }
@@ -266,16 +283,23 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isActiveTab={isActiveTab && subTab === 'attendance'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
-          onScopeRevoked={(reason) => {
-            qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
-            qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
-            if (reason === 'not-linked') {
-              setChildRevokedReason('not-linked');
-              void profileQuery.refetch();
-              return;
-            }
-            setChildRevokedReason(reason);
-          }}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'requests') {
+      return (
+        <HrLeaveOtView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          employeeStatus={profile.status}
+          isActiveTab={isActiveTab && subTab === 'requests'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
         />
       );
     }
