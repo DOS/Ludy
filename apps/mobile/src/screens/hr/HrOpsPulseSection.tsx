@@ -150,7 +150,7 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
           {t(
             navTarget.kind === 'web-only'
               ? navTarget.guidanceKey
-              : 'hr.ops.feed.guidance.attendance',
+              : 'hr.ops.feed.guidance.general',
           )}
         </Text>
       )}
@@ -240,6 +240,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const [windowDays, setWindowDays] = useState<number>(HR_ACTION_FEED_WINDOW_DEFAULT);
   const [bucketFilter, setBucketFilter] = useState<HrActionFeedFilterBucket>('total');
   const [months, setMonths] = useState<HrExecutiveWindowMonths>(6);
+  const [opsForbidden, setOpsForbidden] = useState(false);
 
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
@@ -255,6 +256,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const mountedRef = useRef(true);
   const digestReqRef = useRef(0);
+  const revokedNotifiedRef = useRef<string | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -262,6 +264,16 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const digestScopeKey = `${currentScope}:${months}:${locale}`;
   const digestScopeRef = useRef(digestScopeKey);
   digestScopeRef.current = digestScopeKey;
+
+  const notifyScopeRevokedOnce = useCallback(
+    (reason: 'module-disabled' | 'auth') => {
+      const token = `${scopeRef.current}:${reason}`;
+      if (revokedNotifiedRef.current === token) return;
+      revokedNotifiedRef.current = token;
+      onScopeRevoked?.(reason);
+    },
+    [onScopeRevoked],
+  );
 
   const isTenantScopeCurrent = useCallback((): boolean => {
     const cur = session.state();
@@ -291,9 +303,11 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   useEffect(() => {
     digestReqRef.current += 1;
+    revokedNotifiedRef.current = null;
     setWindowDays(HR_ACTION_FEED_WINDOW_DEFAULT);
     setBucketFilter('total');
     setMonths(6);
+    setOpsForbidden(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setDigestBusy(false);
@@ -301,6 +315,18 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestNeedsMfa(false);
     setDigestState(null);
   }, [serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    if (!opsForbidden) return;
+    digestReqRef.current += 1;
+    setDigestBusy(false);
+    setDigestState(null);
+    setDigestNeedsMfa(false);
+    void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+  }, [opsForbidden, qc, serverUrl, orgSlug]);
 
   useEffect(() => {
     digestReqRef.current += 1;
@@ -321,6 +347,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   >({
     queryKey: actionFeedQueryKey,
     queryFn: async ({ signal }) => {
+      const callScope = scopeRef.current;
       const outcome = await loadHrOpsActionFeed(
         {
           client,
@@ -336,18 +363,24 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked?.(outcome.reason);
-        } else if (outcome.reason === 'forbidden') {
-          qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
-          qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+          notifyScopeRevokedOnce(outcome.reason);
+        } else if (outcome.reason === 'forbidden' && isScopeActive(callScope)) {
+          setOpsForbidden(true);
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
       }
+
+      if (!canOpenHrOpsSubTab(outcome.value.callerRole)) {
+        if (isScopeActive(callScope)) {
+          setOpsForbidden(true);
+        }
+        throw Object.assign(new Error('forbidden'), { reason: 'forbidden' as const });
+      }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && canAccessOps,
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
     retry: false,
     staleTime: 30_000,
   });
@@ -363,6 +396,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   >({
     queryKey: executiveQueryKey,
     queryFn: async ({ signal }) => {
+      const callScope = scopeRef.current;
       const outcome = await loadHrOpsExecutiveDashboard(
         {
           client,
@@ -378,10 +412,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked?.(outcome.reason);
-        } else if (outcome.reason === 'forbidden') {
-          qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
-          qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+          notifyScopeRevokedOnce(outcome.reason);
+        } else if (outcome.reason === 'forbidden' && isScopeActive(callScope)) {
+          setOpsForbidden(true);
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
@@ -389,7 +422,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       }
       return outcome.value;
     },
-    enabled: !isReadOnly && isActive && canAccessOps,
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
     retry: false,
     staleTime: 30_000,
   });
@@ -404,23 +437,21 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const execErrorReason =
     executiveQuery.isError && !isStaleExecError ? (executiveQuery.error.reason ?? 'refused') : null;
 
-  const isAccessDenied =
-    !canAccessOps ||
-    feedErrorReason === 'forbidden' ||
-    execErrorReason === 'forbidden' ||
-    feedErrorReason === 'auth' ||
-    execErrorReason === 'auth' ||
-    feedErrorReason === 'module-disabled' ||
-    execErrorReason === 'module-disabled';
+  const accessDeniedReason: 'forbidden' | 'auth' | 'module-disabled' | null =
+    !canAccessOps || opsForbidden
+      ? 'forbidden'
+      : ([feedErrorReason, execErrorReason].find(
+          (reason): reason is 'forbidden' | 'auth' | 'module-disabled' =>
+            reason === 'forbidden' || reason === 'auth' || reason === 'module-disabled',
+        ) ?? null);
+  const isAccessDenied = accessDeniedReason !== null;
 
   const feedData = isAccessDenied ? null : (actionFeedQuery.data ?? null);
   const execData = isAccessDenied ? null : (executiveQuery.data ?? null);
 
   const needsMfa =
     !isAccessDenied &&
-    (feedErrorReason === 'kernel-step-up' ||
-      execErrorReason === 'kernel-step-up' ||
-      digestNeedsMfa);
+    (feedErrorReason === 'kernel-step-up' || execErrorReason === 'kernel-step-up');
 
   const filteredFeedItems = useMemo(() => {
     if (!feedData) return [];
@@ -436,16 +467,16 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       : null;
 
   const handleRefresh = useCallback(() => {
-    if (isReadOnly || !canAccessOps) return;
+    if (isReadOnly || !canAccessOps || opsForbidden) return;
     setMfaFeedback(null);
     setDigestError(null);
     setDigestNeedsMfa(false);
     void actionFeedQuery.refetch();
     void executiveQuery.refetch();
-  }, [isReadOnly, canAccessOps, actionFeedQuery, executiveQuery]);
+  }, [isReadOnly, canAccessOps, opsForbidden, actionFeedQuery.refetch, executiveQuery.refetch]);
 
   const handleVerifyMfa = useCallback(async () => {
-    if (isReadOnly || verifyingMfa || !canAccessOps) return;
+    if (isReadOnly || verifyingMfa || !canAccessOps || opsForbidden) return;
     const callScope = scopeRef.current;
     setVerifyingMfa(true);
     setMfaFeedback(null);
@@ -465,26 +496,15 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       setDigestNeedsMfa(false);
       await qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
       await qc.invalidateQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
-      if (!isScopeActive(callScope)) return;
-      void actionFeedQuery.refetch();
-      void executiveQuery.refetch();
     } finally {
-      if (mountedRef.current) setVerifyingMfa(false);
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setVerifyingMfa(false);
+      }
     }
-  }, [
-    isReadOnly,
-    verifyingMfa,
-    canAccessOps,
-    isScopeActive,
-    qc,
-    serverUrl,
-    orgSlug,
-    actionFeedQuery,
-    executiveQuery,
-  ]);
+  }, [isReadOnly, verifyingMfa, canAccessOps, opsForbidden, isScopeActive, qc, serverUrl, orgSlug]);
 
   const handleRequestDigest = useCallback(async () => {
-    if (!canAccessOps || isReadOnly || digestBusy || !execData) return;
+    if (!canAccessOps || opsForbidden || isReadOnly || digestBusy || !execData) return;
     const callScope = scopeRef.current;
     const callDigestScope = digestScopeRef.current;
     const snapshotUpdatedAt = executiveQuery.dataUpdatedAt;
@@ -528,7 +548,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       }
 
       if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-        onScopeRevoked?.(outcome.reason);
+        notifyScopeRevokedOnce(outcome.reason);
         return;
       }
       if (outcome.reason === 'kernel-step-up') {
@@ -536,12 +556,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         return;
       }
       if (outcome.reason === 'forbidden') {
+        setOpsForbidden(true);
         setDigestState(null);
         setDigestError(t('hr.ops.error.forbidden'));
         return;
       }
       if (outcome.reason === 'offline') {
         setDigestError(t('hr.error.offline'));
+        return;
+      }
+      if (outcome.reason === 'validation') {
+        setDigestError(t('hr.ops.error.validation'));
         return;
       }
 
@@ -558,6 +583,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     }
   }, [
     canAccessOps,
+    opsForbidden,
     isReadOnly,
     digestBusy,
     execData,
@@ -566,7 +592,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     months,
     locale,
     isScopeActive,
-    onScopeRevoked,
+    notifyScopeRevokedOnce,
   ]);
 
   const renderFeedItem = useCallback(
@@ -613,13 +639,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
       {isAccessDenied ? (
         <Banner tone="warn">
-          <Body tone="warning">
-            {t(
-              opsPulseFailureMessageKey(
-                feedErrorReason ?? execErrorReason ?? 'forbidden',
-              ),
-            )}
-          </Body>
+          <Body tone="warning">{t(opsPulseFailureMessageKey(accessDeniedReason))}</Body>
         </Banner>
       ) : null}
 
@@ -955,6 +975,18 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                 disabled={isReadOnly || digestBusy}
                 onPress={() => void handleRequestDigest()}
               />
+
+              {digestNeedsMfa ? (
+                <Banner tone="warn">
+                  <Body tone="warning">{t('stepUp.kernelMfaPrompt')}</Body>
+                  {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+                  <PrimaryButton
+                    label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                    busy={verifyingMfa}
+                    onPress={() => void handleVerifyMfa()}
+                  />
+                </Banner>
+              ) : null}
 
               {digestError ? (
                 <Banner tone="danger">

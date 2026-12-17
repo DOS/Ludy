@@ -381,9 +381,12 @@ export function formatActionFeedBriefBullet(
 ): string {
   const rawCount = bullet.params.count;
   const count = rawCount === undefined ? '0' : String(rawCount);
-  const rawDate = typeof bullet.params.date === 'string' ? bullet.params.date : '';
+  const rawDate = typeof bullet.params.date === 'string' ? bullet.params.date.trim() : '';
   const date = rawDate ? formatDateShort(rawDate, locale) : '';
   const period = typeof bullet.params.period === 'string' ? bullet.params.period : '';
+  if (bullet.key === 'openAppraisalCycles' && !date) {
+    return translate('hr.ops.feed.brief.openAppraisalCyclesNoDate', { count });
+  }
   return translate(actionFeedBriefMessageKey(bullet.key), { count, date, period });
 }
 

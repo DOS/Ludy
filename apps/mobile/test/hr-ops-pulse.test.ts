@@ -453,9 +453,22 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       const enLine = formatActionFeedBriefBullet(bullet, 'en', tEn);
       expect(viLine).not.toMatch(/\{\w+\}/);
       expect(enLine).not.toMatch(/\{\w+\}/);
-      expect(viLine).not.toMatch(/[—–]/);
-      expect(enLine).not.toMatch(/[—–]/);
+      expect(viLine).not.toMatch(/[\u2014\u2013]/);
+      expect(enLine).not.toMatch(/[\u2014\u2013]/);
     }
+
+    const noDateAppraisal: HrActionFeedBriefBullet = {
+      key: 'openAppraisalCycles',
+      category: 'open_appraisal_cycles',
+      bucket: 'attention',
+      params: { count: 2 },
+    };
+    expect(formatActionFeedBriefBullet(noDateAppraisal, 'vi', tVi)).toBe(
+      'Có 2 kỳ đánh giá nhân sự đang mở.',
+    );
+    expect(formatActionFeedBriefBullet(noDateAppraisal, 'en', tEn)).toBe(
+      '2 appraisal cycle(s) are open.',
+    );
   });
 
   it('routes pending_approvals safely in-app to team tab when available and keeps web-only items read-only', () => {
@@ -577,7 +590,7 @@ describe('Executive HR Pulse decimal formatting and 100% deterministic Ly digest
     expect(viFallback.summary).toContain('2,5%');
     expect(viFallback.highlights).toHaveLength(3);
     expect(viFallback.highlights[1]).toContain('138,5 ngày');
-    expect(viFallback.summary).not.toMatch(/[—–]/);
+    expect(viFallback.summary).not.toMatch(/[\u2014\u2013]/);
 
     const enFallback = buildDeterministicExecutiveDigest(
       makeExecutiveDashboard({
@@ -601,7 +614,7 @@ describe('Executive HR Pulse decimal formatting and 100% deterministic Ly digest
     expect(enFallback.summary).toContain('42 active staff');
     expect(enFallback.highlights[0]).toContain('No payroll runs');
     expect(enFallback.highlights[2]).toContain('Unassigned department');
-    expect(enFallback.summary).not.toMatch(/[—–]/);
+    expect(enFallback.summary).not.toMatch(/[\u2014\u2013]/);
   });
 });
 
@@ -785,6 +798,8 @@ describe('Wiring, hygiene invariants, and @ludy/kernel-contract Zod sync', () =>
     expect(pulseSrc).toContain('isScopeActive');
     expect(pulseSrc).toContain('stepUpMfa');
     expect(pulseSrc).toContain('canOpenHrOpsSubTab(role)');
+    expect(pulseSrc).toContain('canOpenHrOpsSubTab(outcome.value.callerRole)');
+    expect(pulseSrc).toContain('setOpsForbidden(true)');
 
     const i18nSrc = readFileSync(join(MOBILE_ROOT, 'src', 'i18n.ts'), 'utf8');
     expect(i18nSrc).toContain('...HR_OPS_PULSE_MESSAGES.vi');

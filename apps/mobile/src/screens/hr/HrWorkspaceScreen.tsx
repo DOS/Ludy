@@ -337,6 +337,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   });
 
   useEffect(() => {
+    if (profile === null || profileErrorReason !== null) return;
     if (
       !isViewer &&
       !isReadOnly &&
@@ -375,6 +376,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setSubTab('people-docs');
     }
   }, [
+    profile,
+    profileErrorReason,
     isViewer,
     isReadOnly,
     isTeamProbePending,
@@ -385,6 +388,27 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     canOpenPeopleDocs,
     currentScope,
   ]);
+
+  useEffect(() => {
+    if (subTab === 'hr-ops' && !canOpenHrOps) {
+      if (canOpenAttendance) {
+        setSubTab('attendance');
+      } else if (canOpenTeam) {
+        setSubTab('team');
+      } else if (canOpenPeopleDocs) {
+        setSubTab('people-docs');
+      }
+    }
+  }, [subTab, canOpenHrOps, canOpenAttendance, canOpenTeam, canOpenPeopleDocs]);
+
+  const handleNavigateFromOps = useCallback(
+    (tab: 'team') => {
+      if (tab === 'team' && canOpenTeam) {
+        setSubTab('team');
+      }
+    },
+    [canOpenTeam],
+  );
 
   const waitingForDeepLinkCapabilities =
     profileQuery.isPending || (shouldUseTeamProbe && teamProbeQuery.isPending);
@@ -633,11 +657,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isActiveTab={isActiveTab && subTab === 'hr-ops'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
-          onNavigateHrTab={(tab) => {
-            if (tab === 'team' && canOpenTeam) {
-              setSubTab('team');
-            }
-          }}
+          onNavigateHrTab={handleNavigateFromOps}
           onScopeRevoked={handleChildScopeRevoked}
         />
       );
