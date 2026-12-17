@@ -346,6 +346,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
+      profile !== null &&
+      !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
@@ -359,6 +361,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
+      profile !== null &&
+      !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
@@ -372,6 +376,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   }, [
     isViewer,
     isReadOnly,
+    profile,
+    profileQuery.isPending,
     isTeamProbePending,
     unlinkedManager,
     canOpenAttendance,
@@ -382,6 +388,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   ]);
 
   useEffect(() => {
+    if (!canOpenHrOps) {
+      qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+    }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
         setSubTab('attendance');
@@ -391,7 +400,16 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         setSubTab('people-docs');
       }
     }
-  }, [subTab, canOpenHrOps, canOpenAttendance, canOpenTeam, canOpenPeopleDocs]);
+  }, [
+    qc,
+    serverUrl,
+    orgSlug,
+    subTab,
+    canOpenHrOps,
+    canOpenAttendance,
+    canOpenTeam,
+    canOpenPeopleDocs,
+  ]);
 
   const handleNavigateFromOps = useCallback(
     (tab: 'team') => {

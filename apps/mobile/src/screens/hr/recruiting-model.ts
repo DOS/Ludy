@@ -988,6 +988,47 @@ export function followUpMilestoneBadgeTone(
   }
 }
 
+/**
+ * Maps backend non-negative `hoursDelta` per milestone (`modules/hr/src/recruiting-followup.ts`):
+ * - `interview_upcoming`: hours remaining until interview starts
+ * - `scorecard_overdue`: positive hours elapsed since interview ended without scorecard
+ * - `offer_ready_to_hire`: non-negative hours waiting since offer acceptance/preboarding
+ */
+export function resolveFollowUpHoursDisplay(
+  milestone: HrRecruitingFollowUpMilestone,
+  hoursDelta: number,
+): { key: MessageKey; hours?: string } {
+  const safeHours = Number.isFinite(hoursDelta) ? Math.abs(Math.trunc(hoursDelta)) : 0;
+  if (milestone === 'scorecard_overdue') {
+    return {
+      key: 'hr.recruiting.followUp.hoursOverdue',
+      hours: String(Math.max(1, safeHours)),
+    };
+  }
+  if (milestone === 'offer_ready_to_hire') {
+    if (safeHours === 0) {
+      return { key: 'hr.recruiting.followUp.readyNow' };
+    }
+    return {
+      key: 'hr.recruiting.followUp.hoursWaiting',
+      hours: String(safeHours),
+    };
+  }
+  if (hoursDelta < 0) {
+    return {
+      key: 'hr.recruiting.followUp.hoursOverdue',
+      hours: String(safeHours),
+    };
+  }
+  if (safeHours === 0) {
+    return { key: 'hr.recruiting.followUp.dueNow' };
+  }
+  return {
+    key: 'hr.recruiting.followUp.hoursRemaining',
+    hours: String(safeHours),
+  };
+}
+
 export function scorecardRecommendationMessageKey(
   recommendation: HrScorecardRecommendation,
 ): MessageKey {

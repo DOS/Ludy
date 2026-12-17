@@ -81,6 +81,7 @@ import {
   lyAiReasonMessageKey,
   readinessFlagMessageKey,
   recruitingFailureMessageKey,
+  resolveFollowUpHoursDisplay,
   scorecardConsensusBadgeTone,
   scorecardConsensusMessageKey,
   scorecardRecommendationBadgeTone,
@@ -139,15 +140,14 @@ function buildDefaultCriteriaDraft(): ScorecardCriterionDraft[] {
   }));
 }
 
-function formatFollowUpHoursLabel(hoursDelta: number): string {
-  const rounded = Math.trunc(hoursDelta);
-  if (rounded < 0) {
-    return t('hr.recruiting.followUp.hoursOverdue', { hours: String(Math.abs(rounded)) });
-  }
-  if (rounded > 0) {
-    return t('hr.recruiting.followUp.hoursRemaining', { hours: String(rounded) });
-  }
-  return t('hr.recruiting.followUp.dueNow');
+function formatFollowUpHoursLabel(
+  milestone: HrRecruitingFollowUpMilestone,
+  hoursDelta: number,
+): string {
+  const resolved = resolveFollowUpHoursDisplay(milestone, hoursDelta);
+  return resolved.hours !== undefined
+    ? t(resolved.key, { hours: resolved.hours })
+    : t(resolved.key);
 }
 
 interface CandidateListRowProps {
@@ -243,11 +243,16 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
 
-  // Double-submit locks for mutations and Ly calls.
-  const stageInFlightRef = useRef(false);
-  const scorecardInFlightRef = useRef(false);
-  const briefInFlightRef = useRef(false);
-  const summaryInFlightRef = useRef(false);
+  // Monotonic per-operation request tokens + active in-flight token locks (prevents double-submit
+  // AND guarantees stale responses from a previous candidate or tenant scope never overwrite state).
+  const stageReqSeqRef = useRef(0);
+  const stageActiveReqRef = useRef<number | null>(null);
+  const scorecardReqSeqRef = useRef(0);
+  const scorecardActiveReqRef = useRef<number | null>(null);
+  const briefReqSeqRef = useRef(0);
+  const briefActiveReqRef = useRef<number | null>(null);
+  const summaryReqSeqRef = useRef(0);
+  const summaryActiveReqRef = useRef<number | null>(null);
 
   // List filters
   const [horizonDays, setHorizonDays] = useState<number>(HR_RECRUITING_HORIZON_DEFAULT);
@@ -260,6 +265,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
   // Detail state
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const selectedCandidateIdRef = useRef<string | null>(null);
+  selectedCandidateIdRef.current = selectedCandidateId;
 
   // Stage transition state
   const [targetStage, setTargetStage] = useState<HrCandidateTransitionStage | null>(null);
@@ -310,12 +317,16 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     };
   }, []);
 
-  // Reset all state on tenant/user scope switch.
+  // Reset all state on tenant/user scope switch and invalidate any in-flight request tokens.
   useEffect(() => {
-    stageInFlightRef.current = false;
-    scorecardInFlightRef.current = false;
-    briefInFlightRef.current = false;
-    summaryInFlightRef.current = false;
+    stageReqSeqRef.current += 1;
+    stageActiveReqRef.current = null;
+    scorecardReqSeqRef.current += 1;
+    scorecardActiveReqRef.current = null;
+    briefReqSeqRef.current += 1;
+    briefActiveReqRef.current = null;
+    summaryReqSeqRef.current += 1;
+    summaryActiveReqRef.current = null;
     setHorizonDays(HR_RECRUITING_HORIZON_DEFAULT);
     setMilestoneFilter('all');
     setOpeningStatus('open');
@@ -348,21 +359,33 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setMfaFeedback(null);
   }, [serverUrl, orgSlug, userId]);
 
-  // Reset candidate-scoped form & Ly state whenever switching selected candidate.
+  // Reset candidate-scoped form, Ly state, and invalidate in-flight candidate request tokens.
   useEffect(() => {
+    stageReqSeqRef.current += 1;
+    stageActiveReqRef.current = null;
+    scorecardReqSeqRef.current += 1;
+    scorecardActiveReqRef.current = null;
+    briefReqSeqRef.current += 1;
+    briefActiveReqRef.current = null;
+    summaryReqSeqRef.current += 1;
+    summaryActiveReqRef.current = null;
     setTargetStage(null);
     setOfferAgreedWage('');
     setOfferPlannedStart('');
     setConfirmingReject(false);
+    setSubmittingStage(false);
     setStageFeedback(null);
     setScorecardFormOpen(false);
     setEditingScorecardId(null);
     setCriteriaDraft(buildDefaultCriteriaDraft());
     setRecommendationDraft(null);
     setNotesDraft('');
+    setSubmittingScorecard(false);
     setScorecardFeedback(null);
     setIncludeNotesForBrief(false);
     setIncludeNotesForSummary(false);
+    setRunningBrief(false);
+    setRunningSummary(false);
     setBriefResult(null);
     setSummaryResult(null);
     setBriefError(null);
@@ -373,11 +396,13 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     (reason: RecruitingActionFailureReason) => {
       if (reason === 'module-disabled' || reason === 'auth') {
         onScopeRevoked?.(reason);
+      } else if (reason === 'forbidden') {
+        qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       } else if (reason === 'kernel-step-up') {
         setMfaRequiredError(true);
       }
     },
-    [onScopeRevoked],
+    [onScopeRevoked, qc, serverUrl, orgSlug],
   );
 
   const queryEnabled = canAccess && !isReadOnly && isActive;
@@ -549,6 +574,19 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setSelectedCandidateId(candidateId);
   }, []);
 
+  const candidateKeyExtractor = useCallback((item: HrCandidateView) => item.id, []);
+
+  const renderCandidateRow = useCallback(
+    ({ item }: { item: HrCandidateView }) => (
+      <CandidateListRow
+        candidate={item}
+        locale={locale}
+        onSelect={handleSelectCandidate}
+      />
+    ),
+    [locale, handleSelectCandidate],
+  );
+
   const handleRefreshList = useCallback(() => {
     if (!queryEnabled) return;
     setMfaRequiredError(false);
@@ -594,9 +632,12 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     nextStage: HrCandidateTransitionStage,
     confirmedRejection: boolean,
   ) {
-    if (isReadOnly || stageInFlightRef.current) return;
+    if (isReadOnly || stageActiveReqRef.current !== null) return;
     const callScope = scopeRef.current;
-    stageInFlightRef.current = true;
+    const targetCandidateId = candidate.id;
+    const reqId = stageReqSeqRef.current + 1;
+    stageReqSeqRef.current = reqId;
+    stageActiveReqRef.current = reqId;
     setSubmittingStage(true);
     setStageFeedback(null);
     try {
@@ -618,7 +659,14 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           confirmedRejection,
         },
       );
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        selectedCandidateIdRef.current !== targetCandidateId ||
+        stageReqSeqRef.current !== reqId
+      ) {
+        return;
+      }
       if (!outcome.ok) {
         handleActionFailureReason(outcome.reason);
         const text =
@@ -634,11 +682,15 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       setConfirmingReject(false);
       setOfferAgreedWage('');
       setOfferPlannedStart('');
+      setBriefResult(null);
+      setBriefError(null);
       setStageFeedback({ tone: 'info', text: t('hr.recruiting.moveStage.success') });
       await qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     } finally {
-      stageInFlightRef.current = false;
-      if (mountedRef.current) setSubmittingStage(false);
+      if (stageActiveReqRef.current === reqId) {
+        stageActiveReqRef.current = null;
+        if (mountedRef.current) setSubmittingStage(false);
+      }
     }
   }
 
@@ -695,9 +747,14 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   }
 
   async function handleSaveScorecard(candidate: HrCandidateView) {
-    if (isReadOnly || scorecardInFlightRef.current || isCandidateErased(candidate)) return;
+    if (isReadOnly || scorecardActiveReqRef.current !== null || isCandidateErased(candidate)) {
+      return;
+    }
     const callScope = scopeRef.current;
-    scorecardInFlightRef.current = true;
+    const targetCandidateId = candidate.id;
+    const reqId = scorecardReqSeqRef.current + 1;
+    scorecardReqSeqRef.current = reqId;
+    scorecardActiveReqRef.current = reqId;
     setSubmittingScorecard(true);
     setScorecardFeedback(null);
     try {
@@ -722,13 +779,20 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               onKernelError: (err) => void session.reportKernelError(err),
             },
             {
-              candidateId: candidate.id,
+              candidateId: targetCandidateId,
               criteria: criteriaDraft,
               recommendation: recommendationDraft,
               notes: notesDraft,
             },
           );
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        selectedCandidateIdRef.current !== targetCandidateId ||
+        scorecardReqSeqRef.current !== reqId
+      ) {
+        return;
+      }
       if (!outcome.ok) {
         handleActionFailureReason(outcome.reason);
         const text =
@@ -746,19 +810,25 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         : t('hr.recruiting.scorecard.createdSuccess');
       setScorecardFormOpen(false);
       setEditingScorecardId(null);
+      setSummaryResult(null);
+      setSummaryError(null);
       setScorecardFeedback({ tone: 'info', text: successText });
       await qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     } finally {
-      scorecardInFlightRef.current = false;
-      if (mountedRef.current) setSubmittingScorecard(false);
+      if (scorecardActiveReqRef.current === reqId) {
+        scorecardActiveReqRef.current = null;
+        if (mountedRef.current) setSubmittingScorecard(false);
+      }
     }
   }
 
   async function handleRunLyBrief(candidate: HrCandidateView) {
-    if (isReadOnly || briefInFlightRef.current || isCandidateErased(candidate)) return;
+    if (isReadOnly || briefActiveReqRef.current !== null || isCandidateErased(candidate)) return;
     const callScope = scopeRef.current;
     const targetCandidateId = candidate.id;
-    briefInFlightRef.current = true;
+    const reqId = briefReqSeqRef.current + 1;
+    briefReqSeqRef.current = reqId;
+    briefActiveReqRef.current = reqId;
     setRunningBrief(true);
     setBriefError(null);
     try {
@@ -774,7 +844,14 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           includeNotes: includeNotesForBrief,
         },
       );
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        selectedCandidateIdRef.current !== targetCandidateId ||
+        briefReqSeqRef.current !== reqId
+      ) {
+        return;
+      }
       if (!outcome.ok) {
         handleActionFailureReason(outcome.reason);
         setBriefError(t(recruitingFailureMessageKey(outcome.reason)));
@@ -782,16 +859,20 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       }
       setBriefResult(outcome.value);
     } finally {
-      briefInFlightRef.current = false;
-      if (mountedRef.current) setRunningBrief(false);
+      if (briefActiveReqRef.current === reqId) {
+        briefActiveReqRef.current = null;
+        if (mountedRef.current) setRunningBrief(false);
+      }
     }
   }
 
   async function handleRunLyScorecardSummary(candidate: HrCandidateView) {
-    if (isReadOnly || summaryInFlightRef.current || isCandidateErased(candidate)) return;
+    if (isReadOnly || summaryActiveReqRef.current !== null || isCandidateErased(candidate)) return;
     const callScope = scopeRef.current;
     const targetCandidateId = candidate.id;
-    summaryInFlightRef.current = true;
+    const reqId = summaryReqSeqRef.current + 1;
+    summaryReqSeqRef.current = reqId;
+    summaryActiveReqRef.current = reqId;
     setRunningSummary(true);
     setSummaryError(null);
     try {
@@ -807,7 +888,14 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           includeNotes: includeNotesForSummary,
         },
       );
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        selectedCandidateIdRef.current !== targetCandidateId ||
+        summaryReqSeqRef.current !== reqId
+      ) {
+        return;
+      }
       if (!outcome.ok) {
         handleActionFailureReason(outcome.reason);
         setSummaryError(t(recruitingFailureMessageKey(outcome.reason)));
@@ -815,8 +903,10 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       }
       setSummaryResult(outcome.value);
     } finally {
-      summaryInFlightRef.current = false;
-      if (mountedRef.current) setRunningSummary(false);
+      if (summaryActiveReqRef.current === reqId) {
+        summaryActiveReqRef.current = null;
+        if (mountedRef.current) setRunningSummary(false);
+      }
     }
   }
 
@@ -918,7 +1008,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
             <ActivityIndicator accessibilityLabel={t('hr.recruiting.detail.loading')} />
             <Body tone="muted">{t('hr.recruiting.detail.loading')}</Body>
           </View>
-        ) : detailErrorReason ? (
+        ) : detailErrorReason && detailErrorReason !== 'kernel-step-up' ? (
           <Banner tone={detailErrorReason === 'candidate-not-found' ? 'warn' : 'danger'}>
             <Body tone={detailErrorReason === 'candidate-not-found' ? 'warning' : 'danger'}>
               {t(recruitingFailureMessageKey(detailErrorReason))}
@@ -1375,6 +1465,15 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
               {scorecardsQuery.isPending ? (
                 <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
+              ) : scorecardsQuery.isError &&
+                scorecardsQuery.error.message !== 'stale-session' &&
+                scorecardsQuery.error.reason !== 'kernel-step-up' ? (
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {t(recruitingFailureMessageKey(scorecardsQuery.error.reason ?? 'refused'))}
+                  </Body>
+                  <SecondaryButton label={t('home.retry')} onPress={handleRefreshDetail} />
+                </Banner>
               ) : scorecards.length === 0 ? (
                 <Body tone="muted">{t('hr.recruiting.scorecard.empty')}</Body>
               ) : (
@@ -1845,7 +1944,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {[
                     item.openingTitle ?? t('hr.recruiting.candidates.noOpening'),
-                    formatFollowUpHoursLabel(item.hoursDelta),
+                    formatFollowUpHoursLabel(item.milestone, item.hoursDelta),
                   ].join(' · ')}
                 </Text>
                 {item.interviewerName ? (
@@ -1894,6 +1993,15 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
         {openingsQuery.isPending ? (
           <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
+        ) : openingsQuery.isError &&
+          openingsQuery.error.message !== 'stale-session' &&
+          openingsQuery.error.reason !== 'kernel-step-up' ? (
+          <Banner tone="danger">
+            <Body tone="danger">
+              {t(recruitingFailureMessageKey(openingsQuery.error.reason ?? 'refused'))}
+            </Body>
+            <SecondaryButton label={t('home.retry')} onPress={handleRefreshList} />
+          </Banner>
         ) : openings.length === 0 ? (
           <Body tone="muted">{t('hr.recruiting.openings.empty')}</Body>
         ) : (
@@ -1978,14 +2086,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   return (
     <FlatList
       data={candidates}
-      keyExtractor={(item) => item.id}
-      renderItem={({ item }) => (
-        <CandidateListRow
-          candidate={item}
-          locale={locale}
-          onSelect={handleSelectCandidate}
-        />
-      )}
+      keyExtractor={candidateKeyExtractor}
+      renderItem={renderCandidateRow}
       ItemSeparatorComponent={RowSeparator}
       ListHeaderComponent={listHeader}
       ListEmptyComponent={listEmpty}

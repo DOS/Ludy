@@ -56,6 +56,7 @@ import {
   isValidWageString,
   lyAiReasonMessageKey,
   recruitingFailureMessageKey,
+  resolveFollowUpHoursDisplay,
   validateScorecardDraft,
   type HrCandidateView,
   type HrRecruitingBriefResult,
@@ -320,6 +321,31 @@ describe('stage transitions, erased guards, and decimal money formatting', () =>
       expect(valid.payload.agreedWage).toBe('25000000.50');
       expect(valid.payload.plannedStartOn).toBe('2027-02-28');
     }
+  });
+
+  it('maps non-negative backend hoursDelta accurately per follow-up milestone', () => {
+    expect(resolveFollowUpHoursDisplay('interview_upcoming', 12)).toEqual({
+      key: 'hr.recruiting.followUp.hoursRemaining',
+      hours: '12',
+    });
+    expect(resolveFollowUpHoursDisplay('interview_upcoming', 0)).toEqual({
+      key: 'hr.recruiting.followUp.dueNow',
+    });
+    expect(resolveFollowUpHoursDisplay('scorecard_overdue', 30)).toEqual({
+      key: 'hr.recruiting.followUp.hoursOverdue',
+      hours: '30',
+    });
+    expect(resolveFollowUpHoursDisplay('scorecard_overdue', 0)).toEqual({
+      key: 'hr.recruiting.followUp.hoursOverdue',
+      hours: '1',
+    });
+    expect(resolveFollowUpHoursDisplay('offer_ready_to_hire', 18)).toEqual({
+      key: 'hr.recruiting.followUp.hoursWaiting',
+      hours: '18',
+    });
+    expect(resolveFollowUpHoursDisplay('offer_ready_to_hire', 0)).toEqual({
+      key: 'hr.recruiting.followUp.readyNow',
+    });
   });
 
   it('validates wage strings and Gregorian calendar dates accurately', () => {
@@ -858,6 +884,8 @@ describe('mobile hygiene, copy parity, privacy, and Law 134/2025/QH15 compliance
       'utf8',
     );
     expect(workspaceSrc).toContain('hrRecruitingScopeKey(serverUrl, orgSlug)');
+    expect(workspaceSrc).toContain('profile !== null &&');
+    expect(sectionSrc).toContain('selectedCandidateIdRef.current !== targetCandidateId');
   });
 
   it('keeps exact vi/en key and placeholder parity and task-framed Ly copy without chatbot/assistant wording', () => {
