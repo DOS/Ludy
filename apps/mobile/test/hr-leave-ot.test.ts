@@ -907,7 +907,7 @@ describe('Org-scope safety, UI wiring, i18n parity, and @ludy/kernel-contract sy
         .filter((line) => !line.trim().startsWith('//'))
         .join('\n');
       expect(content.startsWith('// SPDX-License-Identifier: AGPL-3.0-only'), rel).toBe(true);
-      expect(content, rel).not.toMatch(/[—–]/);
+      expect(content, rel).not.toMatch(/[\u2014\u2013]/);
       expect(codeOnly, rel).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
     }
 
@@ -917,8 +917,8 @@ describe('Org-scope safety, UI wiring, i18n parity, and @ludy/kernel-contract sy
     for (const key of Object.keys(HR_LEAVE_OT_MESSAGES.vi) as Array<keyof typeof HR_LEAVE_OT_MESSAGES.vi>) {
       const viMsg = HR_LEAVE_OT_MESSAGES.vi[key];
       const enMsg = HR_LEAVE_OT_MESSAGES.en[key];
-      expect(viMsg, `vi.${key}`).not.toMatch(/[—–]/);
-      expect(enMsg, `en.${key}`).not.toMatch(/[—–]/);
+      expect(viMsg, `vi.${key}`).not.toMatch(/[\u2014\u2013]/);
+      expect(enMsg, `en.${key}`).not.toMatch(/[\u2014\u2013]/);
       expect(viMsg, `vi.${key}`).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
       expect(enMsg, `en.${key}`).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);
       expect(viMsg.match(/\{\w+\}/g)?.sort() ?? [], key).toEqual(
