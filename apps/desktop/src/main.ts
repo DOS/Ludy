@@ -136,9 +136,10 @@ async function main(): Promise<void> {
     const workspaceWin = getWorkspaceWindow();
     const isWorkspace = workspaceWin && contents === workspaceWin.webContents;
     const allowedOrigin = config.ludyUrl;
-    if (isWorkspace && allowedOrigin && isExpectedUiOrigin(url, allowedOrigin)) return true;
+    if (isWorkspace && allowedOrigin) return isExpectedUiOrigin(url, allowedOrigin);
     if (isWorkspace) return false;
-    if (isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) return true;
+    const ok = isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin);
+    if (ok) return isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin);
     return false;
   }
 
