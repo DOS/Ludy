@@ -21,10 +21,12 @@ async function waitOpacitySettled(locator: Locator): Promise<void> {
 
 async function openWeeklyStatusCard(page: Page): Promise<void> {
   const card = page.getByTestId('project-weekly-status-card');
-  if (await card.isVisible()) return;
-  await page.getByTestId('project-actions-menu-trigger').click();
-  await page.getByTestId('project-weekly-status-menu-item').click();
-  await expect(card).toBeVisible({ timeout: 15_000 });
+  if (!(await card.isVisible())) {
+    await page.getByTestId('project-actions-menu-trigger').click();
+    await page.getByTestId('project-weekly-status-menu-item').click();
+    await expect(card).toBeVisible({ timeout: 15_000 });
+  }
+  await expect(page.getByTestId('project-weekly-status-summary-strip')).toBeVisible({ timeout: 15_000 });
 }
 
 async function auditWeeklyCardScreen(
@@ -147,10 +149,12 @@ test('Wave 25 Slice 3 E2E: executive & client-safe weekly report, redaction, Por
   await expect(page.getByTestId('weekly-exec-actual-cost')).toContainText('8.500.000 VND');
   await expect(page.getByTestId('weekly-exec-gross-margin')).toContainText('1.500.000 VND');
 
-  // 4) Switch to Client audience: strict redaction of internal cost & margin in UI and deterministic summary.
+  // 4) Switch to Client audience: wait for hydrated client payload before asserting strict redaction.
   await page.getByTestId('project-weekly-status-audience-client').click();
   await expect(card).toHaveAttribute('data-audience', 'client');
   await expect(page.getByTestId('project-weekly-status-client-redaction-badge')).toBeVisible();
+  await expect(page.getByTestId('project-weekly-status-budget-safe')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('project-weekly-status-deterministic-summary')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('project-weekly-status-executive-financials')).toHaveCount(0);
   await expect(page.getByTestId('weekly-strip-margin')).toHaveCount(0);
   const clientCardText = await card.innerText();

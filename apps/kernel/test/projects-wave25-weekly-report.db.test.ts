@@ -253,12 +253,12 @@ suite('Wave 25 Slice 3: @Vy unified executive & client-safe weekly report (#9542
     // Create task and complete it this week so counts.totalVisible > 0.
     const taskRes = await rt.execute<{ taskId: string }>(
       'projects.task.create',
-      { projectId, title: 'Hoàn thiện trang giới thiệu' },
+      { projectId, title: 'Hoàn thiện trang giới thiệu', assigneePositionId: null },
       { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
       'kernel.task.set_status',
-      { taskId: taskRes.taskId, status: 'done' },
+      { id: taskRes.taskId, status: 'done' },
       { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
@@ -463,5 +463,31 @@ suite('Wave 25 Slice 3: @Vy unified executive & client-safe weekly report (#9542
     expect(savedDraft.update.publishedAt).toBeNull();
     expect(savedDraft.update.bodyMd).toContain('45%');
     expect(savedDraft.update.bodyMd).not.toContain('8.500.000');
+
+    // 7) Unpriced budgeted project (hasBudget: true, hasCostData: false) never reports fabricated 0 VND cost or 100% margin.
+    const unpricedProj = await rt.execute<{ projectId: string }>(
+      'projects.project.create',
+      {
+        name: 'Dự án Chưa Giá Vốn W25',
+        billingMode: 'fixed_fee',
+        budgetAmount: '15000000',
+        budgetCurrency: 'VND',
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const unpricedRes = await rpc(
+      'projects/weeklyStatus',
+      owner,
+      { projectId: unpricedProj.projectId, language: 'vi', audience: 'executive' },
+      { app: 'off' },
+    );
+    expect(unpricedRes.status).toBe(200);
+    const unpricedParsed = zProjectWeeklyStatus.parse(unpricedRes.body);
+    expect(unpricedParsed.budgetHealth?.hasBudget).toBe(true);
+    for (const key of PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS) {
+      expect(Object.prototype.hasOwnProperty.call(unpricedParsed.budgetHealth, key)).toBe(false);
+    }
+    expect(unpricedParsed.deterministicSummary).not.toContain('100%');
+    expect(unpricedParsed.deterministicSummary).not.toContain('biên lợi nhuận');
   });
 });

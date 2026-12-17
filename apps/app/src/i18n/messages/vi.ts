@@ -26799,6 +26799,7 @@ export const vi = {
       strip: {
         delivery: 'Tiến độ: {done} xong · {overdue} quá hạn · {waiting} chờ',
         okrs: 'OKR: {count} mục tiêu · {pct}%',
+        okrsAvg: 'OKR: {count} mục tiêu · TB {pct}%',
         budgetPct: 'Ngân sách: {pct}%',
         budgetHours: 'Giờ dùng: {used}/{total}h',
         budgetConfigured: 'Ngân sách: đã cấu hình',
@@ -26890,6 +26891,10 @@ export const vi = {
         portalDraftSaved: 'Đã lưu bản nháp cập nhật vào Portal "{label}" (chưa xuất bản tới khách hàng).',
         portalNoLiveLinks: 'Dự án chưa có liên kết Portal khách hàng đang hoạt động. Tạo liên kết trong mục Portal trước khi lưu nháp.',
         portalSwitchedToClientHint: 'Đã chuyển sang chế độ Khách hàng (ẩn giá vốn & lợi nhuận). Rà soát lại nội dung bên trên rồi bấm "Lưu nháp Portal khách hàng" để lưu nháp.',
+        portalDraftReviewNote: 'Bản nháp Portal được lưu ở trạng thái chưa xuất bản để bạn kiểm tra lại phạm vi chia sẻ trước khi công khai tới khách hàng.',
+        portalLinksLoadError: 'Chưa tải được danh sách liên kết Portal khách hàng.',
+        executiveShareWarning: 'Bản nháp có giá vốn và lợi nhuận nội bộ. Chia sẻ ghi chú chung hoặc gửi email sẽ hiển thị số liệu này cho thành viên dự án.',
+        switchToClientSafeBtn: 'Chuyển sang bản ẩn giá vốn',
       },
     },
     tasksFromSource: {

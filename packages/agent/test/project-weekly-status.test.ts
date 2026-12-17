@@ -740,6 +740,57 @@ describe('projects.weekly_status agent checks (#2597)', () => {
     });
     expect(execRawMinus).toMatchObject({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
 
+    // Sign-flipped negative margin (reporting loss as positive profit without loss/negative wording) is refused deterministically.
+    const execFlipped = checkProjectWeeklyStatus(execFacts, {
+      sentences: [
+        'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc và còn 1 việc quá hạn.',
+        'Mục tiêu Tăng tỷ lệ chuyển đổi Q4 đạt 72,5%.',
+        'Dự án đạt biên lợi nhuận gộp 2.000.000 VND (20%) và ngân sách đã dùng 45%.',
+      ],
+    });
+    expect(execFlipped).toEqual({ kind: 'none', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Unpriced budgeted project (hasCostData: false) never reports fabricated 0 VND cost or 100% margin.
+    const unpricedFacts = sampleFacts({
+      audience: 'executive',
+      budgetHealth: {
+        ...execBudget,
+        laborCostAmount: '0.0000',
+        expenseTotalAmount: '0.0000',
+        totalActualCostAmount: '0.0000',
+        grossMarginAmount: '10000000.0000',
+        grossMarginPct: '100.0',
+        marginStatus: 'none',
+        hasCostData: false,
+      },
+    });
+    const unpricedPrompt = projectWeeklyStatusPrompt(unpricedFacts);
+    expect(unpricedPrompt).toContain('Budget burn: 45%');
+    expect(unpricedPrompt).not.toContain('Total actual cost');
+    expect(unpricedPrompt).not.toContain('Gross margin');
+    const unpricedDet = buildDeterministicProjectWeeklyStatus(unpricedFacts).join(' ');
+    expect(unpricedDet).toContain('45%');
+    expect(unpricedDet).not.toContain('biên lợi nhuận gộp');
+
+    // Hours-only budget cap with cost data includes hoursUsed/budgetHours in executive deterministic summary.
+    const hoursOnlyExecFacts = sampleFacts({
+      audience: 'executive',
+      budgetHealth: {
+        ...execBudget,
+        budgetAmount: null,
+        burnPct: null,
+        budgetHours: '40.00',
+        hoursUsed: '50.00',
+        hoursBurnPct: '125.0',
+        status: 'over_100',
+        grossMarginAmount: null,
+        grossMarginPct: null,
+      },
+    });
+    const hoursOnlyDet = buildDeterministicProjectWeeklyStatus(hoursOnlyExecFacts).join(' ');
+    expect(hoursOnlyDet).toContain('50/40 giờ');
+    expect(hoursOnlyDet).toContain('vượt ngân sách');
+
     // Executive AI-off deterministic fallback covers delivery + OKRs + actual cost + margin + runway with zero em dashes.
     const execDetVi = buildDeterministicProjectWeeklyStatus(execFacts).join(' ');
     expect(execDetVi).toContain('Ra mắt Q4');

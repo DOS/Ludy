@@ -285,7 +285,7 @@ describe('ProjectWeeklyStatus component (#2597)', () => {
       sentences: [],
       deterministicSummary: 'Tuần này dự án Ra mắt Q4 hoàn thành 2 việc. Chi phí thực tế 8.500.000 VND, biên lợi nhuận gộp 1.500.000 VND (15%).',
       goals: [
-        { id: '33333333-3333-4333-8333-333333333301', title: 'Tăng chuyển đổi Q4', quarter: '2026-Q4', status: 'on_track', computedProgressPct: '70.0' },
+        { id: '33333333-3333-4333-8333-333333333301', title: 'Tăng chuyển đổi Q4', quarter: '2026-Q4', status: 'active', computedProgressPct: '70.0' },
       ],
       budgetHealth: {
         hasBudget: true,
@@ -403,12 +403,46 @@ describe('ProjectWeeklyStatus component (#2597)', () => {
     expect(clientHtml).not.toContain('1.500.000');
     expect(clientHtml).toContain('45%');
 
-    // Draft seed uses server deterministicSummary when AI is off.
+    // Draft seed uses server deterministicSummary when AI is off, and preserves aiOrigin across body edits.
     const seededDet = buildWeeklyStatusDraftSeed(clientData, (d) => d, {
       defaultTitle: (v) => `${v.project} (${v.from} - ${v.to})`,
       deterministicBody: () => 'fallback-template',
     });
     expect(seededDet.aiUnedited).toBe(false);
+    expect(seededDet.aiOrigin).toBe(false);
     expect(seededDet.body).toContain('đã sử dụng 45% ngân sách');
+
+    const aiSeed = buildWeeklyStatusDraftSeed(fixture({ ai: 'used', sentences: ['Bản nháp Vy.'] }), (d) => d, {
+      defaultTitle: (v) => v.project,
+      deterministicBody: () => 'fallback',
+    });
+    const aiEdited = updateWeeklyStatusDraftBody(aiSeed, 'Bản nháp Vy đã chỉnh nhẹ.');
+    expect(aiEdited.aiUnedited).toBe(false);
+    expect(aiEdited.aiOrigin).toBe(true);
+
+    // Executive composer shows cost-redaction share warning; unpriced budgeted project (hasCostData: false) hides executive financials.
+    expect(execHtml).toContain('data-testid="project-weekly-status-exec-share-warning"');
+    const unpricedHtml = renderCard({
+      locale: 'vi',
+      canManage: true,
+      defaultAudience: 'executive',
+      data: fixture({
+        ai: 'off',
+        audience: 'executive',
+        sentences: [],
+        budgetHealth: {
+          ...execData.budgetHealth!,
+          laborCostAmount: '0.0000',
+          expenseTotalAmount: '0.0000',
+          totalActualCostAmount: '0.0000',
+          grossMarginAmount: '10000000.0000',
+          grossMarginPct: '100.0',
+          marginStatus: 'none',
+          hasCostData: false,
+        },
+      }),
+    });
+    expect(unpricedHtml).not.toContain('data-testid="project-weekly-status-executive-financials"');
+    expect(unpricedHtml).not.toContain('data-testid="weekly-strip-margin"');
   });
 });

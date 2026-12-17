@@ -109,7 +109,7 @@ function buildWeeklyStatusBudgetHealth(
     hoursBurnPct: budgetSummary.hoursBurnPct,
     status: budgetSummary.status,
   };
-  if (!includeInternalFinancials || !marginSummary) {
+  if (!hasExecutiveCost || !marginSummary) {
     return safeBase;
   }
   return {
@@ -275,7 +275,7 @@ export const projectWeeklyStatusSource = defineQuery({
   access: READERS,
   handler: async (
     ctx: QueryContext,
-    input: { projectId: string; audience?: ProjectWeeklyStatusAudience },
+    input: { projectId: string; audience?: ProjectWeeklyStatusAudience | undefined },
   ): Promise<ProjectWeeklyStatusSource> => {
     const userId = userOf(ctx.actor);
     const audience: ProjectWeeklyStatusAudience = input.audience ?? 'executive';
@@ -728,6 +728,7 @@ export const projectWeeklyStatusSendMail = defineCommand({
       sentCount,
       skippedCount,
       language: input.language,
+      audience: input.audience ?? 'executive',
       tainted: Boolean(input.tainted),
     });
     return { sentCount, skippedCount };

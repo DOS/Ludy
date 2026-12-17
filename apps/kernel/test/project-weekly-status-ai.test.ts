@@ -280,7 +280,7 @@ describe('projectWeeklyStatusAi (#2597)', () => {
     const execSource = sourceFixture({
       audience: 'executive',
       budgetHealth: budgetWithCosts,
-      goals: [{ id: '33333333-3333-4333-8333-333333333331', title: 'Tăng doanh thu Q4', quarter: '2026-Q4', status: 'on_track', computedProgressPct: '65.0' }],
+      goals: [{ id: '33333333-3333-4333-8333-333333333331', title: 'Tăng doanh thu Q4', quarter: '2026-Q4', status: 'active', computedProgressPct: '65.0' }],
     });
     const execOff = await prepareProjectWeeklyStatus(projectWeeklyStatusAi(null, new DraftBudget()), orgId, userId, execSource, 'vi');
     expect(execOff.ai).toBe('off');
@@ -291,13 +291,32 @@ describe('projectWeeklyStatusAi (#2597)', () => {
     expect(execOff.deterministicSummary).toContain('1.500.000 VND');
     expect(execOff.deterministicSummary).toContain('Tăng doanh thu Q4');
 
+    // Unpriced budgeted project (hasCostData: false) strips fabricated 0 cost / 100% margin.
+    const unpricedSource = sourceFixture({
+      audience: 'executive',
+      budgetHealth: {
+        ...budgetWithCosts,
+        laborCostAmount: '0.0000',
+        expenseTotalAmount: '0.0000',
+        totalActualCostAmount: '0.0000',
+        grossMarginAmount: '10000000.0000',
+        grossMarginPct: '100.0',
+        marginStatus: 'none' as const,
+        hasCostData: false,
+      },
+    });
+    const unpricedOut = await prepareProjectWeeklyStatus(projectWeeklyStatusAi(null, new DraftBudget()), orgId, userId, unpricedSource, 'vi');
+    expect(unpricedOut.budgetHealth?.burnPct).toBe('40.0');
+    expect(Object.prototype.hasOwnProperty.call(unpricedOut.budgetHealth, 'totalActualCostAmount')).toBe(false);
+    expect(unpricedOut.deterministicSummary).not.toContain('10.000.000');
+
     // Defense-in-depth: even if internal cost keys exist on a client source, prepareProjectWeeklyStatus strips them
     // from returned payload, AI prompt facts, and deterministicSummary.
-    let capturedClientFacts: ProjectWeeklyStatusFacts | null = null;
+    const captured: { facts: ProjectWeeklyStatusFacts | null } = { facts: null };
     const clientReader = projectWeeklyStatusAi(
       {
         projectWeeklyStatus: async (facts) => {
-          capturedClientFacts = facts;
+          captured.facts = facts;
           return { kind: 'none', code: 'EMPTY' };
         },
       },
@@ -310,9 +329,10 @@ describe('projectWeeklyStatusAi (#2597)', () => {
     const clientOut = await prepareProjectWeeklyStatus(clientReader, orgId, userId, clientSource, 'vi');
     expect(clientOut.audience).toBe('client');
     expect(clientOut.budgetHealth?.burnPct).toBe('40.0');
+    expect(captured.facts).not.toBeNull();
     for (const key of PROJECT_WEEKLY_STATUS_REDACTED_INTERNAL_KEYS) {
       expect(Object.prototype.hasOwnProperty.call(clientOut.budgetHealth, key)).toBe(false);
-      expect(Object.prototype.hasOwnProperty.call(capturedClientFacts?.budgetHealth, key)).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(captured.facts?.budgetHealth, key)).toBe(false);
     }
     const serialized = JSON.stringify(clientOut);
     expect(serialized).not.toContain('8500000');

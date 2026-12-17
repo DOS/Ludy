@@ -14,9 +14,11 @@ import {
   type ProjectWeeklyStatus as ProjectWeeklyStatusData,
   type ProjectWeeklyStatusAudience,
   type ProjectWeeklyStatusBudgetHealth,
+  type ProjectWeeklyStatusGoal,
   type ProjectWeeklyStatusSendMailResult,
   type ProjectWeeklyStatusTask,
 } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -43,6 +45,7 @@ export interface WeeklyStatusDraftState {
   title: string;
   body: string;
   aiUnedited: boolean;
+  aiOrigin?: boolean | undefined;
 }
 
 export function weeklyStatusShareSuccessKey(
@@ -90,6 +93,7 @@ export function buildWeeklyStatusDraftSeed(
       title,
       body: data.sentences.join(' '),
       aiUnedited: true,
+      aiOrigin: true,
     };
   }
   const serverDeterministic = data.deterministicSummary?.trim();
@@ -98,6 +102,7 @@ export function buildWeeklyStatusDraftSeed(
       title,
       body: serverDeterministic,
       aiUnedited: false,
+      aiOrigin: false,
     };
   }
   return {
@@ -113,6 +118,7 @@ export function buildWeeklyStatusDraftSeed(
       nextDue: String(data.counts.dueNextWeek),
     }),
     aiUnedited: false,
+    aiOrigin: false,
   };
 }
 
@@ -121,6 +127,7 @@ export function updateWeeklyStatusDraftBody(draft: WeeklyStatusDraftState, body:
     title: draft.title,
     body,
     aiUnedited: false,
+    aiOrigin: draft.aiOrigin ?? draft.aiUnedited,
   };
 }
 
@@ -163,8 +170,23 @@ function getExecutiveBudgetHealth(
   budgetHealth: ProjectWeeklyStatusBudgetHealth | undefined,
 ): (ProjectWeeklyStatusBudgetHealth & { totalActualCostAmount: string }) | null {
   if (audience !== 'executive' || !canManage || !budgetHealth) return null;
+  if (budgetHealth.hasCostData === false) return null;
   if (typeof budgetHealth.totalActualCostAmount !== 'string') return null;
   return budgetHealth as ProjectWeeklyStatusBudgetHealth & { totalActualCostAmount: string };
+}
+
+function averageGoalProgressPct(goals: readonly ProjectWeeklyStatusGoal[]): string {
+  if (goals.length === 0) return '0';
+  if (goals.length === 1) return goals[0]!.computedProgressPct;
+  let sum = new Decimal(0);
+  for (const goal of goals) {
+    try {
+      sum = sum.plus(money(goal.computedProgressPct));
+    } catch {
+      // Ignore malformed progress strings defensively.
+    }
+  }
+  return sum.dividedBy(goals.length).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
 }
 
 type BucketKey = 'doneThisWeek' | 'overdue' | 'waiting' | 'dueNextWeek';
@@ -312,8 +334,18 @@ export function ProjectWeeklyStatus({
     weekly.data?.project.status !== 'archived' &&
     hasPortalClient();
 
+  const portalLinkListQueryKey = useMemo(() => {
+    const portalApi = (orpc as {
+      projects?: { portal?: { linkList?: { queryOptions?: (opts: { input: { projectId: string } }) => { queryKey: readonly unknown[] } } } };
+    } | undefined)?.projects?.portal;
+    if (typeof portalApi?.linkList?.queryOptions === 'function') {
+      return portalApi.linkList.queryOptions({ input: { projectId } }).queryKey;
+    }
+    return ['projects', 'portal', 'linkList', slug, projectId] as const;
+  }, [projectId, slug]);
+
   const portalLinksQuery = useQuery<ProjectPortalLinkListResult>({
-    queryKey: ['projects', 'portal', 'linkList', slug, projectId],
+    queryKey: portalLinkListQueryKey,
     queryFn: () => client.projects.portal.linkList({ projectId }),
     enabled: portalQueryEnabled,
     staleTime: 30 * 1000,
@@ -565,10 +597,15 @@ export function ProjectWeeklyStatus({
 
             {data.goals && data.goals.length > 0 && (
               <Badge variant="outline" className="h-auto py-1 text-xs tabular-nums" data-testid="weekly-strip-okrs">
-                {t('strip.okrs', {
-                  count: String(data.goals.length),
-                  pct: formatDecimalMoney(data.goals[0]!.computedProgressPct, language),
-                })}
+                {data.goals.length === 1
+                  ? t('strip.okrs', {
+                      count: '1',
+                      pct: formatDecimalMoney(data.goals[0]!.computedProgressPct, language),
+                    })
+                  : t('strip.okrsAvg', {
+                      count: String(data.goals.length),
+                      pct: formatDecimalMoney(averageGoalProgressPct(data.goals), language),
+                    })}
               </Badge>
             )}
 
@@ -680,7 +717,7 @@ export function ProjectWeeklyStatus({
                       )}
                     </div>
                     <Badge
-                      variant={goal.status === 'at_risk' ? 'warning' : goal.status === 'off_track' ? 'destructive' : 'outline'}
+                      variant={goal.status === 'at_risk' ? 'warning' : goal.status === 'achieved' ? 'success' : 'outline'}
                       className="h-5 shrink-0 px-1.5 text-xs tabular-nums"
                     >
                       {formatDecimalMoney(goal.computedProgressPct, language)}%
@@ -697,7 +734,7 @@ export function ProjectWeeklyStatus({
                 <h3 className="text-xs font-semibold text-foreground">
                   {effectiveAudience === 'client' ? t('budgetClientTitle') : t('budgetTitle')}
                 </h3>
-                {data.budgetHealth.hasBudget && (
+                {data.budgetHealth.hasBudget && data.budgetHealth.status !== 'none' && (
                   <Badge variant={budgetBadgeVariant(data.budgetHealth.status)} className="h-5 px-1.5 text-xs">
                     {t(budgetStatusKey(data.budgetHealth.status))}
                   </Badge>
@@ -925,7 +962,7 @@ export function ProjectWeeklyStatus({
             const noOtherMembers = otherMemberCount === 0;
             const activePortalLink =
               livePortalLinks.find((link) => link.id === selectedPortalLinkId) ?? livePortalLinks[0] ?? null;
-            const isClientReady = audience === 'client' && effectiveAudience === 'client' && !weekly.isFetching;
+            const isClientAudience = audience === 'client' && effectiveAudience === 'client';
             const confirmMailDescription =
               otherMemberCount !== undefined && otherMemberCount > 0
                 ? t('composer.confirmMailDescCount', {
@@ -1008,6 +1045,26 @@ export function ProjectWeeklyStatus({
                       </p>
                     )}
 
+                    {executiveBudget !== null && (
+                      <Alert className="border-border bg-background" data-testid="project-weekly-status-exec-share-warning">
+                        <NavIcon name="info" className="text-primary" />
+                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                          <span>{t('composer.executiveShareWarning')}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="min-h-11 sm:min-h-7"
+                            disabled={busy}
+                            onClick={() => handleAudienceChange('client')}
+                            data-testid="project-weekly-status-switch-client-safe"
+                          >
+                            {t('composer.switchToClientSafeBtn')}
+                          </Button>
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
                     {portalSwitchNotice && (
                       <Alert className="border-border bg-background" data-testid="project-weekly-status-portal-switch-notice">
                         <NavIcon name="info" className="text-primary" />
@@ -1069,6 +1126,7 @@ export function ProjectWeeklyStatus({
                         </Label>
                         <NativeSelect
                           id={portalLinkSelectId}
+                          className="min-h-11 sm:min-h-9"
                           value={activePortalLink?.id ?? ''}
                           onChange={(e) => {
                             setSelectedPortalLinkId(e.target.value);
@@ -1090,6 +1148,9 @@ export function ProjectWeeklyStatus({
                     {shareNote.error ? <ErrorText>{errorMessage(shareNote.error)}</ErrorText> : null}
                     {sendMail.error ? <ErrorText>{errorMessage(sendMail.error)}</ErrorText> : null}
                     {savePortalDraft.error ? <ErrorText>{errorMessage(savePortalDraft.error)}</ErrorText> : null}
+                    {portalLinksQuery.isError ? (
+                      <ErrorText>{errorMessage(portalLinksQuery.error) || t('composer.portalLinksLoadError')}</ErrorText>
+                    ) : null}
 
                     {notesOn && projectVisibility === 'private' && (
                       <p className="text-xs text-muted-foreground" data-testid="project-weekly-status-private-note-hint">
@@ -1134,18 +1195,14 @@ export function ProjectWeeklyStatus({
                         loading={savePortalDraft.isPending}
                         disabled={
                           busy ||
-                          (isClientReady && (!canSubmit || !activePortalLink)) ||
-                          (!isClientReady && portalLinksQuery.isSuccess && livePortalLinks.length === 0)
+                          weekly.isFetching ||
+                          (isClientAudience && (!canSubmit || !activePortalLink)) ||
+                          (!isClientAudience && portalLinksQuery.isSuccess && livePortalLinks.length === 0)
                         }
                         onClick={() => {
-                          if (!isClientReady) {
-                            setAudience('client');
-                            setDraft(null);
-                            setShareResult(null);
-                            setMailResult(null);
-                            setPortalDraftResult(null);
+                          if (!isClientAudience) {
+                            handleAudienceChange('client');
                             setPortalSwitchNotice(true);
-                            portalDraftKeyRef.current = crypto.randomUUID();
                             return;
                           }
                           if (!activePortalLink) return;
@@ -1154,7 +1211,7 @@ export function ProjectWeeklyStatus({
                             linkLabel: activePortalLink.label,
                             title: trimmedTitle,
                             bodyMd: trimmedBody,
-                            aiAssisted: currentDraft.aiUnedited,
+                            aiAssisted: Boolean(currentDraft.aiOrigin ?? currentDraft.aiUnedited),
                             idempotencyKey: portalDraftKeyRef.current,
                             originSlug: slug,
                             originEpoch: getCacheEpoch(queryClient),
@@ -1210,6 +1267,12 @@ export function ProjectWeeklyStatus({
                         </ConfirmDialog>
                       )}
                     </div>
+
+                    {isClientAudience && activePortalLink && (
+                      <p className="text-xs text-muted-foreground" data-testid="project-weekly-status-portal-review-note">
+                        {t('composer.portalDraftReviewNote')}
+                      </p>
+                    )}
 
                     {portalLinksQuery.isSuccess && livePortalLinks.length === 0 && (
                       <p className="text-xs text-muted-foreground" data-testid="project-weekly-status-no-portal-links">

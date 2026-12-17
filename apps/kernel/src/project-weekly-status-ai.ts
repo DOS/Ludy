@@ -54,9 +54,7 @@ function sanitizeContractBudgetHealth(
   budgetHealth: ProjectWeeklyStatusBudgetHealth | undefined,
 ): ProjectWeeklyStatusBudgetHealth | undefined {
   if (!budgetHealth) return undefined;
-  if (audience !== 'client') return budgetHealth;
-  if (!budgetHealth.hasBudget) return undefined;
-  return {
+  const safeBase: ProjectWeeklyStatusBudgetHealth = {
     hasBudget: budgetHealth.hasBudget,
     billingMode: budgetHealth.billingMode,
     currency: budgetHealth.currency,
@@ -69,6 +67,27 @@ function sanitizeContractBudgetHealth(
     remainingHours: budgetHealth.remainingHours,
     hoursBurnPct: budgetHealth.hoursBurnPct,
     status: budgetHealth.status,
+  };
+  if (audience === 'client') {
+    return budgetHealth.hasBudget ? safeBase : undefined;
+  }
+  if (budgetHealth.hasCostData === false || budgetHealth.totalActualCostAmount === undefined) {
+    return budgetHealth.hasBudget ? safeBase : undefined;
+  }
+  return {
+    ...safeBase,
+    ...(budgetHealth.laborCostAmount !== undefined ? { laborCostAmount: budgetHealth.laborCostAmount } : {}),
+    ...(budgetHealth.expenseTotalAmount !== undefined ? { expenseTotalAmount: budgetHealth.expenseTotalAmount } : {}),
+    totalActualCostAmount: budgetHealth.totalActualCostAmount,
+    ...(budgetHealth.grossMarginAmount !== undefined ? { grossMarginAmount: budgetHealth.grossMarginAmount } : {}),
+    ...(budgetHealth.grossMarginPct !== undefined ? { grossMarginPct: budgetHealth.grossMarginPct } : {}),
+    ...(budgetHealth.costBurnPct !== undefined ? { costBurnPct: budgetHealth.costBurnPct } : {}),
+    ...(budgetHealth.costAlertTier !== undefined ? { costAlertTier: budgetHealth.costAlertTier } : {}),
+    ...(budgetHealth.marginStatus !== undefined ? { marginStatus: budgetHealth.marginStatus } : {}),
+    ...(budgetHealth.weeklyBurnRateAmount !== undefined ? { weeklyBurnRateAmount: budgetHealth.weeklyBurnRateAmount } : {}),
+    ...(budgetHealth.estimatedRunwayWeeks !== undefined ? { estimatedRunwayWeeks: budgetHealth.estimatedRunwayWeeks } : {}),
+    ...(budgetHealth.expenseCount !== undefined ? { expenseCount: budgetHealth.expenseCount } : {}),
+    ...(budgetHealth.hasCostData !== undefined ? { hasCostData: budgetHealth.hasCostData } : {}),
   };
 }
 

@@ -26776,6 +26776,7 @@ export const en = {
       strip: {
         delivery: 'Delivery: {done} done · {overdue} overdue · {waiting} waiting',
         okrs: 'OKRs: {count} goals · {pct}%',
+        okrsAvg: 'OKRs: {count} goals · avg {pct}%',
         budgetPct: 'Budget: {pct}%',
         budgetHours: 'Hours: {used}/{total}h',
         budgetConfigured: 'Budget: configured',
@@ -26867,6 +26868,10 @@ export const en = {
         portalDraftSaved: 'Saved status update draft to Client Portal "{label}" (not published yet).',
         portalNoLiveLinks: 'No live Client Portal link exists for this project yet. Create one in the Portal tab before saving a draft.',
         portalSwitchedToClientHint: 'Switched to Client mode (internal costs & margin hidden). Review the client-safe text above, then click "Save Client Portal draft" to save.',
+        portalDraftReviewNote: 'Portal drafts stay unpublished until you review the client scope and explicitly publish from the Portal tab.',
+        portalLinksLoadError: 'Could not load Client Portal links right now.',
+        executiveShareWarning: 'This draft includes internal cost and margin figures. Sharing to org notes or emailing members exposes them to non-managers.',
+        switchToClientSafeBtn: 'Switch to cost-redacted view',
       },
     },
     tasksFromSource: {
