@@ -602,7 +602,7 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
     const appendedPayloads: Array<Record<string, unknown>> = [];
     const copiedTexts: string[] = [];
     let failCopy = false;
-    let deferredCopyResolve: (() => void) | null = null;
+    const deferredCopy: { resolve: (() => void) | null } = { resolve: null };
     let deferNextCopy = false;
 
     vi.stubGlobal('document', {
@@ -647,7 +647,7 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
             deferNextCopy = false;
             copiedTexts.push(text);
             await new Promise<void>((resolve) => {
-              deferredCopyResolve = resolve;
+              deferredCopy.resolve = resolve;
             });
             return;
           }
@@ -811,7 +811,8 @@ describe('extension popup active-recording bookmark and quick note UI (#8827)', 
       copyBtn.click();
       idMap.get('stop-recording')!.click();
       await settle();
-      deferredCopyResolve?.();
+      expect(deferredCopy.resolve).not.toBeNull();
+      deferredCopy.resolve?.();
       await settle();
       expect(statusEl.textContent).toBe(VIETNAMESE.recNotesCopyFailed);
     } finally {

@@ -978,7 +978,7 @@ button.rec-tag-chip {
   border: 1px solid var(--border);
 }
 
-button.rec-tag-chip:hover:not(:disabled) {
+button.rec-tag-chip:hover:not(:disabled):not([aria-pressed='true']) {
   background: var(--secondary);
   color: var(--fg);
   border-color: var(--field-border);
@@ -1424,7 +1424,7 @@ button.recent-filter-pill {
   font-variant-numeric: tabular-nums;
 }
 
-button.recent-filter-pill:hover:not(:disabled) {
+button.recent-filter-pill:hover:not(:disabled):not([aria-pressed='true']) {
   background: var(--border);
   color: var(--fg);
   box-shadow: none;

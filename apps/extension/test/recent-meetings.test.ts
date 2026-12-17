@@ -696,6 +696,11 @@ describe('recent recordings triage status filters (#9708)', () => {
     return { root, idMap };
   }
 
+  const settleRecent = async (): Promise<void> => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
   it('hides #recent-filters when fewer than 2 items exist, renders live filter pills + countdown badge when >= 2, and resets on org switch (#9708)', async () => {
     try {
       const single = await mountRecentPopup({
@@ -706,6 +711,7 @@ describe('recent recordings triage status filters (#9708)', () => {
       expect(single.idMap.get('recent-filters')).toBeUndefined();
       expect(findByClass(single.root, 'recent-item')).toHaveLength(1);
     } finally {
+      await settleRecent();
       vi.unstubAllGlobals();
     }
 
@@ -784,6 +790,7 @@ describe('recent recordings triage status filters (#9708)', () => {
       expect(multi.idMap.get('recent-filter-error')?.attributes['aria-pressed']).toBe('false');
       expect(findByClass(multi.root, 'recent-item')).toHaveLength(3);
     } finally {
+      await settleRecent();
       vi.unstubAllGlobals();
     }
   });

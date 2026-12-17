@@ -518,7 +518,7 @@ function recordingBanner(
     };
 
     const submitAppend = async (isBookmark: boolean) => {
-      if (liveNoteBusy || stopping) return;
+      if (liveNoteBusy || stopping || pauseBusy) return;
       const cleanText = isBookmark ? '' : cleanQuickNoteText(noteInput.value);
       if (!isBookmark && !cleanText) return;
       const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
@@ -718,6 +718,7 @@ async function syncSessionLiveNotes(
     liveNoteDraftSeconds = null;
     liveNoteStatus = '';
     liveNoteStatusError = false;
+    liveNotesCopyOpSeq += 1;
   }
   liveNotesEntries = loaded;
 }
@@ -2390,6 +2391,7 @@ async function agendaView(
                 'span',
                 { class: 'agenda-event-main' },
                 agendaLine(T.agendaLine, T.agendaUntitled, event),
+                countdown ? ' ' : null,
                 countdown
                   ? h('span', { class: 'agenda-countdown', 'data-tone': countdown.tone }, countdown.label)
                   : null,
