@@ -5,6 +5,7 @@ import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts'
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_OPS_PULSE_MESSAGES } from './screens/hr/i18n-ops-pulse.ts';
+import { HR_PAYROLL_CLOSE_MESSAGES } from './screens/hr/i18n-payroll-close.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
 import { HR_PEOPLE_DOCS_MESSAGES } from './screens/hr/i18n-people-docs.ts';
 import { HR_RECRUITING_MESSAGES } from './screens/hr/i18n-recruiting.ts';
@@ -1446,6 +1447,7 @@ const vi = {
   ...HR_SHIFTS_MESSAGES.vi,
   ...HR_TEAM_MESSAGES.vi,
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
+  ...HR_PAYROLL_CLOSE_MESSAGES.vi,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -2880,6 +2882,7 @@ const en: Record<MessageKey, string> = {
   ...HR_SHIFTS_MESSAGES.en,
   ...HR_TEAM_MESSAGES.en,
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
+  ...HR_PAYROLL_CLOSE_MESSAGES.en,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };

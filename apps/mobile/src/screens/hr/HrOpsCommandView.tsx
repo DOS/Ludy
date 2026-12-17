@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Extensible 3-pill Owner/HR Operations Command Center shell ('pulse', 'payroll-close', 'recruiting'),
-// strictly gated to owner/admin (issues #9663, #9665).
+// Extensible 3-pill Owner/HR Operations Command Center shell ('pulse' S36-1, 'payroll-close'
+// S36-2, 'recruiting' S36-3), strictly gated to owner/admin (issues #9663, #9664, #9665).
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
 import type { MessageKey } from '../../i18n.ts';
@@ -11,8 +12,10 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
+import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
 import { canOpenHrOpsSubTab, type HrOpsPill } from './ops-pulse-model.ts';
+import { purgePayrollCloseQueries } from './payroll-close-model.ts';
 
 export interface HrOpsSectionRenderProps {
   serverUrl: string;
@@ -40,6 +43,19 @@ export const HR_OPS_PILL_META: ReadonlyArray<{ id: HrOpsPill; labelKey: MessageK
 
 const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
   pulse: (sectionProps) => <HrOpsPulseSection {...sectionProps} />,
+  'payroll-close': (sectionProps) => (
+    <HrPayrollCloseSection
+      serverUrl={sectionProps.serverUrl}
+      orgSlug={sectionProps.orgSlug}
+      userId={sectionProps.userId}
+      role={sectionProps.role}
+      locale={sectionProps.locale}
+      isActiveTab={sectionProps.isActive}
+      isReadOnly={sectionProps.isReadOnly}
+      headerContent={sectionProps.headerContent}
+      onScopeRevoked={sectionProps.onScopeRevoked}
+    />
+  ),
   recruiting: (sectionProps) => <HrRecruitingSection {...sectionProps} />,
 };
 
@@ -76,6 +92,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     onScopeRevoked,
   } = props;
   const palette = usePalette();
+  const qc = useQueryClient();
 
   const canAccessOps = canOpenHrOpsSubTab(role);
 
@@ -115,6 +132,13 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     );
   }
 
+  function handleSelectPill(next: HrOpsPill) {
+    if (activePill === 'payroll-close' && next !== 'payroll-close') {
+      purgePayrollCloseQueries(qc);
+    }
+    setSelectedPill(next);
+  }
+
   const opsHeaderContent = (
     <View style={{ gap: 10 }}>
       {headerContent}
@@ -138,7 +162,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
             accessibilityRole="tab"
             label={t(pill.labelKey)}
             selected={activePill === pill.id}
-            onPress={() => setSelectedPill(pill.id)}
+            onPress={() => handleSelectPill(pill.id)}
           />
         ))}
       </ScrollView>
@@ -155,7 +179,10 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     role,
     locale,
     canOpenTeam,
-    isActive: isActiveTab,
+    isActive:
+      activePill === 'payroll-close'
+        ? isActiveTab && activePill === 'payroll-close'
+        : isActiveTab,
     isReadOnly,
     headerContent: opsHeaderContent,
     onNavigateHrTab,
