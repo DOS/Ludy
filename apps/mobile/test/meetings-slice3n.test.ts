@@ -221,7 +221,7 @@ describe('Slice 3n contract schema & constant alignment (#9658)', () => {
       'Hidden\u200bChar',
       'Bidi\u202eOverride',
       'Combining\u034fJoiner',
-      'Email an@ludy.vn',
+      'Email an@example.com',
       'Phone 0901-234-567',
       'Code 1234 5678',
       'Sprint 2026 review',
@@ -351,6 +351,20 @@ describe('Slice 3n chapters visibility, manual editing, optimistic lock, and Vy 
       ['Báo giá', 120],
     ]);
 
+    // Out-of-order rows also persist cleanly in chronological timestamp order after reorder
+    const outOfOrder = [
+      { key: 'a', title: 'Báo giá', startSeconds: 120, tainted: false },
+      { key: 'b', title: 'Mở đầu', startSeconds: 0, tainted: false },
+    ];
+    expect(reorderChapterDraftRows(outOfOrder, 1, 'up').map((r) => [r.title, r.startSeconds])).toEqual([
+      ['Mở đầu', 0],
+      ['Báo giá', 120],
+    ]);
+    expect(reorderChapterDraftRows(outOfOrder, 0, 'down').map((r) => [r.title, r.startSeconds])).toEqual([
+      ['Mở đầu', 0],
+      ['Báo giá', 120],
+    ]);
+
     // Unset anchor swaps array order without fabricating timestamps
     const withUnset = [
       { key: 'a', title: 'A', startSeconds: 10, tainted: false },
@@ -370,7 +384,8 @@ describe('Slice 3n chapters visibility, manual editing, optimistic lock, and Vy 
     ];
     expect(findChapterTranscriptSegmentIndex(fractionalSegments, 10)).toBe(1);
     expect(findChapterTranscriptSegmentIndex(fractionalSegments, 25)).toBe(2);
-    expect(findChapterTranscriptSegmentIndex(fractionalSegments, 22)).toBe(1);
+    expect(findChapterTranscriptSegmentIndex(fractionalSegments, 15)).toBe(1);
+    expect(findChapterTranscriptSegmentIndex(fractionalSegments, 22)).toBe(2);
   });
 
   it('validates chapter save payloads, enforces basedOn optimistic lock, and handles DRAFT_STALE', async () => {
@@ -759,7 +774,7 @@ describe('Slice 3n Prior Context History & safe rough-notes append', () => {
     });
 
     expect(formatContextScopeChipLabel(scopeProject, 'Dự án')).toBe('Dự án: ERP Phase 1');
-    expect(formatContextScopeChipLabel({ kind: 'party', targetId: PARTY_1, label: null }, 'Khách hàng')).toBe('Khách hàng');
+    expect(formatContextScopeChipLabel({ kind: 'party', label: null }, 'Khách hàng')).toBe('Khách hàng');
 
     const orgMembers: OrgMemberSummary[] = [
       {

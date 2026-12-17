@@ -1560,7 +1560,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         } else if (!maybeScrollToSegmentId(targetSeg.id)) {
           pendingScrollSegmentIdRef.current = targetSeg.id;
         }
+      } else {
+        setCitedSegmentId(null);
+        pendingScrollSegmentIdRef.current = null;
       }
+    } else {
+      setCitedSegmentId(null);
+      pendingScrollSegmentIdRef.current = null;
     }
     if (canPlayAudio && audioTarget) {
       void handleSeekAndPlay(startSeconds, false);
@@ -2790,6 +2796,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         contentContainerStyle={styles.scrollContent}
         onScrollBeginDrag={() => {
           userScrolledRef.current = true;
+          pendingScrollSegmentIdRef.current = null;
           if (audioSnapshot.status === 'playing' && autoFollow) {
             setAutoFollow(false);
           }

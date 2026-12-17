@@ -255,12 +255,8 @@ export function DecisionsView(props: DecisionsViewProps) {
 
       return outcome.value;
     },
-    getNextPageParam: (lastPage, allPages) => {
-      const currentOffset = allPages
-        .slice(0, -1)
-        .reduce((sum, page) => sum + page.rows.length, 0);
-      return nextDecisionsOffset(currentOffset, lastPage);
-    },
+    getNextPageParam: (lastPage, _allPages, lastPageParam) =>
+      nextDecisionsOffset(lastPageParam, lastPage),
     enabled: canView && !isReadOnly && isActiveTab,
     retry: false,
     staleTime: 30_000,
@@ -339,11 +335,13 @@ export function DecisionsView(props: DecisionsViewProps) {
 
   const errorReason = decisionsQuery.isError ? (decisionsQuery.error.reason ?? null) : null;
   const effectiveOffline = isReadOnly || errorReason === 'offline';
+  const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
+  const fatalError = decisionsQuery.isError && !hasLoadedData;
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={!canView || effectiveOffline || decisionsQuery.isError ? [] : rows}
+        data={!canView || effectiveOffline || fatalError ? [] : rows}
         keyExtractor={(item) => `${item.meetingId}:${item.position}`}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
@@ -524,7 +522,7 @@ export function DecisionsView(props: DecisionsViewProps) {
           </View>
         }
         ListEmptyComponent={
-          !canView || effectiveOffline || decisionsQuery.isError ? undefined : decisionsQuery.isPending ? (
+          !canView || effectiveOffline || fatalError ? undefined : decisionsQuery.isPending ? (
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.decisions.loading')} />
               <Body tone="muted">{t('meetings.decisions.loading')}</Body>
@@ -540,7 +538,7 @@ export function DecisionsView(props: DecisionsViewProps) {
           )
         }
         ListFooterComponent={
-          canView && !effectiveOffline && !decisionsQuery.isError && (lastPage?.capped || decisionsQuery.hasNextPage) ? (
+          canView && !effectiveOffline && !fatalError && (lastPage?.capped || decisionsQuery.hasNextPage) ? (
             <View style={{ gap: 8, marginTop: 12 }}>
               {lastPage?.capped ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>

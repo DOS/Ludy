@@ -72,8 +72,6 @@ export type MeetingChaptersCopied = Awaited<ReturnType<LudyClient['meetings']['r
 export type DecisionRegisterInput = Parameters<LudyClient['meetings']['decisions']['list']>[0];
 export type DecisionRegister = Awaited<ReturnType<LudyClient['meetings']['decisions']['list']>>;
 export type DecisionRegisterRow = DecisionRegister['rows'][number];
-export type DecisionRegisterSeries = DecisionRegister['series'][number];
-export type DecisionRegisterOption = DecisionRegister['dealOptions'][number];
 export type MeetingContextHistory = Awaited<ReturnType<LudyClient['meetings']['series']['contextHistory']>>;
 export type MeetingContextHistoryScope = MeetingContextHistory['scopes'][number];
 export type MeetingContextHistoryMeeting = MeetingContextHistory['meetings'][number];
@@ -4583,8 +4581,7 @@ export const DECISION_SEARCH_MAX = 200;
 
 export const CONTEXT_HISTORY_MEETINGS_MAX = 5;
 export const CONTEXT_HISTORY_DECISIONS_MAX = 5;
-export const SERIES_ITEMS_MAX = 20;
-export const CONTEXT_HISTORY_SCOPE_KINDS = ['project', 'party', 'deal'] as const;
+export const SERIES_ITEMS_MAX = 100;
 
 // Mirrors `packages/kernel-contract/src/invisible-chars.ts` + lone UTF-16 surrogates from `meeting-chapters.ts`.
 const CHAPTER_INVISIBLE_PATTERN =
@@ -4823,9 +4820,9 @@ export function chaptersToDraftRows(chapters: readonly MeetingChapter[]): Chapte
 }
 
 /**
- * Reorders a chapter draft row up or down. When both swapped rows have valid distinct `startSeconds`
- * and are currently in chronological order, swaps their `startSeconds` as well so the new order
- * persists after the kernel sorts saved chapters by `startSeconds` ascending.
+ * Reorders a chapter draft row up or down. When both swapped rows have valid distinct `startSeconds`,
+ * assigns the earlier timestamp to the upper slot and the later timestamp to the lower slot so the
+ * requested visual order always persists after the kernel sorts saved chapters by `startSeconds` ascending.
  */
 export function reorderChapterDraftRows(
   rows: readonly ChapterDraftRow[],
@@ -4841,16 +4838,20 @@ export function reorderChapterDraftRows(
   const neighborRow = next[target];
   if (!currentRow || !neighborRow) return next;
 
-  const swapTimestamps =
+  if (
     currentRow.startSeconds !== null &&
     neighborRow.startSeconds !== null &&
-    currentRow.startSeconds !== neighborRow.startSeconds &&
-    ((direction === 'up' && neighborRow.startSeconds < currentRow.startSeconds) ||
-      (direction === 'down' && currentRow.startSeconds < neighborRow.startSeconds));
-
-  if (swapTimestamps) {
-    next[target] = { ...currentRow, startSeconds: neighborRow.startSeconds };
-    next[index] = { ...neighborRow, startSeconds: currentRow.startSeconds };
+    currentRow.startSeconds !== neighborRow.startSeconds
+  ) {
+    const earlierSec = Math.min(currentRow.startSeconds, neighborRow.startSeconds);
+    const laterSec = Math.max(currentRow.startSeconds, neighborRow.startSeconds);
+    if (direction === 'up') {
+      next[target] = { ...currentRow, startSeconds: earlierSec };
+      next[index] = { ...neighborRow, startSeconds: laterSec };
+    } else {
+      next[index] = { ...neighborRow, startSeconds: earlierSec };
+      next[target] = { ...currentRow, startSeconds: laterSec };
+    }
   } else {
     next[target] = currentRow;
     next[index] = neighborRow;

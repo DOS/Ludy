@@ -613,9 +613,14 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       if (refreshedData) {
         const nextVisible = selectVisibleMeetingChapters(refreshedData, { isRecorder, role });
+        const allReviewedClean = nextVisible.unreadDraftIds.length === 0;
         setEditBasedOn(nextVisible.draftVersion);
         setDraftRows((prev) =>
-          prev ? prev.map((row) => (reviewedIds.has(row.key) ? { ...row, tainted: false } : row)) : prev,
+          prev
+            ? prev.map((row) =>
+                allReviewedClean || reviewedIds.has(row.key) ? { ...row, tainted: false } : row,
+              )
+            : prev,
         );
       }
       setSaveFeedback({ tone: 'info', text: t('meetings.detail.chapters.confirmedSuccess') });
@@ -701,7 +706,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleCopyVyChapters() {
-    if (actingRef.current || anyBusy || !vyReadyRunId || isReadOnly || !aiEnabled || !canEdit) {
+    if (actingRef.current || anyBusy || editing || !vyReadyRunId || isReadOnly || !aiEnabled || !canEdit) {
       return;
     }
     const targetRunId = vyReadyRunId;
@@ -937,8 +942,6 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                         ? formatTranscriptClock(row.startSeconds) ?? '00:00'
                         : null;
                     const pickerOpen = pickerRowKey === row.key;
-                    const hasOrphanAnchor =
-                      row.startSeconds !== null && !anchorSet.has(row.startSeconds);
 
                     return (
                       <View
@@ -985,7 +988,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                               index: String(idx + 1),
                             })}
                             expanded={pickerOpen}
-                            disabled={anyBusy || staleConflict || (anchorOptions.length === 0 && !hasOrphanAnchor)}
+                            disabled={anyBusy || staleConflict || anchorOptions.length === 0}
                             onPress={() => {
                               if (pickerOpen) {
                                 setPickerRowKey(null);
@@ -1220,7 +1223,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                             }
                             accessibilityLabel={t('meetings.detail.chapters.vy.copyA11y')}
                             busy={copyingVy}
-                            disabled={anyBusy}
+                            disabled={anyBusy || editing}
                             onPress={() => void handleCopyVyChapters()}
                           />
                           <SecondaryButton
