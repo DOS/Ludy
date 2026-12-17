@@ -29,6 +29,11 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  computeProjectMetaFieldRollups,
+  loadOrgMetaFields,
+  loadProjectMetaFieldValuesMap,
+} from './meta-fields.ts';
+import {
   READERS,
   canManageProject,
   canWriteProject,
@@ -85,6 +90,7 @@ async function loadPortfolioOverviewData(
   const userId = userOf(ctx.actor);
   const canWrite = ctx.role !== null && ctx.role !== 'viewer';
 
+    const metaFields = await loadOrgMetaFields(ctx.trx, ctx.orgId, false);
     const emptyResult = (owners: ProjectPortfolioOwnerOption[] = []): ProjectPortfolioOverviewResult => ({
       asOfDate,
       projects: [],
@@ -100,6 +106,8 @@ async function loadPortfolioOverviewData(
         completedTasks: 0,
         overdueTasks: 0,
       },
+      metaFields,
+      metaFieldRollups: [],
       canWrite,
       truncated: false,
     });
@@ -192,7 +200,7 @@ async function loadPortfolioOverviewData(
 
     const projectIds = page.map((r) => r.id);
 
-    const [taskStatsRes, milestoneRows, budgetMap, workloadRes] = await Promise.all([
+    const [taskStatsRes, milestoneRows, budgetMap, workloadRes, metaValuesByProject] = await Promise.all([
       // Batched task counts & derived task schedule bounds under caller le_scope RLS.
       sql<{
         project_id: string;
@@ -287,6 +295,7 @@ async function loadPortfolioOverviewData(
         GROUP BY pos.holder_user_id
         ORDER BY overdue_task_count DESC, active_task_count DESC, pos.holder_user_id ASC
         LIMIT ${WORKLOAD_SUMMARY_LIMIT}`.execute(ctx.trx),
+      loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, projectIds),
     ]);
 
     const workloadUserIds = workloadRes.rows.map((r) => r.user_id);
@@ -371,6 +380,7 @@ async function loadPortfolioOverviewData(
         completionPct,
         milestones: milestonesByProject.get(r.id) ?? [],
         budgetSummary: budgetMap.get(r.id) ?? null,
+        metaFieldValues: metaValuesByProject.get(r.id) ?? [],
         canManage: canManageProject(ctx.role, userId, r.owner_user_id),
         canWrite: canWriteProject(ctx.role, status),
         updatedAt: new Date(r.updated_at).toISOString(),
@@ -415,6 +425,8 @@ async function loadPortfolioOverviewData(
         completedTasks: completedTasksSum,
         overdueTasks: overdueTasksSum,
       },
+      metaFields,
+      metaFieldRollups: computeProjectMetaFieldRollups(metaFields, metaValuesByProject),
       canWrite,
       truncated,
     };
