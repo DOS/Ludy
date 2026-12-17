@@ -35,6 +35,7 @@ import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
+import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
 import { ContactHygieneBadges, HygieneRiskBanner, indexHygieneBatch, isCrmAiEnabled, readPartyHygieneResult } from '../components/crm-hygiene-badge.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
@@ -255,6 +256,14 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
               {canEdit && !editing && <ContactProfileSuggestions key={contact.id} partyId={contact.id} hasCompany={contact.company !== null} canEdit={canEdit} />}
               {!editing && <ContactLifecycleEditor key={`lc-${contact.id}`} partyId={contact.id} initialProfile={contact.profile} canEdit={canEdit} />}
               {contact.kind === 'person' ? <PersonCompany person={contact} canEdit={canEdit} /> : <CompanyPeople company={contact} canEdit={canEdit} />}
+              {contact.kind === 'organization' && (
+                <CompanyDossierPanel
+                  key={`company-dossier-${contact.id}`}
+                  partyId={contact.id}
+                  canEdit={canEdit}
+                  headingId={`company-dossier-heading-${contact.id}`}
+                />
+              )}
               <ContactAttention partyId={contact.id} canEdit={canEdit} />
             </TabsContent>
 
