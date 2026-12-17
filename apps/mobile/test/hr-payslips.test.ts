@@ -357,19 +357,50 @@ describe('Biometric payslip gate and QueryClient memory purge', () => {
       lastError: 'biometric-error',
     });
 
-    let finishPrompt: (ok: boolean) => void = () => undefined;
+    const resolvers: Array<(ok: boolean) => void> = [];
     const preemptedGate = createPayslipGate({
       authenticate: () =>
         new Promise<boolean>((resolve) => {
-          finishPrompt = resolve;
+          resolvers.push(resolve);
         }),
       purgeQueries: () => purgePayslipQueries(qc),
     });
     const pending = preemptedGate.unlock('s1', 'Prompt');
-    preemptedGate.lock('app-background');
-    finishPrompt(true);
+    // iOS Face ID modal transitions AppState to 'inactive' while unlocking: must NOT self-preempt.
+    preemptedGate.syncContext({
+      scopeKey: 's1',
+      isActiveTab: true,
+      isAppActive: false,
+      isBackgrounded: false,
+      isSessionActive: true,
+    });
+    expect(preemptedGate.snapshot().status).toBe('unlocking');
+    // Switching to another org while unlocking preempts the first scope prompt.
+    const pendingOther = preemptedGate.unlock('s2', 'Prompt');
+    resolvers[0]?.(true);
+    resolvers[1]?.(true);
     expect(await pending).toEqual({ ok: false, reason: 'preempted' });
-    expect(preemptedGate.snapshot().status).toBe('locked');
+    expect(await pendingOther).toEqual({ ok: true });
+
+    let finishBgPrompt: (ok: boolean) => void = () => undefined;
+    const bgGate = createPayslipGate({
+      authenticate: () =>
+        new Promise<boolean>((resolve) => {
+          finishBgPrompt = resolve;
+        }),
+      purgeQueries: () => purgePayslipQueries(qc),
+    });
+    const pendingBg = bgGate.unlock('s1', 'Prompt');
+    bgGate.syncContext({
+      scopeKey: 's1',
+      isActiveTab: true,
+      isAppActive: false,
+      isBackgrounded: true,
+      isSessionActive: true,
+    });
+    finishBgPrompt(true);
+    expect(await pendingBg).toEqual({ ok: false, reason: 'preempted' });
+    expect(bgGate.snapshot().status).toBe('locked');
   });
 
   it('auto-locks and purges only hr.payslips and hr.hub queries on AppState/tab-leave/org-switch/hide/session-lock', async () => {
@@ -501,6 +532,22 @@ describe('Decimal-string math, retro/reimbursement parsing, and deterministic AI
     expect(view.nightWork).toEqual({ hours: '2', pay: '500000' });
     expect(view.insuranceFunds).toHaveLength(3);
     expect(view.deductionAdvance).toBe('1000000');
+
+    const sickDetail = makePayslipDetail({
+      breakdown: {
+        ...makePayslipDetail().breakdown,
+        insurance: { suspended: 'sickness_leave', funds: [], unionFee: '0' },
+      },
+    });
+    expect(extractPayslipBreakdownView(sickDetail).insuranceSuspended).toBe('sickness_leave');
+
+    const maternityDetail = makePayslipDetail({
+      breakdown: {
+        ...makePayslipDetail().breakdown,
+        insurance: { suspended: 'maternity_leave', funds: [], unionFee: '0' },
+      },
+    });
+    expect(extractPayslipBreakdownView(maternityDetail).insuranceSuspended).toBe('maternity_leave');
   });
 
   it('builds deterministic payslip and variance summaries cleanly in vi and en when AI is off', () => {
@@ -766,6 +813,9 @@ describe('Security hygiene, zero SecureStore/chatbot copy, i18n parity, and @lud
     expect(viewSrc).toContain('session.stepUpMfa');
     expect(viewSrc).toContain('enabled: gateUnlocked');
     expect(viewSrc).toContain('gcTime: 0');
+    expect(viewSrc).not.toContain('figures.unionFee');
+    expect(viewSrc).toContain("'sickness_leave'");
+    expect(viewSrc).toContain("'maternity_leave'");
 
     const workspaceSrc = readFileSync(
       join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrWorkspaceScreen.tsx'),

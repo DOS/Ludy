@@ -38,6 +38,7 @@ interface PayslipGateContext {
   scopeKey: string;
   isActiveTab: boolean;
   isAppActive: boolean;
+  isBackgrounded?: boolean;
   isSessionActive: boolean;
 }
 
@@ -120,8 +121,15 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
       }
       return;
     }
-    if (!context.isAppActive) {
+    if (context.isBackgrounded) {
       if (state.status !== 'locked' || state.scopeKey !== null) {
+        lock('app-background');
+      }
+      return;
+    }
+    if (!context.isAppActive) {
+      // Lock immediately when unlocked (app-switcher privacy); allow in-flight 'unlocking' during iOS 'inactive' biometric prompt.
+      if (state.status === 'unlocked') {
         lock('app-background');
       }
       return;
@@ -145,8 +153,11 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
     if (state.status === 'unlocked' && state.scopeKey === scopeKey) {
       return { ok: true };
     }
-    if (inFlight && inFlight.scopeKey === scopeKey) {
-      return inFlight.promise;
+    if (inFlight) {
+      if (inFlight.scopeKey === scopeKey) {
+        return inFlight.promise;
+      }
+      lock('org-switch');
     }
 
     const startedIn = generation;
@@ -167,16 +178,12 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
         threw = true;
       }
 
-      if (generation !== startedIn || (deps.isScopeActive && !deps.isScopeActive())) {
+      if (generation !== startedIn || state.scopeKey !== scopeKey) {
         deps.purgeQueries();
-        if (state.status !== 'locked') {
-          setState({
-            status: 'locked',
-            scopeKey: null,
-            lockReason: state.lockReason,
-            lastError: null,
-          });
-        }
+        return { ok: false, reason: 'preempted' };
+      }
+      if (deps.isScopeActive && !deps.isScopeActive()) {
+        lock('session-inactive');
         return { ok: false, reason: 'preempted' };
       }
 

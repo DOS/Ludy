@@ -255,7 +255,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
   const taxYearChoices = useMemo(() => buildTaxYearChoices(), []);
   const [taxYear, setTaxYear] = useState<number>(() => taxYearChoices[0] ?? 2026);
-  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
+    AppState.currentState === 'active'
+      ? 'active'
+      : AppState.currentState === 'background'
+        ? 'background'
+        : 'inactive',
+  );
+  const isAppActive = appPhase === 'active';
+  const isBackgrounded = appPhase === 'background';
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
@@ -284,15 +292,19 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   isActiveRef.current = isActive;
   const isAppActiveRef = useRef(isAppActive);
   isAppActiveRef.current = isAppActive;
+  const isBackgroundedRef = useRef(isBackgrounded);
+  isBackgroundedRef.current = isBackgrounded;
   const isReadOnlyRef = useRef(isReadOnly);
   isReadOnlyRef.current = isReadOnly;
   const localAuthRef = useRef(localAuth);
   localAuthRef.current = localAuth;
   const markedViewedRef = useRef<Set<string>>(new Set());
+  const requestEpochRef = useRef(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const prevScopeRef = useRef(currentScope);
 
   const isTenantScopeCurrent = useCallback((): boolean => {
     if (isReadOnlyRef.current) return false;
@@ -308,6 +320,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   }, [serverUrl, orgSlug, userId]);
 
   const clearSensitiveUiState = useCallback(() => {
+    requestEpochRef.current += 1;
     markedViewedRef.current.clear();
     setSelectedLineId(null);
     setDisputeOpen(false);
@@ -334,7 +347,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         isScopeActive: () =>
           mountedRef.current &&
           isActiveRef.current &&
-          isAppActiveRef.current &&
+          !isBackgroundedRef.current &&
           isTenantScopeCurrent(),
       }),
     [qc, isTenantScopeCurrent],
@@ -368,9 +381,19 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
-      const nextActive = nextState === 'active';
-      setIsAppActive(nextActive);
-      if (!nextActive) {
+      const nextPhase =
+        nextState === 'active'
+          ? 'active'
+          : nextState === 'background'
+            ? 'background'
+            : 'inactive';
+      isAppActiveRef.current = nextPhase === 'active';
+      isBackgroundedRef.current = nextPhase === 'background';
+      setAppPhase(nextPhase);
+      if (nextPhase === 'background') {
+        gate.lock('app-background');
+        clearSensitiveUiState();
+      } else if (nextPhase === 'inactive' && gate.snapshot().status === 'unlocked') {
         gate.lock('app-background');
         clearSensitiveUiState();
       }
@@ -380,30 +403,42 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
   useEffect(() => {
     return session.subscribe(() => {
-      const cur = session.state();
-      if (cur.status !== 'active' || Boolean(cur.readOnly)) {
+      if (!isTenantScopeCurrent()) {
         gate.lock('session-inactive');
         clearSensitiveUiState();
       }
     });
-  }, [gate, clearSensitiveUiState]);
+  }, [gate, isTenantScopeCurrent, clearSensitiveUiState]);
 
   useEffect(() => {
     gate.syncContext({
       scopeKey: currentScope,
       isActiveTab: isActive,
       isAppActive,
+      isBackgrounded,
       isSessionActive: isTenantScopeCurrent(),
     });
-    if (!isActive || !isAppActive || !isTenantScopeCurrent()) {
+    if (!isActive || isBackgrounded || (!isAppActive && gate.snapshot().status !== 'unlocking') || !isTenantScopeCurrent()) {
       clearSensitiveUiState();
     }
-  }, [gate, currentScope, isActive, isAppActive, isReadOnly, isTenantScopeCurrent, clearSensitiveUiState]);
+  }, [
+    gate,
+    currentScope,
+    isActive,
+    isAppActive,
+    isBackgrounded,
+    isReadOnly,
+    isTenantScopeCurrent,
+    clearSensitiveUiState,
+  ]);
 
   useEffect(() => {
-    gate.lock('org-switch');
-    clearSensitiveUiState();
-  }, [gate, serverUrl, orgSlug, userId, clearSensitiveUiState]);
+    if (prevScopeRef.current !== currentScope) {
+      prevScopeRef.current = currentScope;
+      gate.lock('org-switch');
+      clearSensitiveUiState();
+    }
+  }, [gate, currentScope, clearSensitiveUiState]);
 
   const gateUnlocked =
     gateState.status === 'unlocked' &&
@@ -438,9 +473,10 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     };
   }
 
-  function handleQueryFailure(
-    outcome: { ok: false; reason: PayslipActionFailureReason; message?: string },
-  ): never {
+  function handleMutationFailure(
+    outcome: { ok: false; reason: PayslipActionFailureReason },
+    onMessage?: (msg: string) => void,
+  ): void {
     if (outcome.reason === 'kernel-step-up') {
       setNeedsMfaStepUp(true);
     }
@@ -453,7 +489,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       gate.lock('session-inactive');
       clearSensitiveUiState();
       onScopeRevoked?.(outcome.reason);
+      return;
     }
+    onMessage?.(t(payslipFailureMessageKey(outcome.reason)));
+  }
+
+  function handleQueryFailure(
+    outcome: { ok: false; reason: PayslipActionFailureReason; message?: string },
+  ): never {
+    handleMutationFailure(outcome);
     throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
   }
 
@@ -589,6 +633,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     if (markedViewedRef.current.has(activeReceipt.id)) return;
 
     const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
     markedViewedRef.current.add(activeReceipt.id);
     void markHrPayslipViewed(
       {
@@ -599,11 +644,9 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       },
       activeReceipt.id,
     ).then((outcome) => {
-      if (!isGateUnlockedForScope(callScope)) return;
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
-          setNeedsMfaStepUp(true);
-        }
+        handleMutationFailure(outcome);
         return;
       }
       void qc.invalidateQueries({ queryKey: ['hr', 'payslips', 'receipts', serverUrl, orgSlug] });
@@ -685,17 +728,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   async function handleConfirmReceipt(receipt: HrSelfPayslipReceipt) {
     if (receiptBusy !== null || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
     setReceiptBusy('confirm');
     setActionError(null);
     setActionSuccess(null);
     try {
       const outcome = await confirmHrPayslipReceipt(buildDeps(callScope), receipt.id);
-      if (!isGateUnlockedForScope(callScope)) return;
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
-          setNeedsMfaStepUp(true);
-        }
-        setActionError(t(payslipFailureMessageKey(outcome.reason)));
+        handleMutationFailure(outcome, setActionError);
         return;
       }
       setDisputeOpen(false);
@@ -704,13 +745,20 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       await qc.invalidateQueries({ queryKey: ['hr', 'payslips', 'receipts', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'hub', 'read', serverUrl, orgSlug] });
     } finally {
-      if (mountedRef.current && scopeRef.current === callScope) setReceiptBusy(null);
+      if (
+        mountedRef.current &&
+        scopeRef.current === callScope &&
+        requestEpochRef.current === callEpoch
+      ) {
+        setReceiptBusy(null);
+      }
     }
   }
 
   async function handleDisputeReceipt(receipt: HrSelfPayslipReceipt) {
     if (receiptBusy !== null || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
     setReceiptBusy('dispute');
     setActionError(null);
     setActionSuccess(null);
@@ -719,12 +767,9 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         receiptId: receipt.id,
         reason: disputeReason,
       });
-      if (!isGateUnlockedForScope(callScope)) return;
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
-          setNeedsMfaStepUp(true);
-        }
-        setActionError(t(payslipFailureMessageKey(outcome.reason)));
+        handleMutationFailure(outcome, setActionError);
         return;
       }
       setDisputeOpen(false);
@@ -733,13 +778,20 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       await qc.invalidateQueries({ queryKey: ['hr', 'payslips', 'receipts', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'hub', 'read', serverUrl, orgSlug] });
     } finally {
-      if (mountedRef.current && scopeRef.current === callScope) setReceiptBusy(null);
+      if (
+        mountedRef.current &&
+        scopeRef.current === callScope &&
+        requestEpochRef.current === callEpoch
+      ) {
+        setReceiptBusy(null);
+      }
     }
   }
 
   async function handleExplainPayslip(lineId: string) {
     if (explainingPayslipLineId !== null || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
     setExplainingPayslipLineId(lineId);
     setPayslipExplainError(null);
     try {
@@ -747,23 +799,27 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         lineId,
         lang: locale,
       });
-      if (!isGateUnlockedForScope(callScope)) return;
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
-          setNeedsMfaStepUp(true);
-        }
-        setPayslipExplainError(t(payslipFailureMessageKey(outcome.reason)));
+        handleMutationFailure(outcome, setPayslipExplainError);
         return;
       }
       setPayslipExplainResult({ lineId, data: outcome.value });
     } finally {
-      if (mountedRef.current && scopeRef.current === callScope) setExplainingPayslipLineId(null);
+      if (
+        mountedRef.current &&
+        scopeRef.current === callScope &&
+        requestEpochRef.current === callEpoch
+      ) {
+        setExplainingPayslipLineId(null);
+      }
     }
   }
 
   async function handleExplainVariance() {
     if (explainingVariance || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
     const targetYear = taxYear;
     setExplainingVariance(true);
     setVarianceExplainError(null);
@@ -773,17 +829,20 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         lang: locale,
         withAi: true,
       });
-      if (!isGateUnlockedForScope(callScope)) return;
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        if (outcome.reason === 'kernel-step-up') {
-          setNeedsMfaStepUp(true);
-        }
-        setVarianceExplainError(t(payslipFailureMessageKey(outcome.reason)));
+        handleMutationFailure(outcome, setVarianceExplainError);
         return;
       }
       setVarianceExplainState({ taxYear: targetYear, data: outcome.value });
     } finally {
-      if (mountedRef.current && scopeRef.current === callScope) setExplainingVariance(false);
+      if (
+        mountedRef.current &&
+        scopeRef.current === callScope &&
+        requestEpochRef.current === callEpoch
+      ) {
+        setExplainingVariance(false);
+      }
     }
   }
 
@@ -840,6 +899,10 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     payslipsQuery.isError && payslipsQuery.error.message !== 'stale-session'
       ? (payslipsQuery.error.reason ?? 'refused')
       : null;
+  const receiptsErrorReason =
+    receiptsQuery.isError && receiptsQuery.error.message !== 'stale-session'
+      ? (receiptsQuery.error.reason ?? 'refused')
+      : null;
   const detailErrorReason =
     detailQuery.isError && detailQuery.error.message !== 'stale-session'
       ? (detailQuery.error.reason ?? 'refused')
@@ -852,6 +915,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   const showMfaBanner =
     needsMfaStepUp ||
     listErrorReason === 'kernel-step-up' ||
+    receiptsErrorReason === 'kernel-step-up' ||
     detailErrorReason === 'kernel-step-up' ||
     hubErrorReason === 'kernel-step-up';
 
@@ -889,7 +953,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       {headerContent}
 
       <View style={styles.row}>
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 180, gap: 2 }}>
           <SectionHeading>{t('hr.payslips.title')}</SectionHeading>
           <Body tone="muted">{t('hr.payslips.subtitle')}</Body>
         </View>
@@ -902,6 +966,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
           />
         </View>
       </View>
+
+      {receiptsErrorReason && receiptsErrorReason !== 'kernel-step-up' ? (
+        <Banner tone={receiptsErrorReason === 'offline' ? 'warn' : 'danger'}>
+          <Body tone={receiptsErrorReason === 'offline' ? 'warning' : 'danger'}>
+            {t(payslipFailureMessageKey(receiptsErrorReason))}
+          </Body>
+          <SecondaryButton label={t('home.retry')} onPress={() => void receiptsQuery.refetch()} />
+        </Banner>
+      ) : null}
 
       {showMfaBanner ? (
         <Banner tone="warn">
@@ -1161,12 +1234,6 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     value={formatMoney(activeDetail.figures.employeeInsurance, 'VND', locale)}
                   />
                 )}
-                {isPositiveMoney(activeDetail.figures.unionFee) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.unionFee')}
-                    value={formatMoney(activeDetail.figures.unionFee, 'VND', locale)}
-                  />
-                ) : null}
                 <AmountRow
                   label={t('hr.payslips.detail.pit')}
                   value={formatMoney(activeDetail.figures.pit, 'VND', locale)}
@@ -1207,11 +1274,11 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                   {t('hr.payslips.detail.taxModeNonResident')}
                 </Text>
               ) : null}
-              {breakdown.insuranceSuspended === 'sickness_bhxh' ? (
+              {breakdown.insuranceSuspended === 'sickness_leave' ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.detail.insuranceSuspendedSickness')}
                 </Text>
-              ) : breakdown.insuranceSuspended === 'maternity_bhxh' ? (
+              ) : breakdown.insuranceSuspended === 'maternity_leave' ? (
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.payslips.detail.insuranceSuspendedMaternity')}
                 </Text>
@@ -1238,7 +1305,9 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
                 {payslipExplainError ? <Body tone="danger">{payslipExplainError}</Body> : null}
 
-                {activePayslipExplain ? (
+                {activePayslipExplain &&
+                ((activePayslipExplain.ai === 'used' && Boolean(activePayslipExplain.text)) ||
+                  payslipExplainStateKey(activePayslipExplain.ai) !== null) ? (
                   <View
                     style={[
                       styles.banner,
@@ -1774,10 +1843,12 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
             </View>
 
             <Text style={[styles.meta, { color: palette.muted }]}>
-              {pitSummary.electronicCertificateNote}
+              {locale === 'vi'
+                ? pitSummary.electronicCertificateNote
+                : t('hr.payslips.pit.electronicCertHelp')}
             </Text>
             <Text style={[styles.meta, { color: palette.muted }]}>
-              {pitSummary.notSentNotice}
+              {locale === 'vi' ? pitSummary.notSentNotice : t('hr.payslips.pit.notSentHelp')}
             </Text>
           </>
         ) : hubQuery.isPending ? (

@@ -213,7 +213,7 @@ interface PayslipBreakdownView {
   offboardingSeverance: string;
   expenseReimbursement: string;
   insuranceFunds: PayslipInsuranceFundItem[];
-  insuranceSuspended: 'sickness_bhxh' | 'maternity_bhxh' | null;
+  insuranceSuspended: 'sickness_leave' | 'maternity_leave' | null;
   taxMode: string | null;
   dependentsCounted: number | null;
   deductionAdvance: string;
@@ -344,7 +344,7 @@ export function extractPayslipBreakdownView(payslip: HrPayslipDetail): PayslipBr
   const expenseReimbursement = extractExpenseReimbursement(b, inputs);
 
   const suspended =
-    insurance.suspended === 'sickness_bhxh' || insurance.suspended === 'maternity_bhxh'
+    insurance.suspended === 'sickness_leave' || insurance.suspended === 'maternity_leave'
       ? insurance.suspended
       : null;
   const taxMode = typeof tax.mode === 'string' ? tax.mode : null;
