@@ -29,11 +29,15 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
     const { rows } = await sql<{ page: QuoteDocument | null }>`SELECT ludy_crm.quote_link_view(${input.data.token}) AS page`.execute(db);
     const page = rows[0]?.page ?? null;
     if (!page) return null;
-    const { rows: pcRows } = await sql<{ pc: unknown }>`
-      SELECT ludy_crm.quote_link_payment_collection(${input.data.token}) AS pc
-    `.execute(db);
-    const paymentCollection = sanitizePublicPaymentCollection(pcRows[0]?.pc ?? null);
-    return paymentCollection ? { ...page, paymentCollection } : page;
+    try {
+      const { rows: pcRows } = await sql<{ pc: unknown }>`
+        SELECT ludy_crm.quote_link_payment_collection(${input.data.token}) AS pc
+      `.execute(db);
+      const paymentCollection = sanitizePublicPaymentCollection(pcRows[0]?.pc ?? null);
+      return paymentCollection ? { ...page, paymentCollection } : page;
+    } catch {
+      return page;
+    }
   });
 }
 

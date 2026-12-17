@@ -6,6 +6,7 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { isSafeHttpsUrl, type PaymentCollectionIntentView } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -183,18 +184,24 @@ export function InstallmentScheduleCard({
 
   const collectionIntentByCode = useMemo(() => {
     const nowMs = Date.now();
+    const expectedAmountByCode = new Map<string, string>();
+    for (const item of listQuery.data?.items ?? []) {
+      expectedAmountByCode.set(item.paymentCode, item.amount);
+    }
     const map = new Map<string, PaymentCollectionIntentView>();
     for (const intent of paymentCollectionQuery.data ?? []) {
       if (intent.referenceKind !== 'deposit') continue;
       if (intent.status !== 'pending' && intent.status !== 'paid') continue;
       if (intent.status === 'pending' && intent.expiresAt && new Date(intent.expiresAt).getTime() <= nowMs) continue;
+      const expectedAmount = expectedAmountByCode.get(intent.referenceId);
+      if (!expectedAmount || !money(intent.amount).eq(money(expectedAmount))) continue;
       const existing = map.get(intent.referenceId);
       if (!existing || (intent.status === 'paid' && existing.status !== 'paid')) {
         map.set(intent.referenceId, intent);
       }
     }
     return map;
-  }, [paymentCollectionQuery.data]);
+  }, [listQuery.data?.items, paymentCollectionQuery.data]);
 
   const defaultSeriesId = useMemo(() => {
     const all = seriesQuery.data ?? [];

@@ -480,21 +480,25 @@ async function loadSignPublicPaymentCollections(
 ): Promise<Record<string, PublicPaymentCollectionView>> {
   const uniqueRefs = [...new Set(referenceIds.map((r) => r.trim()).filter((r) => r.length > 0))].slice(0, 50);
   if (uniqueRefs.length === 0) return {};
-  const rawMap = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ pcs: Record<string, unknown> | null }>`
-      SELECT ludy_sign.public_deposit_payment_collection(${tokenHash}, ${uniqueRefs}::text[]) AS pcs
-    `.execute(db);
-    return rows[0]?.pcs ?? null;
-  });
-  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
-  const result: Record<string, PublicPaymentCollectionView> = {};
-  for (const [refId, val] of Object.entries(rawMap)) {
-    const clean = sanitizePublicPaymentCollection(val);
-    if (clean) {
-      result[refId] = clean;
+  try {
+    const rawMap = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ pcs: Record<string, unknown> | null }>`
+        SELECT ludy_sign.public_deposit_payment_collection(${tokenHash}, ${uniqueRefs}::text[]) AS pcs
+      `.execute(db);
+      return rows[0]?.pcs ?? null;
+    });
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+    const result: Record<string, PublicPaymentCollectionView> = {};
+    for (const [refId, val] of Object.entries(rawMap)) {
+      const clean = sanitizePublicPaymentCollection(val);
+      if (clean) {
+        result[refId] = clean;
+      }
     }
+    return result;
+  } catch {
+    return {};
   }
-  return result;
 }
 
 export async function runSignView(

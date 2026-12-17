@@ -70,11 +70,11 @@ BEGIN
   WHERE i.org_id = v_quote.org_id
     AND i.reference_kind = 'quote'
     AND i.reference_id = v_quote.id::text
+    AND i.amount = v_quote.total
     AND (
       i.status = 'paid'
       OR (
         i.status = 'pending'
-        AND i.amount = v_quote.total
         AND (v_quote.status = 'accepted' OR v_quote.valid_until IS NULL OR v_quote.valid_until >= v_today)
         AND (i.expires_at IS NULL OR i.expires_at > pg_catalog.now())
       )
