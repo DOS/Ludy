@@ -8,6 +8,7 @@ import { expect, test } from '@playwright/test';
 import { SCENARIO_TOKENS } from '../fake-model/fixtures.ts';
 import { exec, sql } from '../lib/db.ts';
 import { publishOutcome, runsOf, seedMeeting } from '../lib/meetings-seed.ts';
+import { openApp } from '../lib/app-nav.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test('quote-check: dirty form disables button, Vy flags grounded discrepancy with meeting link, and ungrounded answer fails closed (#6337)', async ({ page }) => {
