@@ -1867,6 +1867,117 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const approvedV2 = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', { bundleId: postRepubList.bundles[0]!.id });
     expect(approvedV2.bundle.status).toBe('applied');
 
+    // Non-pending V1 bundles (dismissed, applied, expired) are hidden at 0ms from crm.dy_bundle.list on V3 republish
+    // and scrubbed to SENTINEL_ITEMS_OBJ (while preserving status and decided_at) once invalidate_republished runs.
+    const dealPubExtra = await o.deal(partyId, 'Deal Republish Non-Pending');
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by) VALUES ($1, $2, $3, $4)`,
+      [o.orgId, mRepub, dealPubExtra.id, o.owner],
+    );
+    const v2SnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepub);
+    const npDismissed = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepub,
+        sourceSnapshotToken: v2SnapToken,
+        idempotencyKey: 'inv-repub-np-dismissed',
+        dealNote: { summary: 'V2_REMOVED_DISMISSED mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.member, 'crm.dy_bundle.dismiss', { bundleId: npDismissed.id });
+    const npApplied = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepub,
+        sourceSnapshotToken: v2SnapToken,
+        idempotencyKey: 'inv-repub-np-applied',
+        dealNote: { summary: 'V2_REMOVED_APPLIED mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: npApplied.id, applyItems: ['deal_note'] });
+    const npExpired = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealPubExtra.id,
+        sourceKind: 'meeting_published',
+        sourceId: mRepub,
+        sourceSnapshotToken: v2SnapToken,
+        idempotencyKey: 'inv-repub-np-expired',
+        dealNote: { summary: 'V2_REMOVED_EXPIRED mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await withAdmin(async (admin) => {
+      await admin.query('BEGIN');
+      await admin.query("SET LOCAL session_replication_role = 'replica'");
+      await admin.query(
+        `UPDATE ludy_crm.dy_action_bundle
+            SET status = 'expired',
+                expires_at = now() - interval '1 day'
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, npExpired.id],
+      );
+      await admin.query('COMMIT');
+    });
+
+    await o.exec(o.owner, 'meetings.summary.save', {
+      meetingId: mRepub,
+      summary: 'Bản V3 cuối cùng: loại bỏ hoàn toàn nội dung cũ.',
+      decisions: ['Bản V3 sạch'],
+    });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRepub, confirmed: true });
+
+    // Immediate 0ms reads before invalidate_republished never expose un-scrubbed V2 text across any status.
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id })).bundles).toEqual([]);
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'dismissed' })).bundles).toEqual([]);
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'applied' })).bundles).toEqual([]);
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'expired' })).bundles).toEqual([]);
+
+    const pubEvents3 = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'meetings.minutes.published' AND payload ->> 'meetingId' = $2
+        ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [o.orgId, mRepub],
+    );
+    await runDyBundleEval(
+      { runtime: worker, hasAiWriter: false, wakeEnabled: false },
+      { orgId: o.orgId, eventId: pubEvents3[0]!.id, sourceKind: 'meeting_published' },
+    );
+
+    const npRowsAfter = await rows<{ id: string; status: string; decided_at: Date | null; items: unknown }>(
+      `SELECT id, status, decided_at, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [o.orgId, [npDismissed.id, npApplied.id, npExpired.id]],
+    );
+    expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.status).toBe('dismissed');
+    expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.decided_at).not.toBeNull();
+    expect(npRowsAfter.find((r) => r.id === npDismissed.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(npRowsAfter.find((r) => r.id === npApplied.id)?.status).toBe('applied');
+    expect(npRowsAfter.find((r) => r.id === npApplied.id)?.decided_at).not.toBeNull();
+    expect(npRowsAfter.find((r) => r.id === npApplied.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(npRowsAfter.find((r) => r.id === npExpired.id)?.status).toBe('expired');
+    expect(npRowsAfter.find((r) => r.id === npExpired.id)?.decided_at).toBeNull();
+    expect(npRowsAfter.find((r) => r.id === npExpired.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
+    const npListAfter = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id });
+    const npTombstones = npListAfter.bundles.filter((row) => row.id === npDismissed.id || row.id === npApplied.id);
+    expect(npTombstones.map((b) => b.id).sort()).toEqual([npDismissed.id, npApplied.id].sort());
+    for (const b of npTombstones) {
+      expect(b.items).toEqual(SENTINEL_ITEMS_OBJ);
+    }
+    const npExpListAfter = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealPubExtra.id,
+      status: 'expired',
+    });
+    expect(npExpListAfter.bundles.map((b) => ({ id: b.id, items: b.items }))).toEqual([
+      { id: npExpired.id, items: SENTINEL_ITEMS_OBJ },
+    ]);
+
     // MCP deal_inbound stage serializes via SHARED crm.dy_bundle_conv lock against concurrent provider message removal.
     const convRaceToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
     let mcpInboundRaceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;

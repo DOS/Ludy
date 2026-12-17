@@ -1156,7 +1156,11 @@ export const dyBundleList = defineQuery({
         if (row.source_kind === 'meeting_published') {
           const pairKey = `${row.source_id}:${row.deal_id}`;
           if (!visibleKeys.has(pairKey)) continue;
-          if (row.status === 'pending' && row.source_version !== null && versionsByKey.get(pairKey) !== row.source_version) {
+          if (
+            row.source_version !== null &&
+            versionsByKey.get(pairKey) !== row.source_version &&
+            (row.status === 'pending' || !isScrubbedDyBundleItems(row.items))
+          ) {
             continue;
           }
         } else if (staleInboundIds.has(row.id)) {
@@ -1568,6 +1572,22 @@ const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
   proposedTask: null,
 });
 
+function isScrubbedDyBundleItems(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (!Object.keys(obj).every((k) => k === 'dealNote' || k === 'replyDraft' || k === 'proposedTask')) return false;
+  if (obj.replyDraft !== null || obj.proposedTask !== null) return false;
+  const note = obj.dealNote;
+  if (!note || typeof note !== 'object' || Array.isArray(note)) return false;
+  const noteObj = note as Record<string, unknown>;
+  return (
+    Object.keys(noteObj).every((k) => k === 'summary' || k === 'nextStep' || k === 'dueOn') &&
+    noteObj.summary === '[đã xóa]' &&
+    (noteObj.nextStep === null || noteObj.nextStep === undefined) &&
+    (noteObj.dueOn === null || noteObj.dueOn === undefined)
+  );
+}
+
 export const dyBundleInvalidateRepublished = defineCommand({
   name: 'crm.dy_bundle.invalidate_republished',
   input: z.strictObject({
@@ -1587,8 +1607,8 @@ export const dyBundleInvalidateRepublished = defineCommand({
       WHERE org_id = ${ctx.orgId}::uuid
         AND source_kind = 'meeting_published'
         AND source_id = ${input.meetingId}::uuid
-        AND status = 'pending'
         AND source_version IS DISTINCT FROM ${input.currentVersion}
+        AND (status = 'pending' OR items IS DISTINCT FROM ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb)
       ORDER BY id
       FOR UPDATE`.execute(ctx.trx);
     if (targetRows.length === 0) return { invalidated: 0 };
@@ -1596,8 +1616,8 @@ export const dyBundleInvalidateRepublished = defineCommand({
     await sql`
       UPDATE ludy_crm.dy_action_bundle
          SET items = ${SCRUBBED_DY_BUNDLE_ITEMS}::jsonb,
-             status = 'dismissed',
-             decided_at = ${ctx.now},
+             status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
+             decided_at = CASE WHEN status = 'pending' AND decided_at IS NULL THEN ${ctx.now} ELSE decided_at END,
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ANY(${targetIds}::uuid[])`.execute(ctx.trx);

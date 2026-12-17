@@ -647,11 +647,11 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     )[0]!;
     const sixWriter = new DyBundleWriter(AI_CONFIG, async () => ({
       output: {
-        dealNoteSummary: 'Tổng hợp cả 6 tin nhắn từ khách hàng.',
-        dealNextStep: null,
+        dealNoteSummary: 'Tổng hợp trao đổi mới nhất từ khách hàng.',
+        dealNextStep: 'Phản hồi khách hàng',
         replySubject: null,
-        replyBody: null,
-        taskTitle: null,
+        replyBody: 'Chào anh/chị, bên em đã nhận đủ thông tin và sẽ phản hồi sớm ạ.',
+        taskTitle: 'Theo dõi phản hồi khách hàng',
         taskDescription: null,
       },
       usage: { inputTokens: 90, outputTokens: 40 },
@@ -667,7 +667,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       bundleId: listedSix.bundles[0]!.id,
       applyItems: ['deal_note'],
     });
-    expect(approvedSix.bundle.status).toBe('applied');
+    expect(approvedSix.bundle.status).toBe('partially_applied');
   });
 
   it('dispatches real-time zero-PII wake and suppresses duplicate built-in LLM generation when external sales wake grant is active', async () => {
