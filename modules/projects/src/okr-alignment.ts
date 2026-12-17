@@ -230,21 +230,10 @@ export const projectsOkrLinkedProjects = defineQuery({
       });
     }
 
-    const krSet = new Set(keyResultIds);
     for (const r of goalRows) {
       const existing = byProjectId.get(r.id);
       if (existing) {
         existing.hasGoal = true;
-        // Prefer a KR-matched goal ref only when the project was not directly linked and had no KR ref yet.
-        if (
-          !existing.hasDirect &&
-          existing.hrOkrKeyResultId === null &&
-          r.goal_hr_okr_key_result_id !== null &&
-          krSet.has(r.goal_hr_okr_key_result_id)
-        ) {
-          existing.hrOkrObjectiveId = r.goal_hr_okr_objective_id;
-          existing.hrOkrKeyResultId = r.goal_hr_okr_key_result_id;
-        }
       } else {
         byProjectId.set(r.id, {
           id: r.id,
