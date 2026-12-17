@@ -3559,6 +3559,13 @@ export const zProjectsOkrLinkedProjectsAsk = z
   );
 export type ProjectsOkrLinkedProjectsAsk = z.input<typeof zProjectsOkrLinkedProjectsAsk>;
 
+export const zProjectsOkrLinkTarget = z.object({
+  objectiveId: zId.nullable(),
+  keyResultId: zId.nullable(),
+  source: z.enum(PROJECTS_OKR_LINK_SOURCES),
+});
+export type ProjectsOkrLinkTarget = z.infer<typeof zProjectsOkrLinkTarget>;
+
 export const zProjectsOkrLinkedProject = z.object({
   projectId: zId,
   name: z.string(),
@@ -3568,6 +3575,7 @@ export const zProjectsOkrLinkedProject = z.object({
   hrOkrObjectiveId: zId.nullable(),
   hrOkrKeyResultId: zId.nullable(),
   sources: z.array(z.enum(PROJECTS_OKR_LINK_SOURCES)).min(1),
+  links: z.array(zProjectsOkrLinkTarget).min(1).optional(),
   completedTasks: z.number().int().nonnegative(),
   totalTasks: z.number().int().nonnegative(),
   overdueTasks: z.number().int().nonnegative(),

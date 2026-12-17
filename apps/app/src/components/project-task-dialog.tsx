@@ -119,9 +119,14 @@ import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from '.
 import { ProjectTaskLinkedThreadsSection } from './projects/project-comms-workspace.tsx';
 
 export const refreshProjectQueries = async () => {
+  const hrOkrTreeKey =
+    typeof (orpc as { hr?: { okr?: { tree?: { key?: () => unknown[] } } } }).hr?.okr?.tree?.key === 'function'
+      ? orpc.hr.okr.tree.key()
+      : null;
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+    ...(hrOkrTreeKey ? [queryClient.invalidateQueries({ queryKey: hrOkrTreeKey })] : []),
     queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
     queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
   ]);
