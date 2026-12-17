@@ -3795,6 +3795,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;

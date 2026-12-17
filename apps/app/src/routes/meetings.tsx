@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -659,48 +659,87 @@ export function MeetingsPage() {
   const tLabels = useTranslations('meetings.labels');
   const f = useFormat();
   const navigate = useNavigate();
+  const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const meetingsOn = meetingsInstalled();
 
-  // The weekly notice's mail and push open the page with ?tool=digest (#4967), and Vy deep-links open ?tool=ask. Any other value, or none, opens nothing.
-  const [startTool] = useState<UtilityTool | null>(() => {
-    try {
-      return parseMeetingsTool(window.location.search);
-    } catch {
-      return null;
+  const readInitialLocation = () => {
+    const routerLoc = router?.state.location;
+    if (routerLoc && typeof routerLoc.searchStr === 'string') {
+      return { search: routerLoc.searchStr, href: routerLoc.href };
     }
-  });
+    try {
+      const search = window.location.search ?? '';
+      return { search, href: `${window.location.pathname ?? ''}${search}${window.location.hash ?? ''}` };
+    } catch {
+      return { search: '', href: '' };
+    }
+  };
+  const [initialLocation] = useState(readInitialLocation);
+
+  // The weekly notice's mail and push open the page with ?tool=digest (#4967), and Vy deep-links open ?tool=ask. Any other value, or none, opens nothing.
+  const [startTool] = useState<UtilityTool | null>(() => parseMeetingsTool(initialLocation.search));
   const [activeTab, setActiveTab] = useState<MeetingsTab>(() => {
     if (startTool === 'ask') return 'recorded';
-    try {
-      return parseMeetingsTab(window.location.search);
-    } catch {
-      return 'recorded';
-    }
+    return parseMeetingsTab(initialLocation.search);
   });
   const [activeTool, setActiveTool] = useState<UtilityTool | null>(startTool);
   const [openedTools, setOpenedTools] = useState<ReadonlySet<UtilityTool>>(() => new Set(startTool ? [startTool] : []));
   const [askDeepLinkActive, setAskDeepLinkActive] = useState<boolean>(() => startTool === 'ask');
+  const [askDeepLinkSeq, setAskDeepLinkSeq] = useState(0);
+  const askDeepLinkActiveRef = useRef(askDeepLinkActive);
+  askDeepLinkActiveRef.current = askDeepLinkActive;
+  const lastResolvedHrefRef = useRef(initialLocation.href);
   const scrolledAskRef = useRef(false);
   const revealedAskRef = useRef(false);
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const activateAskDeepLink = () => {
+      setActiveTab('recorded');
+      setActiveTool('ask');
+      setOpenedTools((prev) => (prev.has('ask') ? prev : new Set([...prev, 'ask'])));
+      scrolledAskRef.current = false;
+      revealedAskRef.current = false;
+      askDeepLinkActiveRef.current = true;
+      setAskDeepLinkActive(true);
+      setAskDeepLinkSeq((n) => n + 1);
+    };
+
+    const unsubRouter =
+      typeof router?.subscribe === 'function'
+        ? router.subscribe('onResolved', ({ toLocation }) => {
+            const hrefChanged = toLocation.href !== lastResolvedHrefRef.current;
+            lastResolvedHrefRef.current = toLocation.href;
+            if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
+              activateAskDeepLink();
+            }
+          })
+        : undefined;
+
+    const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
     const onPopState = () => {
-      const nextTool = parseMeetingsTool(window.location.search);
-      setActiveTab(nextTool === 'ask' ? 'recorded' : parseMeetingsTab(window.location.search));
+      const nextSearch = window.location.search ?? '';
+      lastResolvedHrefRef.current = `${window.location.pathname ?? ''}${nextSearch}${window.location.hash ?? ''}`;
+      const nextTool = parseMeetingsTool(nextSearch);
+      setActiveTab(nextTool === 'ask' ? 'recorded' : parseMeetingsTab(nextSearch));
       setActiveTool(nextTool);
       if (nextTool !== null) {
         setOpenedTools((prev) => (prev.has(nextTool) ? prev : new Set([...prev, nextTool])));
       }
       scrolledAskRef.current = false;
       revealedAskRef.current = false;
-      setAskDeepLinkActive(nextTool === 'ask');
+      const isAsk = nextTool === 'ask';
+      askDeepLinkActiveRef.current = isAsk;
+      setAskDeepLinkActive(isAsk);
+      if (isAsk) setAskDeepLinkSeq((n) => n + 1);
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+    if (hasWindowPop) window.addEventListener('popstate', onPopState);
+    return () => {
+      unsubRouter?.();
+      if (hasWindowPop) window.removeEventListener('popstate', onPopState);
+    };
+  }, [router]);
   useEffect(() => {
     const list = tabsListRef.current;
     if (!list) return;
@@ -742,6 +781,7 @@ export function MeetingsPage() {
   }, [activeTab]);
   const handleTabChange = (value: string) => {
     if (!isMeetingsTab(value)) return;
+    askDeepLinkActiveRef.current = false;
     setAskDeepLinkActive(false);
     setActiveTab(value);
     if (value !== 'recorded') clearAskToolUrl();
@@ -776,7 +816,7 @@ export function MeetingsPage() {
     if (!input) return;
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     const body = typeof document !== 'undefined' ? document.body : null;
-    // Allow moving focus from neutral initial targets (body, route-focus h1/main, or Vy drawer link),
+    // Allow moving focus from neutral initial targets (body, route-focus h1/main, Vy drawer link, or Vy Sheet opener button),
     // while never stealing focus if the user already moved into another page control or dialog.
     const focusNeutral =
       active === null ||
@@ -785,12 +825,14 @@ export function MeetingsPage() {
         (panel.contains(active) ||
           active.tagName === 'H1' ||
           active.tagName === 'MAIN' ||
-          (active.tagName === 'A' && active.closest('[data-testid="vy-drawer"]') !== null)));
+          (active.tagName === 'A' && active.closest('[data-testid="vy-drawer"]') !== null) ||
+          active.getAttribute('data-testid') === 'topbar-vy-btn' ||
+          active.getAttribute('data-testid') === 'phone-vy-btn'));
     if (focusNeutral && typeof input.focus === 'function') {
       input.focus({ preventScroll: true });
     }
     revealedAskRef.current = true;
-  }, [askDeepLinkActive, activeTab, activeTool, modalOpen, settingsOpen, askStatusResolved]);
+  }, [askDeepLinkActive, askDeepLinkSeq, activeTab, activeTool, modalOpen, settingsOpen, askStatusResolved]);
 
   // The week's meeting load (#4770) is for an owner or an admin: no button, no panel and no read for anyone else.
   const orgRole = useQuery(orpc.org.get.queryOptions()).data?.role;
@@ -979,6 +1021,7 @@ export function MeetingsPage() {
   }
 
   const toggleTool = (tool: UtilityTool) => {
+    askDeepLinkActiveRef.current = false;
     setAskDeepLinkActive(false);
     const next = activeTool === tool ? null : tool;
     if (next !== 'ask') clearAskToolUrl();

@@ -47,14 +47,20 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
+import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import {
   buildMeetingWebPath,
   buildTranscriptWindow,
+  canRenameMeetingSpeaker,
+  canShowMeetingAskVy,
   canShowMeetingAudioPlayer,
   clearRevokedMeetingsQueries,
+  collectDistinctSpeakerLabels,
+  countSpeakerLines,
   evictNotFoundMeetingQueries,
   findActiveSegmentIndex,
   findNearestTranscriptSegmentIndex,
@@ -66,6 +72,7 @@ import {
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   resolveActionItemAcceptState,
+  resolveCitedSegmentTarget,
   resolveFocusedSegmentId,
   resolveMeetingMinutesView,
   safeMeetingErrorKey,
@@ -85,6 +92,7 @@ interface MeetingDetailScreenProps {
   initialMeeting?: MeetingListItem | null;
   initialSegmentId?: string | null;
   initialSearchQuery?: string | null;
+  initialSummaryRunId?: string | null;
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
@@ -292,6 +300,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     initialMeeting,
     initialSegmentId = null,
     initialSearchQuery = null,
+    initialSummaryRunId = null,
     serverUrl,
     orgSlug,
     userId,
@@ -319,6 +328,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [jumpToken, setJumpToken] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
   const [windowAnchorSegmentId, setWindowAnchorSegmentId] = useState<string | null>(null);
+  const [summaryRunId, setSummaryRunId] = useState<string | null>(
+    isValidUuid(initialSummaryRunId) ? initialSummaryRunId : null,
+  );
+  const [citedSegmentId, setCitedSegmentId] = useState<string | null>(null);
+  const [renameTargetLabel, setRenameTargetLabel] = useState<string | null>(null);
+  const [speakerFeedback, setSpeakerFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
 
   const activeAudioPort = props.audioPlayerPort ?? deviceAudioPlayer;
   const audioSnapshot = useSyncExternalStore(activeAudioPort.subscribe, activeAudioPort.snapshot);
@@ -386,6 +401,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken(0);
     setAutoFollow(true);
     setWindowAnchorSegmentId(null);
+    setSummaryRunId(isValidUuid(initialSummaryRunId) ? initialSummaryRunId : null);
+    setCitedSegmentId(null);
+    setRenameTargetLabel(null);
+    setSpeakerFeedback(null);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -412,7 +431,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort]);
+  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort, initialSummaryRunId]);
 
   const detailQueryKey = useMemo(
     () => ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -703,12 +722,37 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const meeting: MeetingDetail | MeetingListItem | null = isAuthError ? null : cachedOrInitialMeeting;
   const effectiveReadOnly = isReadOnly || isOffline;
 
+  useEffect(() => {
+    if (effectiveReadOnly) {
+      setRenameTargetLabel(null);
+    }
+  }, [effectiveReadOnly]);
+
   const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
+  const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
+  const distinctSpeakerLabels = useMemo(
+    () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
+    [transcriptSegments],
+  );
   const resolvedFocusedSegmentId = useMemo(
     () => resolveFocusedSegmentId(transcriptSegments, targetSegmentId),
     [transcriptSegments, targetSegmentId],
   );
   const transcriptJumpMissing = Boolean(targetSegmentId && transcript && !resolvedFocusedSegmentId);
+  const showAskVyCard = canShowMeetingAskVy({
+    meeting,
+    hasTranscriptSegments: transcriptSegments.length > 0,
+    role,
+    isModuleDisabled,
+    isNotFound,
+    isAuthError,
+  });
+  const canRenameDraftSpeakers = canRenameMeetingSpeaker({
+    role,
+    isRecorder: effectiveIsRecorder,
+    transcriptStage: transcript?.stage,
+    isReadOnly: effectiveReadOnly,
+  });
   const showAudioPlayer = canShowMeetingAudioPlayer({
     meeting,
     role,
@@ -946,6 +990,69 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken((n) => n + 1);
   }
 
+  function handleJumpToCitation(citation: AskVyCitationTarget) {
+    const resolved = resolveCitedSegmentTarget(transcriptSegments, citation);
+    setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
+    if (resolved.segmentId) {
+      const targetIdx = transcriptSegments.findIndex((seg) => seg.id === resolved.segmentId);
+      userScrolledRef.current = false;
+      if (!canPlayAudio) {
+        setAutoFollow(false);
+      }
+      if (targetIdx >= 0) {
+        if (targetIdx < transcriptWindow.startIndex || targetIdx >= transcriptWindow.endIndex) {
+          pendingScrollSegmentIdRef.current = resolved.segmentId;
+          setWindowAnchorSegmentId(resolved.segmentId);
+        } else if (!maybeScrollToSegmentId(resolved.segmentId)) {
+          pendingScrollSegmentIdRef.current = resolved.segmentId;
+        }
+      }
+    }
+    if (canPlayAudio) {
+      void handleSeekAndPlay(resolved.seekSeconds, !resolved.segmentId);
+    }
+  }
+
+  async function handleSpeakerRenamed(result: { oldLabel: string; newName: string; lines: number }) {
+    setSpeakerFeedback({
+      tone: 'info',
+      text: t('meetings.detail.speaker.renamedSuccess', {
+        count: String(result.lines),
+        from: result.oldLabel,
+        to: result.newName,
+      }),
+    });
+    qc.setQueryData<MeetingTranscript>(transcriptQueryKey, (prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        segments: prev.segments.map((seg) =>
+          seg.stage === 'draft' && seg.speakerLabel === result.oldLabel
+            ? { ...seg, speakerLabel: result.newName, corrected: true }
+            : seg,
+        ),
+      };
+    });
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+      qc.invalidateQueries({ queryKey: transcriptQueryKey, exact: true }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
+      }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+    ]);
+  }
+
+  async function handleSpeakerLabelGone() {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+      qc.invalidateQueries({ queryKey: transcriptQueryKey, exact: true }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
+      }),
+    ]);
+  }
+
   function handleMeetingNotFoundFromQuery(
     preserveQueryKey: QueryKey,
     startEpoch: number,
@@ -1042,6 +1149,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     void qc.invalidateQueries({
       queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'ask-status', serverUrl, orgSlug, userId ?? ''],
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
     });
   }
 
@@ -1434,6 +1551,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   hasLiveResults={Boolean(liveData?.results)}
                   onRefreshMeeting={handleRefreshMeetingResults}
                   onAfterPublish={handleAfterPublish}
+                  onSummaryRunReady={(runId) => setSummaryRunId(runId)}
                   onScopeRevoked={handleScopeRevokedFromDraft}
                   onMeetingNotFound={handleMeetingNotFoundFromDraft}
                 />
@@ -1527,6 +1645,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             </Banner>
           ) : null}
 
+          {showAskVyCard ? (
+            <AskVyMeetingCard
+              meetingId={meetingId}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              aiEnabled={aiEnabled}
+              isReadOnly={effectiveReadOnly}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              canPlayAudio={canPlayAudio}
+              onJumpToCitation={handleJumpToCitation}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
           <View
             onLayout={(event) => {
               transcriptCardYRef.current = event.nativeEvent.layout.y;
@@ -1610,6 +1746,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 ) : null}
 
+                {canRenameDraftSpeakers ? (
+                  <Body tone="muted">{t('meetings.detail.speaker.tapHint')}</Body>
+                ) : null}
+
+                {speakerFeedback ? (
+                  <Banner tone={speakerFeedback.tone}>
+                    <Body tone={speakerFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                      {speakerFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
                 {transcriptWindow.hiddenBefore > 0 ? (
                   <SecondaryButton
                     label={t('meetings.detail.transcriptShowEarlier', {
@@ -1622,7 +1770,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 {transcriptWindow.items.map((segment) => {
                   const isFocused = resolvedFocusedSegmentId === segment.id;
                   const isActiveSegment = activeSegmentId === segment.id;
-                  const highlighted = isFocused || isActiveSegment;
+                  const isCitedSegment = citedSegmentId !== null && citedSegmentId === segment.id;
+                  const highlighted = isFocused || isActiveSegment || isCitedSegment;
+                  const canRenameRowSpeaker = canRenameMeetingSpeaker({
+                    role,
+                    isRecorder: effectiveIsRecorder,
+                    transcriptStage: transcript?.stage,
+                    segmentStage: segment.stage,
+                    isReadOnly: effectiveReadOnly,
+                  });
                   const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
                   const textParts =
                     isFocused && initialSearchQuery
@@ -1703,13 +1859,45 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         {isFocused ? (
                           <Badge label={t('meetings.detail.transcriptMatchBadge')} tone="info" />
                         ) : null}
+                        {isCitedSegment && !isFocused ? (
+                          <Badge label={t('meetings.detail.ask.citedBadge')} tone="info" />
+                        ) : null}
                         {segment.corrected ? (
                           <Badge label={t('meetings.detail.transcriptCorrectedBadge')} tone="info" />
                         ) : null}
                       </View>
-                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                        {segment.speakerLabel}
-                      </Text>
+                      {canRenameRowSpeaker ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('meetings.detail.speaker.tapToRenameA11y', {
+                            label: segment.speakerLabel,
+                          })}
+                          onPress={() => {
+                            setSpeakerFeedback(null);
+                            setRenameTargetLabel(segment.speakerLabel);
+                          }}
+                          style={{
+                            alignSelf: 'flex-start',
+                            minHeight: 48,
+                            minWidth: 48,
+                            paddingHorizontal: 10,
+                            paddingVertical: 8,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            backgroundColor: palette.surface,
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                            {segment.speakerLabel}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {segment.speakerLabel}
+                        </Text>
+                      )}
                       <Text style={[styles.body, { color: palette.text }]}>
                         {textParts
                           ? textParts.map((part, idx) =>
@@ -1765,6 +1953,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           onRetry={handleRetryAudio}
         />
       ) : null}
+
+      <SpeakerRenameModal
+        visible={renameTargetLabel !== null && canRenameDraftSpeakers}
+        meetingId={meetingId}
+        targetLabel={renameTargetLabel}
+        affectedLineCount={countSpeakerLines(transcriptSegments, renameTargetLabel, { stage: 'draft' })}
+        existingLabels={distinctSpeakerLabels}
+        recorderUserId={meeting?.recorderUserId ?? null}
+        readers={meeting && 'readers' in meeting ? meeting.readers : []}
+        summaryRunId={summaryRunId}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        isRecorder={effectiveIsRecorder}
+        aiEnabled={aiEnabled}
+        isReadOnly={effectiveReadOnly}
+        onClose={() => setRenameTargetLabel(null)}
+        onRenamed={handleSpeakerRenamed}
+        onLabelGone={handleSpeakerLabelGone}
+        onScopeRevoked={handleScopeRevokedFromDraft}
+        onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
     </View>
   );
 }

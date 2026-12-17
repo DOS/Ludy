@@ -421,6 +421,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': ProjectsProjectCommsBookmarkTable;
@@ -7401,6 +7402,21 @@ export interface ProjectsProjectAutomationRunTable {
   detail: ColumnType<unknown, string | undefined, string>;
   error_code: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_calendar_feed */
+export interface ProjectsProjectCalendarFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  privacy_masked: Generated<boolean>;
+  include_milestones: Generated<boolean>;
+  include_tasks: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

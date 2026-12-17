@@ -11,6 +11,8 @@ import { sharedModeRequested, templateName } from './template.ts';
 declare module 'vitest' {
   export interface ProvidedContext {
     ludyDbTemplate: string;
+    // True in the `db` project when it runs files at once (vitest.config.ts, serial-files.mjs).
+    ludyDbParallel: boolean;
   }
 }
 

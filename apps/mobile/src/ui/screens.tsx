@@ -25,6 +25,7 @@ import { CaptureReceiptScreen } from '../screens/capture/CaptureReceiptScreen.ts
 import { ContactsLookupScreen } from '../screens/contacts/ContactsLookupScreen.tsx';
 import { ConversationsInboxScreen } from '../screens/conversations/ConversationsInboxScreen.tsx';
 import { isAccessRefusalError, isAuthBlockingError } from '../screens/conversations/model.ts';
+import { HrWorkspaceScreen } from '../screens/hr/HrWorkspaceScreen.tsx';
 import { MeetingsListScreen } from '../screens/meetings/MeetingsListScreen.tsx';
 import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
@@ -131,7 +132,7 @@ export function LockScreen() {
 // that says so: the phone is signed out within this time, or at once on the next tap.
 export const SESSION_CHECK_MS = 5 * 60_000;
 
-type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings';
+type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings' | 'hr';
 
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
@@ -643,6 +644,36 @@ export function HomeScreen(props: {
               {t('tabs.meetings')}
             </Text>
           </Pressable>
+
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t('tabs.hr')}
+            accessibilityState={{ selected: activeTab === 'hr' }}
+            onPress={() => setActiveTab('hr')}
+            style={{
+              flexGrow: 1,
+              minHeight: 48,
+              minWidth: 64,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'hr' ? palette.primary : palette.border,
+              backgroundColor: activeTab === 'hr' ? palette.primary : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                fontSize: 14,
+                fontWeight: '700',
+                color: activeTab === 'hr' ? palette.primaryText : palette.text,
+              }}
+            >
+              {t('tabs.hr')}
+            </Text>
+          </Pressable>
         </ScrollView>
 
         {accountOpen ? (
@@ -742,6 +773,21 @@ export function HomeScreen(props: {
             onInitialMeetingConsumed={handleInitialMeetingConsumed}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgId={activeWorkspace.orgId}
+            orgName={activeWorkspace.orgName}
+            orgSlug={activeWorkspace.orgSlug}
+            role={activeWorkspace.role}
+            serverUrl={serverUrl}
+            userId={activeWorkspace.userId}
+          />
+        </View>
+        <View style={{ flex: 1, display: !accountOpen && activeTab === 'hr' ? 'flex' : 'none' }}>
+          <HrWorkspaceScreen
+            key={`hr:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
+            canSwitchOrg={activeWorkspace.canSwitchOrg}
+            isActiveTab={!accountOpen && activeTab === 'hr'}
+            isReadOnly={isReadOnly}
+            locale={locale}
+            onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}
             role={activeWorkspace.role}

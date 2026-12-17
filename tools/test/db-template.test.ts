@@ -26,10 +26,12 @@ describe('db template', () => {
     expect(sharedModeRequested({ LUDY_SHARED_DATABASE: 'true' })).toBe(true);
   });
 
-  it('is wired into the db project only', () => {
+  it('is wired into the db and db-serial projects only', () => {
     const config = readFileSync(`${ROOT}vitest.config.ts`, 'utf8');
-    expect(config).toContain("globalSetup: ['tools/test-db/global-setup.ts']");
-    expect(config).toContain("setupFiles: ['tools/test-db/setup.ts']");
+    expect(config).toContain("const DB_GLOBAL_SETUP = ['tools/test-db/global-setup.ts'];");
+    expect(config).toContain("const DB_SETUP_FILES = ['tools/test-db/setup.ts'];");
     expect(config.match(/tools\/test-db\/setup\.ts/g)).toHaveLength(1);
+    expect(config).toContain("dbProject('db', {");
+    expect(config).toContain("dbProject('db-serial', {");
   });
 });

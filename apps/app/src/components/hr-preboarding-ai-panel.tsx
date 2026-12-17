@@ -11,10 +11,11 @@ import type {
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { toast } from '../lib/toast.ts';
 
 function statusBadgeVariant(
   status: HrPreboardingAiState,
@@ -30,6 +31,8 @@ export function HrPreboardingAiPanel({
   initialResultOverride?: HrPreboardingAiReadinessResult | null | undefined;
 }) {
   const t = useTranslations('hrPreboarding.aiReadiness');
+  const tPreboard = useTranslations('hrPreboarding');
+  const tRecruit = useTranslations('hrRecruiting');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const [result, setResult] = useState<HrPreboardingAiReadinessResult | null>(
     initialResultOverride ?? null,
@@ -40,11 +43,20 @@ export function HrPreboardingAiPanel({
       client.hr.preboarding.aiReadiness({
         language: lang,
       }),
-    onSuccess: (res) => setResult(res),
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: (res, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      setResult(res);
+      toast(tPreboard('toast.readinessReady'), 'success');
+    },
+    onError: (err, _vars, context) => {
+      if (context && context.startedOrg !== getCurrentOrg()) return;
+      toast(tRecruit('toast.actionFailed', { message: errorMessage(err) }), 'error');
+    },
   });
 
   return (
-    <Card className="mt-4 block space-y-3 p-4" data-testid="hr-preboarding-ai-panel">
+    <section className="mt-4 space-y-3 border-t border-border pt-4" data-testid="hr-preboarding-ai-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
@@ -67,7 +79,7 @@ export function HrPreboardingAiPanel({
 
       {result && (
         <div
-          className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+          className="space-y-3 rounded-lg bg-muted/30 p-3"
           data-testid="hr-preboarding-ai-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,6 +188,6 @@ export function HrPreboardingAiPanel({
           </p>
         </div>
       )}
-    </Card>
+    </section>
   );
 }

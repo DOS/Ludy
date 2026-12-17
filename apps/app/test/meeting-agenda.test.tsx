@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { safeJoinUrl, type AgendaEvent, type BriefFacts } from '@ludy/kernel-contract';
+import { safeJoinUrl, type AgendaEvent, type AgendaPrep, type BriefFacts } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -50,9 +50,9 @@ const event = (over: Partial<AgendaEvent>): AgendaEvent => ({
   meetingId: null,
   ...over,
 });
-const wrap = (node: ReactNode) => (
+const wrap = (node: ReactNode, locale: 'en' | 'vi' = 'en') => (
   <QueryClientProvider client={client.current}>
-    <IntlProvider locale="en" messages={catalog('en')}>
+    <IntlProvider locale={locale} messages={catalog(locale)}>
       {node}
     </IntlProvider>
   </QueryClientProvider>
@@ -332,6 +332,161 @@ describe('UpcomingAgenda', () => {
     modules.list = ['kernel'];
     client.current.setQueryData(['meetings', 'agenda', 'list'], { enabled: true, events: [event({})] });
     expect(renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />))).toBe('');
+  });
+
+  it('surfaces pre-meeting prep summary from meetings.agenda.prep for matching unrecorded events with AI off (#9487)', () => {
+    reset();
+    const prep: AgendaPrep = {
+      enabled: true,
+      items: [
+        {
+          agendaId: 'a1',
+          previousMeetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5d',
+          previousMeetingTitle: 'Giao ban tuần trước',
+          previousMeetingDate: '2026-11-10T02:00:00.000Z',
+          decisions: ['Chốt giá gói kế toán 15.000.000 đồng'],
+          openActions: [
+            { title: 'Gửi báo giá mới', dueDate: '2026-12-20' },
+            { title: 'Xác nhận lịch nghiệm thu', dueDate: null },
+          ],
+        },
+        {
+          agendaId: 'a2',
+          previousMeetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5e',
+          previousMeetingTitle: 'Recorded series meeting',
+          previousMeetingDate: '2026-11-08T02:00:00.000Z',
+          decisions: ['Should stay hidden for recorded events'],
+          openActions: [],
+        },
+      ],
+    };
+    client.current.setQueryData(['ai', 'meter'], { aiOn: false, state: 'none', percent: 0 });
+    client.current.setQueryData(['meetings', 'agenda', 'list'], {
+      enabled: true,
+      events: [
+        event({ id: 'a1', title: 'Họp với khách A', meetingId: null }),
+        event({ id: 'a2', title: 'Đã ghi trước đó', meetingId: 'm9' }),
+        event({ id: 'a3', title: 'Cuộc họp mới chưa có chuỗi', meetingId: null }),
+      ],
+    });
+    client.current.setQueryData(['meetings', 'agenda', 'prep'], prep);
+
+    const html = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    const rows = html.match(/<tr\b[^>]*data-testid="meeting-upcoming-event"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+    expect(rows).toHaveLength(3);
+
+    // Row 0 (unrecorded, matching prep): renders open prep card with counts, prior meeting link, open actions, and decisions.
+    expect(rows[0]).toContain('data-testid="meeting-upcoming-prep"');
+    expect(rows[0]).toContain('data-testid="meeting-upcoming-prep-toggle"');
+    expect(rows[0]).toContain('aria-expanded="true"');
+    expect(rows[0]).toContain('aria-describedby="upcoming-event-a1"');
+    expect(rows[0]).toContain('max-md:min-h-11');
+    expect(rows[0]).toContain(en.meetings.brief.title);
+    expect(rows[0]).toContain('2 open items');
+    expect(rows[0]).toContain('1 decision');
+    expect(rows[0]).toContain('Giao ban tuần trước');
+    expect(rows[0]).toContain('10/11/2026');
+    expect(rows[0]).toContain('data-testid="meeting-upcoming-prep-previous"');
+    expect(rows[0]).toContain(en.meetings.brief.openPrevious);
+    expect(rows[0]).toContain('&quot;slug&quot;:&quot;acme&quot;');
+    expect(rows[0]).toContain('&quot;id&quot;:&quot;0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5d&quot;');
+    expect(rows[0]).toContain('Gửi báo giá mới');
+    expect(rows[0]).toContain('Due 20/12/2026');
+    expect(rows[0]).toContain('Xác nhận lịch nghiệm thu');
+    expect(rows[0]).toContain('Chốt giá gói kế toán 15.000.000 đồng');
+    expect(rows[0]).toContain('data-testid="agenda-brief"');
+
+    // Row 1 (already recorded) and Row 2 (no matching prep): no prep summary card rendered.
+    expect(rows[1]).not.toContain('data-testid="meeting-upcoming-prep"');
+    expect(rows[1]).not.toContain('Should stay hidden for recorded events');
+    expect(rows[2]).not.toContain('data-testid="meeting-upcoming-prep"');
+
+    // Vietnamese locale renders translated headings, counts, due label, and link text.
+    const viHtml = renderToStaticMarkup(wrap(<UpcomingAgenda slug="dos" />, 'vi'));
+    expect(viHtml).toContain(viMessages.meetings.brief.title);
+    expect(viHtml).toContain(viMessages.meetings.brief.openPrevious);
+    expect(viHtml).toContain(viMessages.meetings.brief.items);
+    expect(viHtml).toContain(viMessages.meetings.brief.decisions);
+    expect(viHtml).toContain('2 việc còn mở');
+    expect(viHtml).toContain('1 quyết định');
+    expect(viHtml).toContain('Hạn 20/12/2026');
+    expect(viHtml).toContain('&quot;slug&quot;:&quot;dos&quot;');
+  });
+
+  it('normalizes prep items defensively and hides cleanly when prep is disabled, empty, unsafe, or errored (#9487)', () => {
+    reset();
+    client.current.setQueryData(['meetings', 'agenda', 'list'], {
+      enabled: true,
+      events: [event({ id: 'A1', title: 'Case-normalized event', meetingId: null })],
+    });
+    client.current.setQueryData(['meetings', 'agenda', 'prep'], {
+      enabled: true,
+      items: [
+        {
+          agendaId: ' a1 ',
+          previousMeetingId: '../settings',
+          previousMeetingTitle: '   ',
+          previousMeetingDate: 'not-a-date',
+          decisions: [' ', 'First decision', 'Second decision', 'Third decision', 'Fourth decision'],
+          openActions: [{ title: '   ', dueDate: '2026-12-20' }],
+        },
+      ],
+    } satisfies AgendaPrep);
+
+    const normalizedHtml = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    expect(normalizedHtml).toContain('data-testid="meeting-upcoming-prep"');
+    expect(normalizedHtml).toContain(en.meetings.agenda.untitled);
+    expect(normalizedHtml).toContain('3 decisions');
+    expect(normalizedHtml).toContain('Third decision');
+    expect(normalizedHtml).not.toContain('Fourth decision');
+    expect(normalizedHtml).not.toContain('data-testid="meeting-upcoming-prep-actions"');
+    expect(normalizedHtml).not.toContain('data-testid="meeting-upcoming-prep-previous"');
+
+    // Disabled prep hides card cleanly while preserving upcoming event rows.
+    client.current.setQueryData(['meetings', 'agenda', 'prep'], {
+      enabled: false,
+      items: [
+        {
+          agendaId: 'a1',
+          previousMeetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5d',
+          previousMeetingTitle: 'Prior meeting',
+          previousMeetingDate: '2026-11-10T02:00:00.000Z',
+          decisions: ['Hidden when disabled'],
+          openActions: [],
+        },
+      ],
+    } satisfies AgendaPrep);
+    const disabledHtml = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    expect(disabledHtml).toContain('data-testid="meeting-upcoming-event"');
+    expect(disabledHtml).not.toContain('data-testid="meeting-upcoming-prep"');
+    expect(disabledHtml).not.toContain('Hidden when disabled');
+
+    // Empty decisions and openActions hides card cleanly.
+    client.current.setQueryData(['meetings', 'agenda', 'prep'], {
+      enabled: true,
+      items: [
+        {
+          agendaId: 'a1',
+          previousMeetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5d',
+          previousMeetingTitle: 'Empty prep',
+          previousMeetingDate: '2026-11-10T02:00:00.000Z',
+          decisions: [],
+          openActions: [],
+        },
+      ],
+    } satisfies AgendaPrep);
+    expect(renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />))).not.toContain('data-testid="meeting-upcoming-prep"');
+
+    // Error state on agenda.prep degrades gracefully without hiding upcoming events or showing an alert.
+    client.current
+      .getQueryCache()
+      .build(client.current, { queryKey: ['meetings', 'agenda', 'prep'] })
+      .setState({ status: 'error', error: new Error('FORBIDDEN'), fetchStatus: 'idle', data: undefined });
+    const errHtml = renderToStaticMarkup(wrap(<UpcomingAgenda slug="acme" />));
+    expect(errHtml).toContain('data-testid="meeting-upcoming-event"');
+    expect(errHtml).toContain('Case-normalized event');
+    expect(errHtml).not.toContain('data-testid="meeting-upcoming-prep"');
+    expect(errHtml).not.toContain('role="alert"');
   });
 });
 
