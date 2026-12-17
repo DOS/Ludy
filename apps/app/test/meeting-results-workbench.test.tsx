@@ -468,7 +468,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
         await act(async () => {
           root.render(
             <QueryClientProvider client={state.client}>
-              <IntlProvider locale={locale} messages={catalog(locale)}>
+              <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
                 {nextNode}
               </IntlProvider>
             </QueryClientProvider>,
@@ -534,6 +534,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     const { container, render } = mount(
       <MeetingResults
         meetingId={MEETING_ID_1}
+        slug="acme"
         readers={[READER_LAN, READER_NAM]}
         title="Họp triển khai khách A"
         language="vi"
@@ -646,6 +647,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     const { container, render } = mount(
       <MeetingResults
         meetingId={MEETING_ID_1}
+        slug="acme"
         readers={[READER_LAN]}
         title="Họp giao ban"
         language="vi"
@@ -690,6 +692,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     const { container, render } = mount(
       <MeetingResults
         meetingId={MEETING_ID_1}
+        slug="acme"
         readers={[READER_LAN]}
         title="Họp cập nhật"
         language="vi"
@@ -720,6 +723,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     await render(
       <MeetingResults
         meetingId={MEETING_ID_2}
+        slug="acme"
         readers={[READER_LAN]}
         title="Họp chờ duyệt"
         language="vi"
@@ -747,7 +751,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
     });
 
     const { container, render } = mount(
-      <MeetingResults meetingId={MEETING_ID_1} readers={[READER_LAN]} title="Họp 1" language="vi" />,
+      <MeetingResults meetingId={MEETING_ID_1} slug="acme" readers={[READER_LAN]} title="Họp 1" language="vi" />,
       'vi',
     );
     await render();
@@ -764,7 +768,7 @@ describe('MeetingResults triage workbench & reader/recorder copy DOM flows (#970
 
     // Switch meetingId -> active filter resets to All and copy button resets to idle.
     await render(
-      <MeetingResults meetingId={MEETING_ID_2} readers={[READER_LAN]} title="Họp 2" language="vi" />,
+      <MeetingResults meetingId={MEETING_ID_2} slug="acme" readers={[READER_LAN]} title="Họp 2" language="vi" />,
     );
     expect(container.querySelector('[data-testid="action-items-filter-all"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-testid="results-copy-minutes"]')?.textContent).toBe(
