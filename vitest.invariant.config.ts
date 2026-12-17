@@ -37,7 +37,9 @@ export class InvariantSequencer extends BaseSequencer {
     const fileOf = (s: TestSpecification) => relative(root, s.moduleId).split(sep).join('/');
     const idOf = (s: TestSpecification) => `${s.project.name}\u0000${fileOf(s)}`;
     const entries = specs.map((s) => ({ id: idOf(s), file: fileOf(s), serial: s.project.name === 'invariant-serial' || !PARALLEL }));
-    const plan = planInvariantShards(entries, loadInvariantTimes(ROOT), shard.count, { workers: maxWorkers ?? 1 });
+    // A constant worker count, never this runner's CPUs: every shard job must compute the same plan, or a file could fall
+    // into no shard on a mixed runner pool. The weights only need to agree, not be exact.
+    const plan = planInvariantShards(entries, loadInvariantTimes(ROOT), shard.count, { workers: CI_INVARIANT_WORKERS });
     const mine = new Set(plan[shard.index - 1]?.ids ?? []);
     return specs.filter((s) => mine.has(idOf(s)));
   }
