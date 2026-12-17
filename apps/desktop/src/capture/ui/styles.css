@@ -436,10 +436,10 @@ h1[tabindex='-1']:focus-visible {
 }
 
 .pill-shell {
-  padding: 5px 12px;
+  padding: 4px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   height: 100vh;
   justify-content: center;
   background: var(--surface);
@@ -515,8 +515,8 @@ h1[tabindex='-1']:focus-visible {
 .pill-note-bar {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 4px;
+  gap: 3px;
+  padding-top: 3px;
   border-top: 1px solid var(--border);
 }
 
@@ -568,7 +568,7 @@ h1[tabindex='-1']:focus-visible {
   font-size: 10.5px;
   font-weight: 600;
   line-height: 18px;
-  padding: 1px 6px;
+  padding: 0 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--secondary);
@@ -589,17 +589,18 @@ h1[tabindex='-1']:focus-visible {
   gap: 6px;
 }
 
-.pill-note-input {
+input[type='text'].pill-note-input {
   flex: 1;
   min-width: 0;
-  min-height: 26px;
-  padding: 2px 8px;
+  min-height: 24px;
+  padding: 1px 8px;
   font-size: 12px;
+  line-height: 1.25;
   border-radius: 7px;
 }
 
 .pill-note-save {
-  min-height: 26px;
+  min-height: 24px;
   min-width: 28px;
   padding: 0 9px;
   font-size: 12px;

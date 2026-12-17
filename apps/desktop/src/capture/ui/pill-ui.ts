@@ -153,7 +153,7 @@ export function bootPillUi(): void {
         noteTimestampEl.dataset.frozen = isFrozen ? 'true' : 'false';
       }
       noteTimestampEl.setAttribute?.('data-frozen', isFrozen ? 'true' : 'false');
-      noteTimestampEl.setAttribute?.('aria-label', `Mốc thời gian ghi chú: ${formattedAnchor}`);
+      noteTimestampEl.setAttribute?.('title', `Mốc thời gian ghi chú: ${formattedAnchor}`);
     }
     const activeTagId = noteInputEl ? detectPillQuickTagId(noteInputEl.value) : null;
     for (const { tag, el } of tagButtons) {
@@ -368,6 +368,12 @@ export function bootPillUi(): void {
       noteInputEl.focus?.();
       const end = noteInputEl.value.length;
       noteInputEl.setSelectionRange?.(end, end);
+    });
+    el?.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        requestExpand(false, 'toggle');
+      }
     });
   }
 

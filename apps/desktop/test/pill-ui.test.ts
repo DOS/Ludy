@@ -352,6 +352,29 @@ describe('pill-ui DOM and styles', () => {
       input.dispatch('input');
       byId.get('pill-note-save')!.dispatch('click');
       expect(submitted[1]).toEqual({ text: '[Câu hỏi] Khi nào nghiệm thu?', elapsedSeconds: 95 });
+
+      // Failed save preserves draft text, chip state, and frozen [01:35] anchor so user can retry.
+      resolveNote({ ok: false, statusText: 'Chưa lưu được ghi chú, thử lại sau.' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(input.value).toBe('[Câu hỏi] Khi nào nghiệm thu?');
+      expect(questionChip.getAttribute('aria-pressed')).toBe('true');
+      expect(tsBadge.textContent).toBe('[01:35]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+
+      // Clearing draft unfreezes timestamp and resumes ticking with live clock updates.
+      input.value = '';
+      input.dispatch('input');
+      expect(questionChip.getAttribute('aria-pressed')).toBe('false');
+      expect(tsBadge.textContent).toBe('[01:50]');
+      expect(tsBadge.dataset.frozen).toBe('false');
+      pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 120_000, warning: null, notesExpanded: true, notesCount: 1 });
+      expect(tsBadge.textContent).toBe('[02:00]');
+      expect(tsBadge.dataset.frozen).toBe('false');
+
+      // Pressing Escape on a quick-tag chip collapses the note bar and returns focus to toggle.
+      decisionChip.dispatch('keydown', 'Escape');
+      expect(byId.get('pill-note-bar')!.classList.contains('hidden')).toBe(true);
+      expect(focusState.active).toBe('pill-note-toggle');
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
@@ -364,11 +387,13 @@ describe('pill-ui DOM and styles', () => {
     expect(pillHtml).toContain('id="pill-tag-action"');
     expect(pillHtml).toContain('id="pill-tag-question"');
     expect(pillHtml).toContain('id="pill-note-timestamp"');
+    expect(pillHtml).toContain('aria-describedby="pill-note-timestamp"');
     expect(pillHtml).not.toMatch(/\sstyle=/);
     expect(pillHtml).not.toContain('\u2014');
     expect(pillSrc).not.toContain('\u2014');
     expect(stripTypeScriptTypes(pillSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
     expect(css).toContain('.pill-tag-chip');
     expect(css).toContain('.pill-note-timestamp');
+    expect(css).toMatch(/input\[type='text'\]\.pill-note-input\s*\{[^}]*min-height:\s*24px;/s);
   });
 });
