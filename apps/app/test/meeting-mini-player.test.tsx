@@ -739,8 +739,14 @@ describe('MeetingMiniPlayer mounted chapter markers, readout, stepping, and shor
 
   it('passes only caller-visible published chapters in MeetingDetailPage without extra chaptersGet RPC calls', async () => {
     const body = domHarness.installScopedDom();
+    const savedLocation = (globalThis as { location?: unknown }).location;
     const savedCreateObjectURL = URL.createObjectURL;
     const savedRevokeObjectURL = URL.revokeObjectURL;
+    (globalThis as unknown as { location: { pathname: string; search: string; hash: string } }).location = {
+      pathname: `/acme/meetings/${MEETING_ID}`,
+      search: '',
+      hash: '',
+    };
     URL.createObjectURL = () => 'blob:mock-audio';
     URL.revokeObjectURL = () => undefined;
 
@@ -793,6 +799,8 @@ describe('MeetingMiniPlayer mounted chapter markers, readout, stepping, and shor
     } finally {
       URL.createObjectURL = savedCreateObjectURL;
       URL.revokeObjectURL = savedRevokeObjectURL;
+      if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
+      else delete (globalThis as { location?: unknown }).location;
     }
   });
 });
