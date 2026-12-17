@@ -35,6 +35,7 @@ import {
 } from './attendance-ext-model.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
+import { HrOpsCommandView } from './HrOpsCommandView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
 import { HrPeopleDocsView } from './HrPeopleDocsView.tsx';
 import { HrShiftsView } from './HrShiftsView.tsx';
@@ -42,6 +43,7 @@ import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
+import { canAccessHrRecruiting, hrRecruitingScopeKey } from './recruiting-model.ts';
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
@@ -79,7 +81,8 @@ type HrSubTab =
   | 'trips-advance'
   | 'payslips'
   | 'people-docs'
-  | 'team';
+  | 'team'
+  | 'hr-ops';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
@@ -89,6 +92,7 @@ const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'payslips', labelKey: 'hr.tabs.payslips' },
   { id: 'people-docs', labelKey: 'hr.tabs.peopleDocs' },
   { id: 'team', labelKey: 'hr.tabs.team' },
+  { id: 'hr-ops', labelKey: 'hr.tabs.hrOps' },
 ];
 
 export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
@@ -180,6 +184,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
+      qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -318,6 +323,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     managesTeam: managesTeamFromProbe,
   });
   const canOpenAttendance = Boolean(profile?.linked && childRevokedReason !== 'not-linked');
+  const canOpenHrOps = canAccessHrRecruiting(role);
   const canOpenPeopleDocs = canOpenPeopleDocsSubTab({
     role,
     profile,
@@ -343,6 +349,20 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       !isTeamProbePending &&
       !canOpenAttendance &&
       !canOpenTeam &&
+      canOpenHrOps &&
+      autoSwitchedUnlinkedRef.current !== currentScope
+    ) {
+      autoSwitchedUnlinkedRef.current = currentScope;
+      setSubTab('hr-ops');
+      return;
+    }
+    if (
+      !isViewer &&
+      !isReadOnly &&
+      !isTeamProbePending &&
+      !canOpenAttendance &&
+      !canOpenTeam &&
+      !canOpenHrOps &&
       canOpenPeopleDocs &&
       autoSwitchedUnlinkedRef.current !== currentScope
     ) {
@@ -356,9 +376,31 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     unlinkedManager,
     canOpenAttendance,
     canOpenTeam,
+    canOpenHrOps,
     canOpenPeopleDocs,
     currentScope,
   ]);
+
+  useEffect(() => {
+    if (subTab === 'hr-ops' && !canOpenHrOps) {
+      if (canOpenAttendance) {
+        setSubTab('attendance');
+      } else if (canOpenTeam) {
+        setSubTab('team');
+      } else if (canOpenPeopleDocs) {
+        setSubTab('people-docs');
+      }
+    }
+  }, [subTab, canOpenHrOps, canOpenAttendance, canOpenTeam, canOpenPeopleDocs]);
+
+  const handleNavigateFromOps = useCallback(
+    (tab: 'team') => {
+      if (tab === 'team' && canOpenTeam) {
+        setSubTab('team');
+      }
+    },
+    [canOpenTeam],
+  );
 
   const waitingForDeepLinkCapabilities =
     profileQuery.isPending || (shouldUseTeamProbe && teamProbeQuery.isPending);
@@ -490,7 +532,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     fatalBlockedReason === null &&
     profile !== null &&
     !isTeamProbePending &&
-    (canOpenAttendance || canOpenTeam || canOpenPeopleDocs)
+    (canOpenAttendance || canOpenTeam || canOpenPeopleDocs || canOpenHrOps)
   ) {
     const profileDetails = [profile.jobTitle, profile.departmentName, profile.legalEntityName]
       .filter((part): part is string => Boolean(part && part.trim().length > 0))
@@ -534,11 +576,13 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           contentContainerStyle={styles.actionsRow}
         >
           {HR_SUB_TABS.filter((tabItem) =>
-            tabItem.id === 'team'
-              ? canOpenTeam
-              : tabItem.id === 'people-docs'
-                ? canOpenPeopleDocs
-                : canOpenAttendance,
+            tabItem.id === 'hr-ops'
+              ? canOpenHrOps
+              : tabItem.id === 'team'
+                ? canOpenTeam
+                : tabItem.id === 'people-docs'
+                  ? canOpenPeopleDocs
+                  : canOpenAttendance,
           ).map((tabItem) => (
             <ChoiceChip
               key={tabItem.id}
@@ -588,6 +632,24 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           isActiveTab={isActiveTab && subTab === 'people-docs'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'hr-ops' && canOpenHrOps) {
+      return (
+        <HrOpsCommandView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          canOpenTeam={canOpenTeam}
+          isActiveTab={isActiveTab && subTab === 'hr-ops'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onNavigateHrTab={handleNavigateFromOps}
           onScopeRevoked={handleChildScopeRevoked}
         />
       );
@@ -688,6 +750,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           <Body>{t('hr.unlinked.body')}</Body>
           {canOpenTeam ? (
             <PrimaryButton label={t('hr.team.unlinkedOpenTeamBtn')} onPress={() => setSubTab('team')} />
+          ) : canOpenHrOps ? (
+            <PrimaryButton label={t('hr.ops.openOpsBtn')} onPress={() => setSubTab('hr-ops')} />
           ) : canOpenPeopleDocs ? (
             <PrimaryButton
               label={t('hr.peopleDocs.openBtn')}
