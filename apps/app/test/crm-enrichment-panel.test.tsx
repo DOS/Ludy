@@ -131,6 +131,9 @@ vi.mock('../src/lib/api.ts', async () => {
                   return testState.preview;
                 }
                 if (route === 'crm.enrichment.hygiene') return testState.hygiene;
+                if (route === 'crm.enrichment.connectors.list') return { sealingAvailable: true, items: [] };
+                if (route === 'crm.enrichment.externalProposals.list') return { items: [] };
+                if (route === 'crm.parties.search') return [];
                 if (route === 'crm.enrichment.batchRuns') return testState.batchRuns;
                 if (route === 'crm.enrichment.batchScheduleGet') return testState.batchRuns?.schedule;
                 if (route === 'crm.enrichment.batchRunGet') return testState.batchRunGet;

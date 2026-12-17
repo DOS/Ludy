@@ -16,10 +16,10 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
-import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
+import { CONVERSATION_INTENTS, ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDossierAttachResearch, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDossierAttachResearch, mcpEnrichmentProposeExternal, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -438,6 +438,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount'],
       },
       project: (v) => pick(v, ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount']),
+    }),
+    tool({
+      name: 'ludy_enrichment_propose_external',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Stage an external enrichment suggestion for human review',
+      description: `Stages ONE external enrichment suggestion (partyId, field, proposedValue, optional sourceLabel) into Ludy's human review queue without modifying the contact or company record. Use this after reading external B2B directory results so a person in Ludy can review and apply or dismiss the change; never calls external endpoints or overwrites existing data directly. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpEnrichmentProposeExternal,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          proposalId: NS,
+          deduplicated: { type: 'boolean' },
+          partyId: ID,
+          field: { enum: [...ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS] },
+          status: { enum: ['pending'] },
+        },
+        required: ['proposalId', 'deduplicated', 'partyId', 'field', 'status'],
+      },
+      project: (v) => pick(v, ['proposalId', 'deduplicated', 'partyId', 'field', 'status']),
     }),
   ];
 }

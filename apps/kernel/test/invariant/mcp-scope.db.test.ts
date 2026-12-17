@@ -345,6 +345,8 @@ const ENGAGE_WRITES: readonly string[] = [
   'crm.mcp.booking_link_deal:ludy.engage.write',
   // Partner pitch deck & company profile analyzer external MCP cited research append (#9552, graduated from step 0 #9611): narrow R1 internal UPDATE-only append of tainted mcpResearch findings on `ludy_crm.company_dossier`; pinned in mcp-engage-write.db.test.ts.
   'crm.dossier.attach_research:ludy.engage.write',
+  // External BYO / MCP enrichment staging (#9548, graduated from Step 0 #9557): INSERT-only staging into ludy_crm.enrichment_external_proposal for explicit human review (pinned in mcp-engage-write.db.test.ts).
+  'crm.mcp.enrichment_propose_external:ludy.engage.write',
   'email.mcp.campaign_draft_save:ludy.engage.write',
   'email.mcp.template_draft_save:ludy.engage.write',
   // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05; test/invariant/mcp-email-campaign-revise.db.test.ts): the guard lets the sealed context UPDATE the subject and blocks of a draft this very grant made, while it is sent back.
@@ -356,10 +358,9 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`) and #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`); #9313 (Step 0) pre-registers `crm.mcp.dy_bundle_stage:ludy.engage.write` and #9548 (Step 0) pre-registers `crm.mcp.enrichment_propose_external:ludy.engage.write` before Step 1 adds the commands.
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), and #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`); #9313 (Step 0) pre-registers `crm.mcp.dy_bundle_stage:ludy.engage.write` before Step 1 adds the command.
 const ENGAGE_WRITES_PENDING: readonly string[] = [
   'crm.mcp.dy_bundle_stage:ludy.engage.write',
-  'crm.mcp.enrichment_propose_external:ludy.engage.write',
 ];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];

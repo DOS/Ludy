@@ -37,7 +37,12 @@ import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLoc
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
+  CrmEnrichmentConnectorListOutput,
+  CrmEnrichmentConnectorRemoveOutput,
   CrmEnrichmentCoverageOutput,
+  CrmEnrichmentExternalProposalDecideOutput,
+  CrmEnrichmentExternalProposalListOutput,
+  EnrichmentConnectorSummary,
   EnrichmentBatchRunGetOutput,
   EnrichmentBatchRunSummary,
   EnrichmentBatchRunsListOutput,
@@ -46,6 +51,7 @@ import type {
   MeetingHookView,
   MeetingResearchSourceOutput,
 } from '@ludy/kernel-contract';
+import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -384,6 +390,7 @@ import {
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
+import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
@@ -1660,6 +1667,7 @@ export function createRpcHandler(
     drafts,
   );
   const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
+  const enrichmentConnectors = createEnrichmentConnectorService();
   const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
@@ -5348,6 +5356,85 @@ export function createRpcHandler(
             }),
           ),
         ),
+        connectors: {
+          list: os.crm.enrichment.connectors.list.handler(({ context }) =>
+            inCrm(context, async (orgId, actor): Promise<CrmEnrichmentConnectorListOutput> => {
+              const res = await runtime.query<{ items: EnrichmentConnectorSummary[] }>(
+                'crm.enrichment.connectors.list',
+                {},
+                { actor, orgId },
+              );
+              const sealingAvailable = Boolean(channels?.broker) && channels?.broker.id !== 'none';
+              return { sealingAvailable, items: res.items };
+            }),
+          ),
+          upsert: os.crm.enrichment.connectors.upsert.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.upsert(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+          remove: os.crm.enrichment.connectors.remove.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentConnectorRemoveOutput>(
+                'crm.enrichment.connector.remove',
+                { connectorId: input.connectorId },
+                { actor, orgId },
+              ),
+            ),
+          ),
+          test: os.crm.enrichment.connectors.test.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.test(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input.connectorId,
+              ),
+            ),
+          ),
+          lookup: os.crm.enrichment.connectors.lookup.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.lookup(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+        },
+        externalProposals: {
+          list: os.crm.enrichment.externalProposals.list.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.query<CrmEnrichmentExternalProposalListOutput>(
+                'crm.enrichment.external_proposal.list',
+                input,
+                { actor, orgId },
+              ),
+            ),
+          ),
+          decide: os.crm.enrichment.externalProposals.decide.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentExternalProposalDecideOutput>(
+                'crm.enrichment.external_proposal.decide',
+                {
+                  proposalId: input.proposalId,
+                  decision: input.decision,
+                  ...(input.expectedPartyVersion !== undefined
+                    ? { expectedPartyVersion: input.expectedPartyVersion }
+                    : {}),
+                  ...(input.confirmOverwriteVerified !== undefined
+                    ? { confirmOverwriteVerified: input.confirmOverwriteVerified }
+                    : {}),
+                },
+                {
+                  actor,
+                  orgId,
+                  ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+                },
+              ),
+            ),
+          ),
+        },
         batchScheduleGet: os.crm.enrichment.batchScheduleGet.handler(({ context }) =>
           inCrm(context, (orgId, actor) =>
             runtime.query<EnrichmentBatchScheduleOutput>('crm.enrichment.batch_schedule.get', {}, { actor, orgId }),

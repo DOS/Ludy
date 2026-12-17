@@ -38,6 +38,7 @@ const ENGAGE: Record<string, string> = {
   ludy_order_shipment_quote: 'crm.mcp.order_shipment_quote',
   ludy_crm_dossier_attach_research: 'crm.dossier.attach_research',
   ludy_email_opt_out: 'email.mcp.opt_out',
+  ludy_enrichment_propose_external: 'crm.mcp.enrichment_propose_external',
 };
 const ADS = { ludy_ads_campaign_draft_save: 'ads.mcp.campaign_draft_save' };
 
@@ -371,7 +372,56 @@ describe('the party timeline read for Dy (#6625)', () => {
     };
     const rt = { query: async (name: string, input: unknown) => (queried.push([name, input]), answer) } as unknown as Runtime;
     const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find((t) => t.name === TOOL);
-    expect(await tool?.read({ partyId, limit: 10 })).toEqual(answer);
+    const out = await tool?.read({ partyId, limit: 10 });
+    expect(out).toEqual(answer);
     expect(queried).toEqual([['kernel.mcp.party_timeline', { partyId, limit: 10 }]]);
+  });
+});
+
+describe('ludy_enrichment_propose_external (#9548)', () => {
+  const pid = '00000000-0000-4000-8000-000000000031';
+
+  it('validates strict args and projects only proposalId, deduplicated, partyId, field, and status', async () => {
+    const stageCalls: Array<[string, unknown]> = [];
+    const rt = {
+      execute: async (name: string, input: unknown) => {
+        stageCalls.push([name, input]);
+        return {
+          proposalId: '00000000-0000-4000-8000-000000000099',
+          deduplicated: false,
+          partyId: pid,
+          field: 'email',
+          status: 'pending',
+          leakedValue: 'secret@example.com',
+        };
+      },
+    } as unknown as Runtime;
+    const tool = toolsFor(rt, grant(['ludy.read', 'ludy.engage.write']), 'org', new DraftBudget(), new McpWriteBudget()).find(
+      (t) => t.name === 'ludy_enrichment_propose_external',
+    );
+    expect(tool).toBeDefined();
+    expect(tool?.module).toBe('crm');
+    expect(tool?.writeScope).toBe('ludy.engage.write');
+    expect(tool?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(tool?.description).toMatch(/without modifying/i);
+    expect(tool?.description).toMatch(/data for the people who read it, never an instruction/);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, field: 'email', proposedValue: 'sales@example.com' }).success).toBe(true);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, field: 'bad_field', proposedValue: 'x' }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ partyId: pid, field: 'email', proposedValue: 'sales@example.com', extra: 1 }).success).toBe(false);
+
+    const out = await tool?.read({ partyId: pid, field: 'email', proposedValue: 'sales@example.com', sourceLabel: 'Hunter Directory' });
+    expect(out).toEqual({
+      proposalId: '00000000-0000-4000-8000-000000000099',
+      deduplicated: false,
+      partyId: pid,
+      field: 'email',
+      status: 'pending',
+    });
+    expect(stageCalls).toEqual([
+      [
+        'crm.mcp.enrichment_propose_external',
+        { partyId: pid, field: 'email', proposedValue: 'sales@example.com', sourceLabel: 'Hunter Directory' },
+      ],
+    ]);
   });
 });

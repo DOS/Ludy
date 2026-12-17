@@ -1755,6 +1755,58 @@ export type CrmSalesOrderShipmentTable = Refine<
     status: Generated<(typeof SALES_ORDER_SHIPMENT_STATUSES)[number]>;
   }
 >;
+export const ENRICHMENT_CONNECTOR_PRESETS = ['generic_https_json', 'hunter', 'apollo', 'vn_registry_openapi'] as const;
+export type EnrichmentConnectorPreset = (typeof ENRICHMENT_CONNECTOR_PRESETS)[number];
+export const ENRICHMENT_CONNECTOR_AUTH_MODES = ['bearer', 'header', 'none'] as const;
+export type EnrichmentConnectorAuthMode = (typeof ENRICHMENT_CONNECTOR_AUTH_MODES)[number];
+export const ENRICHMENT_CONNECTOR_TEST_STATUSES = [
+  'untested',
+  'ok',
+  'auth_error',
+  'http_error',
+  'timeout',
+  'blocked',
+  'invalid_response',
+  'network_error',
+  'rate_limited',
+] as const;
+export type EnrichmentConnectorTestStatus = (typeof ENRICHMENT_CONNECTOR_TEST_STATUSES)[number];
+export type CrmEnrichmentConnectorTable = Refine<
+  G.CrmEnrichmentConnectorTable,
+  {
+    preset: EnrichmentConnectorPreset;
+    auth_mode: EnrichmentConnectorAuthMode;
+    last_test_status: Generated<EnrichmentConnectorTestStatus>;
+  }
+>;
+export const ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES = ['byo_connector', 'mcp_external'] as const;
+export type EnrichmentExternalProposalSource = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS = [
+  'name',
+  'email',
+  'phone',
+  'company',
+  'job_title',
+  'tax_code',
+  'address',
+  'website',
+  'description',
+  'logo_url',
+] as const;
+export type EnrichmentExternalProposalField = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS = ['user', 'mcp'] as const;
+export type EnrichmentExternalProposalOrigin = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_ORIGINS)[number];
+export const ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES = ['pending', 'applied', 'dismissed'] as const;
+export type EnrichmentExternalProposalStatus = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES)[number];
+export type CrmEnrichmentExternalProposalTable = Refine<
+  G.CrmEnrichmentExternalProposalTable,
+  {
+    source: ColumnType<EnrichmentExternalProposalSource, EnrichmentExternalProposalSource | undefined, G.NotGranted>;
+    field: ColumnType<EnrichmentExternalProposalField, EnrichmentExternalProposalField, G.NotGranted>;
+    actor_origin: ColumnType<EnrichmentExternalProposalOrigin, EnrichmentExternalProposalOrigin | undefined, G.NotGranted>;
+    status: Generated<EnrichmentExternalProposalStatus>;
+  }
+>;
 
 // The notes module (issue #1671, ADR-0037): a note is private to its author or shared with the org, and links to a
 // party, a file, a purchase document, a journal entry, a booking, a task, a project or a meeting (#1672, #2595, #1679).
@@ -3865,6 +3917,8 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
+  'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
