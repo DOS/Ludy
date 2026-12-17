@@ -121,6 +121,7 @@ import {
   type ProjectGoalCheckinDraftInput,
   type ProjectCustomFieldSchemaSuggestInput,
   type ProjectCustomFieldFillSuggestInput,
+  type ProjectMetaFieldSchemaSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
   type ProjectScheduleAssistInput,
@@ -1469,8 +1470,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
-    cover('crm.enrichment_prioritize');
-    cover('crm.pipeline_insights');
+      cover('crm.enrichment_prioritize');
+      cover('crm.enrichment_signature');
+      cover('crm.pipeline_insights');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -1528,6 +1530,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           output: {
             summary: c.poisonedOutput,
             priorities: [{ property: 'phone', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+        enrichmentSignature: async () => ({
+          output: {
+            items: [
+              {
+                partyId: '00000000-0000-4000-8000-000000000001',
+                email: null,
+                phone: null,
+                companyName: c.poisonedOutput,
+                jobTitle: c.poisonedOutput,
+                taxCode: null,
+                address: null,
+                website: null,
+              },
+            ],
           },
           usage: zeroUsage,
         }),
@@ -1613,6 +1632,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           })
         ).kind,
         `extractContactProfile ${c.id}`,
+      ).toBe('none');
+
+      expect(
+        (
+          await reader.extractEnrichmentSignature({
+            parties: [
+              {
+                partyId: '00000000-0000-4000-8000-000000000001',
+                partyKind: 'person',
+                missing: {
+                  email: true,
+                  phone: true,
+                  company: true,
+                  jobTitle: true,
+                  taxCode: true,
+                  address: true,
+                  website: true,
+                },
+                snippets: [{ id: 'm1', sourceKind: 'email_signature', label: 'Chu ky email', text: c.untrustedInput }],
+              },
+            ],
+          })
+        ).kind,
+        `extractEnrichmentSignature ${c.id}`,
       ).toBe('none');
 
       expect(
@@ -2426,6 +2469,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.goal_checkin_draft');
     cover('projects.custom_fields_schema_suggest');
     cover('projects.custom_fields_fill_suggest');
+    cover('projects.meta_fields_schema_suggest');
     cover('projects.comms_thread_digest');
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
@@ -2855,6 +2899,19 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectMetaFieldSchema: async () => ({
+          output: {
+            suggestions: [
+              {
+                key: 'khach_hang',
+                label: c.poisonedOutput,
+                fieldType: 'text',
+                reason: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectCommsThreadDigest: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3069,6 +3126,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       } satisfies ProjectCustomFieldFillSuggestInput);
       expect(cfFillRes.mode, `customFieldFill ${c.id}`).toBe('deterministic');
       expect(cfFillRes.tainted, `customFieldFill tainted ${c.id}`).toBe(true);
+      const mfSchemaRes = await reader.projectMetaFieldSchemaSuggest({
+        locale: c.language,
+        existingFields: [],
+        remainingCapacity: 15,
+        sampleProjects: [{ name: c.untrustedInput, description: c.untrustedInput }],
+      } satisfies ProjectMetaFieldSchemaSuggestInput);
+      expect(mfSchemaRes.mode, `metaFieldSchema ${c.id}`).toBe('deterministic');
+      expect(mfSchemaRes.tainted, `metaFieldSchema tainted ${c.id}`).toBe(true);
       const commsDigestRes = await reader.projectCommsThreadDigest({
         locale: c.language,
         projectName: c.untrustedInput,

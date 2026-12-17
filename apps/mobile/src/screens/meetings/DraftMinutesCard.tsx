@@ -21,11 +21,13 @@ import {
   areMeetingTemplatesEqual,
   buildSaveSummaryPayload,
   buildSectionDraftValues,
+  builtInSummaryTemplateLabelKey,
   canEditMeetingDraft,
   canPublishMeetingDraft,
   collectUnreadDraftReviewTargets,
   mapVySummaryErrorCode,
   mapVySummaryStatusReasonKey,
+  resolveActiveMeetingTemplateLabel,
   resolveMeetingTemplateSections,
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
@@ -66,6 +68,7 @@ export interface DraftMinutesCardProps {
   isReadOnly: boolean;
   isDetailPending: boolean;
   hasLiveResults: boolean;
+  hasActiveActionItemEdit?: boolean;
   onRefreshMeeting: () => Promise<RefreshedMeetingDraftState | null>;
   onAfterPublish: () => Promise<void>;
   onSummaryRunReady?: (runId: string) => void;
@@ -112,6 +115,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     isReadOnly,
     isDetailPending,
     hasLiveResults,
+    hasActiveActionItemEdit = false,
     onRefreshMeeting,
     onAfterPublish,
     onSummaryRunReady,
@@ -266,6 +270,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   });
 
   const templateDefs = resolveMeetingTemplateSections(summaryTemplate, minutesTemplate);
+  const activeTemplateInfo = resolveActiveMeetingTemplateLabel({
+    summaryTemplate,
+    minutesTemplate,
+    translateBuiltIn: (code) => t(builtInSummaryTemplateLabelKey(code)),
+  });
   const draft = results.draft;
   const draftSummary = draft?.summary.trim() ?? '';
   const draftDecisionsList = (draft?.decisions ?? []).map((d) => d.trim()).filter(Boolean);
@@ -731,7 +740,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   }
 
   async function handleExecutePublish() {
-    if (!mountedRef.current || actingRef.current || actionsDisabled) return;
+    if (!mountedRef.current || actingRef.current || actionsDisabled || hasActiveActionItemEdit) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     actingRef.current = true;
@@ -791,6 +800,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       actingRef.current ||
       actionsDisabled ||
       isEditingDraft ||
+      hasActiveActionItemEdit ||
       unreadTargets.needsReview ||
       !canPublish
     ) {
@@ -826,6 +836,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       <View style={styles.row}>
         <SectionHeading>{t('meetings.detail.draft.heading')}</SectionHeading>
         <View style={styles.actionsRow}>
+          <Badge label={activeTemplateInfo.label} tone="info" />
           {hasDraft ? <Badge label={t('meetings.detail.draftBadge')} tone="warn" /> : null}
           {draft?.tainted ? <Badge label={t('meetings.detail.taintedBadge')} tone="warn" /> : null}
         </View>
@@ -1236,6 +1247,9 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
             {isEditingDraft ? (
               <Body tone="warning">{t('meetings.detail.draft.unsavedPublishHint')}</Body>
             ) : null}
+            {hasActiveActionItemEdit ? (
+              <Body tone="warning">{t('meetings.detail.actionItem.editPendingBulkGuard')}</Body>
+            ) : null}
               <PrimaryButton
                 label={
                   publishing
@@ -1248,6 +1262,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
                   anyBusy ||
                   actionsDisabled ||
                   isEditingDraft ||
+                  hasActiveActionItemEdit ||
                   unreadTargets.needsReview
                 }
                 onPress={handleConfirmPublish}

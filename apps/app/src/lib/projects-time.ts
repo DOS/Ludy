@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client-side exact decimal money/hours helpers, datetime helpers, and CSV download for project time tracking (#2600).
+import { money } from '@ludy/l10n-vn';
 import {
   PROJECT_TIME_DURATION_MAX,
   PROJECT_TIME_DURATION_MIN,
@@ -11,6 +12,7 @@ import {
 import { brandFileName } from '../i18n/brand.ts';
 
 const HOURLY_RATE_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
+const COST_DECIMAL_PATTERN = /^\d{1,14}(\.\d{1,4})?$/;
 
 function divRoundHalfUp(n: bigint, d: bigint): bigint {
   return (n * 2n + d) / (2n * d);
@@ -30,6 +32,20 @@ export function isValidHourlyRateInput(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === '') return true;
   return HOURLY_RATE_PATTERN.test(trimmed);
+}
+
+/** Validate non-negative internal hourly cost rate strings up to NUMERIC(18, 4). */
+export function isValidCostRateInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  return COST_DECIMAL_PATTERN.test(trimmed);
+}
+
+/** Validate strictly positive project expense amount strings up to NUMERIC(18, 4). */
+export function isValidExpenseAmountInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!COST_DECIMAL_PATTERN.test(trimmed)) return false;
+  return /[1-9]/.test(trimmed);
 }
 
 function trimTrailingZeros(s: string): string {
@@ -52,6 +68,16 @@ export function formatDecimalMoney(raw: string, locale: 'vi' | 'en', keepZeroDec
   }
   const trimmedFrac = trimTrailingZeros(fracPart);
   return trimmedFrac ? `${grouped}${decSep}${trimmedFrac}` : grouped;
+}
+
+/** Format signed decimal strings cleanly without JS Number precision loss. */
+export function formatSignedDecimalMoney(raw: string, locale: 'vi' | 'en', keepZeroDecimals = false): string {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('-')) return formatDecimalMoney(trimmed, locale, keepZeroDecimals);
+  const unsigned = trimmed.slice(1);
+  if (!/^\d+(?:\.\d+)?$/.test(unsigned)) return trimmed;
+  const formatted = formatDecimalMoney(unsigned, locale, keepZeroDecimals);
+  return /[1-9]/.test(unsigned) ? `-${formatted}` : formatted;
 }
 
 /** Format decimal hours (2 decimal places -> e.g. '1,5' in Vietnamese, '1.5' in English). */
@@ -151,12 +177,14 @@ export interface TimeEntryFormDraft {
   timingMode: TimeEntryTimingMode;
   billable: boolean;
   hourlyRate: string;
+  costRate?: string | undefined;
   note: string;
 }
 
 export type TimeEntryValidationErrorKey =
   | 'invalidStartRequired'
   | 'invalidRateError'
+  | 'invalidCostRateError'
   | 'invalidRangeError'
   | 'invalidDurationError';
 
@@ -203,10 +231,30 @@ export function buildTimeEntrySubmitPayload(
   form: TimeEntryFormDraft,
   editingEntry: ProjectTimeEntry | null,
   fixedTaskId?: string,
+  canEditCostRate = false,
 ): TimeEntrySubmitPayloadResult {
   const rateValue = form.hourlyRate.trim() === '' ? null : form.hourlyRate.trim();
+  const costRateRaw = (form.costRate ?? '').trim();
+  const costRateValue = costRateRaw === '' ? null : costRateRaw;
   const noteValue = form.note.trim() === '' ? null : form.note.trim();
   const chosenTaskId = fixedTaskId ?? (form.taskId === '' ? null : form.taskId);
+
+  if (canEditCostRate && !isValidCostRateInput(costRateRaw)) {
+    return { ok: false, errorKey: 'invalidCostRateError' };
+  }
+
+  let costRateUpdateField: { costRate?: string | null } = {};
+  if (editingEntry && canEditCostRate && form.costRate !== undefined) {
+    const existingCost = editingEntry.costRate ?? null;
+    const differs =
+      (costRateValue === null) !== (existingCost === null) ||
+      (costRateValue !== null &&
+        existingCost !== null &&
+        !money(costRateValue).equals(money(existingCost)));
+    if (differs) {
+      costRateUpdateField = { costRate: costRateValue };
+    }
+  }
 
   if (editingEntry) {
     const startUnchanged = form.startedAt === toLocalDateTimeInput(editingEntry.startedAt);
@@ -232,6 +280,7 @@ export function buildTimeEntrySubmitPayload(
           ...(startedIso !== undefined ? { startedAt: startedIso } : {}),
           billable: form.billable,
           hourlyRate: rateValue,
+          ...costRateUpdateField,
           note: noteValue,
         },
       };
@@ -251,6 +300,7 @@ export function buildTimeEntrySubmitPayload(
             taskId: chosenTaskId,
             billable: form.billable,
             hourlyRate: rateValue,
+            ...costRateUpdateField,
             note: noteValue,
           },
         };
@@ -268,6 +318,7 @@ export function buildTimeEntrySubmitPayload(
           ...(durationUnchanged ? {} : { durationMinutes: durationVal }),
           billable: form.billable,
           hourlyRate: rateValue,
+          ...costRateUpdateField,
           note: noteValue,
         },
       };
@@ -281,6 +332,7 @@ export function buildTimeEntrySubmitPayload(
           taskId: chosenTaskId,
           billable: form.billable,
           hourlyRate: rateValue,
+          ...costRateUpdateField,
           note: noteValue,
         },
       };
@@ -308,6 +360,7 @@ export function buildTimeEntrySubmitPayload(
           ...(editingEntry.endedAt ? { endedAt: editingEntry.endedAt } : {}),
           billable: form.billable,
           hourlyRate: rateValue,
+          ...costRateUpdateField,
           note: noteValue,
         },
       };
@@ -328,6 +381,7 @@ export function buildTimeEntrySubmitPayload(
         endedAt: endCheck.endedIso,
         billable: form.billable,
         hourlyRate: rateValue,
+        ...costRateUpdateField,
         note: noteValue,
       },
     };
@@ -341,6 +395,8 @@ export function buildTimeEntrySubmitPayload(
   if (!isValidHourlyRateInput(form.hourlyRate)) {
     return { ok: false, errorKey: 'invalidRateError' };
   }
+
+  const createCostRateField = canEditCostRate && costRateValue !== null ? { costRate: costRateValue } : {};
 
   if (form.timingMode === 'duration') {
     const durationVal = parseValidDurationMinutes(form.durationMinutes);
@@ -356,6 +412,7 @@ export function buildTimeEntrySubmitPayload(
         durationMinutes: durationVal,
         billable: form.billable,
         hourlyRate: rateValue,
+        ...createCostRateField,
         note: noteValue,
       },
     };
@@ -375,6 +432,7 @@ export function buildTimeEntrySubmitPayload(
       endedAt: endCheck.endedIso,
       billable: form.billable,
       hourlyRate: rateValue,
+      ...createCostRateField,
       note: noteValue,
     },
   };

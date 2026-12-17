@@ -6,30 +6,45 @@ import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   ACTION_ITEM_TITLE_MAX,
+  buildActionItemCreatePayload,
+  buildActionItemEditPayload,
   buildMeetingListInput,
   buildOpenActionsInput,
   buildSaveSummaryPayload,
+  buildSetTemplatePayload,
   buildTranscriptSearchInput,
   buildUpcomingPrepCards,
+  canEditActionItem,
   canManageMeetingMinutesLinks,
   cleanSpeakerDisplayName,
+  filterActiveOrgTemplates,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  isRecorderUserId,
   MAX_BULK_ACCEPT_ITEMS,
   offeredPositionsForItem,
+  resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeUpcomingAgendaList,
   selectCleanActionItems,
   validateMeetingAskQuestion,
+  validateMeetingRenameTitle,
   validateSpeakerRenameInput,
+  type ActionItemCreated,
+  type ActionItemDeleted,
+  type ActionItemEditBaseline,
+  type ActionItemEditDraft,
+  type ActionItemEdited,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
   type MeetingAskAnswer,
   type MeetingAskLines,
   type MeetingAskStatus,
+  type MeetingDeleted,
   type MeetingDetail,
   type MeetingDraftReviewed,
   type MeetingFailureReasonKey,
@@ -37,6 +52,8 @@ import {
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingReaderResult,
+  type MeetingRenamed,
   type MeetingResultPublished,
   type MeetingResults,
   type MeetingResultSaved,
@@ -48,17 +65,20 @@ import {
   type MeetingSummaryCopied,
   type MeetingSummaryStatus,
   type MeetingSummaryTemplate,
+  type MeetingTemplateSetDone,
   type MeetingTranscript,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
   type MinutesLinkSwitch,
   type MinutesTemplateCopy,
+  type MinutesTemplateView,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
   type OpenActionOwnerScope,
   type OrgMemberSummary,
+  type UpcomingAgendaEvent,
   type UpcomingPrepCard,
 } from './model.ts';
 
@@ -213,8 +233,29 @@ function mapMeetingError<T>(
   if (code === 'TEMPLATE_MISMATCH') {
     return { ok: false, reason: 'template-mismatch', code };
   }
+  if (code === 'MINUTES_TEMPLATE_NOT_FOUND') {
+    return { ok: false, reason: 'minutes-template-not-found', code };
+  }
+  if (code === 'MINUTES_TEMPLATE_ARCHIVED') {
+    return { ok: false, reason: 'minutes-template-archived', code };
+  }
+  if (code === 'MINUTES_PUBLISHED' || code === 'TEMPLATE_LOCKED') {
+    return { ok: false, reason: 'template-locked', code };
+  }
   if (code === 'SUMMARY_REQUIRED') {
     return { ok: false, reason: 'invalid-input', code };
+  }
+  if (code === 'TOO_MANY_ITEMS') {
+    return { ok: false, reason: 'too-many-items', code };
+  }
+  if (code === 'INVALID_READER') {
+    return { ok: false, reason: 'invalid-reader', code };
+  }
+  if (code === 'MEETING_TITLE_EMPTY') {
+    return { ok: false, reason: 'meeting-title-empty', code };
+  }
+  if (code === 'MEETING_TITLE_TOO_LONG') {
+    return { ok: false, reason: 'meeting-title-too-long', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -483,6 +524,53 @@ export async function loadAgendaPrep(
       enabled: true,
       cards: buildUpcomingPrepCards(prep, nextResult),
     },
+  };
+}
+
+export interface LoadedUpcomingAgenda {
+  enabled: boolean;
+  events: UpcomingAgendaEvent[];
+  more: boolean;
+}
+
+/**
+ * Loads upcoming calendar meetings (next 7 days) via `meetings.agenda.list({ range: 'upcoming' })`.
+ * Deterministic, works with AI off, and avoids triggering tenant revocation on viewer 403 refusals.
+ */
+export async function loadUpcomingAgenda(
+  deps: MeetingActionDeps,
+  input?: { role?: OrgRole },
+): Promise<MeetingActionOutcome<LoadedUpcomingAgenda>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+
+  const agenda = deps.client.meetings?.agenda;
+  if (typeof agenda?.list !== 'function') {
+    return { ok: true, value: { enabled: false, events: [], more: false } };
+  }
+
+  let raw: unknown;
+  try {
+    raw = await agenda.list({ range: 'upcoming' });
+  } catch (error) {
+    if (
+      input?.role === 'viewer' &&
+      !isMeetingsModuleUnavailableError(error) &&
+      isMeetingForbiddenError(error)
+    ) {
+      const { code } = readErrorCodeAndStatus(error);
+      return { ok: false, reason: 'viewer', code };
+    }
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const parsed = sanitizeUpcomingAgendaList(raw);
+  if (!parsed) {
+    return { ok: false, reason: 'refused' };
+  }
+
+  return {
+    ok: true,
+    value: parsed,
   };
 }
 
@@ -1279,6 +1367,384 @@ export async function renameMeetingSpeaker(
       ...(input.confirmMerge ? { confirmMerge: true } : {}),
     });
     return { ok: true, value: named };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads org member display labels for attendee linking in draft action-item forms.
+ * Degrades cleanly to `[]` if unavailable without exposing auth/step-up errors.
+ */
+export async function loadMeetingOrgMembers(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole; isRecorder: boolean; includeNonRecorder?: boolean },
+): Promise<OrgMemberSummary[]> {
+  if (deps.isOffline || input.role === 'viewer' || (!input.isRecorder && !input.includeNonRecorder)) {
+    return [];
+  }
+  const orgGetFn = (deps.client as { org?: { get?: () => Promise<{ members?: OrgMemberSummary[] }> } }).org?.get;
+  if (typeof orgGetFn !== 'function') {
+    return [];
+  }
+  try {
+    const res = await orgGetFn();
+    return Array.isArray(res?.members) ? res.members : [];
+  } catch (error) {
+    if (isAuthBlockingError(error) || isStepUpRequired(error) || isMfaRequired(error)) {
+      deps.onKernelError?.(error);
+    }
+    return [];
+  }
+}
+
+export interface CreateMeetingActionItemInput {
+  meetingId: string;
+  isRecorder: boolean;
+  role: OrgRole;
+  title: string;
+  who?: string;
+  whoUserId?: string | null;
+  when?: string;
+  whenDate?: string | null;
+}
+
+/**
+ * Creates a manual draft action item via `meetings.actionItems.create`.
+ * Works deterministically with AI off; recorder and non-viewer only.
+ */
+export async function createMeetingActionItem(
+  deps: MeetingActionDeps,
+  input: CreateMeetingActionItemInput,
+): Promise<MeetingActionOutcome<ActionItemCreated>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildActionItemCreatePayload({
+    meetingId: input.meetingId,
+    title: input.title,
+    who: input.who ?? '',
+    whoUserId: input.whoUserId ?? null,
+    when: input.when ?? '',
+    whenDate: input.whenDate ?? '',
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const created = await deps.client.meetings.actionItems.create(built.payload);
+    return { ok: true, value: created };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export interface EditMeetingActionItemInput {
+  item: Pick<
+    MeetingActionItem,
+    'id' | 'stage' | 'status' | 'title' | 'who' | 'whoUserId' | 'when' | 'whenDate' | 'updatedAt'
+  >;
+  isRecorder: boolean;
+  role: OrgRole;
+  draft: ActionItemEditDraft;
+  baseline?: ActionItemEditBaseline;
+}
+
+/**
+ * Edits a draft action item via `meetings.actionItems.edit` carrying the `basedOn` optimistic lock.
+ * Omits unchanged `whoUserId` so removed attendees do not block editing other fields.
+ */
+export async function editMeetingActionItem(
+  deps: MeetingActionDeps,
+  input: EditMeetingActionItemInput,
+): Promise<MeetingActionOutcome<ActionItemEdited & { unchanged?: boolean }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.item.status === 'accepted') return { ok: false, reason: 'already-accepted' };
+  if (input.item.status === 'dismissed') return { ok: false, reason: 'already-dismissed' };
+  if (!canEditActionItem({ isRecorder: input.isRecorder, role: input.role, stage: input.item.stage, status: input.item.status })) {
+    return { ok: false, reason: 'item-locked' };
+  }
+
+  const baseline: ActionItemEditBaseline = input.baseline ?? {
+    title: input.item.title,
+    who: input.item.who,
+    whoUserId: input.item.whoUserId,
+    when: input.item.when,
+    whenDate: input.item.whenDate,
+    basedOn: input.item.updatedAt,
+  };
+
+  const built = buildActionItemEditPayload({
+    itemId: input.item.id,
+    baseline,
+    draft: input.draft,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (!built.payload) {
+    return { ok: true, value: { itemId: input.item.id, unchanged: true } };
+  }
+
+  try {
+    const edited = await deps.client.meetings.actionItems.edit(built.payload);
+    return { ok: true, value: edited };
+  } catch (error) {
+    const mapped = mapMeetingError<ActionItemEdited & { unchanged?: boolean }>(error, deps.onKernelError);
+    if (!mapped.ok && mapped.reason === 'refused') {
+      const { code, status } = readErrorCodeAndStatus(error);
+      if (
+        code === 'STALE' ||
+        code === 'STALE_REVISION' ||
+        code === 'CONFLICT' ||
+        (!code && status === 409)
+      ) {
+        return { ok: false, reason: 'stale', code };
+      }
+    }
+    return mapped;
+  }
+}
+
+export interface DeleteMeetingActionItemInput {
+  item: Pick<MeetingActionItem, 'id' | 'stage' | 'status'>;
+  isRecorder: boolean;
+  role: OrgRole;
+  confirmed: boolean;
+}
+
+/**
+ * Deletes an unaccepted draft action item via `meetings.actionItems.delete` after explicit human confirmation.
+ */
+export async function deleteMeetingActionItem(
+  deps: MeetingActionDeps,
+  input: DeleteMeetingActionItemInput,
+): Promise<MeetingActionOutcome<ActionItemDeleted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.item.id)) return { ok: false, reason: 'invalid-input' };
+  if (input.item.status === 'accepted') return { ok: false, reason: 'already-accepted' };
+  if (input.item.status === 'dismissed') return { ok: false, reason: 'already-dismissed' };
+  if (input.item.stage !== 'draft') return { ok: false, reason: 'item-locked' };
+
+  try {
+    const deleted = await deps.client.meetings.actionItems.delete({ itemId: input.item.id });
+    return { ok: true, value: deleted };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Manually renames a meeting title via `meetings.rename` (trimmed, cleaned, length-bounded to 1..200).
+ * Works 100% deterministically with AI off and without transcript.
+ */
+export async function renameMeetingTitle(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    title: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingRenamed>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  const validated = validateMeetingRenameTitle(input.title);
+  if (!validated.ok) {
+    return {
+      ok: false,
+      reason: validated.reason === 'empty' ? 'meeting-title-empty' : 'meeting-title-too-long',
+    };
+  }
+
+  try {
+    const renamed = await deps.client.meetings.rename({
+      meetingId: input.meetingId,
+      title: validated.title,
+    });
+    return { ok: true, value: renamed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads active (non-archived) custom minutes templates for the current org (`meetings.template.list`).
+ * Recorder and non-viewer only; works deterministically with AI off.
+ */
+export async function loadMeetingOrgTemplates(
+  deps: MeetingActionDeps,
+  input: { isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MinutesTemplateView[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  try {
+    const res = await deps.client.meetings.template.list({});
+    return { ok: true, value: filterActiveOrgTemplates(res.templates) };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Switches a meeting's minutes template post-recording (`meetings.setTemplate`).
+ * Passes `templateId` if and only if `summaryTemplate === 'custom'`.
+ * Works deterministically with AI off; recorder and non-viewer only.
+ */
+export async function setMeetingSummaryTemplate(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    summaryTemplate: MeetingSummaryTemplate;
+    templateId?: string | null;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingTemplateSetDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildSetTemplatePayload({
+    meetingId: input.meetingId,
+    summaryTemplate: input.summaryTemplate,
+    templateId: input.templateId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const updated = await deps.client.meetings.setTemplate(built.payload);
+    return { ok: true, value: updated };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Grants an eligible active non-viewer org member read access to an `'attendees'` meeting (`meetings.readers.add`).
+ * Recorder and non-viewer only; works deterministically with AI off.
+ */
+export async function addMeetingReader(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    userId: string;
+    visibility: string | null | undefined;
+    recorderUserId?: string | null;
+    existingReaders?: readonly string[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingReaderResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (resolveMeetingVisibilityMode(input.visibility) !== 'attendees') {
+    return { ok: false, reason: 'not-attendees-visibility' };
+  }
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.userId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (
+    isRecorderUserId(input.userId, input.recorderUserId) ||
+    input.existingReaders?.some((id) => id.toLowerCase() === input.userId.toLowerCase())
+  ) {
+    return { ok: false, reason: 'reader-already-added' };
+  }
+
+  try {
+    const added = await deps.client.meetings.readers.add({
+      meetingId: input.meetingId,
+      userId: input.userId,
+    });
+    return { ok: true, value: added };
+  } catch (error) {
+    const mapped = mapMeetingError<MeetingReaderResult>(error, deps.onKernelError);
+    if (!mapped.ok && mapped.reason === 'invalid-reader') {
+      return { ok: false, reason: 'reader-ineligible', code: mapped.code };
+    }
+    return mapped;
+  }
+}
+
+/**
+ * Removes a non-recorder reader from an `'attendees'` meeting (`meetings.readers.remove`) after explicit human confirmation.
+ * Never allows removing the meeting recorder.
+ */
+export async function removeMeetingReader(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    userId: string;
+    visibility: string | null | undefined;
+    recorderUserId: string | null | undefined;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingReaderResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (resolveMeetingVisibilityMode(input.visibility) !== 'attendees') {
+    return { ok: false, reason: 'not-attendees-visibility' };
+  }
+  if (!input.confirmed || !isValidUuid(input.meetingId) || !isValidUuid(input.userId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (isRecorderUserId(input.userId, input.recorderUserId)) {
+    return { ok: false, reason: 'cannot-remove-recorder' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.readers.remove({
+      meetingId: input.meetingId,
+      userId: input.userId,
+    });
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Permanently deletes a meeting recorded by the current user (`meetings.delete`) after explicit human confirmation.
+ * Never calls `ownerDelete`; recorder and non-viewer only.
+ */
+export async function deleteMeeting(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingDeleted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const deleted = await deps.client.meetings.delete({
+      meetingId: input.meetingId,
+    });
+    return { ok: true, value: deleted };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

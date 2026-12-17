@@ -156,6 +156,8 @@ export const EXPORT_TABLES = {
   // representative's name is kept_legal and belongs to the owner's copy). Sync cursors and the e-invoice idempotency key are machinery and stay out.
   'finance.bank_line': { from: 'ludy_finance.bank_line', omit: [] },
   'finance.bank_line_voucher_link': { from: 'ludy_finance.bank_line_voucher_link', omit: [] },
+  'finance.document_request': { from: 'ludy_finance.document_request', omit: [] },
+  'finance.document_request_item': { from: 'ludy_finance.document_request_item', omit: [] },
   'finance.bank_feed_account': { from: 'ludy_finance.bank_feed_account', omit: ['cursor'] },
   'finance.bank_feed_listed_account': { from: 'ludy_finance.bank_feed_listed_account', omit: [] },
   'finance.bank_account_number': { from: 'ludy_finance.bank_account_number', omit: [] },
@@ -249,6 +251,7 @@ export const EXPORT_TABLES = {
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
+  'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
@@ -427,11 +430,14 @@ export const EXPORT_TABLES = {
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },
   'projects.project_cycle_task_history': { from: 'ludy_projects.project_cycle_task_history', omit: [] },
+  'projects.project_expense': { from: 'ludy_projects.project_expense', omit: [] },
   'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
+  'projects.project_meta_field': { from: 'ludy_projects.project_meta_field', omit: [] },
+  'projects.project_meta_field_value': { from: 'ludy_projects.project_meta_field_value', omit: [] },
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_task': { from: 'ludy_projects.project_task', omit: [] },

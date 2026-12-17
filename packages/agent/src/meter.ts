@@ -166,6 +166,10 @@ export const AI_FEATURES = {
   'crm.contact_profile_extract': 'crm',
   // Dy's optional CRM data enrichment prioritization draft (#8943): reads strictly non-PII aggregate coverage counts; returns a tainted hint only and never writes.
   'crm.enrichment_prioritize': 'crm',
+  // Dy's optional CRM contact-field extraction from inbound email signatures, quotes, and booking notes (#9547):
+  // reads bounded HTML/quote-stripped snippets fenced per ADR-0018, verifies every field verbatim against that party's snippets,
+  // returns tainted proposals only, and refuses whole on taint, hallucination, or unsafe values.
+  'crm.enrichment_signature': 'crm',
   // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
   'crm.pipeline_insights': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
@@ -279,6 +283,8 @@ export const AI_FEATURES = {
   // Vy's custom field schema advisor & smart empty-field auto-fill (#7606, Wave 15F Slice 3): <<< >>> fenced project/task context, strict typed validation, 100% deterministic AI-off fallback, read-only suggestions only.
   'projects.custom_fields_schema_suggest': 'projects',
   'projects.custom_fields_fill_suggest': 'projects',
+  // Vy's org-wide project meta field schema advisor (#9476, Wave 24 Slice 1): <<< >>> fenced workspace project context, strict typed validation, 100% deterministic VN SME fallback, read-only proposals only.
+  'projects.meta_fields_schema_suggest': 'projects',
   // Vy's async project comms thread digest & action-task extractor (#7719, Wave 15G Slice 3): <<< >>> fenced channel/thread/message context, deterministic AI-off fallback, human explicitly approves every suggested task.
   'projects.comms_thread_digest': 'projects',
   // Vy's async project comms decision note draft (#8340, Wave 17D Slice 2): <<< >>> fenced thread messages, deterministic AI-off fallback, human explicitly reviews and saves as note.

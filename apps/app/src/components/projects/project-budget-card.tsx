@@ -8,6 +8,9 @@ import {
   type ProjectBudgetCurrency,
   type ProjectBudgetStatus,
   type ProjectBudgetSummary,
+  type ProjectCostAlertTier,
+  type ProjectMarginStatus,
+  type ProjectMarginSummary,
 } from '@ludy/kernel-contract';
 import { Decimal, effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
 import { useId, useState, type FormEvent } from 'react';
@@ -21,7 +24,12 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import {
+  formatDecimalHours,
+  formatDecimalMoney,
+  formatSignedDecimalMoney,
+  isValidCostRateInput,
+} from '../../lib/projects-time.ts';
 import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
 import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
 
@@ -35,6 +43,7 @@ export interface ProjectBudgetDraft {
   budgetCurrency: ProjectBudgetCurrency;
   budgetAmount: string;
   budgetHours: string;
+  defaultHourlyCostRate?: string | undefined;
 }
 
 export function isValidBudgetAmountInput(raw: string): boolean {
@@ -47,6 +56,10 @@ export function isValidBudgetHoursInput(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === '') return true;
   return BUDGET_HOURS_PATTERN.test(trimmed);
+}
+
+export function isValidBudgetCostRateInput(raw: string): boolean {
+  return isValidCostRateInput(raw);
 }
 
 /** Clamps a decimal burn percentage string into 0..100 for progress bar rendering without float drift. */
@@ -147,21 +160,169 @@ export function ProjectBudgetPill({
   );
 }
 
+function marginBadgeVariant(status: ProjectMarginStatus): 'success' | 'warning' | 'destructive' | 'outline' {
+  if (status === 'negative') return 'destructive';
+  if (status === 'thin') return 'warning';
+  if (status === 'healthy') return 'success';
+  return 'outline';
+}
+
+function marginLabelKey(
+  status: ProjectMarginStatus,
+): 'marginStatusHealthy' | 'marginStatusThin' | 'marginStatusNegative' {
+  if (status === 'negative') return 'marginStatusNegative';
+  if (status === 'thin') return 'marginStatusThin';
+  return 'marginStatusHealthy';
+}
+
+function costAlertBadgeVariant(tier: ProjectCostAlertTier): 'destructive' | 'warning' | null {
+  if (tier === 'over_100') return 'destructive';
+  if (tier === 'warning_80') return 'warning';
+  return null;
+}
+
+function ProjectMarginTelemetryBlock({
+  marginSummary,
+  locale,
+  withBorder,
+}: {
+  marginSummary: ProjectMarginSummary;
+  locale: 'vi' | 'en';
+  withBorder: boolean;
+}) {
+  const t = useTranslations('projects.budget');
+  const marginToneClass =
+    marginSummary.marginStatus === 'negative'
+      ? 'text-destructive'
+      : marginSummary.marginStatus === 'thin'
+        ? 'text-warning'
+        : 'text-foreground';
+  const alertVariant = costAlertBadgeVariant(marginSummary.costAlertTier);
+
+  return (
+    <div
+      className={cn('space-y-2', withBorder && 'border-t border-border/60 pt-3')}
+      data-testid="project-margin-telemetry"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {withBorder && <h4 className="text-xs font-semibold text-foreground">{t('marginSectionTitle')}</h4>}
+          {marginSummary.marginStatus !== 'none' && (
+            <Badge variant={marginBadgeVariant(marginSummary.marginStatus)} className="text-xs" data-testid="project-margin-status-badge">
+              {t(marginLabelKey(marginSummary.marginStatus))}
+            </Badge>
+          )}
+          {alertVariant && (
+            <Badge variant={alertVariant} className="text-xs" data-testid="project-cost-alert-badge">
+              {marginSummary.costAlertTier === 'over_100' ? t('costAlertOverBadge') : t('costAlertWarningBadge')}
+            </Badge>
+          )}
+        </div>
+        {marginSummary.defaultHourlyCostRate !== null && (
+          <span className="text-xs text-muted-foreground tabular-nums" data-testid="project-default-cost-rate-label">
+            {t('defaultCostRateBadge', {
+              rate: formatDecimalMoney(marginSummary.defaultHourlyCostRate, locale),
+              currency: marginSummary.currency,
+            })}
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('actualCostLabel')}</p>
+          <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="project-actual-cost">
+            {formatDecimalMoney(marginSummary.totalActualCostAmount, locale)} {marginSummary.currency}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+            {t('laborCostLabel', { hours: formatDecimalHours(marginSummary.laborHoursTotal, locale) })}:{' '}
+            {formatDecimalMoney(marginSummary.laborCostAmount, locale)} ·{' '}
+            {t('expensesTotalLabel', { count: marginSummary.expenseCount })}:{' '}
+            {formatDecimalMoney(marginSummary.expenseTotalAmount, locale)}
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+          <p className="text-xs text-muted-foreground">
+            {marginSummary.marginStatus === 'negative' ? t('negativeMarginLabel') : t('grossMarginLabel')}
+          </p>
+          <p className={cn('mt-0.5 text-sm font-semibold tabular-nums', marginToneClass)} data-testid="project-gross-margin">
+            {marginSummary.grossMarginAmount !== null
+              ? `${formatSignedDecimalMoney(marginSummary.grossMarginAmount, locale)} ${marginSummary.currency}`
+              : '-'}
+          </p>
+          {marginSummary.grossMarginPct !== null && (
+            <p className={cn('mt-0.5 text-xs tabular-nums', marginToneClass)} data-testid="project-gross-margin-pct">
+              {formatSignedDecimalMoney(marginSummary.grossMarginPct, locale, false)}%
+            </p>
+          )}
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('weeklyBurnLabel')}</p>
+          <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="project-weekly-burn">
+            {formatDecimalMoney(marginSummary.weeklyBurnRateAmount, locale)} {marginSummary.currency}
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('runwayLabel')}</p>
+          <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="project-estimated-runway">
+            {marginSummary.estimatedRunwayWeeks !== null
+              ? t('runwayWeeksValue', {
+                  weeks: formatDecimalMoney(marginSummary.estimatedRunwayWeeks, locale, false),
+                })
+              : t('runwayNotAvailable')}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ProjectBudgetCard({
   summary,
+  marginSummary,
   canManage = false,
   onEdit,
   onOpenVyBrief,
 }: {
   summary: ProjectBudgetSummary;
+  marginSummary?: ProjectMarginSummary | undefined;
   canManage?: boolean;
   onEdit?: (() => void) | undefined;
   onOpenVyBrief?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects.budget');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const showMarginOnly = !summary.hasBudget && Boolean(marginSummary?.hasCostData);
 
-  if (!summary.hasBudget) return null;
+  if (!summary.hasBudget && !showMarginOnly) return null;
+
+  if (showMarginOnly && marginSummary) {
+    return (
+      <Card padding="sm" className="space-y-3" data-testid="project-budget-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{t('costAndMarginSectionTitle')}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage && onEdit && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onEdit}
+                className="min-h-11 text-xs md:min-h-8"
+                data-testid="project-budget-edit-btn"
+              >
+                {t('editBtn')}
+              </Button>
+            )}
+          </div>
+        </div>
+        <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder={false} />
+      </Card>
+    );
+  }
 
   const amountRemaining = summary.remainingAmount !== null ? formatSignedRemaining(summary.remainingAmount, locale) : null;
   const hoursRemaining = summary.remainingHours !== null ? formatSignedRemaining(summary.remainingHours, locale) : null;
@@ -332,6 +493,10 @@ export function ProjectBudgetCard({
           })}
         </p>
       )}
+
+      {marginSummary?.hasCostData && (
+        <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder />
+      )}
     </Card>
   );
 }
@@ -342,6 +507,7 @@ export function ProjectBudgetFields({
   disabled,
   amountError,
   hoursError,
+  costRateError = false,
   onChange,
 }: {
   idPrefix: string;
@@ -349,6 +515,7 @@ export function ProjectBudgetFields({
   disabled: boolean;
   amountError: boolean;
   hoursError: boolean;
+  costRateError?: boolean | undefined;
   onChange: (next: ProjectBudgetDraft) => void;
 }) {
   const t = useTranslations('projects.budget');
@@ -433,16 +600,45 @@ export function ProjectBudgetFields({
         />
         {hoursError && <p className="text-xs text-destructive">{t('invalidHoursError')}</p>}
       </div>
+
+      <div className="space-y-1.5 sm:col-span-2">
+        <Label htmlFor={`${idPrefix}-default-cost-rate`} className="text-xs">
+          {t('defaultCostRateLabel')} ({draft.budgetCurrency})
+        </Label>
+        <Input
+          id={`${idPrefix}-default-cost-rate`}
+          type="text"
+          inputMode="decimal"
+          disabled={disabled}
+          placeholder={t('defaultCostRatePlaceholder')}
+          value={draft.defaultHourlyCostRate ?? ''}
+          aria-invalid={costRateError}
+          aria-describedby={costRateError ? `${idPrefix}-cost-rate-error` : undefined}
+          className="min-h-11 tabular-nums"
+          onChange={(e) => onChange({ ...draft, defaultHourlyCostRate: e.target.value })}
+          data-testid="project-budget-cost-rate-input"
+        />
+        <p className="text-xs text-muted-foreground">{t('defaultCostRateHint')}</p>
+        {costRateError && (
+          <p id={`${idPrefix}-cost-rate-error`} className="text-xs text-destructive">
+            {t('invalidCostRateError')}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
-function draftFromSummary(summary: ProjectBudgetSummary | undefined): ProjectBudgetDraft {
+function draftFromSummary(
+  summary: ProjectBudgetSummary | undefined,
+  defaultHourlyCostRate?: string | null,
+): ProjectBudgetDraft {
   return {
     billingMode: summary?.billingMode ?? '',
     budgetCurrency: summary?.currency ?? 'VND',
     budgetAmount: summary?.budgetAmount ?? '',
     budgetHours: summary?.budgetHours ?? '',
+    defaultHourlyCostRate: defaultHourlyCostRate ?? '',
   };
 }
 
@@ -455,21 +651,27 @@ export function ProjectBudgetSection({
   slug,
   timeZone,
   summary,
+  marginSummary,
+  defaultHourlyCostRate,
   canManage,
 }: {
   projectId: string;
   slug?: string | undefined;
   timeZone?: string | undefined;
   summary: ProjectBudgetSummary | undefined;
+  marginSummary?: ProjectMarginSummary | undefined;
+  defaultHourlyCostRate?: string | null | undefined;
   canManage: boolean;
 }) {
   const t = useTranslations('projects.budget');
   const idPrefix = useId();
+  const resolvedDefaultCostRate = defaultHourlyCostRate ?? marginSummary?.defaultHourlyCostRate ?? null;
   const [editing, setEditing] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
-  const [draft, setDraft] = useState<ProjectBudgetDraft>(() => draftFromSummary(summary));
+  const [draft, setDraft] = useState<ProjectBudgetDraft>(() => draftFromSummary(summary, resolvedDefaultCostRate));
   const [amountError, setAmountError] = useState(false);
   const [hoursError, setHoursError] = useState(false);
+  const [costRateError, setCostRateError] = useState(false);
 
   const updateBudget = useMutation(
     orpc.projects.update.mutationOptions({
@@ -481,9 +683,10 @@ export function ProjectBudgetSection({
   );
 
   const openEditor = () => {
-    setDraft(draftFromSummary(summary));
+    setDraft(draftFromSummary(summary, resolvedDefaultCostRate));
     setAmountError(false);
     setHoursError(false);
+    setCostRateError(false);
     updateBudget.reset();
     setEditing(true);
   };
@@ -493,16 +696,20 @@ export function ProjectBudgetSection({
     if (!canManage || updateBudget.isPending) return;
     const validAmount = isValidBudgetAmountInput(draft.budgetAmount);
     const validHours = isValidBudgetHoursInput(draft.budgetHours);
+    const validCostRate = isValidBudgetCostRateInput(draft.defaultHourlyCostRate ?? '');
     setAmountError(!validAmount);
     setHoursError(!validHours);
-    if (!validAmount || !validHours) return;
+    setCostRateError(!validCostRate);
+    if (!validAmount || !validHours || !validCostRate) return;
 
+    const costTrimmed = (draft.defaultHourlyCostRate ?? '').trim();
     updateBudget.mutate({
       projectId,
       billingMode: draft.billingMode === '' ? null : draft.billingMode,
       budgetCurrency: draft.budgetCurrency,
       budgetAmount: draft.budgetAmount.trim() === '' ? null : draft.budgetAmount.trim(),
       budgetHours: draft.budgetHours.trim() === '' ? null : draft.budgetHours.trim(),
+      defaultHourlyCostRate: costTrimmed === '' ? null : costTrimmed,
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -533,10 +740,14 @@ export function ProjectBudgetSection({
             disabled={updateBudget.isPending}
             amountError={amountError}
             hoursError={hoursError}
+            costRateError={costRateError}
             onChange={(next) => {
               setDraft(next);
               if (amountError && isValidBudgetAmountInput(next.budgetAmount)) setAmountError(false);
               if (hoursError && isValidBudgetHoursInput(next.budgetHours)) setHoursError(false);
+              if (costRateError && isValidBudgetCostRateInput(next.defaultHourlyCostRate ?? '')) {
+                setCostRateError(false);
+              }
             }}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -572,16 +783,17 @@ export function ProjectBudgetSection({
     );
   }
 
-  if (summary?.hasBudget) {
+  if (summary && (summary.hasBudget || marginSummary?.hasCostData)) {
     return (
       <div className="space-y-3">
         <ProjectBudgetCard
           summary={summary}
+          marginSummary={marginSummary}
           canManage={canManage}
           onEdit={canManage ? openEditor : undefined}
-          onOpenVyBrief={() => setBriefOpen(true)}
+          onOpenVyBrief={summary.hasBudget ? () => setBriefOpen(true) : undefined}
         />
-        {summary.billingMode === 'retainer' && (
+        {summary.hasBudget && summary.billingMode === 'retainer' && (
           <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
         )}
         {briefOpen && (

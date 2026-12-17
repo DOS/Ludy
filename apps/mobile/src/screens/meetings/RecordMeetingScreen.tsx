@@ -40,6 +40,7 @@ import {
   Body,
   CheckboxRow,
   ChoiceChip,
+  LinkButton,
   PrimaryButton,
   SecondaryButton,
   SectionHeading,
@@ -55,6 +56,7 @@ import {
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingVisibility,
+  type RecordMeetingPrefill,
 } from './model.ts';
 import {
   allowedConsentMethodsForPolicy,
@@ -72,6 +74,7 @@ import {
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
+  resolveRecordPrefillDraft,
   summaryTemplateLabelKey,
   validatePreRecordingConsent,
   type BuiltInSummaryTemplate,
@@ -97,6 +100,8 @@ export interface RecordMeetingScreenProps {
   userId: string | null;
   locale: Locale;
   isReadOnly?: boolean;
+  initialPrefill?: RecordMeetingPrefill | null;
+  onInitialPrefillConsumed?: () => void;
   onBack: () => void;
   onRecordingUploaded?: () => void;
   recorderPort?: AudioRecorderPort;
@@ -251,7 +256,29 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     backgroundEnabled: false,
   });
 
-  const [title, setTitle] = useState('');
+  const initialActive = activeStore.get();
+  const initialActiveHere =
+    initialActive && recordingBelongsTo(initialActive, { serverUrl, orgSlug, userId })
+      ? initialActive
+      : null;
+  const [title, setTitle] = useState(() =>
+    resolveRecordPrefillDraft({
+      hasActiveRecording: initialActive !== null,
+      isRecorderBusy: false,
+      currentTitle: initialActiveHere?.title ?? '',
+      currentAgendaId: initialActiveHere?.agendaId ?? null,
+      prefill: props.initialPrefill,
+    }).title,
+  );
+  const [pendingAgendaId, setPendingAgendaId] = useState<string | null>(() =>
+    resolveRecordPrefillDraft({
+      hasActiveRecording: initialActive !== null,
+      isRecorderBusy: false,
+      currentTitle: initialActiveHere?.title ?? '',
+      currentAgendaId: initialActiveHere?.agendaId ?? null,
+      prefill: props.initialPrefill,
+    }).agendaId,
+  );
   const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>(DEFAULT_SUMMARY_TEMPLATE);
@@ -298,6 +325,57 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const uploadedIdsRef = useRef<Set<string>>(new Set());
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const titleDirtyRef = useRef(false);
+  const pendingAgendaIdRef = useRef(pendingAgendaId);
+  pendingAgendaIdRef.current = pendingAgendaId;
+  const lastHandledPrefillRef = useRef<RecordMeetingPrefill | null | undefined>(props.initialPrefill);
+  const consumedPrefillRef = useRef<RecordMeetingPrefill | null>(null);
+  const tenantScopeKey = `${serverUrl}|${orgSlug}|${userId ?? ''}`;
+  const prevTenantScopeRef = useRef(tenantScopeKey);
+
+  useEffect(() => {
+    if (prevTenantScopeRef.current !== tenantScopeKey) {
+      prevTenantScopeRef.current = tenantScopeKey;
+      if (activeStore.get() === null) {
+        titleDirtyRef.current = false;
+        setTitle('');
+        setPendingAgendaId(null);
+      }
+    }
+  }, [tenantScopeKey, activeStore]);
+
+  useEffect(() => {
+    if (!props.initialPrefill) {
+      return;
+    }
+    if (lastHandledPrefillRef.current !== props.initialPrefill) {
+      lastHandledPrefillRef.current = props.initialPrefill;
+      if (!titleDirtyRef.current) {
+        const hasLive = activeStore.get() !== null;
+        const isBusy =
+          recorderStatus.state === 'recording' ||
+          recorderStatus.state === 'paused' ||
+          busyAction !== null;
+        const resolved = resolveRecordPrefillDraft({
+          hasActiveRecording: hasLive,
+          isRecorderBusy: isBusy,
+          currentTitle: titleRef.current,
+          currentAgendaId: pendingAgendaIdRef.current,
+          prefill: props.initialPrefill,
+        });
+        if (resolved.applied) {
+          setTitle(resolved.title);
+          setPendingAgendaId(resolved.agendaId);
+        }
+      }
+    }
+    if (consumedPrefillRef.current !== props.initialPrefill) {
+      consumedPrefillRef.current = props.initialPrefill;
+      props.onInitialPrefillConsumed?.();
+    }
+  }, [props.initialPrefill, props.onInitialPrefillConsumed, activeStore, recorderStatus.state, busyAction]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
@@ -553,6 +631,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         consentPolicy,
         projectId: effectiveProjectId,
         partyId: effectivePartyId,
+        agendaId: pendingAgendaId,
         pendingNotes: [],
       });
       setNoteDraft('');
@@ -577,6 +656,18 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  function resetFormAfterSave() {
+    titleDirtyRef.current = false;
+    setTitle('');
+    setPendingAgendaId(null);
+    setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
+    setSelectedProjectId(null);
+    setSelectedPartyId(null);
+    setConsentConfirmed(false);
+    setNoteDraft('');
+    setNoteError(null);
   }
 
   async function handleStopAndSave() {
@@ -606,6 +697,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
+        setPendingAgendaId(null);
         setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
         return;
       }
@@ -634,13 +726,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      setTitle('');
-      setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
-      setSelectedProjectId(null);
-      setSelectedPartyId(null);
-      setConsentConfirmed(false);
-      setNoteDraft('');
-      setNoteError(null);
+      resetFormAfterSave();
       setFeedback({
         tone: 'info',
         text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
@@ -659,6 +745,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       if (enqueued.ok) {
         heldStore.clear();
         setConfirmingDiscard(false);
+        resetFormAfterSave();
         setFeedback({
           tone: 'info',
           text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
@@ -681,9 +768,13 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setConfirmingDiscard(true);
       return;
     }
+    const discardedAgendaId = heldRecording.meta.agendaId ?? null;
     const uri = heldRecording.asset.uri;
     heldStore.clear();
     setConfirmingDiscard(false);
+    if (discardedAgendaId && pendingAgendaIdRef.current === discardedAgendaId) {
+      setPendingAgendaId(null);
+    }
     if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
   }
 
@@ -713,6 +804,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           role,
           projectId: meta.projectId ?? null,
           partyId: meta.partyId ?? null,
+          agendaId: meta.agendaId ?? null,
           pendingNotes: meta.pendingNotes ?? [],
           asset,
         },
@@ -958,6 +1050,20 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
           <SectionHeading>{t('meetings.record.consentHeading')}</SectionHeading>
 
+          {pendingAgendaId ? (
+            <View style={{ gap: 6 }}>
+              <Banner tone="info">
+                <Body tone="muted">{t('meetings.record.linkedAgendaBanner')}</Body>
+              </Banner>
+              {activeMetaHere === null && busyAction === null ? (
+                <LinkButton
+                  label={t('meetings.record.unlinkAgendaButton')}
+                  onPress={() => setPendingAgendaId(null)}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
           <View style={{ gap: 6 }}>
             <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
               {t('meetings.record.meetingTitleLabel')}
@@ -965,7 +1071,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             <TextInput
               accessibilityLabel={t('meetings.record.meetingTitleLabel')}
               value={title}
-              onChangeText={setTitle}
+              onChangeText={(nextTitle) => {
+                titleDirtyRef.current = true;
+                setTitle(nextTitle);
+              }}
               maxLength={MEETING_TITLE_MAX}
               placeholder={t('meetings.record.meetingTitlePlaceholder')}
               placeholderTextColor={palette.muted}
@@ -1196,6 +1305,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                 {errText ? (
                   <Banner tone="danger">
                     <Body tone="danger">{errText}</Body>
+                  </Banner>
+                ) : null}
+
+                {item.status === 'uploaded' && item.agendaLinkFailed ? (
+                  <Banner tone="warn">
+                    <Body tone="warning">{t('meetings.record.agendaLinkSkipped')}</Body>
                   </Banner>
                 ) : null}
 

@@ -1,4 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
+import { type FinanceBooksHealthResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -127,7 +128,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -371,6 +372,10 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import {
+  crmEnrichmentSignatureAi,
+  runCrmEnrichmentSignatureRefinement,
+} from './crm-enrichment-signature.ts';
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
@@ -384,6 +389,10 @@ import {
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
+import {
+  prepareProjectMetaFieldSchemaSuggestions,
+  projectMetaFieldsAi,
+} from './project-meta-fields-ai.ts';
 import {
   prepareProjectCommsBlockerSummary,
   prepareProjectCommsDecisionNoteDraft,
@@ -1632,6 +1641,13 @@ export function createRpcHandler(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
     drafts,
   );
+  // Dy's opt-in bounded email-signature, quote, and booking enrichment extractor (#9547): shares drafts' rate budget.
+  const crmEnrichmentSignatureCoworker = crmEnrichmentSignatureAi(
+    conversationReader?.extractEnrichmentSignature
+      ? { extractEnrichmentSignature: conversationReader.extractEnrichmentSignature.bind(conversationReader) }
+      : null,
+    drafts,
+  );
   // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
   const pipelineInsightsCoworker = pipelineInsightsAi(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
@@ -1684,6 +1700,12 @@ export function createRpcHandler(
             ? { projectCustomFieldFillSuggest: conversationReader.projectCustomFieldFillSuggest.bind(conversationReader) }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const projectMetaFieldsCoworker = projectMetaFieldsAi(
+    conversationReader?.projectMetaFieldSchemaSuggest
+      ? { projectMetaFieldSchemaSuggest: conversationReader.projectMetaFieldSchemaSuggest.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -4217,6 +4239,7 @@ export function createRpcHandler(
       ),
       acceptSummary: os.notes.acceptSummary.handler(notesCommand('notes.note.accept_summary')),
       starterTemplates: os.notes.starterTemplates.handler(notesQuery('notes.template.starters')),
+      installSopPack: os.notes.installSopPack.handler(notesCommand('notes.note.install_sop_pack')),
       templates: {
         list: os.notes.templates.list.handler(notesQuery('notes.template.list')),
         create: os.notes.templates.create.handler(notesCommand('notes.template.create')),
@@ -4916,10 +4939,17 @@ export function createRpcHandler(
         ),
         bookings: os.crm.deals.bookings.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.bookings', input, { actor, orgId }))),
         conversations: os.crm.deals.conversations.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.conversations', input, { actor, orgId }))),
+        timeline: os.crm.deals.timeline.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.timeline', input, { actor, orgId }))),
         create: os.crm.deals.create.handler(crmCommand('crm.deal.create')),
         update: os.crm.deals.update.handler(crmCommand('crm.deal.update')),
         move: os.crm.deals.move.handler(crmCommand('crm.deal.move')),
         delete: os.crm.deals.delete.handler(crmCommand('crm.deal.delete')),
+      },
+      activities: {
+        byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
+        create: os.crm.activities.create.handler(crmCommand('crm.activity.create')),
+        update: os.crm.activities.update.handler(crmCommand('crm.activity.update')),
+        delete: os.crm.activities.delete.handler(crmCommand('crm.activity.delete')),
       },
       // The stale-deal rule's next steps (#2381): read them, mark them done or snooze them; the rule itself runs in the worker.
       nextSteps: {
@@ -5228,6 +5258,18 @@ export function createRpcHandler(
               runtime,
               adapter: getPartyTaxLookupAdapter(runtime),
               defaultLimiter: defaultTaxLookupLimiter,
+              signatureAi: crmEnrichmentSignatureCoworker,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        signatureRefine: os.crm.enrichment.signatureRefine.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmEnrichmentSignatureRefinement({
+              ai: crmEnrichmentSignatureCoworker,
+              runtime,
               orgId,
               actor,
               input,
@@ -7183,6 +7225,28 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
+    financeDocumentRequests: {
+      create: os.financeDocumentRequests.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.create', input, { actor, orgId })),
+      ),
+      cancel: os.financeDocumentRequests.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.cancel', input, { actor, orgId })),
+      ),
+      remind: os.financeDocumentRequests.remind.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.remind', input, { actor, orgId })),
+      ),
+      list: os.financeDocumentRequests.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.document_request.list', input, { actor, orgId })),
+      ),
+      byBankLines: os.financeDocumentRequests.byBankLines.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.document_request.by_bank_lines', input, { actor, orgId })),
+      ),
+    },
+    journalVoucher: {
+      prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.journal_voucher.prepare', input, { actor, orgId })),
+      ),
+    },
     journal: {
       list: os.journal.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.list', input, { actor, orgId })),
@@ -7362,6 +7426,9 @@ export function createRpcHandler(
     // The three money tiles on Home (#4785): finance.home_money answers `available: false` for a member who may not see the org's money totals.
     financeHomeMoney: {
       get: os.financeHomeMoney.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceHomeMoney>('finance.home_money', input, { actor, orgId }))),
+    },
+    financeBooksHealth: {
+      summary: os.financeBooksHealth.summary.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceBooksHealthResult>('finance.books_health.summary', input, { actor, orgId }))),
     },
     financeOverview: {
       get: os.financeOverview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceOverview>('finance.overview', input, { actor, orgId }))),
@@ -10684,7 +10751,14 @@ export function createRpcHandler(
       ),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
-          const source = await runtime.query<ProjectWeeklyStatusSource>('projects.weekly_status_source', { projectId: input.projectId }, { actor, orgId });
+          const source = await runtime.query<ProjectWeeklyStatusSource>(
+            'projects.weekly_status_source',
+            {
+              projectId: input.projectId,
+              ...(input.audience ? { audience: input.audience } : {}),
+            },
+            { actor, orgId },
+          );
           return prepareProjectWeeklyStatus(projectWeeklyStatusCoworker, orgId, actor.userId, source, input.language ?? 'vi');
         }),
       ),
@@ -11065,6 +11139,30 @@ export function createRpcHandler(
           }),
         ),
       },
+      metaFields: {
+        list: os.projects.metaFields.list.handler(projectsQuery('projects.meta_field.list')),
+        create: os.projects.metaFields.create.handler(projectsCommand('projects.meta_field.create')),
+        update: os.projects.metaFields.update.handler(projectsCommand('projects.meta_field.update')),
+        archive: os.projects.metaFields.archive.handler(projectsCommand('projects.meta_field.archive')),
+        reorder: os.projects.metaFields.reorder.handler(projectsCommand('projects.meta_field.reorder')),
+        setValue: os.projects.metaFields.setValue.handler(projectsCommand('projects.meta_field.set_value')),
+        suggestSchema: os.projects.metaFields.suggestSchema.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectMetaFieldsAiSchemaSource>(
+              'projects.meta_field.ai_schema_source',
+              {},
+              { actor, orgId },
+            );
+            return prepareProjectMetaFieldSchemaSuggestions(
+              projectMetaFieldsCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
       settings: {
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
         goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
@@ -11248,6 +11346,12 @@ export function createRpcHandler(
       markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
       unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
       retainerRollover: os.projects.retainerRollover.handler(projectsQuery('projects.budget.retainer_rollover')),
+      expenses: {
+        list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),
+        create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
+        update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
+        delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+      },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectBudgetHealthInputsSource>(

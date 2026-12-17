@@ -24,6 +24,7 @@ export interface ActiveRecordingSessionMeta {
   consentPolicy: MeetingConsentPolicy;
   projectId?: string | null;
   partyId?: string | null;
+  agendaId?: string | null;
   pendingNotes?: PendingRecordingNote[];
 }
 

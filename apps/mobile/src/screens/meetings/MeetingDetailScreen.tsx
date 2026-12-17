@@ -2,7 +2,7 @@
 // Mobile meeting detail screen: published minutes (summary, decisions, action items), AI-off and tainted-draft notices, and explicit one-tap action-item acceptance (issue #4889, Slice 3a).
 
 import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,6 +13,7 @@ import {
   type ScrollViewInstance,
   Share,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { normalizeServerUrl } from '../../config.ts';
@@ -41,27 +42,43 @@ import { isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   acceptCleanMeetingActionItems,
   acceptMeetingActionItem,
+  createMeetingActionItem,
+  deleteMeetingActionItem,
+  editMeetingActionItem,
   loadMeetingDetail,
+  loadMeetingOrgMembers,
   loadMeetingTranscript,
+  renameMeetingTitle,
   type LoadedMeetingDetail,
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
+import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import {
+  actionItemAssigneeSignature,
+  attendeeOptionIds,
+  buildActionItemCreatePayload,
+  buildActionItemEditPayload,
   buildMeetingWebPath,
   buildTranscriptContentSignature,
   buildTranscriptWindow,
+  canCreateActionItem,
+  canDeleteActionItem,
+  canEditActionItem,
+  canRenameMeeting,
   canRenameMeetingSpeaker,
   canShowMeetingAskVy,
   canShowMeetingAudioPlayer,
   clearRevokedMeetingsQueries,
   collectDistinctSpeakerLabels,
   countSpeakerLines,
+  evictDeletedMeetingQueries,
   evictNotFoundMeetingQueries,
   findActiveSegmentIndex,
   findNearestTranscriptSegmentIndex,
@@ -70,23 +87,33 @@ import {
   formatMeetingDuration,
   formatPublishedMinutesForShare,
   formatTranscriptClock,
+  ITEMS_PER_MEETING_MAX,
+  MEETING_TITLE_MAX,
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   resolveActionItemAcceptState,
+  resolveActionItemEditReload,
   resolveCitationJumpAction,
   resolveFocusedSegmentId,
   resolveMeetingMinutesView,
+  resolveNextSelectedSeatId,
   safeMeetingErrorKey,
   selectCleanActionItems,
+  shouldCloseMeetingEditors,
   splitMatchedSnippetParts,
   TRANSCRIPT_WINDOW_STEP,
+  updateMeetingTitleInCaches,
   updateTranscriptSearchSpeakerCache,
+  validateMeetingRenameTitle,
+  type ActionItemEditBaseline,
+  type ActionItemEditDraft,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingDetail,
   type MeetingListItem,
   type MeetingResults,
   type MeetingTranscript,
+  type OrgMemberSummary,
 } from './model.ts';
 
 interface MeetingDetailScreenProps {
@@ -104,36 +131,281 @@ interface MeetingDetailScreenProps {
   isReadOnly?: boolean;
   onBack: () => void;
   onMeetingNotFound?: (meetingId: string) => void;
+  onMeetingRenamed?: (meetingId: string, title: string) => void;
   sharePort?: SharePort;
   audioPlayerPort?: MeetingAudioPlayerPort;
 }
 
+type ActionItemEditSubmitOutcome =
+  | { ok: true }
+  | { ok: false; conflict: boolean; lockedOut: boolean; message: string };
+
 function ActionItemCard(props: {
   item: MeetingActionItem;
+  isRecorder: boolean;
   role: OrgRole;
   locale: Locale;
   isReadOnly: boolean;
+  isSessionReadOnly: boolean;
   chartPositions: readonly ChartPosition[];
+  readers: readonly string[];
+  recorderUserId: string | null;
+  orgMembers: readonly OrgMemberSummary[];
   busy: boolean;
+  deleting: boolean;
+  bulkLocked: boolean;
+  forceCloseSignal: number;
   feedback: { tone: 'info' | 'danger'; text: string } | null;
   onAccept: (item: MeetingActionItem, positionId: string | null) => void;
+  onEditSubmit: (
+    item: MeetingActionItem,
+    baseline: ActionItemEditBaseline,
+    draft: ActionItemEditDraft,
+  ) => Promise<ActionItemEditSubmitOutcome>;
+  onReloadLatest: () => Promise<MeetingResults | null>;
+  onDeletePress: (item: MeetingActionItem) => void;
+  onEditingStateChange: (itemId: string, active: boolean) => void;
   onSeekTo?: (seconds: number) => void;
 }) {
-  const { item, role, locale, isReadOnly, chartPositions, busy, feedback, onAccept, onSeekTo } = props;
+  const {
+    item,
+    isRecorder,
+    role,
+    locale,
+    isReadOnly,
+    isSessionReadOnly,
+    chartPositions,
+    readers,
+    recorderUserId,
+    orgMembers,
+    busy,
+    deleting,
+    bulkLocked,
+    forceCloseSignal,
+    feedback,
+    onAccept,
+    onEditSubmit,
+    onReloadLatest,
+    onDeletePress,
+    onEditingStateChange,
+    onSeekTo,
+  } = props;
   const palette = usePalette();
   const state = useMemo(
     () => resolveActionItemAcceptState(item, { role, chartPositions }),
     [item, role, chartPositions],
   );
+  const assigneeSig = useMemo(() => actionItemAssigneeSignature(item), [item]);
+  const prevAssigneeSigRef = useRef(assigneeSig);
   const [selectedSeatId, setSelectedSeatId] = useState<string | null>(state.preselectedSeatId);
 
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(item.title);
+  const [editWho, setEditWho] = useState(item.who);
+  const [editWhoUserId, setEditWhoUserId] = useState<string | null>(item.whoUserId);
+  const [editWhen, setEditWhen] = useState(item.when);
+  const [editWhenDate, setEditWhenDate] = useState(item.whenDate ?? '');
+  const [editBaseline, setEditBaseline] = useState<ActionItemEditBaseline>(() => ({
+    title: item.title,
+    who: item.who,
+    whoUserId: item.whoUserId,
+    when: item.when,
+    whenDate: item.whenDate,
+    basedOn: item.updatedAt,
+  }));
+  const [editConflict, setEditConflict] = useState(false);
+  const [editLockedOut, setEditLockedOut] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [reloadingEdit, setReloadingEdit] = useState(false);
+  const [editErrorText, setEditErrorText] = useState<string | null>(null);
+  const editSeqRef = useRef(0);
+  const prevForceCloseRef = useRef(forceCloseSignal);
+
   useEffect(() => {
-    setSelectedSeatId((prev) => {
-      if (state.preselectedSeatId) return state.preselectedSeatId;
-      if (prev && state.selectableSeats.some((s) => s.id === prev)) return prev;
-      return null;
+    const assigneeChanged = prevAssigneeSigRef.current !== assigneeSig;
+    prevAssigneeSigRef.current = assigneeSig;
+    setSelectedSeatId((prev) =>
+      resolveNextSelectedSeatId({
+        previousSeatId: prev,
+        assigneeChanged,
+        acceptState: state,
+      }),
+    );
+  }, [assigneeSig, state]);
+
+  useEffect(() => {
+    if (prevForceCloseRef.current === forceCloseSignal) return;
+    prevForceCloseRef.current = forceCloseSignal;
+    editSeqRef.current += 1;
+    setEditing(false);
+    setEditConflict(false);
+    setEditLockedOut(false);
+    setSavingEdit(false);
+    setReloadingEdit(false);
+    setEditErrorText(null);
+  }, [forceCloseSignal]);
+
+  const editable = canEditActionItem({
+    isRecorder,
+    role,
+    stage: item.stage,
+    status: item.status,
+    isReadOnly: isSessionReadOnly,
+  });
+  const canStartEdit = editable && !isReadOnly;
+  const deletable = canDeleteActionItem({
+    isRecorder,
+    role,
+    stage: item.stage,
+    status: item.status,
+    isReadOnly,
+  });
+  const effectiveLockedOut = editLockedOut || (editing && !editable);
+
+  const isInlineEditActive = (editing && !effectiveLockedOut) || savingEdit || reloadingEdit;
+  useEffect(() => {
+    onEditingStateChange(item.id, isInlineEditActive);
+  }, [item.id, isInlineEditActive, onEditingStateChange]);
+
+  useEffect(() => () => onEditingStateChange(item.id, false), [item.id, onEditingStateChange]);
+
+  const editAttendeeOptions = useMemo(
+    () =>
+      attendeeOptionIds(
+        readers,
+        recorderUserId,
+        editing ? editBaseline.whoUserId : item.whoUserId,
+      ),
+    [readers, recorderUserId, editing, editBaseline.whoUserId, item.whoUserId],
+  );
+
+  function handleStartEdit() {
+    if (!canStartEdit || busy || deleting || bulkLocked) return;
+    editSeqRef.current += 1;
+    setEditTitle(item.title);
+    setEditWho(item.who);
+    setEditWhoUserId(item.whoUserId);
+    setEditWhen(item.when);
+    setEditWhenDate(item.whenDate ?? '');
+    setEditBaseline({
+      title: item.title,
+      who: item.who,
+      whoUserId: item.whoUserId,
+      when: item.when,
+      whenDate: item.whenDate,
+      basedOn: item.updatedAt,
     });
-  }, [state.preselectedSeatId, state.selectableSeats]);
+    setEditConflict(false);
+    setEditLockedOut(false);
+    setSavingEdit(false);
+    setReloadingEdit(false);
+    setEditErrorText(null);
+    setEditing(true);
+  }
+
+  function handleCancelEdit() {
+    if (savingEdit || reloadingEdit) return;
+    editSeqRef.current += 1;
+    setEditing(false);
+    setEditConflict(false);
+    setEditLockedOut(false);
+    setEditErrorText(null);
+  }
+
+  async function handleSubmitEdit() {
+    if (savingEdit || reloadingEdit || isSessionReadOnly || !editable || editConflict || editLockedOut) {
+      return;
+    }
+    const draft: ActionItemEditDraft = {
+      title: editTitle,
+      who: editWho,
+      whoUserId: editWhoUserId,
+      when: editWhen,
+      whenDate: editWhenDate,
+    };
+    const built = buildActionItemEditPayload({
+      itemId: item.id,
+      baseline: editBaseline,
+      draft,
+    });
+    if (!built.ok) {
+      setEditErrorText(actionItemFormErrorText(built.reason));
+      return;
+    }
+    if (!built.payload) {
+      setEditing(false);
+      setEditErrorText(null);
+      return;
+    }
+
+    const seq = ++editSeqRef.current;
+    setSavingEdit(true);
+    setEditErrorText(null);
+    try {
+      const outcome = await onEditSubmit(item, editBaseline, draft);
+      if (editSeqRef.current !== seq) return;
+      if (!outcome.ok) {
+        setEditConflict(outcome.conflict);
+        setEditLockedOut(outcome.lockedOut);
+        setEditErrorText(outcome.message);
+        return;
+      }
+      setEditConflict(false);
+      setEditLockedOut(false);
+      setEditErrorText(null);
+      setEditing(false);
+    } finally {
+      if (editSeqRef.current === seq) {
+        setSavingEdit(false);
+      }
+    }
+  }
+
+  async function handleReloadLatest() {
+    if (savingEdit || reloadingEdit || isSessionReadOnly) return;
+    const seq = ++editSeqRef.current;
+    setReloadingEdit(true);
+    try {
+      const refreshedResults = await onReloadLatest();
+      if (editSeqRef.current !== seq) return;
+      const resolved = resolveActionItemEditReload({
+        refreshedResults,
+        itemId: item.id,
+        isRecorder,
+        role,
+        isReadOnly: isSessionReadOnly,
+      });
+      if (resolved.kind === 'preserve-transient-error') {
+        setEditErrorText(t('meetings.detail.actionItem.reloadError'));
+        return;
+      }
+      if (resolved.kind === 'missing-on-server') {
+        setEditConflict(false);
+        setEditLockedOut(true);
+        setEditErrorText(t('meetings.detail.actionItem.error.deletedOnServer'));
+        return;
+      }
+      if (resolved.kind === 'locked') {
+        setEditConflict(false);
+        setEditLockedOut(true);
+        setEditErrorText(t('meetings.detail.actionItem.error.locked'));
+        return;
+      }
+      setEditTitle(resolved.draft.title);
+      setEditWho(resolved.draft.who);
+      setEditWhoUserId(resolved.draft.whoUserId);
+      setEditWhen(resolved.draft.when);
+      setEditWhenDate(resolved.draft.whenDate);
+      setEditBaseline(resolved.baseline);
+      setEditConflict(false);
+      setEditLockedOut(false);
+      setEditErrorText(null);
+    } finally {
+      if (editSeqRef.current === seq) {
+        setReloadingEdit(false);
+      }
+    }
+  }
 
   const clockLabel = formatTranscriptClock(item.transcriptSeconds);
   const seekTargetSeconds =
@@ -145,6 +417,12 @@ function ActionItemCard(props: {
     state.preselectedSeatId
       ? state.offeredSeats.find((s) => s.id === state.preselectedSeatId) ?? null
       : null;
+  const effectiveEditError =
+    editLockedOut
+      ? (editErrorText ?? t('meetings.detail.actionItem.error.locked'))
+      : editing && !editable
+        ? t('meetings.detail.actionItem.error.locked')
+        : editErrorText;
 
   return (
     <View
@@ -197,95 +475,167 @@ function ActionItemCard(props: {
         </View>
       </View>
 
-      <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+      {editing ? (
+        <ActionItemForm
+          mode="edit"
+          title={editTitle}
+          who={editWho}
+          whoUserId={editWhoUserId}
+          when={editWhen}
+          whenDate={editWhenDate}
+          attendeeOptions={editAttendeeOptions}
+          orgMembers={orgMembers}
+          busy={savingEdit}
+          reloading={reloadingEdit}
+          isReadOnly={isSessionReadOnly}
+          showReload={editConflict && editable && !effectiveLockedOut}
+          lockedOut={effectiveLockedOut}
+          errorText={effectiveEditError}
+          onChangeTitle={(val) => {
+            setEditTitle(val);
+            if (!editConflict) setEditErrorText(null);
+          }}
+          onChangeWho={(val) => {
+            setEditWho(val);
+            if (!editConflict) setEditErrorText(null);
+          }}
+          onChangeWhoUserId={(val) => {
+            setEditWhoUserId(val);
+            if (!editConflict) setEditErrorText(null);
+          }}
+          onChangeWhen={(val) => {
+            setEditWhen(val);
+            if (!editConflict) setEditErrorText(null);
+          }}
+          onChangeWhenDate={(val) => {
+            setEditWhenDate(val);
+            if (!editConflict) setEditErrorText(null);
+          }}
+          onSubmit={() => void handleSubmitEdit()}
+          onCancel={handleCancelEdit}
+          onReloadLatest={() => void handleReloadLatest()}
+        />
+      ) : (
+        <>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
 
-      {item.who.trim() ? (
-        <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.detail.whoLabel', { who: item.who.trim() })}
-        </Text>
-      ) : null}
-
-      {dueLabel ? (
-        <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.detail.whenLabel', { when: dueLabel })}
-        </Text>
-      ) : null}
-
-      {item.flags.includes('contact_in_title') || item.flags.includes('asked_aloud') ? (
-        <View style={styles.actionsRow}>
-          {item.flags.includes('contact_in_title') ? (
-            <Badge label={t('meetings.detail.flagContact')} tone="warn" />
+          {item.who.trim() ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('meetings.detail.whoLabel', { who: item.who.trim() })}
+            </Text>
           ) : null}
-          {item.flags.includes('asked_aloud') ? (
-            <Badge label={t('meetings.detail.flagAskedAloud')} tone="info" />
-          ) : null}
-        </View>
-      ) : null}
 
-      {!state.isAccepted ? (
-        !state.canAcceptRole ? (
-          <Body tone="muted">{t('meetings.detail.viewerReadOnly')}</Body>
-        ) : isReadOnly ? (
-          <Body tone="muted">{t('meetings.detail.offlineReadOnly')}</Body>
-        ) : (
-          <View style={{ gap: 8, marginTop: 4 }}>
-            {preselectedSeat ? (
-              <Text style={[styles.meta, { color: palette.text }]}>
-                {t('meetings.detail.seatLabel', { seat: preselectedSeat.title })}
-              </Text>
-            ) : state.selectableSeats.length > 0 ? (
-              <View style={{ gap: 6 }}>
-                <Text style={[styles.meta, { color: palette.muted }]}>{t('meetings.detail.pickSeatHint')}</Text>
-                <View style={styles.actionsRow}>
-                  {state.selectableSeats.map((seat) => {
-                    const selected = selectedSeatId === seat.id;
-                    return (
-                      <Pressable
-                        key={seat.id}
-                        accessibilityRole="button"
-                        accessibilityLabel={seat.title}
-                        accessibilityState={{ selected }}
-                        onPress={() => setSelectedSeatId(seat.id)}
-                        style={{
-                          minHeight: 48,
-                          minWidth: 48,
-                          borderRadius: 10,
-                          borderWidth: 1,
-                          borderColor: selected ? palette.primary : palette.border,
-                          backgroundColor: selected ? palette.primary : palette.background,
-                          paddingHorizontal: 12,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 14,
-                            fontWeight: '600',
-                            color: selected ? palette.primaryText : palette.text,
-                          }}
-                        >
-                          {seat.title}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+          {dueLabel ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('meetings.detail.whenLabel', { when: dueLabel })}
+            </Text>
+          ) : null}
+
+          {item.flags.includes('contact_in_title') || item.flags.includes('asked_aloud') ? (
+            <View style={styles.actionsRow}>
+              {item.flags.includes('contact_in_title') ? (
+                <Badge label={t('meetings.detail.flagContact')} tone="warn" />
+              ) : null}
+              {item.flags.includes('asked_aloud') ? (
+                <Badge label={t('meetings.detail.flagAskedAloud')} tone="info" />
+              ) : null}
+            </View>
+          ) : null}
+
+          {!state.isAccepted ? (
+            !state.canAcceptRole ? (
+              <Body tone="muted">{t('meetings.detail.viewerReadOnly')}</Body>
+            ) : isReadOnly ? (
+              <Body tone="muted">{t('meetings.detail.offlineReadOnly')}</Body>
             ) : (
-              <Body tone="muted">{t('meetings.detail.noSeatAvailable')}</Body>
-            )}
+              <View style={{ gap: 8, marginTop: 4 }}>
+                {preselectedSeat ? (
+                  <Text style={[styles.meta, { color: palette.text }]}>
+                    {t('meetings.detail.seatLabel', { seat: preselectedSeat.title })}
+                  </Text>
+                ) : state.selectableSeats.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.meta, { color: palette.muted }]}>{t('meetings.detail.pickSeatHint')}</Text>
+                    <View style={styles.actionsRow}>
+                      {state.selectableSeats.map((seat) => {
+                        const selected = selectedSeatId === seat.id;
+                        return (
+                          <Pressable
+                            key={seat.id}
+                            accessibilityRole="button"
+                            accessibilityLabel={seat.title}
+                            accessibilityState={{ selected }}
+                            disabled={busy || deleting || bulkLocked}
+                            onPress={() => setSelectedSeatId(seat.id)}
+                            style={{
+                              minHeight: 48,
+                              minWidth: 48,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: selected ? palette.primary : palette.border,
+                              backgroundColor: selected ? palette.primary : palette.background,
+                              paddingHorizontal: 12,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              opacity: busy || deleting || bulkLocked ? 0.55 : 1,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                fontWeight: '600',
+                                color: selected ? palette.primaryText : palette.text,
+                              }}
+                            >
+                              {seat.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : (
+                  <Body tone="muted">{t('meetings.detail.noSeatAvailable')}</Body>
+                )}
 
-            <PrimaryButton
-              label={busy ? t('meetings.detail.accepting') : t('meetings.detail.acceptButton')}
-              accessibilityLabel={t('meetings.detail.acceptA11y', { title: item.title })}
-              busy={busy}
-              disabled={!selectedSeatId || item.title.trim().length === 0}
-              onPress={() => onAccept(item, selectedSeatId)}
-            />
-          </View>
-        )
-      ) : null}
+                <PrimaryButton
+                  label={busy ? t('meetings.detail.accepting') : t('meetings.detail.acceptButton')}
+                  accessibilityLabel={t('meetings.detail.acceptA11y', { title: item.title })}
+                  busy={busy}
+                  disabled={busy || deleting || bulkLocked || !selectedSeatId || item.title.trim().length === 0}
+                  onPress={() => onAccept(item, selectedSeatId)}
+                />
+              </View>
+            )
+          ) : null}
+
+          {canStartEdit || deletable ? (
+            <View style={styles.actionsRow}>
+              {canStartEdit ? (
+                <SecondaryButton
+                  label={t('meetings.detail.actionItem.editButton')}
+                  accessibilityLabel={t('meetings.detail.actionItem.editA11y', { title: item.title })}
+                  disabled={busy || deleting || bulkLocked}
+                  onPress={handleStartEdit}
+                />
+              ) : null}
+              {deletable ? (
+                <SecondaryButton
+                  label={
+                    deleting
+                      ? t('meetings.detail.actionItem.deleting')
+                      : t('meetings.detail.actionItem.deleteButton')
+                  }
+                  accessibilityLabel={t('meetings.detail.actionItem.deleteA11y', { title: item.title })}
+                  busy={deleting}
+                  disabled={busy || deleting || bulkLocked}
+                  onPress={() => onDeletePress(item)}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </>
+      )}
 
       {feedback ? (
         <Banner tone={feedback.tone === 'danger' ? 'danger' : 'info'}>
@@ -312,6 +662,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly = false,
     onBack,
     onMeetingNotFound,
+    onMeetingRenamed,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -339,6 +690,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [retryingTranscript, setRetryingTranscript] = useState(false);
   const [renameTargetLabel, setRenameTargetLabel] = useState<string | null>(null);
   const [speakerFeedback, setSpeakerFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [renamingTitle, setRenamingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [renamingPending, setRenamingPending] = useState(false);
+  const [renameErrorText, setRenameErrorText] = useState<string | null>(null);
+  const [renameSuccessNotice, setRenameSuccessNotice] = useState<string | null>(null);
+  const [createItemOpen, setCreateItemOpen] = useState(false);
+  const [creatingItem, setCreatingItem] = useState(false);
+  const [createTitle, setCreateTitle] = useState('');
+  const [createWho, setCreateWho] = useState('');
+  const [createWhoUserId, setCreateWhoUserId] = useState<string | null>(null);
+  const [createWhen, setCreateWhen] = useState('');
+  const [createWhenDate, setCreateWhenDate] = useState('');
+  const [createErrorText, setCreateErrorText] = useState<string | null>(null);
+  const [activeEditItemIds, setActiveEditItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
+  const [actionSectionNotice, setActionSectionNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [editorForceCloseSeq, setEditorForceCloseSeq] = useState(0);
   const lastUnavailableCitationRef = useRef<AskVyCitationTarget | null>(null);
 
   const activeAudioPort = props.audioPlayerPort ?? deviceAudioPlayer;
@@ -357,6 +725,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   const mountedRef = useRef(true);
   const acceptingItemRef = useRef<string | null>(null);
+  const deletingItemRef = useRef<string | null>(null);
+  const renameActingRef = useRef(false);
+  const renameSeqRef = useRef(0);
+  const createActingRef = useRef(false);
+  const createSeqRef = useRef(0);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scrollViewRef = useRef<ScrollViewInstance | null>(null);
@@ -368,6 +741,32 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const pendingScrollSegmentIdRef = useRef<string | null>(null);
   const lastScrolledYRef = useRef<number | null>(null);
   const userScrolledRef = useRef(false);
+
+  const resetRenameEditor = useCallback(() => {
+    renameActingRef.current = false;
+    renameSeqRef.current += 1;
+    setRenamingTitle(false);
+    setTitleDraft('');
+    setRenamingPending(false);
+    setRenameErrorText(null);
+  }, []);
+
+  const resetActionEditors = useCallback(() => {
+    createActingRef.current = false;
+    createSeqRef.current += 1;
+    deletingItemRef.current = null;
+    setCreateItemOpen(false);
+    setCreatingItem(false);
+    setCreateTitle('');
+    setCreateWho('');
+    setCreateWhoUserId(null);
+    setCreateWhen('');
+    setCreateWhenDate('');
+    setCreateErrorText(null);
+    setDeletingItemId(null);
+    setActiveEditItemIds(new Set());
+    setEditorForceCloseSeq((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -415,6 +814,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     lastUnavailableCitationRef.current = null;
     setRenameTargetLabel(null);
     setSpeakerFeedback(null);
+    setRenameSuccessNotice(null);
+    setActionSectionNotice(null);
+    resetRenameEditor();
+    resetActionEditors();
 
     if (!userId) {
       setCacheLoaded(true);
@@ -441,7 +844,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort, initialSummaryRunId]);
+  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort, initialSummaryRunId, resetRenameEditor, resetActionEditors]);
 
   const detailQueryKey = useMemo(
     () => ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -768,6 +1171,108 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setRenameTargetLabel(null);
     }
   }, [effectiveReadOnly, accessRevoked, canRenameDraftSpeakers]);
+
+  const canRenameTitle =
+    canRenameMeeting({
+      isRecorder: effectiveIsRecorder,
+      role,
+      isReadOnly: effectiveReadOnly,
+    }) && !accessRevoked;
+  const canCreateItem =
+    canCreateActionItem({
+      isRecorder: effectiveIsRecorder,
+      role,
+      isReadOnly: effectiveReadOnly,
+      resultsRestricted,
+      results,
+    }) && !accessRevoked;
+
+  const shouldCloseRename = shouldCloseMeetingEditors({
+    accessRevoked,
+    isReadOnly,
+    isRecorder: effectiveIsRecorder,
+    role,
+  });
+  const shouldCloseActionEditors = shouldCloseMeetingEditors({
+    accessRevoked,
+    isReadOnly,
+    isRecorder: effectiveIsRecorder,
+    role,
+    resultsRestricted,
+  });
+
+  useEffect(() => {
+    if (!shouldCloseRename) return;
+    resetRenameEditor();
+  }, [shouldCloseRename, resetRenameEditor]);
+
+  useEffect(() => {
+    if (!shouldCloseActionEditors) return;
+    resetActionEditors();
+  }, [shouldCloseActionEditors, resetActionEditors]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillValid =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid && mountedRef.current) {
+        resetRenameEditor();
+        resetActionEditors();
+      }
+    });
+  }, [serverUrl, orgSlug, userId, resetRenameEditor, resetActionEditors]);
+
+  const orgMembersQueryKey = useMemo(
+    () => ['meetings', 'org-members', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+  const shouldLoadOrgMembers =
+    !effectiveReadOnly &&
+    !accessRevoked &&
+    role !== 'viewer' &&
+    cacheLoaded &&
+    (effectiveIsRecorder || meeting?.visibility === 'attendees');
+  const orgMembersQuery = useQuery<OrgMemberSummary[]>({
+    queryKey: orgMembersQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const members = await loadMeetingOrgMembers(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          role,
+          isRecorder: effectiveIsRecorder,
+          includeNonRecorder: meeting?.visibility === 'attendees',
+        },
+      );
+      const cur = session.state();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        meetingsCache.epoch() === startEpoch;
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+      return members;
+    },
+    enabled: shouldLoadOrgMembers,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const orgMembers = orgMembersQuery.data ?? [];
   const showAudioPlayer = canShowMeetingAudioPlayer({
     meeting,
     role,
@@ -1156,6 +1661,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      resetRenameEditor();
+      resetActionEditors();
       setRenameTargetLabel(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -1173,6 +1680,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey: transcriptQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      resetRenameEditor();
+      resetActionEditors();
       setRenameTargetLabel(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -1189,6 +1698,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey: detailQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      resetRenameEditor();
+      resetActionEditors();
       setRenameTargetLabel(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -1212,6 +1723,42 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       summaryTemplate: refreshed.data.meeting.summaryTemplate,
       minutesTemplate: refreshed.data.meeting.minutesTemplate,
     };
+  }
+
+  async function handleRefreshMeetingSettings(): Promise<boolean> {
+    const refreshed = await detailQuery.refetch();
+    return !refreshed.isError && Boolean(refreshed.data?.meeting);
+  }
+
+  async function handleMeetingDeleted(deletedId: string): Promise<void> {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void activeAudioPort.dispose({ serverUrl, orgSlug, meetingId: deletedId });
+    await meetingsCache
+      .evictMeeting({
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId: deletedId,
+        expectedEpoch: startEpoch,
+      })
+      .catch(() => undefined);
+    evictDeletedMeetingQueries(qc, {
+      serverUrl,
+      orgSlug,
+      meetingId: deletedId,
+    });
+    // Always notify the parent list even if the user navigated Back mid-delete so its offline cachedSnapshot drops the deleted meeting.
+    onMeetingNotFound?.(deletedId);
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      resetRenameEditor();
+      resetActionEditors();
+      setRenameTargetLabel(null);
+      setPendingCitation(null);
+      setCitationNotice(null);
+      setCachedDetail(null);
+      onBack();
+    }
   }
 
   async function handleAfterPublish() {
@@ -1269,6 +1816,507 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     [minutesView.publishedItems, minutesView.draftItems],
   );
   const cleanItems = useMemo(() => selectCleanActionItems(allActionItems), [allActionItems]);
+  const meetingReaders = useMemo(
+    () => (meeting && 'readers' in meeting ? meeting.readers : []),
+    [meeting],
+  );
+  const createAttendeeOptions = useMemo(
+    () => attendeeOptionIds(meetingReaders, meeting?.recorderUserId ?? null, createWhoUserId),
+    [meetingReaders, meeting?.recorderUserId, createWhoUserId],
+  );
+  const hasActiveItemEdit = useMemo(
+    () => allActionItems.some((item) => activeEditItemIds.has(item.id)),
+    [allActionItems, activeEditItemIds],
+  );
+  const hasActionItemMutationLock =
+    createItemOpen || creatingItem || hasActiveItemEdit || deletingItemId !== null;
+  const atActionItemsLimit = allActionItems.length >= ITEMS_PER_MEETING_MAX;
+
+  const handleItemEditingStateChange = useCallback((itemId: string, active: boolean) => {
+    setActiveEditItemIds((prev) => {
+      const has = prev.has(itemId);
+      if (active === has) return prev;
+      const next = new Set(prev);
+      if (active) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
+
+  function formatMeetingOutcomeMessage(outcome: {
+    reason: MeetingActionFailureReason;
+    retryAfterSeconds?: number | null;
+  }): string {
+    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+      return t('meetings.detail.error.rateLimitedWait', {
+        seconds: String(outcome.retryAfterSeconds),
+      });
+    }
+    return t(safeMeetingErrorKey(outcome.reason));
+  }
+
+  function handleStartRenameTitle() {
+    if (!meeting || !canRenameTitle || renamingPending) return;
+    setTitleDraft(meeting.title);
+    setRenameErrorText(null);
+    setRenameSuccessNotice(null);
+    setRenamingTitle(true);
+  }
+
+  function handleCancelRenameTitle() {
+    if (renamingPending) return;
+    setRenamingTitle(false);
+    setTitleDraft(meeting?.title ?? '');
+    setRenameErrorText(null);
+  }
+
+  async function handleSubmitRenameTitle() {
+    if (!meeting || !canRenameTitle || renamingPending || renameActingRef.current) return;
+    const validated = validateMeetingRenameTitle(titleDraft, meeting.title);
+    if (!validated.ok) {
+      setRenameErrorText(
+        validated.reason === 'empty'
+          ? t('meetings.detail.rename.validation.empty')
+          : t('meetings.detail.rename.validation.tooLong', { max: String(MEETING_TITLE_MAX) }),
+      );
+      return;
+    }
+    if (validated.unchanged) {
+      setRenamingTitle(false);
+      setRenameErrorText(null);
+      return;
+    }
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const seq = ++renameSeqRef.current;
+    renameActingRef.current = true;
+    setRenamingPending(true);
+    setRenameErrorText(null);
+    setRenameSuccessNotice(null);
+
+    try {
+      const outcome = await renameMeetingTitle(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          title: validated.title,
+          isRecorder: effectiveIsRecorder,
+          role,
+        },
+      );
+
+      if (!isSameTenantEpoch(activeScope, startEpoch) || renameSeqRef.current !== seq) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        setRenameErrorText(formatMeetingOutcomeMessage(outcome));
+        return;
+      }
+
+      const savedTitle = outcome.value.title;
+      setRenamingTitle(false);
+      setTitleDraft(savedTitle);
+      setRenameErrorText(null);
+      setRenameSuccessNotice(t('meetings.detail.rename.saved'));
+
+      updateMeetingTitleInCaches(qc, {
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId,
+        title: savedTitle,
+      });
+
+      setCachedDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              meeting: {
+                ...prev.meeting,
+                title: savedTitle,
+              },
+            }
+          : prev,
+      );
+      onMeetingRenamed?.(meetingId, savedTitle);
+
+      if (userId) {
+        void meetingsCache
+          .renameMeeting({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            meetingId,
+            title: savedTitle,
+            expectedEpoch: startEpoch,
+          })
+          .catch(() => undefined);
+      }
+
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'transcript-search', serverUrl, orgSlug, userId ?? ''],
+        }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (scopeRef.current === activeScope && renameSeqRef.current === seq) {
+        renameActingRef.current = false;
+        if (mountedRef.current) {
+          setRenamingPending(false);
+        }
+      }
+    }
+  }
+
+  function handleOpenCreateActionItem() {
+    if (!canCreateItem || creatingItem || bulkAccepting || atActionItemsLimit) return;
+    setCreateTitle('');
+    setCreateWho('');
+    setCreateWhoUserId(null);
+    setCreateWhen('');
+    setCreateWhenDate('');
+    setCreateErrorText(null);
+    setActionSectionNotice(null);
+    setCreateItemOpen(true);
+  }
+
+  function handleCancelCreateActionItem() {
+    if (creatingItem) return;
+    createSeqRef.current += 1;
+    setCreateItemOpen(false);
+    setCreateErrorText(null);
+  }
+
+  async function handleSubmitCreateActionItem() {
+    if (!canCreateItem || creatingItem || createActingRef.current) return;
+    const built = buildActionItemCreatePayload({
+      meetingId,
+      title: createTitle,
+      who: createWho,
+      whoUserId: createWhoUserId,
+      when: createWhen,
+      whenDate: createWhenDate,
+    });
+    if (!built.ok) {
+      setCreateErrorText(actionItemFormErrorText(built.reason));
+      return;
+    }
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const seq = ++createSeqRef.current;
+    createActingRef.current = true;
+    setCreatingItem(true);
+    setCreateErrorText(null);
+    setActionSectionNotice(null);
+
+    try {
+      const outcome = await createMeetingActionItem(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          isRecorder: effectiveIsRecorder,
+          role,
+          title: built.payload.title,
+          who: built.payload.who,
+          whoUserId: built.payload.whoUserId,
+          when: built.payload.when,
+          whenDate: built.payload.whenDate,
+        },
+      );
+
+      if (!isSameTenantEpoch(activeScope, startEpoch) || createSeqRef.current !== seq) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        setCreateErrorText(formatMeetingOutcomeMessage(outcome));
+        return;
+      }
+
+      setCreateItemOpen(false);
+      setCreateTitle('');
+      setCreateWho('');
+      setCreateWhoUserId(null);
+      setCreateWhen('');
+      setCreateWhenDate('');
+      setCreateErrorText(null);
+      setActionSectionNotice({
+        tone: 'info',
+        text: t('meetings.detail.actionItem.createdSuccess'),
+      });
+
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (scopeRef.current === activeScope && createSeqRef.current === seq) {
+        createActingRef.current = false;
+        if (mountedRef.current) {
+          setCreatingItem(false);
+        }
+      }
+    }
+  }
+
+  async function handleEditActionItemSubmit(
+    item: MeetingActionItem,
+    baseline: ActionItemEditBaseline,
+    draft: ActionItemEditDraft,
+  ): Promise<ActionItemEditSubmitOutcome> {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const outcome = await editMeetingActionItem(
+      {
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      },
+      {
+        item,
+        isRecorder: effectiveIsRecorder,
+        role,
+        draft,
+        baseline,
+      },
+    );
+
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return { ok: false, conflict: false, lockedOut: true, message: t('meetings.detail.error.forbidden') };
+    }
+
+    if (!outcome.ok) {
+      if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+        handleScopeRevokedFromDraft();
+        return { ok: false, conflict: false, lockedOut: true, message: formatMeetingOutcomeMessage(outcome) };
+      }
+      if (outcome.reason === 'not-found' && outcome.code !== 'ACTION_ITEM_NOT_FOUND') {
+        handleMeetingNotFoundFromDraft();
+        return { ok: false, conflict: false, lockedOut: true, message: formatMeetingOutcomeMessage(outcome) };
+      }
+      if (outcome.reason === 'stale') {
+        void qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+        void qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
+        return {
+          ok: false,
+          conflict: true,
+          lockedOut: false,
+          message: t('meetings.detail.actionItem.error.conflict'),
+        };
+      }
+      if (
+        (outcome.reason === 'not-found' && outcome.code === 'ACTION_ITEM_NOT_FOUND') ||
+        outcome.reason === 'already-accepted' ||
+        outcome.reason === 'already-dismissed' ||
+        outcome.reason === 'item-locked'
+      ) {
+        void qc.invalidateQueries({ queryKey: detailQueryKey, exact: true });
+        void qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
+        return {
+          ok: false,
+          conflict: false,
+          lockedOut: true,
+          message:
+            outcome.code === 'ACTION_ITEM_NOT_FOUND'
+              ? t('meetings.detail.actionItem.error.deletedOnServer')
+              : formatMeetingOutcomeMessage(outcome),
+        };
+      }
+      return {
+        ok: false,
+        conflict: false,
+        lockedOut: false,
+        message: formatMeetingOutcomeMessage(outcome),
+      };
+    }
+
+    if (!outcome.value.unchanged) {
+      setItemFeedback((prev) => ({
+        ...prev,
+        [item.id]: { tone: 'info', text: t('meetings.detail.actionItem.savedSuccess') },
+      }));
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      ]);
+    }
+
+    return { ok: true };
+  }
+
+  async function handleReloadLatestActionItems(): Promise<MeetingResults | null> {
+    const refreshed = await detailQuery.refetch();
+    if (refreshed.isError || !refreshed.data?.results) return null;
+    return refreshed.data.results;
+  }
+
+  async function handleExecuteDeleteActionItem(item: MeetingActionItem) {
+    if (
+      !mountedRef.current ||
+      effectiveReadOnly ||
+      role === 'viewer' ||
+      !effectiveIsRecorder ||
+      deletingItemRef.current !== null ||
+      acceptingItemRef.current !== null
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    deletingItemRef.current = item.id;
+    setDeletingItemId(item.id);
+    setActionSectionNotice(null);
+    setItemFeedback((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+
+    try {
+      const outcome = await deleteMeetingActionItem(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          item,
+          isRecorder: effectiveIsRecorder,
+          role,
+          confirmed: true,
+        },
+      );
+
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found' && outcome.code !== 'ACTION_ITEM_NOT_FOUND') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        const message =
+          outcome.code === 'ACTION_ITEM_NOT_FOUND'
+            ? t('meetings.detail.actionItem.error.deletedOnServer')
+            : formatMeetingOutcomeMessage(outcome);
+        setItemFeedback((prev) => ({
+          ...prev,
+          [item.id]: { tone: 'danger', text: message },
+        }));
+        if (
+          outcome.code === 'ACTION_ITEM_NOT_FOUND' ||
+          outcome.reason === 'already-accepted' ||
+          outcome.reason === 'already-dismissed' ||
+          outcome.reason === 'item-locked'
+        ) {
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+            qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+          ]);
+        }
+        return;
+      }
+
+      setActiveEditItemIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      setActionSectionNotice({
+        tone: 'info',
+        text: t('meetings.detail.actionItem.deletedSuccess'),
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (deletingItemRef.current === item.id) {
+        deletingItemRef.current = null;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setDeletingItemId(null);
+        }
+      }
+    }
+  }
+
+  function handleConfirmDeleteActionItem(item: MeetingActionItem) {
+    if (
+      effectiveReadOnly ||
+      !canDeleteActionItem({
+        isRecorder: effectiveIsRecorder,
+        role,
+        stage: item.stage,
+        status: item.status,
+        isReadOnly: effectiveReadOnly,
+      }) ||
+      deletingItemRef.current !== null ||
+      acceptingItemRef.current !== null ||
+      bulkAccepting
+    ) {
+      return;
+    }
+    const targetScope = scopeRef.current;
+    const startEpoch = meetingsCache.epoch();
+    Alert.alert(
+      t('meetings.detail.actionItem.deleteConfirmTitle'),
+      t('meetings.detail.actionItem.deleteConfirmBody', { title: item.title }),
+      [
+        { text: t('meetings.detail.actionItem.deleteCancel'), style: 'cancel' },
+        {
+          text: t('meetings.detail.actionItem.deleteConfirmAction'),
+          style: 'destructive',
+          onPress: () => {
+            if (!isSameTenantEpoch(targetScope, startEpoch)) {
+              return;
+            }
+            void handleExecuteDeleteActionItem(item);
+          },
+        },
+      ],
+    );
+  }
   const shareText = useMemo(
     () =>
       !isModuleDisabled && !isNotFound && !isAuthError && !resultsRestricted && meeting
@@ -1309,7 +2357,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   async function handleExecuteBulkAccept() {
-    if (!mountedRef.current || effectiveReadOnly || role === 'viewer' || acceptingItemRef.current !== null || cleanItems.length === 0) {
+    if (
+      !mountedRef.current ||
+      effectiveReadOnly ||
+      role === 'viewer' ||
+      acceptingItemRef.current !== null ||
+      hasActionItemMutationLock ||
+      cleanItems.length === 0
+    ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
@@ -1399,7 +2454,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleConfirmBulkAccept() {
-    if (effectiveReadOnly || role === 'viewer' || cleanItems.length === 0 || acceptingItemRef.current !== null) {
+    if (
+      effectiveReadOnly ||
+      role === 'viewer' ||
+      cleanItems.length === 0 ||
+      acceptingItemRef.current !== null ||
+      hasActionItemMutationLock
+    ) {
       return;
     }
     const countText = String(cleanItems.length);
@@ -1506,7 +2567,76 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       {!isModuleDisabled && !isNotFound && !isAuthError && meeting ? (
         <>
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-            <Title>{meeting.title}</Title>
+            {renamingTitle ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                  {t('meetings.detail.rename.inputLabel')}
+                </Text>
+                <TextInput
+                  accessibilityLabel={t('meetings.detail.rename.inputLabel')}
+                  value={titleDraft}
+                  onChangeText={(next) => {
+                    setTitleDraft(next);
+                    if (renameErrorText) setRenameErrorText(null);
+                  }}
+                  maxLength={MEETING_TITLE_MAX + 50}
+                  editable={!renamingPending && !isReadOnly}
+                  returnKeyType="done"
+                  onSubmitEditing={() => void handleSubmitRenameTitle()}
+                  placeholder={t('meetings.detail.rename.placeholder')}
+                  placeholderTextColor={palette.muted}
+                  style={[
+                    styles.input,
+                    {
+                      borderColor: palette.border,
+                      color: palette.text,
+                      backgroundColor: palette.background,
+                    },
+                  ]}
+                />
+                {renameErrorText ? (
+                  <Banner tone="danger">
+                    <Body tone="danger">{renameErrorText}</Body>
+                  </Banner>
+                ) : null}
+                <View style={styles.actionsRow}>
+                  <PrimaryButton
+                    label={
+                      renamingPending
+                        ? t('meetings.detail.rename.saving')
+                        : t('meetings.detail.rename.save')
+                    }
+                    busy={renamingPending}
+                    disabled={renamingPending || isReadOnly || titleDraft.trim().length === 0}
+                    onPress={() => void handleSubmitRenameTitle()}
+                  />
+                  <SecondaryButton
+                    label={t('meetings.detail.rename.cancel')}
+                    disabled={renamingPending}
+                    onPress={handleCancelRenameTitle}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View style={styles.row}>
+                <View style={{ flex: 1, minWidth: 160 }}>
+                  <Title>{meeting.title}</Title>
+                </View>
+                {canRenameTitle ? (
+                  <SecondaryButton
+                    label={t('meetings.detail.rename.button')}
+                    accessibilityLabel={t('meetings.detail.rename.buttonA11y', { title: meeting.title })}
+                    expanded={renamingTitle}
+                    onPress={handleStartRenameTitle}
+                  />
+                ) : null}
+              </View>
+            )}
+            {renameSuccessNotice && !renamingTitle ? (
+              <Banner tone="info">
+                <Body>{renameSuccessNotice}</Body>
+              </Banner>
+            ) : null}
             <View style={styles.actionsRow}>
               <Badge label={t(meetingVisibilityLabelKey(meeting.visibility))} tone="info" />
               <Badge
@@ -1642,6 +2772,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   isReadOnly={effectiveReadOnly}
                   isDetailPending={detailQuery.isPending && !isReadOnly}
                   hasLiveResults={Boolean(liveData?.results)}
+                  hasActiveActionItemEdit={hasActionItemMutationLock}
                   onRefreshMeeting={handleRefreshMeetingResults}
                   onAfterPublish={handleAfterPublish}
                   onSummaryRunReady={(runId) => setSummaryRunId(runId)}
@@ -1675,22 +2806,103 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                       count: String(allActionItems.length),
                     })}
                   </SectionHeading>
-                  {cleanItems.length > 0 && role !== 'viewer' ? (
-                    <SecondaryButton
-                      label={
-                        bulkAccepting
-                          ? t('meetings.detail.bulkAccepting')
-                          : t('meetings.detail.bulkAcceptButton', { count: String(cleanItems.length) })
-                      }
-                      accessibilityLabel={t('meetings.detail.bulkAcceptA11y', {
-                        count: String(cleanItems.length),
-                      })}
-                      busy={bulkAccepting}
-                      disabled={effectiveReadOnly || acceptingItemId !== null || bulkAccepting}
-                      onPress={handleConfirmBulkAccept}
-                    />
-                  ) : null}
+                  <View style={styles.actionsRow}>
+                    {canCreateItem && !createItemOpen ? (
+                      <SecondaryButton
+                        label={t('meetings.detail.actionItem.addButton')}
+                        accessibilityLabel={t('meetings.detail.actionItem.addA11y')}
+                        disabled={
+                          effectiveReadOnly ||
+                          creatingItem ||
+                          bulkAccepting ||
+                          deletingItemId !== null ||
+                          atActionItemsLimit
+                        }
+                        onPress={handleOpenCreateActionItem}
+                      />
+                    ) : null}
+                    {cleanItems.length > 0 && role !== 'viewer' ? (
+                      <SecondaryButton
+                        label={
+                          bulkAccepting
+                            ? t('meetings.detail.bulkAccepting')
+                            : t('meetings.detail.bulkAcceptButton', { count: String(cleanItems.length) })
+                        }
+                        accessibilityLabel={t('meetings.detail.bulkAcceptA11y', {
+                          count: String(cleanItems.length),
+                        })}
+                        busy={bulkAccepting}
+                        disabled={
+                          effectiveReadOnly ||
+                          acceptingItemId !== null ||
+                          bulkAccepting ||
+                          hasActionItemMutationLock
+                        }
+                        onPress={handleConfirmBulkAccept}
+                      />
+                    ) : null}
+                  </View>
                 </View>
+
+                {hasActionItemMutationLock ? (
+                  <Banner tone="warn">
+                    <Body tone="warning">{t('meetings.detail.actionItem.editPendingBulkGuard')}</Body>
+                  </Banner>
+                ) : null}
+
+                {canCreateItem && atActionItemsLimit ? (
+                  <Body tone="muted">
+                    {t('meetings.detail.actionItem.limitReached', {
+                      max: String(ITEMS_PER_MEETING_MAX),
+                    })}
+                  </Body>
+                ) : null}
+
+                {actionSectionNotice ? (
+                  <Banner tone={actionSectionNotice.tone}>
+                    <Body tone={actionSectionNotice.tone === 'danger' ? 'danger' : 'normal'}>
+                      {actionSectionNotice.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {!shouldCloseActionEditors && createItemOpen ? (
+                  <ActionItemForm
+                    mode="create"
+                    title={createTitle}
+                    who={createWho}
+                    whoUserId={createWhoUserId}
+                    when={createWhen}
+                    whenDate={createWhenDate}
+                    attendeeOptions={createAttendeeOptions}
+                    orgMembers={orgMembers}
+                    busy={creatingItem}
+                    isReadOnly={isReadOnly}
+                    errorText={createErrorText}
+                    onChangeTitle={(val) => {
+                      setCreateTitle(val);
+                      if (createErrorText) setCreateErrorText(null);
+                    }}
+                    onChangeWho={(val) => {
+                      setCreateWho(val);
+                      if (createErrorText) setCreateErrorText(null);
+                    }}
+                    onChangeWhoUserId={(val) => {
+                      setCreateWhoUserId(val);
+                      if (createErrorText) setCreateErrorText(null);
+                    }}
+                    onChangeWhen={(val) => {
+                      setCreateWhen(val);
+                      if (createErrorText) setCreateErrorText(null);
+                    }}
+                    onChangeWhenDate={(val) => {
+                      setCreateWhenDate(val);
+                      if (createErrorText) setCreateErrorText(null);
+                    }}
+                    onSubmit={() => void handleSubmitCreateActionItem()}
+                    onCancel={handleCancelCreateActionItem}
+                  />
+                ) : null}
 
                 {bulkFeedback ? (
                   <Banner tone={bulkFeedback.tone}>
@@ -1715,13 +2927,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     <ActionItemCard
                       key={item.id}
                       item={item}
+                      isRecorder={effectiveIsRecorder}
                       role={role}
                       locale={locale}
                       isReadOnly={effectiveReadOnly}
+                      isSessionReadOnly={isReadOnly}
                       chartPositions={chartPositions}
+                      readers={meetingReaders}
+                      recorderUserId={meeting?.recorderUserId ?? null}
+                      orgMembers={orgMembers}
                       busy={acceptingItemId === item.id || bulkAccepting}
+                      deleting={deletingItemId === item.id}
+                      bulkLocked={bulkAccepting || (deletingItemId !== null && deletingItemId !== item.id)}
+                      forceCloseSignal={editorForceCloseSeq}
                       feedback={itemFeedback[item.id] ?? null}
                       onAccept={(target, positionId) => void handleAcceptItem(target, positionId)}
+                      onEditSubmit={handleEditActionItemSubmit}
+                      onReloadLatest={handleReloadLatestActionItems}
+                      onDeletePress={handleConfirmDeleteActionItem}
+                      onEditingStateChange={handleItemEditingStateChange}
                       onSeekTo={
                         canPlayAudio
                           ? (seconds) => void handleSeekAndPlay(seconds, true)
@@ -2048,6 +3272,36 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
           </View>
+
+          <MeetingSettingsCard
+            key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+            meetingId={meetingId}
+            meetingTitle={meeting.title}
+            visibility={meeting.visibility}
+            summaryTemplate={meeting.summaryTemplate}
+            minutesTemplate={
+              liveData?.meeting.minutesTemplate ??
+              (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
+                ? cachedOrInitialMeeting.minutesTemplate
+                : null)
+            }
+            recorderUserId={meeting.recorderUserId}
+            readers={meetingReaders}
+            orgMembers={orgMembers}
+            orgMembersLoading={orgMembersQuery.isPending && shouldLoadOrgMembers}
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            isRecorder={effectiveIsRecorder}
+            isReadOnly={effectiveReadOnly}
+            isDetailPending={detailQuery.isPending && !isReadOnly}
+            hasLiveDetail={Boolean(liveData?.meeting)}
+            onRefreshMeeting={handleRefreshMeetingSettings}
+            onMeetingDeleted={handleMeetingDeleted}
+            onScopeRevoked={handleScopeRevokedFromDraft}
+            onMeetingNotFound={handleMeetingNotFoundFromDraft}
+          />
         </>
       ) : null}
       </ScrollView>

@@ -206,8 +206,8 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
 );
 
 describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)', () => {
-  it('builds schema-valid rule create payloads for all 16 starter templates in vi and en', () => {
-    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(16);
+  it('builds schema-valid rule create payloads for all 17 starter templates in vi and en', () => {
+    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(17);
 
     for (const locale of ['vi', 'en'] as const) {
       for (const tpl of PROJECT_AUTOMATION_STARTER_TEMPLATES) {
@@ -249,6 +249,24 @@ describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)',
     expect(milestoneDoneRule.triggerEvent).toBe('milestone.completed');
     expect(milestoneDoneRule.conditions).toEqual([]);
     expect(milestoneDoneRule.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    const budgetAlertRuleVi = buildStarterRuleInput('budget_threshold_alert', {
+      projectId: PROJECT_ID,
+      locale: 'vi',
+    });
+    expect(budgetAlertRuleVi.triggerEvent).toBe('budget.threshold_crossed');
+    expect(budgetAlertRuleVi.conditions).toEqual([]);
+    expect(budgetAlertRuleVi.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+    expect(budgetAlertRuleVi.description).not.toContain('\u2014');
+
+    const budgetAlertRuleEn = buildStarterRuleInput('budget_threshold_alert', {
+      projectId: PROJECT_ID,
+      locale: 'en',
+    });
+    expect(budgetAlertRuleEn.triggerEvent).toBe('budget.threshold_crossed');
+    expect(budgetAlertRuleEn.conditions).toEqual([]);
+    expect(budgetAlertRuleEn.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+    expect(budgetAlertRuleEn.description).not.toContain('\u2014');
 
     const subtasksRule = buildStarterRuleInput('subtasks_done_complete', {
       projectId: PROJECT_ID,

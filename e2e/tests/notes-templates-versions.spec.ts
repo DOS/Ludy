@@ -25,7 +25,7 @@ test('a starter template, the version history with a one-click restore, and savi
     await expect(picker).toBeVisible();
     await expect(picker).toContainText('Biên bản họp');
     await expect(picker).toContainText('Ghi chú khách hàng');
-    await expect(picker).toContainText('SOP quy trình');
+    await expect(picker).toContainText('Quy trình vận hành chuẩn (SOP)');
     await expect(picker).toContainText('Nhật ký công việc tuần');
     await page.getByTestId('note-template-starter-meeting-notes').click();
     await expect(picker).toBeHidden();

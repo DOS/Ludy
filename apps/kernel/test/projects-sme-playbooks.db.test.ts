@@ -4,7 +4,7 @@
 // 2) includeStarterSops: false skips SOP creation cleanly while still creating milestones & tasks.
 // 3) Turning Notes OFF via kernel.org.set_app degrades gracefully (project + milestones succeed, createdSopNotes: []).
 // 4) Private playbook projects create private SOP notes (never leaking to other org members); branch-scoped callers degrade gracefully on org projects.
-// 5) notes/starterTemplates returns all 4 read-only Vietnamese/English SME SOP templates without affecting custom notes/templates/list.
+// 5) notes/starterTemplates returns all 9 read-only Vietnamese/English SME SOP templates without affecting custom notes/templates/list.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -371,7 +371,7 @@ suite('SME Playbooks, bundled SOP notes & Notes SOP starter templates on Postgre
     expect(branchCreated.createdSopNotes).toEqual([]);
   });
 
-  it('exposes 4 read-only Vietnamese & English SME SOP templates via notes/starterTemplates without changing custom notes/templates/list', async () => {
+  it('exposes 9 read-only Vietnamese & English SME SOP templates via notes/starterTemplates without changing custom notes/templates/list', async () => {
     const owner = await newPerson('sop-owner');
     const org = await createOrg(rt, asUser(owner.userId), 'Công ty SOP');
 
@@ -383,13 +383,18 @@ suite('SME Playbooks, bundled SOP notes & Notes SOP starter templates on Postgre
       'handover-checklist',
       'decision-record',
       'team-policy',
+      'employee-onboarding',
+      'weekly-team-meeting',
+      'contract-signing-handover',
+      'incident-complaint-handling',
+      'expense-advance-approval',
     ]);
-    expect(viData.templates.every((t) => t.readOnly === true)).toBe(true);
+    expect(viData.templates.every((t) => t.readOnly === true && t.docKind === 'sop' && t.defaultReviewCycleDays > 0)).toBe(true);
 
     const enRes = await rpc('notes/starterTemplates', owner, { language: 'en' }, org.slug);
     expect(enRes.status).toBe(200);
     const enData = enRes.body as unknown as NoteStarterTemplatesResult;
-    expect(enData.templates).toHaveLength(4);
+    expect(enData.templates).toHaveLength(9);
     expect(enData.templates[0]?.name).toBe('Standard Operating Procedure (SOP)');
 
     // Custom templates list stays an empty array (zero breaking change).

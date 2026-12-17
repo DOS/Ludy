@@ -1,3 +1,4 @@
+import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
@@ -41,7 +42,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth, zJournalVoucherRequest } from "./journal-voucher.ts";
+import { zMonth, zJournalVoucherRequest, zPreparedJournalVoucher, zAdInvoicePostingRequest } from "./journal-voucher.ts";
 import { zBankMultiMatch, zBankMultiMatchInput } from "./bank-multi-match.ts";
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
@@ -598,9 +599,29 @@ import {
 } from './bank-statement.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
+import {
+  zDocumentRequestCreateInput,
+  zDocumentRequestCancelInput,
+  zDocumentRequestRemindInput,
+  zDocumentRequestListInput,
+  zDocumentRequestRow,
+  zDocumentRequestByBankLinesInput,
+  zDocumentRequestByBankLineRow,
+} from './finance-document-request.ts';
+
 export const financeContractParts = {
+  documentRequests: {
+    create: oc.input(zDocumentRequestCreateInput).output(z.object({ id: zId })),
+    cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
+    remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
+    list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
+    byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
+  },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
+  },
+  journalVoucher: {
+    prepare: oc.input(zAdInvoicePostingRequest).output(zPreparedJournalVoucher),
   },
   journal: {
     // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
@@ -1274,6 +1295,9 @@ export const financeContractParts = {
   // "Ask the books in plain words" (#5181): a question typed in words, or a report picked on the card; the answer is a card with every figure from an existing read, run as the asking member.
   financeAskBooks: {
     ask: oc.input(zFinanceAskBooksInput).output(zAskBooksAnswer),
+  },
+  financeBooksHealth: {
+    summary: oc.input(zFinanceBooksHealthInput).output(zFinanceBooksHealthResult),
   },
   financeOverview: {
     get: oc.input(zFinanceOverviewInput).output(zFinanceOverview),

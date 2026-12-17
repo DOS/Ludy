@@ -17,6 +17,7 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 
 // The org for org-scoped procedures comes from the `x-ludy-org` header (slug), never from input.
 export type ContractRouter = {
+  financeDocumentRequests: typeof financeContractParts.documentRequests;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
@@ -45,6 +46,7 @@ export type ContractRouter = {
   conversations: typeof inboxContractParts.conversations;
   search: typeof inboxContractParts.search;
   adInvoicePosting: typeof financeContractParts.adInvoicePosting;
+  journalVoucher: typeof financeContractParts.journalVoucher;
   journal: typeof financeContractParts.journal;
   vouchers: typeof financeContractParts.vouchers;
   openingBalance: typeof financeContractParts.openingBalance;
@@ -70,6 +72,7 @@ export type ContractRouter = {
   cashCount: typeof financeContractParts.cashCount;
   financeCashForecast: typeof financeContractParts.financeCashForecast;
   financeAskBooks: typeof financeContractParts.financeAskBooks;
+  financeBooksHealth: typeof financeContractParts.financeBooksHealth;
   financeOverview: typeof financeContractParts.financeOverview;
   financeWorkbench: typeof financeContractParts.financeWorkbench;
   financeRiskControl: typeof financeContractParts.financeRiskControl;
@@ -147,7 +150,9 @@ export const contract: ContractRouter = {
   savedViews: inboxContractParts.savedViews,
   conversations: inboxContractParts.conversations,
   search: inboxContractParts.search,
+  financeDocumentRequests: financeContractParts.documentRequests,
   adInvoicePosting: financeContractParts.adInvoicePosting,
+  journalVoucher: financeContractParts.journalVoucher,
   journal: financeContractParts.journal,
   vouchers: financeContractParts.vouchers,
   openingBalance: financeContractParts.openingBalance,
@@ -173,6 +178,7 @@ export const contract: ContractRouter = {
   cashCount: financeContractParts.cashCount,
   financeCashForecast: financeContractParts.financeCashForecast,
   financeAskBooks: financeContractParts.financeAskBooks,
+  financeBooksHealth: financeContractParts.financeBooksHealth,
   financeOverview: financeContractParts.financeOverview,
   financeWorkbench: financeContractParts.financeWorkbench,
   financeRiskControl: financeContractParts.financeRiskControl,
