@@ -21,6 +21,7 @@ import { useDebounced } from '../lib/use-debounced.ts';
 export const refreshQuoteQueries = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
 };
 
 // The address a link opens at on this deployment, and the words a person sends with it in the chat.

@@ -10,6 +10,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 import { dongInWords, money, toMoney } from '@ludy/l10n-vn';
+import { latestRevision } from './source-entry.ts';
 
 export interface JournalLineForPrint {
   account_code: string;
@@ -176,6 +177,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'v.id')
           .on('j.source_type', '=', 'finance.cash_voucher')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join
@@ -202,18 +204,7 @@ export const printPayload = defineQuery({
           .orderBy('line_no')
           .execute();
         
-        for (const jl of jlines) {
-          if (jl.account_code === cv.cash_account) continue;
-          if (money(jl.debit).greaterThan(0)) {
-            lines.push({
-              debitAccount: jl.account_code, creditAccount: cv.cash_account, amount: jl.debit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          } else if (money(jl.credit).greaterThan(0)) {
-            lines.push({
-              debitAccount: cv.cash_account, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          }
-        }
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
       }
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -260,6 +251,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'd.id')
           .on('j.source_type', '=', 'finance.purchase_document')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join

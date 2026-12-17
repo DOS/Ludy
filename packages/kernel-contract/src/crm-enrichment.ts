@@ -41,8 +41,10 @@ export type EnrichmentField = (typeof ENRICHMENT_FIELDS)[number];
 export const ENRICHMENT_SOURCES = [
   'email_sender',
   'whatsapp_sender',
-  'conversation_message',
+  'email_signature',
+  'quote',
   'booking',
+  'conversation_message',
   'company_domain',
   'company_tax_code',
   'vietnam_mst_lookup',
@@ -118,6 +120,8 @@ export const zCrmEnrichmentPreviewInput = z.strictObject({
   kind: z.enum(['all', 'person', 'organization']).default('all'),
   limit: z.number().int().min(1).max(ENRICHMENT_PREVIEW_MAX_PARTIES).default(25),
   includeTaxLookup: z.boolean().default(false),
+  includeAiSignature: z.boolean().default(false),
+  partyId: zId.optional(),
 });
 export type CrmEnrichmentPreviewInput = z.infer<typeof zCrmEnrichmentPreviewInput>;
 
@@ -133,6 +137,8 @@ export const zCrmEnrichmentCandidate = z.strictObject({
   currentValue: z.string().max(1000).nullable(),
   proposedValue: z.string().min(1).max(1000),
   proposedLabel: z.string().max(300).nullable().optional(),
+  createCompany: z.boolean().optional(),
+  refinedByAi: z.boolean().optional(),
   isHumanVerified: z.boolean(),
   tainted: z.literal(true),
 });
@@ -144,8 +150,26 @@ export const zCrmEnrichmentPreviewOutput = z.strictObject({
   taxLookupEnabled: z.boolean(),
   taxLookupApplied: z.boolean(),
   taxLookupStopReason: z.enum(['rate_limit', 'unavailable', 'disabled']).nullable().optional(),
+  aiSignatureState: z.enum(ENRICHMENT_AI_STATES).nullable().optional(),
+  aiSignatureApplied: z.boolean().optional(),
 });
 export type CrmEnrichmentPreviewOutput = z.infer<typeof zCrmEnrichmentPreviewOutput>;
+
+export const zCrmEnrichmentSignatureInput = z.strictObject({
+  kind: z.enum(['all', 'person', 'organization']).default('all'),
+  limit: z.number().int().min(1).max(10).default(5),
+  partyId: zId.optional(),
+  partyIds: z.array(zId).max(ENRICHMENT_PREVIEW_MAX_PARTIES).optional(),
+});
+export type CrmEnrichmentSignatureInput = z.infer<typeof zCrmEnrichmentSignatureInput>;
+
+export const zCrmEnrichmentSignatureOutput = z.strictObject({
+  ai: z.enum(ENRICHMENT_AI_STATES),
+  items: z.array(zCrmEnrichmentCandidate),
+  partiesScanned: z.number().int().min(0),
+  tainted: z.literal(true),
+});
+export type CrmEnrichmentSignatureOutput = z.infer<typeof zCrmEnrichmentSignatureOutput>;
 
 export const zCrmEnrichmentWebsiteProbeInput = z.strictObject({
   url: z.string().trim().min(1).max(500),
@@ -173,6 +197,7 @@ export const zCrmEnrichmentApplyItem = z.strictObject({
   value: z.string().trim().min(1).max(1000),
   source: z.enum(ENRICHMENT_SOURCES),
   confirmOverwriteVerified: z.boolean().optional(),
+  createCompany: z.boolean().optional(),
 });
 export type CrmEnrichmentApplyItem = z.infer<typeof zCrmEnrichmentApplyItem>;
 
@@ -381,3 +406,128 @@ export const zCrmHygieneBatchOutput = z.strictObject({
   items: z.array(zCrmHygieneBatchItem),
 });
 export type CrmHygieneBatchOutput = z.infer<typeof zCrmHygieneBatchOutput>;
+
+// -------------------------------------------------------------------------------------------------------------
+// Batch 1-click and scheduled B2B company enrichment (#9546).
+// -------------------------------------------------------------------------------------------------------------
+
+export const ENRICHMENT_BATCH_MAX_COMPANIES = 100;
+export const ENRICHMENT_BATCH_LIST_LIMIT = 20;
+export const ENRICHMENT_BATCH_LOGO_DATA_URI_RE =
+  /^data:image\/(?:png|jpeg|webp|x-icon);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+export const ENRICHMENT_BATCH_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type EnrichmentBatchCadence = (typeof ENRICHMENT_BATCH_CADENCES)[number];
+
+export const ENRICHMENT_BATCH_TRIGGERS = ['manual', 'scheduled'] as const;
+export type EnrichmentBatchTrigger = (typeof ENRICHMENT_BATCH_TRIGGERS)[number];
+
+export const ENRICHMENT_BATCH_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export type EnrichmentBatchStatus = (typeof ENRICHMENT_BATCH_STATUSES)[number];
+
+export const ENRICHMENT_BATCH_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export type EnrichmentBatchStopReason = (typeof ENRICHMENT_BATCH_STOP_REASONS)[number];
+
+export const zEnrichmentBatchScheduleOutput = z.strictObject({
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+  nextRunAt: z.iso.datetime({ offset: true }).nullable(),
+  lastRunAt: z.iso.datetime({ offset: true }).nullable(),
+  lastRunId: zId.nullable(),
+  updatedAt: z.iso.datetime({ offset: true }).nullable(),
+  canEdit: z.boolean(),
+});
+export type EnrichmentBatchScheduleOutput = z.infer<typeof zEnrichmentBatchScheduleOutput>;
+
+export const zEnrichmentBatchScheduleSetInput = z.strictObject({
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+});
+export type EnrichmentBatchScheduleSetInput = z.infer<typeof zEnrichmentBatchScheduleSetInput>;
+
+export const zEnrichmentBatchScheduleSetRpcInput = z.strictObject({
+  idempotencyKey: z.string().trim().min(8).max(128),
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+});
+export type EnrichmentBatchScheduleSetRpcInput = z.infer<typeof zEnrichmentBatchScheduleSetRpcInput>;
+
+export const zEnrichmentBatchStartInput = z.strictObject({
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES).default(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean().default(true),
+  includeWebsite: z.boolean().default(true),
+  triggerKind: z.enum(ENRICHMENT_BATCH_TRIGGERS).default('manual'),
+});
+export type EnrichmentBatchStartInput = z.infer<typeof zEnrichmentBatchStartInput>;
+
+export const zEnrichmentBatchStartRpcInput = z.strictObject({
+  idempotencyKey: z.string().trim().min(8).max(128),
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES).default(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean().default(true),
+  includeWebsite: z.boolean().default(true),
+});
+export type EnrichmentBatchStartRpcInput = z.infer<typeof zEnrichmentBatchStartRpcInput>;
+
+export const zEnrichmentBatchRunSummary = z.strictObject({
+  id: zId,
+  triggerKind: z.enum(ENRICHMENT_BATCH_TRIGGERS),
+  status: z.enum(ENRICHMENT_BATCH_STATUSES),
+  requestedLimit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean(),
+  includeWebsite: z.boolean(),
+  scannedCount: z.number().int().min(0),
+  mstHitCount: z.number().int().min(0),
+  websiteHitCount: z.number().int().min(0),
+  logoHitCount: z.number().int().min(0),
+  suggestionCount: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  stopReason: z.enum(ENRICHMENT_BATCH_STOP_REASONS).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  startedAt: z.iso.datetime({ offset: true }).nullable(),
+  finishedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EnrichmentBatchRunSummary = z.infer<typeof zEnrichmentBatchRunSummary>;
+
+export const zEnrichmentBatchCompanyResult = z.strictObject({
+  partyId: zId,
+  partyName: z.string().max(300),
+  partyVersion: z.number().int().min(1),
+  taxCode: z.string().max(40).nullable(),
+  websiteUrl: z.string().max(512).nullable(),
+  mstFound: z.boolean(),
+  mstName: z.string().max(500).nullable(),
+  mstAddress: z.string().max(500).nullable(),
+  mstStatusText: z.string().max(200).nullable(),
+  websiteStatus: z.enum(ENRICHMENT_WEBSITE_STATUSES).nullable(),
+  websiteHttpStatus: z.number().int().min(100).max(599).nullable(),
+  websiteTitle: z.string().max(160).nullable(),
+  websiteSiteName: z.string().max(120).nullable(),
+  websiteDescription: z.string().max(300).nullable(),
+  websiteLogoUrl: z.string().max(512).nullable(),
+  websiteLogoDataUrl: z.string().regex(ENRICHMENT_BATCH_LOGO_DATA_URI_RE).max(20_000).nullable().default(null),
+  derivedFromEmailDomain: z.boolean().default(false),
+  candidates: z.array(zCrmEnrichmentCandidate).max(4),
+  errorCode: z.string().max(64).nullable(),
+});
+export type EnrichmentBatchCompanyResult = z.infer<typeof zEnrichmentBatchCompanyResult>;
+
+export const zEnrichmentBatchRunsListInput = z.strictObject({
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_LIST_LIMIT).default(10),
+});
+export type EnrichmentBatchRunsListInput = z.infer<typeof zEnrichmentBatchRunsListInput>;
+
+export const zEnrichmentBatchRunsListOutput = z.strictObject({
+  schedule: zEnrichmentBatchScheduleOutput,
+  runs: z.array(zEnrichmentBatchRunSummary),
+  taxLookupEnabled: z.boolean(),
+  canStart: z.boolean(),
+});
+export type EnrichmentBatchRunsListOutput = z.infer<typeof zEnrichmentBatchRunsListOutput>;
+
+export const zEnrichmentBatchRunGetInput = z.strictObject({
+  runId: zId,
+});
+export type EnrichmentBatchRunGetInput = z.infer<typeof zEnrichmentBatchRunGetInput>;
+
+export const zEnrichmentBatchRunGetOutput = z.strictObject({
+  run: zEnrichmentBatchRunSummary,
+  items: z.array(zEnrichmentBatchCompanyResult),
+  taxLookupEnabled: z.boolean(),
+});
+export type EnrichmentBatchRunGetOutput = z.infer<typeof zEnrichmentBatchRunGetOutput>;

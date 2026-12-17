@@ -416,13 +416,16 @@ export function evictMeetingFromSnapshot(
   meetingId: string,
 ): CachedMeetingsSnapshot | null {
   if (!snapshot) return snapshot;
-  const hadDetail = Object.hasOwn(snapshot.details, meetingId);
-  const nextMeetings = snapshot.meetings.filter((m) => m.id !== meetingId);
-  if (!hadDetail && nextMeetings.length === snapshot.meetings.length) {
+  const target = meetingId.toLowerCase();
+  const detailKeysToRemove = Object.keys(snapshot.details).filter((key) => key.toLowerCase() === target);
+  const nextMeetings = snapshot.meetings.filter((m) => m.id.toLowerCase() !== target);
+  if (detailKeysToRemove.length === 0 && nextMeetings.length === snapshot.meetings.length) {
     return snapshot;
   }
   const nextDetails = { ...snapshot.details };
-  delete nextDetails[meetingId];
+  for (const key of detailKeysToRemove) {
+    delete nextDetails[key];
+  }
   return {
     ...snapshot,
     meetings: nextMeetings,

@@ -323,7 +323,7 @@ export const projectExpenseCreate = defineCommand({
     const row = await fetchExpenseRowById(ctx.trx, ctx.orgId, project.id, inserted.id, false);
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
     const expense = hydrateExpenses([row!], profiles, true)[0]!;
-    const marginSummary = await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
+    const marginSummary = await syncProjectCostAlertState(ctx, project);
 
     ctx.audit({
       projectId: project.id,
@@ -428,7 +428,7 @@ export const projectExpenseUpdate = defineCommand({
     const updated = await fetchExpenseRowById(ctx.trx, ctx.orgId, project.id, existing.id, false);
     const profiles = updated?.created_by ? await memberProfilesMap(ctx.trx, [updated.created_by]) : new Map();
     const expense = hydrateExpenses([updated!], profiles, true)[0]!;
-    const marginSummary = await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
+    const marginSummary = await syncProjectCostAlertState(ctx, project);
 
     ctx.audit({
       projectId: project.id,
@@ -494,7 +494,7 @@ export const projectExpenseDelete = defineCommand({
       .where('id', '=', existing.id)
       .execute();
 
-    const marginSummary = await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
+    const marginSummary = await syncProjectCostAlertState(ctx, project);
 
     ctx.audit({
       projectId: project.id,

@@ -67,10 +67,10 @@ const LOOKUP: AutomationRuleSentenceLookup = {
 };
 
 describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
-  it('preserves all 9 existing starter templates, 5 Wave 18C recipes, and 2 Wave 23 recipes (16 total)', () => {
-    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(16);
+  it('preserves all 9 existing starter templates, 5 Wave 18C recipes, 2 Wave 23 recipes, and 1 Wave 25 recipe (17 total)', () => {
+    expect(PROJECT_AUTOMATION_STARTER_TEMPLATES).toHaveLength(17);
     const ids = new Set<StarterTemplateId>(PROJECT_AUTOMATION_STARTER_TEMPLATES.map((tpl) => tpl.id));
-    expect(ids.size).toBe(16);
+    expect(ids.size).toBe(17);
 
     const expectedExisting: StarterTemplateId[] = [
       'pr_merged_done',
@@ -93,6 +93,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     const expectedWave23: StarterTemplateId[] = [
       'due_soon_2d_high_priority_remind',
       'custom_field_changed_notify',
+      'budget_threshold_alert',
     ];
     for (const id of [...expectedExisting, ...expectedNew, ...expectedWave23]) {
       expect(ids.has(id)).toBe(true);
@@ -193,7 +194,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
     expect(cfChangedNotify.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
   });
 
-  it('partitions all 16 recipes cleanly across the 4 categories without overlap or loss', () => {
+  it('partitions all 17 recipes cleanly across the 4 categories without overlap or loss', () => {
     expect(AUTOMATION_RECIPE_CATEGORY_FILTERS).toEqual([
       'all',
       'sla_alerts',
@@ -201,7 +202,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       'team_milestones',
       'software_git',
     ]);
-    expect(filterStarterTemplatesByCategory('all')).toHaveLength(16);
+    expect(filterStarterTemplatesByCategory('all')).toHaveLength(17);
 
     let total = 0;
     for (const cat of AUTOMATION_RECIPE_CATEGORIES) {
@@ -212,7 +213,7 @@ describe('Wave 18C Slice 2 categorized SME recipe library (#8595)', () => {
       }
       total += items.length;
     }
-    expect(total).toBe(16);
+    expect(total).toBe(17);
   });
 
   it('formats plain-language KHI/NEU/THI sentences in vi and en with entity resolution', () => {

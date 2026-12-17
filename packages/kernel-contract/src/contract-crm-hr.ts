@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zCrmActivityCreate,
+  zCrmActivityDelete,
+  zCrmActivityDeleted,
+  zCrmActivityItem,
+  zCrmActivityUpdate,
+  zCrmDealTimeline,
+  zCrmDealTimelineQuery,
+  zCrmPartyActivityListQuery,
+  zCrmPartyActivityPage,
+} from './crm-activity-log.ts';
+import {
   zMeetingFactsInput,
   zMeetingFactsOutput,
   zMeetingResearchInput,
@@ -27,6 +38,8 @@ import {
   zCrmEnrichmentDyHintOutput,
   zCrmEnrichmentPreviewInput,
   zCrmEnrichmentPreviewOutput,
+  zCrmEnrichmentSignatureInput,
+  zCrmEnrichmentSignatureOutput,
   zCrmEnrichmentWebsiteProbeInput,
   zCrmEnrichmentWebsiteProbeOutput,
   zCrmHygieneBatchInput,
@@ -35,6 +48,14 @@ import {
   zCrmHygieneSummaryOutput,
   zCrmPartyHygieneInput,
   zCrmPartyHygieneOutput,
+  zEnrichmentBatchRunGetInput,
+  zEnrichmentBatchRunGetOutput,
+  zEnrichmentBatchRunSummary,
+  zEnrichmentBatchRunsListInput,
+  zEnrichmentBatchRunsListOutput,
+  zEnrichmentBatchScheduleOutput,
+  zEnrichmentBatchScheduleSetRpcInput,
+  zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
 import {
   zHrCandidateEmailDeliveryView,
@@ -1150,6 +1171,12 @@ export const crmContract = {
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
+    signatureRefine: oc.input(zCrmEnrichmentSignatureInput).output(zCrmEnrichmentSignatureOutput),
+    batchScheduleGet: oc.input(z.strictObject({})).output(zEnrichmentBatchScheduleOutput),
+    batchScheduleSet: oc.input(zEnrichmentBatchScheduleSetRpcInput).output(zEnrichmentBatchScheduleOutput),
+    batchRuns: oc.input(zEnrichmentBatchRunsListInput).output(zEnrichmentBatchRunsListOutput),
+    batchRunGet: oc.input(zEnrichmentBatchRunGetInput).output(zEnrichmentBatchRunGetOutput),
+    batchStart: oc.input(zEnrichmentBatchStartRpcInput).output(zEnrichmentBatchRunSummary),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every
@@ -1186,10 +1213,19 @@ export const crmContract = {
     bookings: oc.input(zDealBookingsQuery).output(zDealBookings),
     // The conversations of the deal's contact since the deal opened (#2333), newest activity first, with no message body.
     conversations: oc.input(zDealRef).output(z.array(zConversationOther)),
+    // Unified chronological deal timeline merging manual logs, linked AI meetings, bookings, conversations, quotes, orders, and deal status events (#9550).
+    timeline: oc.input(zCrmDealTimelineQuery).output(zCrmDealTimeline),
     create: oc.input(zDealCreate).output(zDeal),
     update: oc.input(zDealUpdate).output(zDeal),
     move: oc.input(zDealMove).output(zDeal),
     delete: oc.input(zDealDelete).output(zDealDeleted),
+  },
+  // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
+  activities: {
+    byParty: oc.input(zCrmPartyActivityListQuery).output(zCrmPartyActivityPage),
+    create: oc.input(zCrmActivityCreate).output(zCrmActivityItem),
+    update: oc.input(zCrmActivityUpdate).output(zCrmActivityItem),
+    delete: oc.input(zCrmActivityDelete).output(zCrmActivityDeleted),
   },
   // The next steps the stale-deal rule raises for open deals (#2381, docs/plan/crm.md): everyone reads, owners, admins and members mark them done
   // or snooze them (up to 20 at once); the rule itself runs in the worker.

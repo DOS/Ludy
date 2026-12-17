@@ -880,6 +880,50 @@ export type PaymentReminderLogTable = Refine<
   },
   'legal_entity_id'
 >;
+
+export const PAYMENT_COLLECTION_PROVIDERS = ['tingee', 'sandbox'] as const;
+export type PaymentCollectionProviderDb = (typeof PAYMENT_COLLECTION_PROVIDERS)[number];
+export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit', 'manual'] as const;
+export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
+export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
+export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
+export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'paid', 'cancelled', 'expired'] as const;
+export type PaymentCollectionIntentStatus = (typeof PAYMENT_COLLECTION_INTENT_STATUSES)[number];
+export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
+export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
+export const VIRTUAL_ACCOUNT_STATUSES = ['active', 'closed'] as const;
+export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
+export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
+export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
+
+export type PaymentCollectionIntentTable = Refine<
+  G.FinancePaymentCollectionIntentTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    reference_kind: PaymentCollectionReferenceKind;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<PaymentCollectionIntentStatus>;
+  }
+>;
+
+export type VirtualAccountAssignmentTable = Refine<
+  G.FinanceVirtualAccountAssignmentTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    scope_kind: VirtualAccountScopeKindDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    status: Generated<VirtualAccountStatus>;
+  }
+>;
+
+export type PaymentCollectionWebhookEventTable = Refine<
+  G.FinancePaymentCollectionWebhookEventTable,
+  {
+    provider: PaymentCollectionProviderDb;
+    currency: Generated<PaymentCollectionCurrencyDb>;
+    processing_status: Generated<PaymentCollectionWebhookStatus>;
+  }
+>;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -1473,6 +1517,36 @@ export type CrmDealNextStepTable = Refine<
     reason: (typeof DEAL_NEXT_STEP_REASONS)[number];
     status: Generated<(typeof DEAL_NEXT_STEP_STATUSES)[number]>;
     closed_reason: (typeof DEAL_NEXT_STEP_CLOSE_REASONS)[number] | null;
+  }
+>;
+// Manual meetings, calls, and deal/contact activity notes (#9550).
+export const CRM_ACTIVITY_KINDS = ['meeting', 'call', 'note'] as const;
+export const CRM_ACTIVITY_CHANNELS = ['in_person', 'phone', 'video', 'zalo', 'other'] as const;
+export const CRM_ACTIVITY_OUTCOMES = ['completed', 'no_show', 'rescheduled', 'follow_up_needed'] as const;
+export type CrmActivityLogTable = Refine<
+  G.CrmActivityLogTable,
+  {
+    kind: (typeof CRM_ACTIVITY_KINDS)[number];
+    channel: (typeof CRM_ACTIVITY_CHANNELS)[number] | null;
+    outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
+  }
+>;
+export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
+export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export const ENRICHMENT_SCHEDULE_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type CrmEnrichmentRunTable = Refine<
+  G.CrmEnrichmentRunTable,
+  {
+    trigger_kind: ColumnType<(typeof ENRICHMENT_RUN_TRIGGERS)[number], (typeof ENRICHMENT_RUN_TRIGGERS)[number], G.NotGranted>;
+    status: Generated<(typeof ENRICHMENT_RUN_STATUSES)[number]>;
+    stop_reason: (typeof ENRICHMENT_STOP_REASONS)[number] | null;
+  }
+>;
+export type CrmEnrichmentScheduleTable = Refine<
+  G.CrmEnrichmentScheduleTable,
+  {
+    cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
   }
 >;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
@@ -2966,6 +3040,7 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
@@ -3327,6 +3402,7 @@ export const SIGN_FIELD_TYPES = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ] as const;
 export type SignFieldType = (typeof SIGN_FIELD_TYPES)[number];
 export const SIGN_ATTACHMENT_CONTENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
@@ -3687,10 +3763,44 @@ export type AnalyticsAnomalyAlertTable = Refine<
   }
 >;
 
+// Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
+export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
+export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
+export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
+export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
+export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+
+export type MessengerChannelTable = Refine<
+  G.MessengerChannelTable,
+  {
+    kind: MessengerChannelKind;
+    object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerChannelMemberTable = Refine<
+  G.MessengerChannelMemberTable,
+  {
+    role: Generated<MessengerChannelMemberRole>;
+  }
+>;
+export type MessengerMessageTable = Refine<
+  G.MessengerMessageTable,
+  {
+    sender_kind: Generated<MessengerMessageSenderKind>;
+    object_type: MessengerObjectType | null;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_messenger.channel': MessengerChannelTable;
+  'ludy_messenger.channel_member': MessengerChannelMemberTable;
+  'ludy_messenger.message': MessengerMessageTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
@@ -3721,10 +3831,13 @@ type Refined = Tables<{
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
+  'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
@@ -4011,7 +4124,10 @@ type Refined = Tables<{
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
   'ludy_finance.collection_setting': CollectionSettingTable;
+  'ludy_finance.payment_collection_intent': PaymentCollectionIntentTable;
+  'ludy_finance.payment_collection_webhook_event': PaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
+  'ludy_finance.virtual_account_assignment': VirtualAccountAssignmentTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;

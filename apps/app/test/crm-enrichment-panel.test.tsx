@@ -10,6 +10,9 @@ import type {
   CrmEnrichmentPreviewOutput,
   CrmEnrichmentWebsiteProbeOutput,
   CrmHygieneSummaryOutput,
+  EnrichmentBatchRunGetOutput,
+  EnrichmentBatchRunsListOutput,
+  EnrichmentBatchScheduleOutput,
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -84,13 +87,23 @@ function makePreview(): CrmEnrichmentPreviewOutput {
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  aiEnabled: false,
   coverage: null as CrmEnrichmentCoverageOutput | null,
   preview: null as CrmEnrichmentPreviewOutput | null,
   hygiene: null as CrmHygieneSummaryOutput | null,
   dyHint: null as CrmEnrichmentDyHintOutput | null,
   websiteProbe: null as CrmEnrichmentWebsiteProbeOutput | null,
+  previewInputs: [] as Array<Record<string, unknown>>,
+  batchRuns: null as EnrichmentBatchRunsListOutput | null,
+  batchRunGet: null as EnrichmentBatchRunGetOutput | null,
+  batchStartCalls: [] as Array<Record<string, unknown>>,
+  batchScheduleCalls: [] as Array<Record<string, unknown>>,
   applyCalls: [] as Array<Record<string, unknown>>,
   applyError: null as unknown,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'crm'], aiEnabled: testState.aiEnabled }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -111,8 +124,16 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
               queryFn: async () => {
                 if (route === 'crm.enrichment.coverage') return testState.coverage;
-                if (route === 'crm.enrichment.preview') return testState.preview;
+                if (route === 'crm.enrichment.preview') {
+                  if (opts?.input && typeof opts.input === 'object') {
+                    testState.previewInputs.push(opts.input as Record<string, unknown>);
+                  }
+                  return testState.preview;
+                }
                 if (route === 'crm.enrichment.hygiene') return testState.hygiene;
+                if (route === 'crm.enrichment.batchRuns') return testState.batchRuns;
+                if (route === 'crm.enrichment.batchScheduleGet') return testState.batchRuns?.schedule;
+                if (route === 'crm.enrichment.batchRunGet') return testState.batchRunGet;
                 if (route === 'chart.get') return { agents: [] };
                 if (route === 'chart.templates') return [];
                 return {};
@@ -125,6 +146,22 @@ vi.mock('../src/lib/api.ts', async () => {
             const route = path.join('.');
             if (route === 'crm.enrichment.dyHint') return testState.dyHint;
             if (route === 'crm.enrichment.websiteProbe') return testState.websiteProbe;
+            if (route === 'crm.enrichment.batchStart') {
+              if (input) testState.batchStartCalls.push(input);
+              return testState.batchRuns?.runs[0] ?? null;
+            }
+            if (route === 'crm.enrichment.batchScheduleSet') {
+              if (input) testState.batchScheduleCalls.push(input);
+              const base: EnrichmentBatchScheduleOutput = testState.batchRuns?.schedule ?? {
+                cadence: 'off',
+                nextRunAt: null,
+                lastRunAt: null,
+                lastRunId: null,
+                updatedAt: null,
+                canEdit: true,
+              };
+              return { ...base, cadence: (input?.cadence as EnrichmentBatchScheduleOutput['cadence']) ?? 'off' };
+            }
             if (route === 'crm.enrichment.apply') {
               if (input) testState.applyCalls.push(input);
               if (testState.applyError) throw testState.applyError;
@@ -225,7 +262,9 @@ describe('CrmEnrichmentPanel (#8943)', () => {
   let activeRoot: ReturnType<typeof createRoot> | null = null;
 
   beforeEach(() => {
+    testState.aiEnabled = false;
     testState.coverage = makeCoverage();
+    testState.previewInputs = [];
     testState.preview = makePreview();
     testState.hygiene = {
       bouncedEmails: [
@@ -286,6 +325,82 @@ describe('CrmEnrichmentPanel (#8943)', () => {
       logoUrl: 'https://acme.com.vn/logo.png',
       probedAt: '2026-12-15T00:00:00.000Z',
     };
+    testState.batchRuns = {
+      schedule: {
+        cadence: 'off',
+        nextRunAt: null,
+        lastRunAt: '2026-12-15T09:30:00.000Z',
+        lastRunId: '00000000-0000-4000-8000-000000000101',
+        updatedAt: '2026-12-15T09:30:00.000Z',
+        canEdit: true,
+      },
+      runs: [
+        {
+          id: '00000000-0000-4000-8000-000000000101',
+          triggerKind: 'manual',
+          status: 'completed',
+          requestedLimit: 100,
+          includeMst: true,
+          includeWebsite: true,
+          scannedCount: 12,
+          mstHitCount: 8,
+          websiteHitCount: 10,
+          logoHitCount: 7,
+          suggestionCount: 4,
+          errorCount: 1,
+          stopReason: null,
+          createdAt: '2026-12-15T09:29:00.000Z',
+          startedAt: '2026-12-15T09:29:05.000Z',
+          finishedAt: '2026-12-15T09:30:00.000Z',
+        },
+      ],
+      taxLookupEnabled: true,
+      canStart: true,
+    };
+    testState.batchRunGet = {
+      run: testState.batchRuns.runs[0]!,
+      items: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyName: 'Alpha Tech JSC',
+          partyVersion: 3,
+          taxCode: '0101234564',
+          websiteUrl: 'https://alpha.example.vn/',
+          mstFound: true,
+          mstName: 'CONG TY CO PHAN ALPHA',
+          mstAddress: '99 Nguyen Hue, Q1',
+          mstStatusText: 'Dang hoat dong',
+          websiteStatus: 'reachable',
+          websiteHttpStatus: 200,
+          websiteTitle: 'Alpha Tech',
+          websiteSiteName: 'Alpha',
+          websiteDescription: 'Cloud platform',
+          websiteLogoUrl: 'https://alpha.example.vn/logo.png',
+          websiteLogoDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          derivedFromEmailDomain: false,
+          candidates: [
+            {
+              id: '00000000-0000-4000-8000-000000000031:address:vietnam_mst_lookup',
+              partyId: '00000000-0000-4000-8000-000000000031',
+              partyKind: 'organization',
+              partyName: 'Alpha Tech JSC',
+              partyVersion: 3,
+              field: 'address',
+              source: 'vietnam_mst_lookup',
+              sourceLabel: 'MST 0101234564',
+              currentValue: null,
+              proposedValue: '99 Nguyen Hue, Q1',
+              isHumanVerified: false,
+              tainted: true,
+            },
+          ],
+          errorCode: null,
+        },
+      ],
+      taxLookupEnabled: true,
+    };
+    testState.batchStartCalls = [];
+    testState.batchScheduleCalls = [];
     testState.applyCalls = [];
     testState.applyError = null;
     testState.queryClient.clear();
@@ -308,6 +423,11 @@ describe('CrmEnrichmentPanel (#8943)', () => {
     const qc = new QueryClient();
     qc.setQueryData(['crm', 'enrichment', 'coverage', {}], testState.coverage);
     qc.setQueryData(['crm', 'enrichment', 'hygiene', { includeTaxLookup: false, limit: 25 }], testState.hygiene);
+    qc.setQueryData(['crm', 'enrichment', 'batchRuns', { limit: 5 }], {
+      ...testState.batchRuns!,
+      schedule: { ...testState.batchRuns!.schedule, canEdit },
+      canStart: canEdit,
+    });
     const tree: ReactNode = (
       <QueryClientProvider client={qc}>
         <I18nProvider>
@@ -498,6 +618,209 @@ describe('CrmEnrichmentPanel (#8943)', () => {
           expectedVersion: 4,
           field: 'address',
           value: '20 Lê Lợi, Quận 1',
+          source: 'vietnam_mst_lookup',
+        },
+      ],
+    });
+  });
+
+  it('renders signature/quote/booking provenance badges, createCompany badge & payload, AI toggle, and zero Hoi Dy buttons (#9547)', async () => {
+    testState.aiEnabled = true;
+    testState.preview = {
+      items: [
+        {
+          id: '00000000-0000-4000-8000-000000000031:job_title:email_signature',
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyKind: 'person',
+          partyName: 'Nguyen Thi Lan',
+          partyVersion: 1,
+          field: 'job_title',
+          source: 'email_signature',
+          sourceLabel: 'Truong phong Mua hang',
+          currentValue: null,
+          proposedValue: 'Truong phong Mua hang',
+          refinedByAi: true,
+          isHumanVerified: false,
+          tainted: true,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000031:company:quote',
+          partyId: '00000000-0000-4000-8000-000000000031',
+          partyKind: 'person',
+          partyName: 'Nguyen Thi Lan',
+          partyVersion: 1,
+          field: 'company',
+          source: 'quote',
+          sourceLabel: 'BG-9547',
+          currentValue: null,
+          proposedValue: 'Cong ty TNHH Tan Tien',
+          proposedLabel: 'Cong ty TNHH Tan Tien',
+          createCompany: true,
+          isHumanVerified: false,
+          tainted: true,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000032:phone:booking',
+          partyId: '00000000-0000-4000-8000-000000000032',
+          partyKind: 'person',
+          partyName: 'Tran Van Hung',
+          partyVersion: 1,
+          field: 'phone',
+          source: 'booking',
+          sourceLabel: '0900000004',
+          currentValue: null,
+          proposedValue: '0900000004',
+          isHumanVerified: false,
+          tainted: true,
+        },
+      ],
+      partiesScanned: 3,
+      taxLookupEnabled: true,
+      taxLookupApplied: false,
+      taxLookupStopReason: null,
+      aiSignatureState: 'paused',
+      aiSignatureApplied: false,
+    };
+
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <CrmEnrichmentPanel canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-open-preview"]')), 'open preview btn');
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-open-preview"]') as FakeDomNode);
+    });
+
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-source-email_signature"]')), 'sheet rendered');
+    const sheet = rootNode.querySelector('[data-testid="enrichment-preview-sheet"]') as FakeDomNode;
+    expect(sheet.textContent).toContain('Chữ ký email');
+    expect(sheet.textContent).toContain('Báo giá');
+    expect(sheet.textContent).toContain('Lịch hẹn');
+    expect(sheet.textContent).toContain('Tạo công ty mới');
+    expect(sheet.textContent).toContain('Gợi ý AI');
+    expect(sheet.textContent).not.toContain('Hỏi Dy');
+    expect(rootNode.querySelector('[data-testid="enrichment-ai-signature-status"]')?.textContent).toContain('tạm dừng');
+
+    // Toggle includeAiSignature checkbox -> triggers preview query with includeAiSignature: true.
+    const aiToggle = rootNode.querySelector('[data-testid="enrichment-include-ai-signature"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(aiToggle);
+    });
+    await waitUntil(() => testState.previewInputs.some((inp) => inp.includeAiSignature === true), 'ai toggle query');
+
+    // Select createCompany candidate and apply -> forwards createCompany: true to crm.enrichment.apply.
+    const candidateCheckboxes = sheet.querySelectorAll('[role="checkbox"]');
+    const companyCheckbox = candidateCheckboxes.find((el) =>
+      String(el.getAttribute('aria-label') ?? '').includes('Công ty') &&
+      String(el.getAttribute('aria-label') ?? '').includes('Nguyen Thi Lan'),
+    );
+    expect(companyCheckbox).toBeDefined();
+    await act(async () => {
+      clickNode(companyCheckbox!);
+    });
+    const applyBtn = rootNode.querySelector('[data-testid="enrichment-apply-button"]') as FakeDomNode;
+    await act(async () => {
+      clickNode(applyBtn);
+    });
+    await waitUntil(() => testState.applyCalls.length === 1, 'company create apply');
+    expect(testState.applyCalls[0]).toMatchObject({
+      items: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000031',
+          expectedVersion: 1,
+          field: 'company',
+          value: 'Cong ty TNHH Tan Tien',
+          source: 'quote',
+          createCompany: true,
+        },
+      ],
+    });
+  });
+
+  it('renders batch enrichment scan card, owner/admin schedule control, HTTPS logo preview, and apply flow (#9546)', async () => {
+    const viHtml = renderSsr('vi', true);
+    expect(viHtml).toContain('data-testid="enrichment-batch-card"');
+    expect(viHtml).toContain('Quét làm giàu dữ liệu doanh nghiệp');
+    expect(viHtml).toContain('Quét công ty hàng loạt');
+    expect(viHtml).toContain('enrichment-batch-schedule');
+
+    const memberViewerHtml = renderSsr('en', false);
+    expect(memberViewerHtml).toContain('Batch company enrichment &amp; schedule');
+    expect(memberViewerHtml).toContain('Last scan:');
+    expect(memberViewerHtml).not.toContain('data-testid="enrichment-batch-start"');
+    expect(memberViewerHtml).not.toContain('data-testid="enrichment-batch-cadence-weekly"');
+
+    domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeRoot = createRoot(container);
+    setActiveLocale('vi');
+
+    await act(async () => {
+      activeRoot!.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <CrmEnrichmentPanel canEdit />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-batch-start"]')), 'batch card ready');
+
+    // Trigger 1-click scan.
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-batch-start"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.batchStartCalls.length === 1, 'batchStart called');
+    expect(testState.batchStartCalls[0]).toMatchObject({ limit: 100, includeMst: true, includeWebsite: true });
+
+    // Owner/admin toggles recurring cadence to weekly.
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-batch-cadence-weekly"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.batchScheduleCalls.length === 1, 'batchScheduleSet called');
+    expect(testState.batchScheduleCalls[0]).toMatchObject({ cadence: 'weekly' });
+
+    // Open batch result preview sheet, inspect logo, select all safe, and apply.
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-batch-open-run"]') as FakeDomNode);
+    });
+    await waitUntil(() => Boolean(rootNode.querySelector('[data-testid="enrichment-batch-company-item"]')), 'batch preview items rendered');
+    const sheetNode = rootNode.querySelector('[data-testid="enrichment-batch-sheet"]') as FakeDomNode;
+    expect(sheetNode.textContent).toContain('Alpha Tech JSC');
+    expect(sheetNode.querySelector('[data-testid="enrichment-batch-logo"]')?.getAttribute('src')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-batch-select-all"]') as FakeDomNode);
+    });
+    await act(async () => {
+      clickNode(rootNode.querySelector('[data-testid="enrichment-batch-apply-button"]') as FakeDomNode);
+    });
+    await waitUntil(() => testState.applyCalls.length === 1, 'batch apply called');
+    expect(testState.applyCalls[0]).toMatchObject({
+      items: [
+        {
+          partyId: '00000000-0000-4000-8000-000000000031',
+          expectedVersion: 3,
+          field: 'address',
+          value: '99 Nguyen Hue, Q1',
           source: 'vietnam_mst_lookup',
         },
       ],

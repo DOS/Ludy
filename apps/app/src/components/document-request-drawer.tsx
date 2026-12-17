@@ -31,7 +31,6 @@ export function DocumentRequestDrawer({
   const f = useFormat();
   
   const [recipientName, setRecipientName] = useState('');
-  const [channel, setChannel] = useState<'zalo_copy' | 'link'>('zalo_copy');
   const [dueDate, setDueDate] = useState<string | undefined>();
   const [note, setNote] = useState('');
   
@@ -43,7 +42,7 @@ export function DocumentRequestDrawer({
         legalEntityId,
         bankLineIds: bankLines.map((l) => l.id),
         recipientName: recipientName.trim(),
-        channel,
+        channel: 'zalo_copy',
         ...(dueDate ? { dueDate } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
       });
@@ -90,9 +89,8 @@ export function DocumentRequestDrawer({
           
           <div>
             <Label htmlFor="req-channel">{t('channel')}</Label>
-            <NativeSelect id="req-channel" value={channel} onChange={(e) => setChannel(e.target.value as 'zalo_copy' | 'link')} className="min-h-11">
+            <NativeSelect id="req-channel" defaultValue="zalo_copy" className="min-h-11">
               <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
-              <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
             </NativeSelect>
           </div>
 
@@ -106,7 +104,7 @@ export function DocumentRequestDrawer({
             <Textarea id="req-note" value={note} onChange={e => setNote(e.target.value)} rows={3} />
           </div>
 
-          {channel === 'zalo_copy' && bankLines.length > 0 && (
+          {bankLines.length > 0 && (
             <div className="rounded-md border p-4 bg-muted/30">
               <div className="flex items-center justify-between mb-2">
                 <span className="font-medium text-sm">{t('preview_zalo')}</span>

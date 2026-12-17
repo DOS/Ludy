@@ -241,6 +241,10 @@ export const EXPORT_TABLES = {
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
   'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
+  // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log (omitting signature hash).
+  'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
+  'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
+  'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
@@ -251,10 +255,13 @@ export const EXPORT_TABLES = {
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
+  'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
+  'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },

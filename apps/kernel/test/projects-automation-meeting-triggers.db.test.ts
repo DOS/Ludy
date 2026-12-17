@@ -77,7 +77,7 @@ suite('the meeting events as automation triggers (#7090, step 1)', () => {
     expect(expected).toEqual(expect.arrayContaining([...NEW_EVENTS]));
     for (const table of TABLES) {
       const checks = await triggerChecks(table);
-      expect(checks.map((c) => c.conname), `${table} has one trigger_event CHECK`).toEqual([`${table}_trigger_event_v4`]);
+      expect(checks.map((c) => c.conname), `${table} has one trigger_event CHECK`).toEqual([`${table}_trigger_event_v5`]);
       expect(valuesOf(checks[0]!.def)).toEqual(expected);
     }
   });
@@ -103,7 +103,7 @@ suite('the meeting events as automation triggers (#7090, step 1)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        await c.query('ALTER TABLE ludy_projects.project_automation_run DROP CONSTRAINT project_automation_run_trigger_event_v4');
+        await c.query('ALTER TABLE ludy_projects.project_automation_run DROP CONSTRAINT project_automation_run_trigger_event_v5');
         await c.query(
           `ALTER TABLE ludy_projects.project_automation_run ADD CONSTRAINT project_automation_run_trigger_event_check
            CHECK (trigger_event IN ('task.created','task.status_changed','task.priority_changed','task.subtasks_all_done','github.pr_merged','triage.received','cycle.completed','task.overdue'))`,

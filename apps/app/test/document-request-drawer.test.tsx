@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// DocumentRequestDrawer UI tests (#9562): verify only working channels ('zalo_copy', 'link') are offered
-// (broken 'email' channel removed until proposal-backed flow exists) and mobile touch targets meet 44 px.
+// DocumentRequestDrawer UI tests (#9562, #9597): verify only the working 'zalo_copy' channel is offered
+// (broken 'email' and dead 'link' stub channels removed until backed by real flows) and mobile touch targets meet 44 px.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -65,21 +65,24 @@ function renderDrawer(locale: 'vi' | 'en' = 'vi'): string {
   );
 }
 
-describe('DocumentRequestDrawer (#9562)', () => {
-  it('offers only working channels (zalo_copy and link) and omits broken email channel', () => {
+describe('DocumentRequestDrawer (#9562, #9597)', () => {
+  it('offers only the working zalo_copy channel and omits broken email and dead link stub channels', () => {
     const html = renderDrawer('vi');
     expect(html).toContain('value="zalo_copy"');
-    expect(html).toContain('value="link"');
+    expect(html).toContain('Copy gửi Zalo/Chat');
     expect(html).not.toContain('value="email"');
     expect(html).not.toContain('id="req-email"');
+    expect(html).not.toContain('value="link"');
+    expect(html).not.toContain('Tạo Link');
     expect(html).toContain('min-h-11');
   });
 
-  it('renders localized labels in English without offering email', () => {
+  it('renders localized labels in English without offering email or link', () => {
     const html = renderDrawer('en');
     expect(html).toContain('Copy for Zalo/Chat');
-    expect(html).toContain('Create link');
     expect(html).not.toContain('Send email');
     expect(html).not.toContain('value="email"');
+    expect(html).not.toContain('Create link');
+    expect(html).not.toContain('value="link"');
   });
 });

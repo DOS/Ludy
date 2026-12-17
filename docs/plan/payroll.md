@@ -830,3 +830,45 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `P3` | [#9015](https://github.com/DOS/Ludy/issues/9015) | `/hr/my` Self-Service Hub polish (taxYear selector mount/sync, locale decimals, `"Explain payslip variance"` coworker wording, `scrollBehavior()` reduced-motion focus arrival, pinned test clock) | none |
 | `P3` | [#9503](https://github.com/DOS/Ludy/issues/9503) | Gate Mobile Team Console deterministic `Ly` fallback clean-all-clear summary on `watchDaysCount === 0` (`apps/mobile/src/screens/hr/team-console-model.ts`) | none |
 | `S34-4` | [#9516](https://github.com/DOS/Ludy/issues/9516) | Stage 34 Playwright E2E (`e2e/tests/hr-stage34-peek-cmdk.spec.ts`) for Peek Drawer, `Cmd+K` HR actions & salary-safe search, `#9015` polish, reduced motion, and `1440x900` / `375x812` WCAG 2.2 AA | `S34-1` (#9514), `S34-2` (#9515), #9015 |
+
+---
+
+## 33. Stage 35: Ludy Mobile HRM Wave 2 (Daily & Field Self-Service)
+
+**Owner decision:** 2026-12-17 (`ask_question` popup `A1`, M3 Paid pilot): expand Ludy Mobile HRM (`apps/mobile`) with daily and field self-service workflows (attendance corrections, monthly timesheet confirmation/dispute, weekly shifts with open shift claims and 1-step swaps, business trips with sandboxed `Ly` receipt OCR autofill, biometric-gated salary advance, and a staff-accessible People & Docs tab) while keeping 0 SQL migrations, 0 protected paths, and 0 new npm dependencies.
+
+### Guardrails & AI coworker fit
+
+- **Strict zero-risk scope:** 0 SQL migrations (`supabase/migrations/**` untouched), 0 protected-path changes (`node tools/ci/protected-paths.mjs origin/dev HEAD` reports `protected=false`), 0 new npm dependencies (`apps/mobile/package.json` untouched), strictly reusing existing camelCase `@ludy/client` oRPC contracts (never importing `@ludy/kernel-contract` or `@ludy/l10n-vn` inside `apps/mobile/src/`), obeying `apps/mobile/test/hygiene.test.ts` and `apps/mobile/test/i18n.test.ts` (exact `vi`/`en` key and `{placeholder}` parity, zero em/en dashes), `// SPDX-License-Identifier: AGPL-3.0-only` on line 1, and `>= 44x44px` (`minHeight: 48`) touch targets.
+- **AI coworker fit (`AGENTS.md`, `DESIGN.md` 1.1):** `Vy` (`gm`) remains the sole user-facing conversational Q&A and task-dispatch interface across all Ludy apps. `Ly` operates autonomously as a hired operational coworker in receipt OCR autofill and salary advance cap explanation with explicit `tainted: true` draft badges, human confirmation before any persistence (`autoSaved: false`), 100% deterministic AI-off fallbacks, and zero `"Hỏi Ly"` / `"Ask Ly"` buttons, separate coworker chat drawers, or assistant (`trợ lý` / `assistant`) / chatbot framing.
+
+### What Stage 35 delivers
+
+All four slices build on disjoint feature modules under `apps/mobile/src/screens/hr/` with minimal tab and i18n wiring:
+
+1. **Mobile Attendance Corrections, Monthly Timesheet Confirm/Dispute & Safe HR Deep-Links (`S35-1`, #9617):**
+   - Adds mobile attendance correction requests (`hr.self.attendance.corrections.{list,submit,cancel}`) for missed or inaccurate punches with deterministic validation and status feedback.
+   - Adds monthly timesheet review (`hr.self.timesheet.{list,get,confirm,dispute}`) enforcing optimistic concurrency via `expectedSnapshotAt` so stale timesheet confirmations or disputes are cleanly surfaced and refreshed rather than silently overwritten.
+   - Extends `apps/mobile/src/push/deep-link.ts` with safe HR deep-links across mobile HR tabs while strictly preserving the locked-by-default biometric gate on `payslips` (never bypassing `payslip-gate.ts` or exposing salary figures on deep-link entry).
+2. **Mobile Weekly Shifts, Open Shift Claims & 1-Step Shift Swaps (`S35-2`, #9618):**
+   - Displays weekly published shift schedules via `hr.self.shifts.list` with clear overnight and shift-time rendering.
+   - Adds open shift discovery and self-claim flows (`hr.self.shifts.openSlots.list`, `hr.self.shifts.openClaims.{submit,cancel}`) surfacing Labor Code Art. 109 (`< 12h` rest) and shift-overlap warnings before submission.
+   - Adds 1-step shift swap submission and cancellation (`swapSubmit`, `swapCancel`) with clear target-shift and approval-status states.
+3. **Mobile Business Trips, Sandboxed `Ly` Receipt OCR Autofill & Biometric-Gated Salary Advance (`S35-3`, #9619):**
+   - Adds mobile business trip requests and tracking (`hr.self.businessTrips.*`) alongside trip expense entry.
+   - Wires sandboxed `Ly` receipt OCR autofill (`hr.self.businessTripExpenses.ocrAutofill`) behind an injectable `ReceiptMediaPort` with strict 5 MiB memory-only capture, pure-TS chunked base64 encoding, zeroed buffers after use, duplicate detection (`checkDuplicate`), explicit `tainted: true` and `autoSaved: false` semantics (requiring human review and submit), and a 100% manual fallback when AI or camera/media is off or unavailable.
+   - Adds biometric-gated salary advance self-service (`hr.self.salaryAdvance.{list,preview,summary,submit,cancel}`) displaying Labor Code Art. 101 advance caps, deterministic `Ly` fallback explanations with zero chatbot/assistant framing, and strict memory-only cache purge on hide, tab leave, org switch, or device/app lock (zero disk or `SecureStore` persistence).
+4. **Staff-Accessible People & Docs Tab & Cross-Slice Verification (`S35-4`, #9620):**
+   - Adds a staff-accessible People & Docs tab (`'people-docs'`, hidden from `viewer`, accessible to `owner`/`admin`, linked `active` `member`, and department managers without burying staff features inside manager-only screens) covering salary-safe Team Directory (`hr.team.directory` with zero salary or sealed PII), Who's Out absence calendar (`hr.team.absences`, strictly enforcing `<= 93` day windows), company policy acknowledgements (`hr.self.policies.{list,acknowledge}`), and assigned asset acknowledgements (`hr.self.assets.{list,acknowledge}`), handling unlinked `owner`/`admin` gracefully.
+   - Adds cross-slice Stage 35 Zod contract sync, mobile hygiene, `vi`/`en` i18n parity, and coworker-wording verification tests in `apps/mobile/test/hr-people-docs.test.ts`.
+
+### Stage 35 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S35-1` | [#9617](https://github.com/DOS/Ludy/issues/9617) | Mobile attendance corrections (`hr.self.attendance.corrections.{list,submit,cancel}`), monthly timesheet confirm/dispute (`hr.self.timesheet.{list,get,confirm,dispute}` with `expectedSnapshotAt`), and safe HR deep-links in `apps/mobile/src/push/deep-link.ts` (preserving biometric lock on `payslips`) | none |
+| `S35-2` | [#9618](https://github.com/DOS/Ludy/issues/9618) | Mobile weekly published shifts (`hr.self.shifts.list`), open shift claims (`openSlots.list`, `openClaims.{submit,cancel}` with Labor Code Art. 109 `< 12h` rest & overlap warnings), and 1-step shift swaps (`swapSubmit`, `swapCancel`) | none |
+| `S35-3` | [#9619](https://github.com/DOS/Ludy/issues/9619) | Mobile business trips (`hr.self.businessTrips.*`), sandboxed `Ly` receipt OCR autofill (`ocrAutofill`, injectable `ReceiptMediaPort`, 5 MiB memory-only, pure-TS chunked base64, zeroed buffers, 100% manual fallback, `tainted: true`, `autoSaved: false`, `checkDuplicate`), and biometric-gated salary advance (`hr.self.salaryAdvance.{list,preview,summary,submit,cancel}`, Art. 101 cap, `Ly` deterministic fallback, memory-only purge) | none |
+| `S35-4` | [#9620](https://github.com/DOS/Ludy/issues/9620) | Staff-accessible People & Docs tab (`hr.team.directory` salary-safe, `hr.team.absences` `<= 93d`, `hr.self.policies.{list,acknowledge}`, `hr.self.assets.{list,acknowledge}`) plus cross-slice contract/hygiene/i18n tests | none |
