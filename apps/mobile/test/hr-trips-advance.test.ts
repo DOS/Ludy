@@ -190,6 +190,7 @@ describe('Pure-TS chunked RFC 4648 base64 encoder (Hermes-safe)', () => {
     const multiChunk = new Uint8Array(40_001);
     for (let i = 0; i < multiChunk.length; i += 1) multiChunk[i] = (i * 31) & 0xff;
     expect(encodeBytesToBase64Chunked(multiChunk)).toBe(Buffer.from(multiChunk).toString('base64'));
+    expect(encodeBytesToBase64Chunked(new Uint8Array([0x4d, 0x61, 0x6e]), Number.NaN)).toBe('TWFu');
   });
 });
 
@@ -611,13 +612,22 @@ describe('Biometric salary-advance gate, QueryClient purge, Art. 101 cap, and Ly
     expect(warnEval.canSubmit).toBe(true);
     expect(warnEval.showCapOverrideNote).toBe(true);
 
-    // Rejects override note > 500 chars
+    // Rejects override note > 500 chars when warn-mode override is allowed, ignores when hidden
     expect(
       buildSelfAdvanceSubmitInput({
         ...validDraft,
         capOverrideNote: 'x'.repeat(HR_ADVANCE_CAP_OVERRIDE_MAX + 1),
       }),
     ).toEqual({ ok: false, reason: 'invalid-override-note' });
+    expect(
+      buildSelfAdvanceSubmitInput(
+        {
+          ...validDraft,
+          capOverrideNote: 'x'.repeat(HR_ADVANCE_CAP_OVERRIDE_MAX + 1),
+        },
+        { allowCapOverrideNote: false },
+      ).ok,
+    ).toBe(true);
   });
 
   it('always falls back to deterministicSummary when Ly summary is null across all AI states', () => {
@@ -668,6 +678,8 @@ describe('Decimal-string money parsing, RPC wrappers, and error mapping', () => 
     });
     expect(normalizePositiveMoneyInput('1000000000000')).toEqual({ ok: false });
     expect(normalizePositiveMoneyInput('-1000')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('1500.000.000')).toEqual({ ok: false });
+    expect(normalizePositiveMoneyInput('00.500')).toEqual({ ok: false });
   });
 
   it('wraps trips, duplicate check, draft submit, cancel, and error codes cleanly', async () => {

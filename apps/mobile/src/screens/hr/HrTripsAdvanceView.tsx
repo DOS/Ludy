@@ -273,6 +273,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
   const blobPortRef = useRef(blobPort);
   blobPortRef.current = blobPort;
   const advanceEpochRef = useRef(0);
+  const summaryRequestIdRef = useRef(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
@@ -294,6 +295,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
   const clearSensitiveAdvanceUiState = useCallback(() => {
     advanceEpochRef.current += 1;
+    summaryRequestIdRef.current += 1;
     setAdvanceAmount('');
     setAdvanceReason('');
     setAdvanceCapOverrideNote('');
@@ -453,8 +455,10 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     }
   }, [advanceGate, currentScope, clearSensitiveAdvanceUiState]);
 
-  // Clear stale Ly advance explanation whenever advance preview parameters change
+  // Clear stale Ly advance explanation and cancel in-flight summary whenever preview inputs change
   useEffect(() => {
+    summaryRequestIdRef.current += 1;
+    setAdvanceSummaryLoading(false);
     setAdvanceSummaryResult(null);
     setAdvanceSummaryError(null);
   }, [advanceMonth, advanceAmount, advanceInstallments, advanceReasonKind]);
@@ -548,7 +552,21 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     [advanceAmount],
   );
   const previewAmountStr = normalizedPreviewAmount.ok ? normalizedPreviewAmount.value : '0';
+  const [debouncedPreviewAmount, setDebouncedPreviewAmount] = useState(previewAmountStr);
+  useEffect(() => {
+    if (!normalizedPreviewAmount.ok) {
+      setDebouncedPreviewAmount('0');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedPreviewAmount(previewAmountStr);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [previewAmountStr, normalizedPreviewAmount.ok]);
+
   const advancePreviewValid = isValidYearMonth(advanceMonth) && normalizedPreviewAmount.ok;
+  const advanceAmountDebouncing =
+    advancePreviewValid && debouncedPreviewAmount !== previewAmountStr;
 
   const advanceListQuery = useQuery<HrSelfAdvanceListResult, QueryError>({
     queryKey: hrSalaryAdvanceQueryKey(serverUrl, orgSlug, userId, 'list'),
@@ -580,7 +598,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       userId,
       'preview',
       advanceMonth,
-      previewAmountStr,
+      debouncedPreviewAmount,
       advanceInstallments,
       advanceReasonKind,
     ),
@@ -591,7 +609,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       }
       const outcome = await previewHrSelfSalaryAdvance(buildAdvanceDeps(expectedScope), {
         month: advanceMonth,
-        amount: previewAmountStr,
+        amount: debouncedPreviewAmount,
         installmentMonths: advanceInstallments,
         advanceReasonKind,
       });
@@ -604,7 +622,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       }
       return outcome.value;
     },
-    enabled: advanceGateUnlocked && advancePreviewValid,
+    enabled: advanceGateUnlocked && advancePreviewValid && !advanceAmountDebouncing,
     retry: false,
     staleTime: 10_000,
     gcTime: 0,
@@ -662,7 +680,8 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         isReadOnly,
         employeeEnded,
         preview: advancePreviewQuery.data ?? null,
-        previewSyncPending: advancePreviewQuery.isFetching || advancePreviewQuery.isPending,
+        previewSyncPending:
+          advanceAmountDebouncing || advancePreviewQuery.isFetching || advancePreviewQuery.isPending,
         draft: advanceDraft,
       }),
     [
@@ -670,6 +689,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       isReadOnly,
       employeeEnded,
       advancePreviewQuery.data,
+      advanceAmountDebouncing,
       advancePreviewQuery.isFetching,
       advancePreviewQuery.isPending,
       advanceDraft,
@@ -818,7 +838,12 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     setExpenseError(null);
     try {
       const picked = await pickReceiptForHrOcr(mediaPortRef.current, source);
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!mountedRef.current || scopeRef.current !== callScope) {
+        if (picked.status === 'picked') {
+          picked.asset.bytes?.fill(0);
+        }
+        return;
+      }
       if (picked.status === 'unavailable') {
         setOcrFeedback({ tone: 'info', message: t('hr.tripsAdvance.expenses.mediaUnavailable') });
         return;
@@ -853,7 +878,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       setDupCheckState(null);
       setDupAcknowledged(false);
 
-      if (data.draft) {
+      if (data.draft && (data.draft.detectedFieldCount > 0 || data.draft.textDetected)) {
         setOcrSuggested(true);
         setExpenseCategory(data.draft.category);
         if (data.draft.vendorName) setExpenseVendor(data.draft.vendorName);
@@ -1036,9 +1061,11 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
   }
 
   async function handleExplainAdvance() {
-    if (advanceSummaryLoading || !advanceGateUnlocked || isReadOnly) return;
+    if (advanceSummaryLoading || !advanceGateUnlocked || isReadOnly || !advancePreviewValid) return;
     const callScope = scopeRef.current;
     const callEpoch = advanceEpochRef.current;
+    summaryRequestIdRef.current += 1;
+    const callSummaryId = summaryRequestIdRef.current;
     setAdvanceSummaryLoading(true);
     setAdvanceSummaryError(null);
     try {
@@ -1049,7 +1076,11 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         advanceReasonKind,
         lang: locale,
       });
-      if (advanceEpochRef.current !== callEpoch || !isAdvanceGateUnlockedForScope(callScope)) {
+      if (
+        advanceEpochRef.current !== callEpoch ||
+        summaryRequestIdRef.current !== callSummaryId ||
+        !isAdvanceGateUnlockedForScope(callScope)
+      ) {
         return;
       }
       if (!outcome.ok) {
@@ -1061,7 +1092,8 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       if (
         mountedRef.current &&
         scopeRef.current === callScope &&
-        advanceEpochRef.current === callEpoch
+        advanceEpochRef.current === callEpoch &&
+        summaryRequestIdRef.current === callSummaryId
       ) {
         setAdvanceSummaryLoading(false);
       }
@@ -1515,11 +1547,13 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <Text style={[styles.meta, { color: palette.text }]}>
                 {t('hr.tripsAdvance.expenses.tripSelectLabel')}
               </Text>
-              {approvedTrips.length === 0 ? (
+              {expensesQuery.isPending ? (
+                <Body tone="muted">{t('hr.tripsAdvance.loading')}</Body>
+              ) : approvedTrips.length === 0 && expensesQuery.isSuccess ? (
                 <Banner tone="info">
                   <Body tone="muted">{t('hr.tripsAdvance.expenses.noApprovedTrips')}</Body>
                 </Banner>
-              ) : (
+              ) : approvedTrips.length > 0 ? (
                 <View style={styles.actionsRow}>
                   {approvedTrips.map((tr) => (
                     <ChoiceChip
@@ -1534,7 +1568,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                     />
                   ))}
                 </View>
-              )}
+              ) : null}
             </View>
 
             <View style={{ gap: 6 }}>
@@ -2030,7 +2064,17 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 {t('hr.tripsAdvance.advance.previewHeading')}
               </Text>
 
-              {advancePreviewQuery.isPending ? (
+              {!advancePreviewValid ? (
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {t(
+                      !isValidYearMonth(advanceMonth)
+                        ? 'hr.tripsAdvance.error.invalidMonth'
+                        : 'hr.tripsAdvance.error.invalidAmount',
+                    )}
+                  </Body>
+                </Banner>
+              ) : advanceAmountDebouncing || advancePreviewQuery.isLoading ? (
                 <View style={{ paddingVertical: 12, alignItems: 'center', gap: 6 }}>
                   <ActivityIndicator accessibilityLabel={t('hr.tripsAdvance.advance.previewLoading')} />
                   <Body tone="muted">{t('hr.tripsAdvance.advance.previewLoading')}</Body>

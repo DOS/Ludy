@@ -293,7 +293,9 @@ export function encodeBytesToBase64Chunked(
 ): string {
   const len = bytes.byteLength;
   if (len === 0) return '';
-  const alignedChunk = Math.max(3, Math.floor(chunkBytes / 3) * 3);
+  const safeChunk =
+    Number.isFinite(chunkBytes) && chunkBytes >= 3 ? chunkBytes : DEFAULT_BASE64_CHUNK_BYTES;
+  const alignedChunk = Math.max(3, Math.floor(safeChunk / 3) * 3);
   const chunks: string[] = [];
 
   for (let offset = 0; offset < len; offset += alignedChunk) {
@@ -391,27 +393,31 @@ export function normalizeNonNegativeMoneyInput(
     canonical = stripped;
   } else if (dotCount > 0 && commaCount === 0) {
     const parts = stripped.split('.');
+    const head = parts[0] ?? '';
     const last = parts[parts.length - 1] ?? '';
+    const validGroupHead = head.length >= 1 && head.length <= 3 && !/^0+$/.test(head);
     if (dotCount > 1) {
-      if (!parts.slice(1).every((part) => part.length === 3)) return { ok: false };
+      if (!validGroupHead || !parts.slice(1).every((part) => part.length === 3)) return { ok: false };
       canonical = parts.join('');
-    } else if (last.length === 3 && (parts[0] ?? '').length <= 3 && parts[0] !== '0') {
+    } else if (last.length === 3 && validGroupHead) {
       canonical = parts.join('');
     } else if (last.length >= 1 && last.length <= 2) {
-      canonical = `${parts[0] ?? '0'}.${last}`;
+      canonical = `${head || '0'}.${last}`;
     } else {
       return { ok: false };
     }
   } else if (commaCount > 0 && dotCount === 0) {
     const parts = stripped.split(',');
+    const head = parts[0] ?? '';
     const last = parts[parts.length - 1] ?? '';
+    const validGroupHead = head.length >= 1 && head.length <= 3 && !/^0+$/.test(head);
     if (commaCount > 1) {
-      if (!parts.slice(1).every((part) => part.length === 3)) return { ok: false };
+      if (!validGroupHead || !parts.slice(1).every((part) => part.length === 3)) return { ok: false };
       canonical = parts.join('');
-    } else if (last.length === 3 && (parts[0] ?? '').length <= 3 && parts[0] !== '0') {
+    } else if (last.length === 3 && validGroupHead) {
       canonical = parts.join('');
     } else if (last.length >= 1 && last.length <= 2) {
-      canonical = `${parts[0] ?? '0'}.${last}`;
+      canonical = `${head || '0'}.${last}`;
     } else {
       return { ok: false };
     }
@@ -616,13 +622,16 @@ export function buildSelfTripExpenseSubmitInput(
   const vendorName = cleanTextNoNul(draft.vendorName).slice(0, HR_EXPENSE_VENDOR_MAX);
   const invoiceNumber = cleanTextNoNul(draft.invoiceNumber).slice(0, HR_EXPENSE_INVOICE_MAX);
   const description = cleanTextNoNul(draft.description).slice(0, HR_EXPENSE_DESCRIPTION_MAX);
+  const receiptFilename = draft.receipt ? cleanTextNoNul(draft.receipt.filename).slice(0, 255) : '';
   const validReceipt =
     draft.receipt &&
+    receiptFilename.length > 0 &&
+    Number.isInteger(draft.receipt.sizeBytes) &&
     draft.receipt.sizeBytes >= 1 &&
     draft.receipt.sizeBytes <= HR_RECEIPT_OCR_MAX_BYTES &&
     SHA256_HEX_RE.test(draft.receipt.sha256)
       ? {
-          filename: draft.receipt.filename.trim().slice(0, 255),
+          filename: receiptFilename,
           mimeType: draft.receipt.mimeType,
           sizeBytes: draft.receipt.sizeBytes,
           sha256: draft.receipt.sha256,
@@ -767,16 +776,21 @@ export function buildSelfAdvanceSubmitInput(
   ) {
     return { ok: false, reason: 'invalid-installments' };
   }
-  const rawOverride = draft.capOverrideNote ?? '';
-  if (rawOverride.includes('\u0000')) {
-    return { ok: false, reason: 'invalid-override-note' };
+  const allowOverride = options?.allowCapOverrideNote ?? true;
+  let overrideToInclude: string | undefined;
+  if (allowOverride) {
+    const rawOverride = draft.capOverrideNote ?? '';
+    if (rawOverride.includes('\u0000')) {
+      return { ok: false, reason: 'invalid-override-note' };
+    }
+    const overrideTrimmed = rawOverride.trim();
+    if (overrideTrimmed.length > HR_ADVANCE_CAP_OVERRIDE_MAX) {
+      return { ok: false, reason: 'invalid-override-note' };
+    }
+    if (overrideTrimmed.length > 0) {
+      overrideToInclude = overrideTrimmed;
+    }
   }
-  const overrideTrimmed = rawOverride.trim();
-  if (overrideTrimmed.length > HR_ADVANCE_CAP_OVERRIDE_MAX) {
-    return { ok: false, reason: 'invalid-override-note' };
-  }
-  const includeOverride =
-    (options?.allowCapOverrideNote ?? true) && overrideTrimmed.length > 0;
 
   return {
     ok: true,
@@ -786,7 +800,7 @@ export function buildSelfAdvanceSubmitInput(
       reason,
       installmentMonths,
       advanceReasonKind: draft.advanceReasonKind,
-      ...(includeOverride ? { capOverrideNote: overrideTrimmed } : {}),
+      ...(overrideToInclude ? { capOverrideNote: overrideToInclude } : {}),
     },
   };
 }
