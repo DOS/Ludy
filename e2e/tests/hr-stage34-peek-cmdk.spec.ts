@@ -340,12 +340,12 @@ async function scanFullPageA11y(page: Page, label: string): Promise<string[]> {
   return problems;
 }
 
-async function waitForOverviewHydrated(page: Page, slug: string): Promise<void> {
+async function waitForRouteHydrated(page: Page, path: string): Promise<void> {
   const meDone = page.waitForResponse(
     (res) => res.url().includes('/api/rpc/me/get') && res.status() === 200,
     { timeout: 15_000 },
   ).catch(() => undefined);
-  await page.goto(`/${slug}/overview`);
+  await page.goto(path);
   await meDone;
   await expect(page.getByRole('navigation').first()).toBeVisible();
 }
@@ -861,7 +861,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
 
     await test.step('2. Global Cmd+K HR Quick Actions & salary-safe Employee Quick Search (#9515) across owner, member & viewer', async () => {
       // 2a. Owner: "Them nhan vien moi" -> /hr/employees?action=new -> opens Add Employee <Sheet>.
-      await waitForOverviewHydrated(page, slug);
+      await waitForRouteHydrated(page, `/${slug}/overview`);
       await page.keyboard.press('Control+k');
       const ownerPalette = page.getByRole('dialog', { name: 'Bảng lệnh' });
       await expectSettledVisible(ownerPalette, 'Owner Cmd+K palette');
@@ -882,7 +882,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       await expect(addSheet).toBeHidden();
 
       // 2b. Owner: unaccented Vietnamese search ("nguyen an") hits hr.team.directory (never payroll list), zero salary/sealed PII, selecting opens Peek Drawer.
-      await waitForOverviewHydrated(page, slug);
+      await waitForRouteHydrated(page, `/${slug}/overview`);
       let ownerDirectoryCalls = 0;
       let ownerPayrollListCallsDuringPalette = 0;
       const trackOwnerRequests = (req: { url: () => string }) => {
@@ -959,7 +959,7 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       };
       memberPage.on('request', trackMemberRequests);
       try {
-        await waitForOverviewHydrated(memberPage, slug);
+        await waitForRouteHydrated(memberPage, `/${slug}/overview`);
         await memberPage.keyboard.press('Control+k');
         const memberPalette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
         await expectSettledVisible(memberPalette, 'Member Cmd+K palette');
@@ -1024,7 +1024,8 @@ test('Stage 34 (S34-4, #9516): Employee Peek Drawer, Cmd+K HR actions & salary-s
       };
       viewerPage.on('request', trackViewerRequests);
       try {
-        await waitForOverviewHydrated(viewerPage, slug);
+        // Use /notifications (all-roles route) so viewer tests global OrgLayout Cmd+K without triggering unrelated overview numbering.gaps 403.
+        await waitForRouteHydrated(viewerPage, `/${slug}/notifications`);
         await viewerPage.keyboard.press('Control+k');
         const viewerPalette = viewerPage.getByRole('dialog', { name: 'Bảng lệnh' });
         await expectSettledVisible(viewerPalette, 'Viewer Cmd+K palette');
