@@ -156,7 +156,7 @@ export function setupWorkspaceHandlers(config: DesktopConfig) {
     if (typeof options?.route === 'string') {
       const route = options.route;
       // eslint-disable-next-line no-control-regex
-      if (/^\/(?!\/)/.test(route) && !/[\x00-\x1f\x7f]/.test(route) && route.length <= 256) {
+      if (/^\/(?!\/)/.test(route) && !route.includes('..') && !route.includes('\\') && !/[\x00-\x1f\x7f]/.test(route) && route.length <= 256) {
         notification.on('click', () => {
           const w = getWorkspaceWindow();
           if (w && !w.isDestroyed()) {

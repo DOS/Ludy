@@ -198,9 +198,28 @@ describe('Workspace Shell', () => {
     const fakeValidEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
     (fakeValidEvent.senderFrame as any).url = 'https://app.ludy.vn';
 
+    const notifMock = vi.mocked(Notification);
+    notifMock.mockClear();
+
+    // Valid route
     ipcMain.emit('workspace-show-notification', fakeValidEvent, 'Hello', { body: 'World', route: '/chat', inject: 'bad' });
+    expect(notifMock).toHaveBeenCalledWith({ title: 'Hello', body: 'World' });
+    let clickHandler = notifMock.mock.results.at(-1)?.value.on.mock.calls.find((c: any[]) => c[0] === 'click')?.[1];
+    expect(clickHandler).toBeDefined();
     
-    expect(Notification).toHaveBeenCalledWith({ title: 'Hello', body: 'World' });
+    // Invalid route (path traversal)
+    notifMock.mockClear();
+    ipcMain.emit('workspace-show-notification', fakeValidEvent, 'Bad1', { route: '/../admin' });
+    expect(notifMock).toHaveBeenCalledWith({ title: 'Bad1', body: undefined });
+    clickHandler = notifMock.mock.results.at(-1)?.value.on.mock.calls.find((c: any[]) => c[0] === 'click')?.[1];
+    expect(clickHandler).toBeUndefined();
+
+    // Invalid route (backslash)
+    notifMock.mockClear();
+    ipcMain.emit('workspace-show-notification', fakeValidEvent, 'Bad2', { route: '/\\evil' });
+    expect(notifMock).toHaveBeenCalledWith({ title: 'Bad2', body: undefined });
+    clickHandler = notifMock.mock.results.at(-1)?.value.on.mock.calls.find((c: any[]) => c[0] === 'click')?.[1];
+    expect(clickHandler).toBeUndefined();
   });
 
   it('shortcut lifecycle', async () => {
