@@ -166,6 +166,7 @@ export const vi = {
     hr: 'Nhân sự',
     sign: 'eSign',
     analytics: 'Phân tích',
+    messenger: 'Tin nhắn',
   },
   nav: {
     legalEntity: 'Pháp nhân',
@@ -25427,6 +25428,7 @@ export const vi = {
       email_draft: 'Soạn nháp chiến dịch email',
       email_rewrite: 'Viết lại nội dung và gợi ý tiêu đề email',
       email_campaign_summary: 'Tóm tắt hiệu quả chiến dịch email sau gửi',
+      messenger_vy_mention: 'Phản hồi khi được nhắc đến trong Tin nhắn',
       crm_booking_schedule: 'Đọc lời nhắn để gợi ý giờ hẹn',
       conversation_draft: 'Soạn nháp trả lời khách',
       conversation_intent: 'Đọc lời khách để gợi ý ý định',
@@ -36400,6 +36402,37 @@ export const vi = {
     status_matched: 'Đã khớp',
   },
   commands: {
+    messenger: {
+      channel: {
+        list: 'Xem danh sách kênh Tin nhắn',
+        get: 'Xem chi tiết kênh Tin nhắn',
+        create: 'Tạo kênh Tin nhắn mới',
+        update: 'Cập nhật kênh Tin nhắn',
+        archive: 'Lưu trữ hoặc khôi phục kênh Tin nhắn',
+      },
+      dm: {
+        open: 'Mở cuộc trò chuyện trực tiếp',
+      },
+      member: {
+        list: 'Xem danh sách thành viên kênh Tin nhắn',
+        add: 'Thêm thành viên vào kênh Tin nhắn',
+        remove: 'Xóa thành viên khỏi kênh Tin nhắn',
+      },
+      message: {
+        list: 'Xem danh sách tin nhắn trong kênh',
+        send: 'Gửi tin nhắn trong Tin nhắn',
+        vy_reply: 'Ghi nhận phản hồi của đồng nghiệp AI trong Tin nhắn',
+        vy_reply_status: 'Kiểm tra trạng thái phản hồi của đồng nghiệp AI trong Tin nhắn',
+        edit: 'Chỉnh sửa tin nhắn',
+        delete: 'Xóa tin nhắn',
+      },
+      reaction: {
+        toggle: 'Thêm hoặc bỏ biểu cảm cho tin nhắn',
+      },
+      read: {
+        mark: 'Đánh dấu đã đọc kênh Tin nhắn',
+      },
+    },
     analytics: {
       metric: {
         import_csv: 'Nhập chỉ số phân tích hàng ngày từ CSV',
@@ -42131,9 +42164,34 @@ export const vi = {
       noMatchingFields: 'Không tìm thấy ô phù hợp.',
       groups: {
         signature: 'Ký tên',
+        contact: 'Thông tin liên hệ',
         details: 'Thông tin',
         inputs: 'Nhập liệu',
         actions: 'Hành động & Khác',
+      },
+      contactPresets: {
+        full_name: 'Họ tên',
+        email: 'Email',
+        company: 'Công ty',
+        title: 'Chức danh',
+        phone: 'Số điện thoại',
+      },
+      senderPrefill: {
+        modeToggle: 'Tôi tự điền trước',
+        modeBadge: '{count} đã điền sẵn',
+        panelTitle: 'Tôi tự điền trước (điền sẵn cho người ký)',
+        panelHint: 'Giá trị bạn nhập sẽ hiển thị sẵn trong ô chữ trên bản PDF và trên trang ký. Người ký vẫn có thể kiểm tra và chỉnh sửa.',
+        emptyHint: 'Chưa có ô chữ nào trên tài liệu này. Thêm nhanh ô chữ hoặc kéo một mục Thông tin liên hệ ở cột trái.',
+        addQuickTextButton: '+ Thêm ô chữ điền sẵn',
+        inspectorLabel: 'Điền sẵn cho người ký',
+        inspectorPlaceholder: 'Nhập giá trị điền sẵn (tối đa 500 ký tự)...',
+        inspectorHint: 'Hiển thị trực tiếp trên bản PDF và tự điền sẵn cho người ký.',
+        clearButton: 'Xóa',
+        prefilledBadge: 'Đã điền sẵn',
+        announceModeOn: 'Đã mở bảng tôi tự điền trước.',
+        announceModeOff: 'Đã đóng bảng tôi tự điền trước.',
+        announceContactAdded: 'Đã thêm ô {preset}.',
+        announceContactDropped: 'Đã thả ô {preset} vào trang {page}.',
       },
       vySuggestButton: '{gm} gợi ý ô ký',
       vySuggestingButton: '{gm} đang rà soát...',

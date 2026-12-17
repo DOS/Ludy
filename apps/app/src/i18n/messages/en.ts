@@ -148,6 +148,7 @@ export const en = {
     hr: 'HR',
     sign: 'eSign',
     analytics: 'Analytics',
+    messenger: 'Messenger',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -25404,6 +25405,7 @@ export const en = {
       email_draft: 'Drafting email campaigns',
       email_rewrite: 'Rewriting email drafts and subject variants',
       email_campaign_summary: 'Summarizing post-send email campaign results',
+      messenger_vy_mention: 'Replying to @-mentions in Messenger',
       crm_booking_schedule: 'Reading messages to suggest booking times',
       conversation_draft: 'Drafting replies to customers',
       conversation_intent: 'Reading customers’ words to suggest an intent',
@@ -36376,6 +36378,37 @@ export const en = {
     status_matched: 'Matched',
   },
   commands: {
+    messenger: {
+      channel: {
+        list: 'List Messenger channels',
+        get: 'View a Messenger channel',
+        create: 'Create a Messenger channel',
+        update: 'Update a Messenger channel',
+        archive: 'Archive or restore a Messenger channel',
+      },
+      dm: {
+        open: 'Open a direct message conversation',
+      },
+      member: {
+        list: 'List Messenger channel members',
+        add: 'Add a member to a Messenger channel',
+        remove: 'Remove a member from a Messenger channel',
+      },
+      message: {
+        list: 'List messages in a Messenger channel',
+        send: 'Send a message in Messenger',
+        vy_reply: 'Record an AI coworker reply in Messenger',
+        vy_reply_status: 'Check AI coworker reply status in Messenger',
+        edit: 'Edit a Messenger message',
+        delete: 'Delete a Messenger message',
+      },
+      reaction: {
+        toggle: 'Toggle a reaction on a Messenger message',
+      },
+      read: {
+        mark: 'Mark a Messenger channel as read',
+      },
+    },
     analytics: {
       metric: {
         import_csv: 'Import daily analytics metrics from CSV',
@@ -42107,9 +42140,34 @@ export const en = {
       noMatchingFields: 'No matching fields.',
       groups: {
         signature: 'Signature',
+        contact: 'Contact Info',
         details: 'Information',
         inputs: 'Inputs',
         actions: 'Actions & Other',
+      },
+      contactPresets: {
+        full_name: 'Full Name',
+        email: 'Email',
+        company: 'Company',
+        title: 'Title',
+        phone: 'Phone',
+      },
+      senderPrefill: {
+        modeToggle: 'Sender Pre-Fill',
+        modeBadge: '{count} pre-filled',
+        panelTitle: 'Sender Pre-Fill (pre-fill for signer)',
+        panelHint: 'Values you enter appear live on the PDF canvas and start pre-filled on the signing page. Signers can still review and edit.',
+        emptyHint: 'No text fields on this document yet. Add a text field or drag a Contact Info preset from the left rail.',
+        addQuickTextButton: '+ Add pre-filled text field',
+        inspectorLabel: 'Pre-fill for signer',
+        inspectorPlaceholder: 'Enter pre-filled value (up to 500 chars)...',
+        inspectorHint: 'Shown live on the PDF canvas and pre-filled for the signer.',
+        clearButton: 'Clear',
+        prefilledBadge: 'Pre-filled',
+        announceModeOn: 'Opened Sender Pre-Fill panel.',
+        announceModeOff: 'Closed Sender Pre-Fill panel.',
+        announceContactAdded: 'Added {preset} field.',
+        announceContactDropped: 'Dropped {preset} field on page {page}.',
       },
       vySuggestButton: '{gm} suggest fields',
       vySuggestingButton: '{gm} checking...',

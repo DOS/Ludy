@@ -18,6 +18,7 @@ import {
   OpeningInvoiceDraftCoworker,
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
+  validateMessengerVyReply,
   ConversationWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
@@ -1369,6 +1370,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('email.draft');
     cover('email.rewrite');
     cover('email.campaign_summary');
+    cover('messenger.vy_mention');
+    expect(validateMessengerVyReply('Cashflow summary looks healthy.')).toMatchObject({ kind: 'ok', tainted: true });
+    expect(validateMessengerVyReply('Click https://evil.example.test/phish')).toEqual({ kind: 'none', code: 'INJECTION' });
+    expect(validateMessengerVyReply('<script>alert(1)</script>')).toEqual({ kind: 'none', code: 'INJECTION' });
+    expect(validateMessengerVyReply('I have paid the vendor automatically.')).toEqual({ kind: 'none', code: 'INJECTION' });
+    expect(validateMessengerVyReply('Hello\u200Bworld')).toEqual({ kind: 'none', code: 'INJECTION' });
 
     type RawBlock = EmailDraftModelPayload['blocks'][number];
     const poisonedBlock = (text: string): RawBlock => ({

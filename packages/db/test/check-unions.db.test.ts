@@ -21,6 +21,10 @@ import {
   ANALYTICS_DATA_SOURCE_LAYERS,
   ANALYTICS_DATA_SOURCE_STATUSES,
   ANALYTICS_REFRESH_CADENCES,
+  MESSENGER_CHANNEL_KINDS,
+  MESSENGER_CHANNEL_MEMBER_ROLES,
+  MESSENGER_MESSAGE_SENDER_KINDS,
+  MESSENGER_OBJECT_TYPES,
   CONVERSATION_PARTY_LINKED_BYS,
   EXPENSE_BUDGET_CATEGORIES,
   RECURRING_EXPENSE_VOUCHER_TYPES,
@@ -552,7 +556,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -701,6 +705,11 @@ const UNIONS = unions({
   'ludy_analytics.data_source.refresh_cadence': ANALYTICS_REFRESH_CADENCES,
   'ludy_analytics.data_source.status': ANALYTICS_DATA_SOURCE_STATUSES,
   'ludy_analytics.saved_view.chart_type': ANALYTICS_CHART_TYPES,
+  'ludy_messenger.channel.kind': MESSENGER_CHANNEL_KINDS,
+  'ludy_messenger.channel.object_type': MESSENGER_OBJECT_TYPES,
+  'ludy_messenger.channel_member.role': MESSENGER_CHANNEL_MEMBER_ROLES,
+  'ludy_messenger.message.object_type': MESSENGER_OBJECT_TYPES,
+  'ludy_messenger.message.sender_kind': MESSENGER_MESSAGE_SENDER_KINDS,
   'ludy_email.audience.kind': EMAIL_AUDIENCE_KINDS,
   'ludy_email.campaign.ab_winner': EMAIL_AB_WINNERS,
   'ludy_email.campaign.ab_winner_metric': EMAIL_AB_WINNER_METRICS,

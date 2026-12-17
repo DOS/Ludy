@@ -659,6 +659,9 @@ importers:
       '@ludy/mod-meetings':
         specifier: workspace:*
         version: link:../../modules/meetings
+      '@ludy/mod-messenger':
+        specifier: workspace:*
+        version: link:../../modules/messenger
       '@ludy/mod-notes':
         specifier: workspace:*
         version: link:../../modules/notes
@@ -993,6 +996,21 @@ importers:
       '@ludy/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+      '@ludy/kernel-contract':
+        specifier: workspace:*
+        version: link:../../packages/kernel-contract
+      '@ludy/kernel-runtime':
+        specifier: workspace:*
+        version: link:../../packages/kernel-runtime
+      kysely:
+        specifier: 'catalog:'
+        version: 0.29.6
+
+  modules/messenger:
+    dependencies:
+      '@ludy/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@ludy/kernel-contract':
         specifier: workspace:*
         version: link:../../packages/kernel-contract

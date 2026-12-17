@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics, ludy_messenger that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyMessengerSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -397,6 +397,14 @@ export interface LudyMeetingsSchema {
   'ludy_meetings.transcript_segment': MeetingsTranscriptSegmentTable;
   'ludy_meetings.translation': MeetingsTranslationTable;
   'ludy_meetings.weekly_notice': MeetingsWeeklyNoticeTable;
+}
+
+export interface LudyMessengerSchema {
+  'ludy_messenger.channel': MessengerChannelTable;
+  'ludy_messenger.channel_member': MessengerChannelMemberTable;
+  'ludy_messenger.message': MessengerMessageTable;
+  'ludy_messenger.message_reaction': MessengerMessageReactionTable;
+  'ludy_messenger.read_cursor': MessengerReadCursorTable;
 }
 
 export interface LudyNotesSchema {
@@ -7067,6 +7075,82 @@ export interface MeetingsWeeklyNoticeTable {
   time_zone: string;
   language: Generated<string>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_messenger.channel_member */
+export interface MessengerChannelMemberTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_id: string;
+  user_id: string;
+  role: Generated<string>;
+  muted: Generated<boolean>;
+  added_by: string | null;
+  joined_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_messenger.channel */
+export interface MessengerChannelTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  slug: string | null;
+  name: string;
+  description: Generated<string>;
+  dm_key: string | null;
+  object_type: string | null;
+  object_id: string | null;
+  is_default: Generated<boolean>;
+  created_by: string | null;
+  last_message_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  message_count: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_messenger.message_reaction */
+export interface MessengerMessageReactionTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  channel_id: ColumnType<string, string, NotGranted>;
+  message_id: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  emoji: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_messenger.message */
+export interface MessengerMessageTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_id: string;
+  parent_message_id: string | null;
+  sender_kind: Generated<string>;
+  author_user_id: string | null;
+  body: string;
+  mentions: ColumnType<unknown, string | undefined, string>;
+  mentions_vy: Generated<boolean>;
+  object_type: string | null;
+  object_id: string | null;
+  approval_id: string | null;
+  client_idempotency_key: string | null;
+  reply_count: Generated<number>;
+  edited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_messenger.read_cursor */
+export interface MessengerReadCursorTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_id: string;
+  user_id: string;
+  last_read_message_id: string | null;
+  last_read_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
