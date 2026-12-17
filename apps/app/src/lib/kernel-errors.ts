@@ -1557,6 +1557,8 @@ export const KERNEL_ERROR_CODES = [
   'LEGAL_ENTITY_REQUIRED',
   'LEGAL_ENTITY_NOT_ALLOWED',
   'SOURCE_LEGAL_ENTITY',
+  // Document request bank-line ownership & existence validation (#9562).
+  'DOCUMENT_REQUEST_BANK_LINE_INVALID',
   // The expense variance card compares only a month that has ended (#4392).
   'MONTH_NOT_ENDED',
   // Marking an entry as reviewed on the unusual entries card needs the entry to be a hit of that month (#5182).

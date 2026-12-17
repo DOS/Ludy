@@ -34715,6 +34715,7 @@ export const en = {
       DOCUMENT_REPOST: 'An invoice is posted once and cannot be posted again. If it is wrong, reverse its entry and record the replacement or adjustment invoice as a new document.',
       LEGAL_ENTITY_REQUIRED: 'Choose a legal entity before viewing or posting to the books.',
       LEGAL_ENTITY_NOT_ALLOWED: "You don't have access to this legal entity's books.",
+      DOCUMENT_REQUEST_BANK_LINE_INVALID: 'One or more bank statement lines do not exist or do not belong to the selected legal entity.',
       MONTH_NOT_ENDED: 'This month has not ended yet. Choose a month that has passed to compare costs.',
       NOT_A_HIT: 'This entry is no longer on the list for that month, so it cannot be marked as reviewed.',
       QUARTER_NOT_ENDED: 'This quarter has not ended yet. Choose a quarter that has passed.',
