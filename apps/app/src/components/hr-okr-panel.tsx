@@ -23,11 +23,14 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { Empty, ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { OkrDeliveryRiskDialog } from './projects/okr-delivery-risk-dialog.tsx';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
@@ -112,6 +115,7 @@ function progressBarWidth(progressPct: string): string {
 
 export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
   const t = useTranslations('hrOkr');
+  const tp = useTranslations('projects');
   const f = useFormat();
   const { locale } = useLocaleSetting();
   const lang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
@@ -119,6 +123,7 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
   const [quarter, setQuarter] = useState(() => currentDefaultQuarter());
   const [scopeFilter, setScopeFilter] = useState<HrOkrScope | 'all'>('all');
   const [showCreateObjective, setShowCreateObjective] = useState(false);
+  const [riskDialogOpen, setRiskDialogOpen] = useState(false);
 
   // Create objective form state
   const allowedCreateScopes: readonly HrOkrScope[] = mode === 'manager' ? HR_OKR_SCOPES : ['department', 'individual'];
@@ -378,6 +383,19 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
               </NativeSelect>
             </div>
           </div>
+          {mode === 'manager' && tree?.projectsAvailable && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => setRiskDialogOpen(true)}
+              data-testid="hr-okr-vy-risk-btn"
+            >
+              <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+              <span>{tp('okrRisk.triggerBtn')}</span>
+            </Button>
+          )}
           {tree?.canManageAny && (
             <Button
               type="button"
@@ -999,6 +1017,12 @@ export function HrOkrPanel({ mode }: { mode: 'manager' | 'self' }) {
           ))}
         </div>
       )}
+      <OkrDeliveryRiskDialog
+        slug={readLiveOrgSlug() ?? ''}
+        quarter={quarter}
+        open={riskDialogOpen}
+        onOpenChange={setRiskDialogOpen}
+      />
     </Card>
   );
 }

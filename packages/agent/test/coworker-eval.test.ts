@@ -569,6 +569,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectOkrRiskBrief: async () => ({
+      output: {
+        bullets: [
+          'Quy 2026-Q4 co 1 tren 2 muc tieu cong ty bi anh huong boi 1 du an cham voi 3 viec qua han va 1 moc tre.',
+          'Muc tieu Mo rong khach hang SME quy 4 co tien do du an 40% cham hon KR 70% khoang 30 diem % tai du an Cong thanh toan SME.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

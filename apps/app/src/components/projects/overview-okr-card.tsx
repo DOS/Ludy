@@ -20,6 +20,7 @@ import {
   clampProgressPct,
   formatGoalProgressMeta,
 } from '../project-goals-panel.tsx';
+import { OkrDeliveryRiskDialog } from './okr-delivery-risk-dialog.tsx';
 
 const OVERVIEW_OKR_MAX_ITEMS = 4;
 
@@ -73,6 +74,8 @@ export function OverviewOkrCard({
 
   const [checkinState, setCheckinState] = useState<{ slug: string; goal: ProjectGoalView } | null>(null);
   const activeCheckinGoal = checkinState?.slug === slug ? checkinState.goal : null;
+  const [riskDialogSlug, setRiskDialogSlug] = useState<string | null>(null);
+  const riskDialogOpen = riskDialogSlug === slug;
 
   const goalsListOptions = orpc.projects.goal.list.queryOptions({
     input: { includeArchived: false, includeHrOptions: false },
@@ -147,13 +150,26 @@ export function OverviewOkrCard({
             <p className="text-xs text-muted-foreground">{t('goals.overviewCard.subtitle')}</p>
           </div>
 
-          <a
-            href={goalsHref}
-            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 shrink-0')}
-            data-testid="overview-okr-open-all"
-          >
-            {t('goals.overviewCard.openGoalsLink')}
-          </a>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0"
+              onClick={() => setRiskDialogSlug(slug)}
+              data-testid="overview-okr-vy-risk-btn"
+            >
+              <ProjectIcon name="sparkles" className="size-3.5 text-primary" />
+              <span>{t('okrRisk.triggerBtn')}</span>
+            </Button>
+            <a
+              href={goalsHref}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 shrink-0')}
+              data-testid="overview-okr-open-all"
+            >
+              {t('goals.overviewCard.openGoalsLink')}
+            </a>
+          </div>
         </div>
 
         <ul
@@ -264,6 +280,11 @@ export function OverviewOkrCard({
         orgSlug={slug}
         closeOnSuccess
         onClose={() => setCheckinState(null)}
+      />
+      <OkrDeliveryRiskDialog
+        slug={slug}
+        open={riskDialogOpen}
+        onOpenChange={(next) => setRiskDialogSlug(next ? slug : null)}
       />
     </section>
   );

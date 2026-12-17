@@ -441,10 +441,18 @@ export function ProjectsPage() {
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
-  const [hrOkrFilter, setHrOkrFilter] = useState('');
+  const [hrOkrFilter, setHrOkrFilter] = useState(() => {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const okr = new URLSearchParams(window.location.search).get('okr') ?? '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(okr) ? okr : '';
+  });
   const [search, setSearch] = useState('');
+  const prevProjectsSlugRef = useRef(slug);
   useEffect(() => {
-    setHrOkrFilter('');
+    if (prevProjectsSlugRef.current !== slug) {
+      prevProjectsSlugRef.current = slug;
+      setHrOkrFilter('');
+    }
   }, [slug]);
   const [portfolioHealth, setPortfolioHealth] = useState<PortfolioHealthFilter>('all');
   const [portfolioOwner, setPortfolioOwner] = useState('');
