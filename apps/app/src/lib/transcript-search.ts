@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client-side Vietnamese diacritic-insensitive transcript search, speaker aggregation, combined filtering, and quote formatting (#9662).
 // Operates strictly over already-loaded RLS-authorized transcript rows; zero extra RPCs and zero raw HTML.
+import { formatHighlightTimestamp, isHighlightedSegment, type HighlightRange } from './highlights.ts';
 import { foldWord, markMatches } from './search-fold.ts';
 import { lineMatches, type LineFilter } from './transcript-filters.ts';
 
@@ -12,10 +13,12 @@ interface SpeakerCount {
   count: number;
 }
 
-interface TranscriptFilterCriteria {
+export interface TranscriptFilterCriteria {
   lineFilter: LineFilter | null;
   speaker: string | null;
   query: string;
+  highlightsOnly?: boolean;
+  highlights?: readonly HighlightRange[];
 }
 
 /** Splits and folds up to 8 search terms using the Vietnamese-aware folder. */
@@ -68,21 +71,36 @@ export function aggregateSpeakers(segments: readonly { speakerLabel: string }[])
   return [...counts.entries()].map(([label, count]) => ({ label, count }));
 }
 
-/** Filters transcript segments by combined L30 rule filter, speaker chip, and folded keyword terms. */
-export function filterTranscriptSegments<T extends { speakerLabel: string; text: string }>(
+/** Filters transcript segments by combined L30 rule filter, highlights chip, speaker chip, and folded keyword terms. */
+export function filterTranscriptSegments<
+  T extends { speakerLabel: string; text: string; startSeconds?: number; stage?: 'draft' | 'published' },
+>(
   segments: readonly T[],
   criteria: TranscriptFilterCriteria,
   preFoldedWords?: readonly (readonly string[])[] | null,
 ): T[] {
   const terms = parseSearchTerms(criteria.query);
-  const { lineFilter, speaker } = criteria;
-  if (lineFilter === null && speaker === null && terms.length === 0) {
+  const { lineFilter, speaker, highlightsOnly = false, highlights } = criteria;
+  if (lineFilter === null && speaker === null && terms.length === 0 && !highlightsOnly) {
     return segments as T[];
   }
   const out: T[] = [];
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
     if (speaker !== null && seg.speakerLabel !== speaker) continue;
+    if (highlightsOnly) {
+      if (
+        !highlights ||
+        highlights.length === 0 ||
+        typeof seg.startSeconds !== 'number' ||
+        !isHighlightedSegment(
+          { startSeconds: seg.startSeconds, ...(seg.stage !== undefined ? { stage: seg.stage } : {}) },
+          highlights,
+        )
+      ) {
+        continue;
+      }
+    }
     if (lineFilter !== null && !lineMatches(lineFilter, seg.text)) continue;
     if (terms.length > 0) {
       const words = preFoldedWords && i < preFoldedWords.length ? preFoldedWords[i]! : foldSegmentWords(seg.text);
@@ -102,12 +120,7 @@ export function stepMatchIndex(current: number, delta: -1 | 1, total: number): n
 
 /** Formats seconds as zero-padded mm:ss (or hh:mm:ss from 1 hour) for copied quotes. */
 export function formatQuoteTimestamp(seconds: number): string {
-  const whole = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  const h = Math.floor(whole / 3600);
-  const m = Math.floor((whole % 3600) / 60);
-  const s = whole % 60;
-  const two = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${two(h)}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+  return formatHighlightTimestamp(seconds);
 }
 
 /** Formats one transcript line as plain text "[mm:ss] Speaker: text". */

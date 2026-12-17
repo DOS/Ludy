@@ -37,7 +37,7 @@ import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { covers, ownSingleAt } from '../lib/highlights.ts';
+import { countHighlightedSegments, covers, ownSingleAt } from '../lib/highlights.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
 import { activeTranscriptSegment, focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
@@ -1160,6 +1160,7 @@ export function MeetingTranscript({
   const searchInputId = useId();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [lineFilter, setLineFilter] = useState<LineFilter | null>(null);
+  const [highlightsOnly, setHighlightsOnly] = useState(false);
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [matchIndex, setMatchIndex] = useState(0);
@@ -1176,10 +1177,11 @@ export function MeetingTranscript({
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, []);
-  // Switching meetings or orgs resets local transcript filters, search, and copy confirmation cleanly (#9662).
+  // Switching meetings or orgs resets local transcript filters, search, and copy confirmation cleanly (#9662, #9701).
   useEffect(() => {
     copyRequestSeqRef.current += 1;
     setLineFilter(null);
+    setHighlightsOnly(false);
     setSelectedSpeaker(null);
     setSearchQuery('');
     setMatchIndex(0);
@@ -1195,6 +1197,7 @@ export function MeetingTranscript({
   // A chapter, action-item, search or commitment jump leaves the filtered view: the line it names may not pass the filter.
   useEffect(() => {
     setLineFilter(null);
+    setHighlightsOnly(false);
     setSelectedSpeaker(null);
     setSearchQuery('');
     setMatchIndex(0);
@@ -1203,6 +1206,16 @@ export function MeetingTranscript({
   // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
   const [fix, setFix] = useState<WordFix | null>(null);
   const counts = useMemo(() => filterCounts(query.data?.segments ?? []), [query.data?.segments]);
+  const highlightedLineCount = useMemo(
+    () => countHighlightedSegments(query.data?.segments ?? [], marks.highlights),
+    [query.data?.segments, marks.highlights],
+  );
+  const effectiveHighlightsOnly = highlightsOnly && marks.highlights.length > 0;
+  useEffect(() => {
+    if (highlightsOnly && marks.highlights.length === 0) {
+      setHighlightsOnly(false);
+    }
+  }, [highlightsOnly, marks.highlights.length]);
   const speakers = useMemo(() => aggregateSpeakers(query.data?.segments ?? []), [query.data?.segments]);
   const effectiveSpeaker = useMemo(
     () => (selectedSpeaker !== null && speakers.some((s) => s.label === selectedSpeaker) ? selectedSpeaker : null),
@@ -1239,6 +1252,7 @@ export function MeetingTranscript({
   focusSecondTokenRef.current = focusSecond?.token;
   const handleShowInContext = useCallback((segmentId: string) => {
     setLineFilter(null);
+    setHighlightsOnly(false);
     setSelectedSpeaker(null);
     setSearchQuery('');
     setMatchIndex(0);
@@ -1344,18 +1358,25 @@ export function MeetingTranscript({
     () => (hasSearch && transcript ? transcript.segments.map((segment) => foldSegmentWords(segment.text)) : null),
     [hasSearch, transcript],
   );
+  const activeHighlights = effectiveHighlightsOnly ? marks.highlights : undefined;
   const visible = useMemo(
     () =>
       transcript
         ? filterTranscriptSegments(
             transcript.segments,
-            { lineFilter, speaker: effectiveSpeaker, query: searchQuery },
+            {
+              lineFilter,
+              speaker: effectiveSpeaker,
+              query: searchQuery,
+              highlightsOnly: effectiveHighlightsOnly,
+              ...(activeHighlights ? { highlights: activeHighlights } : {}),
+            },
             preFoldedWords,
           )
         : [],
-    [transcript, lineFilter, effectiveSpeaker, searchQuery, preFoldedWords],
+    [transcript, lineFilter, effectiveSpeaker, searchQuery, effectiveHighlightsOnly, activeHighlights, preFoldedWords],
   );
-  const isFiltered = lineFilter !== null || effectiveSpeaker !== null || hasSearch;
+  const isFiltered = lineFilter !== null || effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly;
   const clampedMatchIndex = visible.length > 0 ? Math.min(matchIndex, visible.length - 1) : 0;
   const activeSearchMatchId = hasSearch && visible.length > 0 ? visible[clampedMatchIndex]?.id : undefined;
   const activeSearchQuery = hasSearch ? searchQuery : undefined;
@@ -1367,6 +1388,7 @@ export function MeetingTranscript({
   const handleResetFilters = () => {
     setShown(null);
     setLineFilter(null);
+    setHighlightsOnly(false);
     setSelectedSpeaker(null);
     setSearchQuery('');
     setMatchIndex(0);
@@ -1555,6 +1577,24 @@ export function MeetingTranscript({
               {t(`filters.${filter}`, { count: String(counts[filter]) })}
             </Button>
           ))}
+          {marks.highlights.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11"
+              variant={effectiveHighlightsOnly ? 'default' : 'outline'}
+              aria-pressed={effectiveHighlightsOnly}
+              data-testid="transcript-filter-highlights"
+              onClick={() => {
+                setShown(null);
+                setHighlightsOnly((prev) => !prev);
+                setMatchIndex(0);
+                setSearchNavToken(0);
+              }}
+            >
+              {t('filters.highlights', { count: String(highlightedLineCount) })}
+            </Button>
+          )}
         </div>
         {speakers.length >= 2 && (
           <div
@@ -1607,16 +1647,18 @@ export function MeetingTranscript({
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
           {lineFilter
             ? visible.length === 0
-              ? effectiveSpeaker !== null || hasSearch
+              ? effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly
                 ? t('search.emptyFiltered')
                 : t('filters.none')
               : t('filters.note', { count: visible.length })
             : isFiltered
               ? visible.length === 0
                 ? t('search.emptyFiltered')
-                : effectiveSpeaker !== null && !hasSearch
-                  ? t('speakerFilters.showing', { speaker: effectiveSpeaker, count: visible.length })
-                  : null
+                : effectiveHighlightsOnly && !hasSearch
+                  ? t('filters.highlightsShowing', { count: visible.length })
+                  : effectiveSpeaker !== null && !hasSearch
+                    ? t('speakerFilters.showing', { speaker: effectiveSpeaker, count: visible.length })
+                    : null
               : null}
         </p>
         {isFiltered && visible.length === 0 && (
