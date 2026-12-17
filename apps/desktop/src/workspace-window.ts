@@ -8,7 +8,7 @@ let workspaceWindow: BrowserWindow | null = null;
 let openingWorkspace: Promise<void> | null = null;
 
 export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
-  if (!config.ludyUrl) return Promise.resolve();
+  if (!config.ludyUrl!) return Promise.resolve();
   if (openingWorkspace) return openingWorkspace;
 
   const run = async () => {
@@ -38,7 +38,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
     });
     workspaceWindow = win;
 
-    const allowedOrigin = new URL(config.ludyUrl).origin;
+    const allowedOrigin = new URL(config.ludyUrl!).origin;
 
     win.webContents.on('will-attach-webview', (event) => {
       event.preventDefault();
@@ -82,7 +82,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
     });
 
     try {
-      await win.loadURL(config.ludyUrl);
+      await win.loadURL(config.ludyUrl!);
     } catch {
       if (!win.isDestroyed()) {
         await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<!DOCTYPE html><html><head><title>Offline - Ludy</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#333;background:#f9f9f9;}</style></head><body><div><h2>Ludy is offline</h2><p>Cannot reach the Ludy server.</p></div></body></html>')}`);

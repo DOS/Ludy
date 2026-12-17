@@ -719,7 +719,6 @@ async function main(): Promise<void> {
   let retryingRecordingHotkeys = false;
   let quickAddWindow: BrowserWindow | null = null;
   let settingsWindow: BrowserWindow | null = null;
-  let homeWindow: BrowserWindow | null = null;
   let openingQuickAdd: Promise<void> | null = null;
   let openingSettings: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
@@ -1284,7 +1283,7 @@ async function main(): Promise<void> {
 
 
   const showPrimaryWindow = (): Promise<void> => {
-    for (const active of [getWorkspaceWindow(), homeWindow, consentWindow, settingsWindow, quickAddWindow]) {
+    for (const active of [getWorkspaceWindow(), consentWindow, settingsWindow, quickAddWindow]) {
       if (active && !active.isDestroyed()) {
         if (active.isMinimized()) active.restore();
         active.show();
@@ -1297,7 +1296,7 @@ async function main(): Promise<void> {
 
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
-  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, homeWindow, CAPTURE_UI_SPECS.origin);
+  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, CAPTURE_UI_SPECS.origin);
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
@@ -1674,7 +1673,7 @@ async function main(): Promise<void> {
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     if (getWorkspaceWindow() && !getWorkspaceWindow()!.isDestroyed()) getWorkspaceWindow()!.close();
-    if (homeWindow && !homeWindow.isDestroyed()) homeWindow.close();
+    
     clearInterval(windowPoll);
     notificationPoller.stop();
     meetingReminderPoller.stop();

@@ -50,7 +50,7 @@ vi.mock('electron', () => {
 
   const mockBrowserWindow = vi.fn(() => mockWin);
 
-  const mockNotification = vi.fn(function() {
+  const mockNotification = vi.fn(function(this: any) {
     this.show = vi.fn();
     this.on = vi.fn();
   });
@@ -97,20 +97,20 @@ describe('Workspace Shell', () => {
     const preventDefault = vi.fn();
     
     // Internal link
-    win.webContents.emit('will-navigate', { preventDefault }, 'https://app.ludy.vn/test');
+    win!.webContents.emit('will-navigate', { preventDefault }, 'https://app.ludy.vn/test');
     expect(preventDefault).not.toHaveBeenCalled();
 
     // External link https
-    win.webContents.emit('will-navigate', { preventDefault }, 'https://google.com');
+    win!.webContents.emit('will-navigate', { preventDefault }, 'https://google.com');
     expect(preventDefault).toHaveBeenCalled();
     expect(shell.openExternal).toHaveBeenCalledWith('https://google.com');
 
     // Window open internal
-    const openRes1 = win.webContents.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
+    const openRes1 = win!.webContents.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
     expect(openRes1).toEqual({ action: 'allow' });
 
     // Window open external
-    const openRes2 = win.webContents.invokeWindowOpen({ url: 'https://google.com' });
+    const openRes2 = win!.webContents.invokeWindowOpen({ url: 'https://google.com' });
     expect(openRes2).toEqual({ action: 'deny' });
   });
 
@@ -152,7 +152,7 @@ describe('Workspace Shell', () => {
     expect(globalShortcut.register).toHaveBeenCalledWith('CommandOrControl+Shift+Space', expect.any(Function));
     
     // Simulating app will-quit
-    const willQuitHandler = vi.mocked(app.on).mock.calls.find(c => c[0] === 'will-quit')?.[1];
+    const willQuitHandler = vi.mocked(app.on).mock.calls.find(c => c[0] === 'before-quit')?.[1];
     if (willQuitHandler) willQuitHandler({} as any);
     
     expect(globalShortcut.unregister).toHaveBeenCalledWith('CommandOrControl+Shift+Space');
