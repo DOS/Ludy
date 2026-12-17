@@ -69,6 +69,7 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
+const ERASED_TEXT_MARK = '[đã xóa]';
 const DOSSIER_WAKE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DOSSIER_WAKE_GRANTS_MAX = 100;
 const QUOTE_MIN_CHARS = 6;
@@ -878,20 +879,31 @@ export const companyDossierCreate = defineCommand({
       if (!deal) {
         throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
       }
-      const dealParty = deal.party_id
-        ? await ctx.trx
+      let dealCompanyId: string | null = null;
+      if (deal.party_id) {
+        const dealParty = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', deal.party_id)
+          .executeTakeFirst();
+        if (!dealParty || dealParty.duplicate_of !== null || dealParty.erased_at !== null || dealParty.name === ERASED_PARTY_NAME) {
+          throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
+        }
+        if (dealParty.kind === 'organization') {
+          dealCompanyId = dealParty.id;
+        } else if (dealParty.company_id) {
+          const company = await ctx.trx
             .selectFrom('ludy_kernel.party')
-            .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
+            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
             .where('org_id', '=', ctx.orgId)
-            .where('id', '=', deal.party_id)
-            .executeTakeFirst()
-        : undefined;
-      const dealCompanyId =
-        dealParty && dealParty.duplicate_of === null && dealParty.erased_at === null && dealParty.name !== ERASED_PARTY_NAME
-          ? dealParty.kind === 'organization'
-            ? dealParty.id
-            : dealParty.company_id
-          : null;
+            .where('id', '=', dealParty.company_id)
+            .executeTakeFirst();
+          if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
+            dealCompanyId = company.id;
+          }
+        }
+      }
       if (partyId === null) {
         partyId = dealCompanyId;
       } else if (partyId !== deal.party_id && partyId !== dealCompanyId) {
@@ -908,15 +920,21 @@ export const companyDossierCreate = defineCommand({
       if (!party || party.duplicate_of !== null || party.erased_at !== null || party.name === ERASED_PARTY_NAME) {
         throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
       }
-      if (party.kind === 'person' && party.company_id) {
-        const company = await ctx.trx
-          .selectFrom('ludy_kernel.party')
-          .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', party.company_id)
-          .executeTakeFirst();
-        if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
-          partyId = company.id;
+      if (party.kind === 'person') {
+        if (party.company_id) {
+          const company = await ctx.trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', party.company_id)
+            .executeTakeFirst();
+          if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
+            partyId = company.id;
+          } else if (dealId) {
+            partyId = null;
+          }
+        } else if (dealId) {
+          partyId = null;
         }
       }
     }
@@ -987,6 +1005,42 @@ export const companyDossierCreate = defineCommand({
   },
 });
 
+async function assertDossierNotErased(
+  trx: CommandContext['trx'],
+  orgId: string,
+  dossier: { source_filename: string; party_id: string | null; deal_id: string | null },
+): Promise<void> {
+  if (dossier.source_filename === ERASED_TEXT_MARK) {
+    throw new DomainError('DOSSIER_NOT_FOUND', 404, 'Không tìm thấy hồ sơ đối tác này');
+  }
+  const partyIdsToCheck: string[] = [];
+  if (dossier.party_id) {
+    partyIdsToCheck.push(dossier.party_id);
+  }
+  if (dossier.deal_id) {
+    const deal = await trx
+      .selectFrom('ludy_crm.deal')
+      .select(['party_id'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', dossier.deal_id)
+      .executeTakeFirst();
+    if (deal?.party_id) {
+      partyIdsToCheck.push(deal.party_id);
+    }
+  }
+  if (partyIdsToCheck.length > 0) {
+    const parties = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'erased_at', 'name'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', [...new Set(partyIdsToCheck)])
+      .execute();
+    if (parties.some((p) => p.erased_at !== null || p.name === ERASED_PARTY_NAME)) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
+    }
+  }
+}
+
 export const companyDossierRequestResearch = defineCommand({
   name: 'crm.dossier.request_research',
   input: zCrmDossierRequestResearchInput,
@@ -1001,13 +1055,14 @@ export const companyDossierRequestResearch = defineCommand({
     }
     const existing = await ctx.trx
       .selectFrom('ludy_crm.company_dossier')
-      .select(['id', 'status'])
+      .select(['id', 'party_id', 'deal_id', 'source_filename', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dossierId)
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('DOSSIER_NOT_FOUND', 404, 'Không tìm thấy hồ sơ đối tác này');
     }
+    await assertDossierNotErased(ctx.trx, ctx.orgId, existing);
     if (existing.status !== 'ready') {
       throw new DomainError('DOSSIER_NOT_READY', 409, 'Hồ sơ đối tác chưa sẵn sàng để gửi yêu cầu nghiên cứu sâu');
     }
@@ -1356,7 +1411,7 @@ export const mcpDossierAttachResearch = defineCommand({
     const grantId = requireCompanyEngageGrant(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_crm.company_dossier')
-      .select(['id', 'public_verified'])
+      .select(['id', 'party_id', 'deal_id', 'source_filename', 'public_verified'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dossierId)
       .forUpdate()
@@ -1364,6 +1419,7 @@ export const mcpDossierAttachResearch = defineCommand({
     if (!row) {
       throw new DomainError('DOSSIER_NOT_FOUND', 404, 'Không tìm thấy hồ sơ đối tác này');
     }
+    await assertDossierNotErased(ctx.trx, ctx.orgId, row);
 
     const parsedPub = zCrmDossierPublicVerified.safeParse(row.public_verified);
     const currentPub: CrmDossierPublicVerified = parsedPub.success ? parsedPub.data : defaultPublicVerified();

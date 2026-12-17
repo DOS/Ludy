@@ -586,4 +586,179 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     );
     expect(refoundPhone.matches.some((m) => m.column.startsWith('ludy_crm.company_dossier.'))).toBe(false);
   });
+
+  it('refuses crm.dossier.create on erased-party deals and refuses request_research/attach_research on erased dossiers or erased-party dossiers (#9552)', async () => {
+    const { orgId, owner, partyId: companyId } = await seedOrg();
+    const engageGrant = await insertGrant(orgId, owner, ['ludy.read', 'ludy.engage.write'], 'company');
+    const baseInput = sampleCreateInput(companyId);
+    const { partyId: _ignoredPartyId, ...dealOnlyFields } = baseInput;
+
+    // 1a. Deal linked to a PDPL-erased person must be refused by crm.dossier.create with 404 PARTY_NOT_FOUND.
+    const erasedEmail = `pdpl-create-${randomUUID().slice(0, 6)}@dossier.test`;
+    const erasedPerson = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Pham Da Xoa', email: erasedEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const erasedPersonDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: erasedPerson.partyId, title: 'Deal nguoi da xoa', amount: '5000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: erasedEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'crm.dossier.create',
+        { ...dealOnlyFields, dealId: erasedPersonDeal.id, requestExternalResearch: false },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+
+    // 1b. Active person on a deal whose linked organization was erased falls back to partyId = null (matching companyDossierAccess).
+    const erasedOrg = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'organization', name: 'Cong ty Bi Xoa' },
+      { actor: asUser(owner), orgId },
+    );
+    const activePerson = await rt.execute<{ partyId: string; version: number }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Hoang Hoat Dong' },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute(
+      'kernel.party.set_company',
+      { partyId: activePerson.partyId, companyId: erasedOrg.partyId, version: activePerson.version },
+      { actor: asUser(owner), orgId },
+    );
+    const activePersonDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: activePerson.partyId, title: 'Deal nguoi con song', amount: '8000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    await adminPool.query(
+      `UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2`,
+      [orgId, erasedOrg.partyId],
+    );
+    const activePersonDossierRef = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: activePersonDeal.id, requestExternalResearch: false },
+      { actor: asUser(owner), orgId },
+    );
+    const activePersonDossier = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: activePersonDossierRef.id },
+      { actor: asUser(owner), orgId },
+    );
+    expect(activePersonDossier.partyId).toBeNull();
+    expect(activePersonDossier.dealId).toBe(activePersonDeal.id);
+
+    // 2a. PDPL-erased dossier ([đã xóa]) is refused cleanly with 404 by request_research (zero wake emitted) and attach_research (never 42501).
+    const sampleFinding = {
+      category: 'press' as const,
+      title: 'Public press item',
+      summary: 'Public summary text.',
+      sourceUrl: 'https://vnexpress.net/pdpl-erased-test.html',
+      sourceName: 'VnExpress',
+    };
+    const erasedDossierEmail = `pdpl-res-${randomUUID().slice(0, 6)}@dossier.test`;
+    const erasedDossierPerson = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Do Bi Xoa Ho So', email: erasedDossierEmail },
+      { actor: asUser(owner), orgId },
+    );
+    const erasedDossierDeal = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: erasedDossierPerson.partyId, title: 'Deal bi xoa ho so', amount: '6000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    const scrubbedDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: erasedDossierDeal.id, requestExternalResearch: false },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: erasedDossierEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute('crm.dossier.request_research', { dossierId: scrubbedDossier.id }, { actor: asUser(owner), orgId }),
+    ).rejects.toMatchObject({ code: 'DOSSIER_NOT_FOUND', status: 404 });
+    await expect(
+      rt.execute(
+        'crm.dossier.attach_research',
+        { dossierId: scrubbedDossier.id, findings: [sampleFinding] },
+        { actor: asMcp(owner, engageGrant, ['ludy.read', 'ludy.engage.write']), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DOSSIER_NOT_FOUND', status: 404 });
+
+    // 2b. Non-scrubbed dossier linked to an erased party_id or deal.party_id is also refused cleanly with 404 PARTY_NOT_FOUND.
+    const linkedOrg = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'organization', name: 'Cong ty Se Bi Xoa' },
+      { actor: asUser(owner), orgId },
+    );
+    const orgDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...sampleCreateInput(linkedOrg.partyId), requestExternalResearch: false },
+      { actor: asUser(owner), orgId },
+    );
+    await adminPool.query(
+      `UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2`,
+      [orgId, linkedOrg.partyId],
+    );
+    await expect(
+      rt.execute('crm.dossier.request_research', { dossierId: orgDossier.id }, { actor: asUser(owner), orgId }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await expect(
+      rt.execute(
+        'crm.dossier.attach_research',
+        { dossierId: orgDossier.id, findings: [sampleFinding] },
+        { actor: asMcp(owner, engageGrant, ['ludy.read', 'ludy.engage.write']), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+
+    const dealOnlyPerson = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Bui Deal Chi Gan' },
+      { actor: asUser(owner), orgId },
+    );
+    const dealOnly = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: dealOnlyPerson.partyId, title: 'Deal se bi xoa party', amount: '7000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+    const dealOnlyDossier = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: dealOnly.id, requestExternalResearch: false },
+      { actor: asUser(owner), orgId },
+    );
+    await adminPool.query(
+      `UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2`,
+      [orgId, dealOnlyPerson.partyId],
+    );
+    await expect(
+      rt.execute('crm.dossier.request_research', { dossierId: dealOnlyDossier.id }, { actor: asUser(owner), orgId }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+    await expect(
+      rt.execute(
+        'crm.dossier.attach_research',
+        { dossierId: dealOnlyDossier.id, findings: [sampleFinding] },
+        { actor: asMcp(owner, engageGrant, ['ludy.read', 'ludy.engage.write']), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+
+    // Confirm zero crm.dossier_requested wake events were emitted for any of the refused dossiers.
+    const wakeRows = (
+      await adminPool.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2`,
+        [orgId, CRM_DOSSIER_REQUESTED_EVENT],
+      )
+    ).rows;
+    expect(wakeRows).toHaveLength(0);
+  });
 });
