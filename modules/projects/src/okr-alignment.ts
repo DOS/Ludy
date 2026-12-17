@@ -378,7 +378,7 @@ const zProjectOkrRiskBriefInputsAsk = z.strictObject({
   objectiveId: zId.optional(),
 });
 
-function formatGapDecimal(value: Decimal): string {
+function formatGapDecimal(value: InstanceType<typeof Decimal>): string {
   const rounded = value.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
   return rounded.isInteger() ? rounded.toFixed(0) : rounded.toString();
 }

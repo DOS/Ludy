@@ -365,14 +365,14 @@ function OkrDeliveryRiskDialogContent({
                               )}
                               <Badge variant="warning" className="tabular-nums">
                                 {tr('slippingCountBadge', {
-                                  slipping: okr.slippingProjectCount,
-                                  total: okr.linkedProjectCount,
+                                  slipping: String(okr.slippingProjectCount),
+                                  total: String(okr.linkedProjectCount),
                                 })}
                               </Badge>
                             </div>
                             <p className="text-xs text-muted-foreground tabular-nums">
                               {tr('deliveryVsKr', {
-                                delivery: okr.avgDeliveryPct,
+                                delivery: String(okr.avgDeliveryPct),
                                 kr: krDisplay,
                               })}
                               {' · '}
@@ -389,9 +389,9 @@ function OkrDeliveryRiskDialogContent({
                             </p>
                             <p className="text-xs text-muted-foreground tabular-nums">
                               {tr('okrMetricsLine', {
-                                overdue: okr.overdueTaskCount,
-                                milestones: okr.slippingMilestoneCount,
-                                budget: okr.budgetAlertCount,
+                                overdue: String(okr.overdueTaskCount),
+                                milestones: String(okr.slippingMilestoneCount),
+                                budget: String(okr.budgetAlertCount),
                               })}
                             </p>
                           </div>
@@ -412,7 +412,7 @@ function OkrDeliveryRiskDialogContent({
                               const projHref = orgPrefix
                                 ? `${orgPrefix}/projects/${encodeURIComponent(proj.projectId)}`
                                 : null;
-                              const label = `${proj.name} (${tr('projectCompletion', { pct: proj.completionPct })})`;
+                              const label = `${proj.name} (${tr('projectCompletion', { pct: String(proj.completionPct) })})`;
                               return (
                                 <li key={proj.projectId}>
                                   {projHref ? (
