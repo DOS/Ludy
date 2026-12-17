@@ -312,7 +312,7 @@ export const messengerChannelCreate = defineCommand({
         .where('user_id', 'in', extraMemberIds)
         .execute();
       if (validMembers.length !== extraMemberIds.length) {
-        throw new DomainError('BAD_INPUT', 422, 'All invited users must be members of this organization');
+        throw new DomainError('VALIDATION', 422, 'All invited users must be members of this organization');
       }
     }
 
@@ -544,7 +544,7 @@ export const messengerDmOpen = defineCommand({
     }
     const selfId = ctx.actor.userId;
     if (input.peerUserId === selfId) {
-      throw new DomainError('BAD_INPUT', 422, 'Cannot open a direct message with yourself');
+      throw new DomainError('VALIDATION', 422, 'Cannot open a direct message with yourself');
     }
 
     const peer = await ctx.trx

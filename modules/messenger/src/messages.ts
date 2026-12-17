@@ -725,7 +725,7 @@ export const messengerReactionToggle = defineCommand({
       .where('user_id', '=', userId)
       .executeTakeFirst();
     if ((countRow?.n ?? 0) >= MAX_REACTIONS_PER_USER_PER_MESSAGE) {
-      throw new DomainError('BAD_INPUT', 422, 'Maximum reactions per message reached');
+      throw new DomainError('VALIDATION', 422, 'Maximum reactions per message reached');
     }
 
     await ctx.trx
