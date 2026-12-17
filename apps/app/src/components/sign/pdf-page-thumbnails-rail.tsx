@@ -362,7 +362,7 @@ export function PdfPageThumbnailsRail({
           const isCurrent = op.sourcePage === activePage;
           const count = fieldCounts.get(op.sourcePage) ?? 0;
           return (
-            <li key={`${op.sourcePage}-${index}`} className="space-y-1">
+            <li key={op.sourcePage} className="space-y-1">
               <button
                 type="button"
                 aria-current={isCurrent ? 'page' : undefined}

@@ -5273,6 +5273,9 @@ export function SignEnvelopeDetailPage() {
           canPrepPages={canEditDraft && !isViewingSealedUnified && envelope.inspectStatus === 'passed'}
           preppingPages={prepPagesMutation.isPending}
           onApplyPagePrep={async (pages, confirmDropAffectedFields) => {
+            if (fieldsDirty) {
+              await saveFieldsMutation.mutateAsync(draftFields);
+            }
             await prepPagesMutation.mutateAsync({ pages, confirmDropAffectedFields });
           }}
         />

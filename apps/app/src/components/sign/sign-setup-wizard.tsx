@@ -117,20 +117,24 @@ export function SignSetupWizardFields({
   const [photoQueue, setPhotoQueue] = useState<
     Array<{ localId: string; file: File; previewUrl: string; rotateDeg: PhotoRotateDeg }>
   >([]);
+  const photoQueueRef = useRef(photoQueue);
+  photoQueueRef.current = photoQueue;
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [buildingPhotoPdf, setBuildingPhotoPdf] = useState(false);
 
   useEffect(() => {
     return () => {
-      for (const item of photoQueue) {
-        try {
-          URL.revokeObjectURL(item.previewUrl);
-        } catch {
-          // Ignore revoke errors.
+      for (const item of photoQueueRef.current) {
+        if (item.previewUrl) {
+          try {
+            URL.revokeObjectURL(item.previewUrl);
+          } catch {
+            // Ignore revoke errors.
+          }
         }
       }
     };
-  }, [photoQueue]);
+  }, []);
 
   const handlePhotoFilesPicked = (files: FileList | null) => {
     if (!files || files.length === 0) return;

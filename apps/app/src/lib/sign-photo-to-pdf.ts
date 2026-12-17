@@ -216,11 +216,12 @@ async function rotateJpegFile(file: File, rotateDeg: PhotoRotateDeg): Promise<Fi
     return file;
   }
   let bitmap: ImageBitmap | null = null;
+  let canvas: HTMLCanvasElement | null = null;
   try {
     if (typeof createImageBitmap !== 'function') return file;
     bitmap = await createImageBitmap(file);
     const swap = rotateDeg === 90 || rotateDeg === 270;
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = swap ? bitmap.height : bitmap.width;
     canvas.height = swap ? bitmap.width : bitmap.height;
     const ctx = canvas.getContext('2d');
@@ -231,13 +232,17 @@ async function rotateJpegFile(file: File, rotateDeg: PhotoRotateDeg): Promise<Fi
     ctx.rotate((rotateDeg * Math.PI) / 180);
     ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((out) => resolve(out), 'image/jpeg', JPEG_ROTATE_QUALITY);
+      canvas?.toBlob((out) => resolve(out), 'image/jpeg', JPEG_ROTATE_QUALITY);
     });
     if (!blob || blob.size === 0) return file;
     return new File([blob], file.name, { type: 'image/jpeg', lastModified: Date.now() });
   } catch {
     return file;
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     if (bitmap && typeof bitmap.close === 'function') {
       try {
         bitmap.close();
@@ -263,6 +268,19 @@ function defaultPhotoPdfFilename(firstPhotoName: string): string {
   return `${stem || 'scanned-document'}.pdf`;
 }
 
+function normalizePhotoFileMime(file: File): File {
+  const mime = file.type.trim().toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/png') return file;
+  const lower = file.name.trim().toLowerCase();
+  if (lower.endsWith('.png')) {
+    return new File([file], file.name, { type: 'image/png', lastModified: file.lastModified });
+  }
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    return new File([file], file.name, { type: 'image/jpeg', lastModified: file.lastModified });
+  }
+  return file;
+}
+
 /**
  * Converts 1..20 JPEG/PNG photos into a single clean A4 PDF File suitable for the existing
  * POST /api/files -> sign.envelope.create -> crove-extract pdf_inspect pipeline.
@@ -281,7 +299,8 @@ export async function convertPhotosToPdfFile(
     if (!isSupportedPhotoFile(item.file)) {
       throw new Error(`Unsupported photo format: ${item.file.name}`);
     }
-    const flattened = await prepareSignCaptureFile(item.file);
+    const normalized = normalizePhotoFileMime(item.file);
+    const flattened = await prepareSignCaptureFile(normalized);
     const oriented = await rotateJpegFile(flattened, item.rotateDeg ?? 0);
     const bytes = new Uint8Array(await oriented.arrayBuffer());
     pages.push({ bytes });
