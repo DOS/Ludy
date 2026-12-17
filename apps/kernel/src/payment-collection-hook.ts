@@ -72,7 +72,7 @@ export async function acceptPaymentCollectionWebhook(
       accountNumber: verdict.event.accountNumber,
       rawPayload: verdict.event.rawPayload,
     },
-    { orgId: request.orgId, actor: { type: 'system' } },
+    { orgId: request.orgId, actor: { type: 'system', component: 'payment-collection-hook' } },
   )) as RecordWebhookPaymentResult;
 
   return { status: 200, result };
