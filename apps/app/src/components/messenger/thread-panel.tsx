@@ -103,10 +103,8 @@ export function MessengerThreadPanel({
         onReplySent();
       },
       onSettled: async () => {
-        await queryClient.invalidateQueries({ queryKey: threadQueryOptions.queryKey });
         await queryClient.invalidateQueries({
-          queryKey: orpc.messenger.messageList.queryOptions({ input: { channelId, limit: 50 } })
-            .queryKey,
+          predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.messageList',
         });
       },
     }),
