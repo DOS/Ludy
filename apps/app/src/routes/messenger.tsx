@@ -3,7 +3,7 @@
 // channels (public/private), 1:1 DMs, object-linked threads, 1-click inline Approval Cards,
 // optimistic send + rollback, real-time SSE refresh, and @Vy inline composer (Vy-only, DESIGN.md 1.1).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -25,7 +25,7 @@ import { MessengerThreadPanel } from '../components/messenger/thread-panel.tsx';
 import { ErrorText, RowsSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildOptimisticMessage,
   groupMessagesByDate,
@@ -103,6 +103,10 @@ export function MessengerPage() {
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>(search.channel ? 'chat' : 'channels');
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [olderMessages, setOlderMessages] = useState<MessengerMessageView[]>([]);
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   // Reset per-org selection when switching org slugs.
   const prevSlugRef = useRef(slug);
@@ -114,8 +118,18 @@ export function MessengerPage() {
       setSearchQuery('');
       setMobilePane(search.channel ? 'chat' : 'channels');
       setLiveAnnouncement('');
+      setOlderMessages([]);
+      setOlderCursor(null);
+      setOlderHasMore(null);
     }
   }, [slug, search.channel, search.thread]);
+
+  // Reset loaded older pages whenever the active channel changes.
+  useEffect(() => {
+    setOlderMessages([]);
+    setOlderCursor(null);
+    setOlderHasMore(null);
+  }, [selectedChannelId]);
 
   // Auto-select default #general (or first available) channel when none is chosen yet.
   useEffect(() => {
@@ -158,8 +172,40 @@ export function MessengerPage() {
     refetchInterval: pollEvery(live, 15_000, SAFETY_POLL_MS),
   });
 
-  const messages = useMemo(() => messagesQuery.data?.items ?? [], [messagesQuery.data?.items]);
+  const latestMessages = useMemo(() => messagesQuery.data?.items ?? [], [messagesQuery.data?.items]);
+  const messages = useMemo(() => {
+    if (olderMessages.length === 0) return latestMessages;
+    const seen = new Set<string>();
+    const merged: MessengerMessageView[] = [];
+    for (const msg of [...latestMessages, ...olderMessages]) {
+      if (seen.has(msg.id)) continue;
+      seen.add(msg.id);
+      merged.push(msg);
+    }
+    return merged;
+  }, [latestMessages, olderMessages]);
   const groupedMessages = useMemo(() => groupMessagesByDate(messages), [messages]);
+  const canLoadOlder = olderHasMore !== null ? olderHasMore : Boolean(messagesQuery.data?.hasMore);
+  const nextBeforeId = olderCursor ?? messagesQuery.data?.nextCursor ?? null;
+
+  const handleLoadOlder = async () => {
+    if (!activeChannel || !nextBeforeId || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await client.messenger.messageList({
+        channelId: activeChannel.id,
+        beforeId: nextBeforeId,
+        limit: 50,
+      });
+      setOlderMessages((prev) => [...prev, ...page.items]);
+      setOlderCursor(page.nextCursor);
+      setOlderHasMore(page.hasMore);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const activeThreadParent: MessengerMessageView | null = useMemo(
     () => (activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null),
@@ -171,6 +217,9 @@ export function MessengerPage() {
     orpc.messenger.readMark.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: channelsQueryOptions.queryKey });
+      },
+      onError: () => {
+        lastMarkedRef.current = null;
       },
     }),
   );
@@ -260,18 +309,21 @@ export function MessengerPage() {
 
   const toggleReaction = useMutation(
     orpc.messenger.reactionToggle.mutationOptions({
+      onError: (err) => toast.error(errorMessage(err)),
       onSettled: invalidateActiveMessages,
     }),
   );
 
   const editMessage = useMutation(
     orpc.messenger.messageEdit.mutationOptions({
+      onError: (err) => toast.error(errorMessage(err)),
       onSettled: invalidateActiveMessages,
     }),
   );
 
   const deleteMessage = useMutation(
     orpc.messenger.messageDelete.mutationOptions({
+      onError: (err) => toast.error(errorMessage(err)),
       onSettled: invalidateActiveMessages,
     }),
   );
@@ -382,12 +434,12 @@ export function MessengerPage() {
                         </Badge>
                       ) : null}
                       {activeChannel.objectType && activeChannel.objectId ? (
-                        <a
-                          href={objectRecordPath(slug, activeChannel.objectType, activeChannel.objectId)}
+                        <Link
+                          to={objectRecordPath(slug, activeChannel.objectType, activeChannel.objectId) as never}
                           className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-link hover:bg-muted/50 md:min-h-7"
                         >
                           <span>{t(`objectTypes.${activeChannel.objectType}`)}</span>
-                        </a>
+                        </Link>
                       ) : null}
                     </div>
                     {activeChannel.description ? (
@@ -434,6 +486,22 @@ export function MessengerPage() {
                   </div>
                 ) : (
                   <div className="space-y-4">
+                    {canLoadOlder && nextBeforeId ? (
+                      <div className="flex justify-center">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          loading={loadingOlder}
+                          disabled={loadingOlder}
+                          onClick={() => void handleLoadOlder()}
+                          className="min-h-11 md:min-h-8"
+                          data-testid="messenger-load-older"
+                        >
+                          {t('channel.loadOlder')}
+                        </Button>
+                      </div>
+                    ) : null}
                     {groupedMessages.map((group) => (
                       <div key={group.dateKey} className="space-y-1">
                         <div className="flex items-center gap-3 py-1">
@@ -453,6 +521,7 @@ export function MessengerPage() {
                             memberNames={memberNames}
                             canApprove={canApproveFinance}
                             canReact={canSend}
+                            canModify={canSend}
                             onToggleReaction={(messageId, emoji) =>
                               toggleReaction.mutate({ messageId, emoji })
                             }

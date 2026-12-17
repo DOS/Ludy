@@ -2,6 +2,7 @@
 // Single message row for Ludy Messenger (#9639, Refs #9274):
 // renders sender identity (human, Vy AI coworker, or system), body, inline Approval Card,
 // object-linked record badge, reactions, edit/delete controls, and thread reply button.
+import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MessengerMessageView } from '@ludy/kernel-contract';
@@ -25,6 +26,7 @@ export interface MessengerMessageItemProps {
   memberNames: ReadonlyMap<string, string>;
   canApprove: boolean;
   canReact?: boolean;
+  canModify?: boolean;
   hideThreadButton?: boolean;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onOpenThread?: (message: MessengerMessageView) => void;
@@ -41,6 +43,7 @@ export function MessengerMessageItem({
   memberNames,
   canApprove,
   canReact = true,
+  canModify = true,
   hideThreadButton = false,
   onToggleReaction,
   onOpenThread,
@@ -56,6 +59,7 @@ export function MessengerMessageItem({
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.body);
   const [showPicker, setShowPicker] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const optimistic = isOptimisticMessageId(message.id);
   const isDeleted = message.deletedAt !== null;
@@ -150,11 +154,12 @@ export function MessengerMessageItem({
                   : t('replyInThread')}
               </button>
             ) : null}
-            {isOwn && onEditMessage ? (
+            {isOwn && canModify && onEditMessage ? (
               <button
                 type="button"
                 onClick={() => {
                   setEditDraft(message.body);
+                  setConfirmingDelete(false);
                   setEditing(true);
                 }}
                 className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
@@ -162,14 +167,37 @@ export function MessengerMessageItem({
                 {t('edit')}
               </button>
             ) : null}
-            {isOwn && onDeleteMessage ? (
-              <button
-                type="button"
-                onClick={() => onDeleteMessage(message.id)}
-                className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-destructive hover:bg-destructive/10 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
-              >
-                {t('delete')}
-              </button>
+            {isOwn && canModify && onDeleteMessage ? (
+              confirmingDelete ? (
+                <span className="inline-flex items-center gap-1">
+                  <span className="text-xs text-muted-foreground">{t('deleteConfirm')}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingDelete(false);
+                      onDeleteMessage(message.id);
+                    }}
+                    className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs font-medium text-destructive hover:bg-destructive/10 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                  >
+                    {t('delete')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(false)}
+                    className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                  >
+                    {t('cancelEdit')}
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(true)}
+                  className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-destructive hover:bg-destructive/10 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                >
+                  {t('delete')}
+                </button>
+              )
             ) : null}
           </div>
         ) : null}
@@ -208,8 +236,8 @@ export function MessengerMessageItem({
 
       {!isDeleted && message.objectType && message.objectId ? (
         <div className="mt-2">
-          <a
-            href={objectRecordPath(slug, message.objectType, message.objectId)}
+          <Link
+            to={objectRecordPath(slug, message.objectType, message.objectId) as never}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-link hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
             data-testid={`messenger-object-link-${message.id}`}
           >
@@ -217,7 +245,7 @@ export function MessengerMessageItem({
               {tObj(message.objectType)}
             </Badge>
             <span>{tCh('objectLinkLabel')}</span>
-          </a>
+          </Link>
         </div>
       ) : null}
 

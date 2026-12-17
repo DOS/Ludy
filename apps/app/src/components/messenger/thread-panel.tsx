@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import type { MessengerMessageListResult, MessengerMessageView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -129,12 +130,12 @@ export function MessengerThreadPanel({
               <Badge variant="outline" className="px-1.5 py-0 text-xs">
                 {t('objectBanner', { type: tObj(parentMessage.objectType) })}
               </Badge>
-              <a
-                href={objectRecordPath(slug, parentMessage.objectType, parentMessage.objectId)}
+              <Link
+                to={objectRecordPath(slug, parentMessage.objectType, parentMessage.objectId) as never}
                 className="text-xs text-link hover:underline"
               >
                 {tCh('objectLinkLabel')}
-              </a>
+              </Link>
             </div>
           ) : null}
         </div>
@@ -161,6 +162,7 @@ export function MessengerThreadPanel({
             memberNames={memberNames}
             canApprove={canApprove}
             canReact={canSend}
+            canModify={canSend}
             hideThreadButton
             onToggleReaction={onToggleReaction}
             onEditMessage={onEditMessage}
@@ -187,6 +189,7 @@ export function MessengerThreadPanel({
                 memberNames={memberNames}
                 canApprove={canApprove}
                 canReact={canSend}
+                canModify={canSend}
                 hideThreadButton
                 onToggleReaction={onToggleReaction}
                 onEditMessage={onEditMessage}
