@@ -2,7 +2,7 @@
 // Credential reseal after a key rotation for CRM BYO external enrichment connectors (#9548, #776):
 // - Active and offboarding orgs' sealed API keys reseal cleanly from previous CREDENTIAL_KEY to current;
 // - Disabled CRM module (LUDY_MODULES) leaves secrets counted in leftWaiting and surfaces unopenable warnings;
-// - Worker-only reseal definers reject ludy_app / tenant roles and guard against stale envelope races.
+// - PDPL erasure & worker/definer security invariants live in apps/kernel/test/invariant/crm-enrichment-connector-secret.db.test.ts.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -36,7 +36,6 @@ suite('crm enrichment connector secrets resealed after a key rotation on Postgre
   const rotated = new CredentialVault([keyB, keyA]);
   const onlyB = new CredentialVault([keyB]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -180,64 +179,5 @@ suite('crm enrichment connector secrets resealed after a key rotation on Postgre
     const binding = { orgId, provider: ENRICHMENT_CONNECTOR_BINDING_PROVIDER, externalAccountId: connectorId };
     expect(onlyB.open(envelope, binding)).toBe(TEST_CONNECTOR_SECRET);
     expect(() => beforeRotation.open(envelope, binding)).toThrow();
-  });
-
-  it('redacts external enrichment proposals for documented persons on PDPL erasure (#9548)', async () => {
-    const { orgId, owner } = await createOrgWithOwner();
-    const { partyId: docPartyId } = await api.execute<{ partyId: string }>(
-      'kernel.party.create',
-      { kind: 'person', name: 'Tran Documented', email: 'documented@example.com' },
-      { actor: asUser(owner), orgId },
-    );
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query("SET LOCAL session_replication_role = 'replica'");
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, 'C26TAA', '1', '2026-12-01', 100000, 0, 100000)`,
-        [orgId, randomUUID(), docPartyId],
-      );
-      await c.query('COMMIT');
-    });
-
-    const grantId = randomUUID();
-    await admin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.agent_grant
-         (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-         VALUES ($1, $2, $3, $4, 'MCP Test', 'mcp.test', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '7 days', $3, 'company', NULL)`,
-        [orgId, grantId, owner, `cid-${grantId}`, `og-${grantId}`],
-      ),
-    );
-    await api.execute(
-      'crm.mcp.enrichment_propose_external',
-      { partyId: docPartyId, field: 'phone', proposedValue: '0900000009', sourceLabel: 'Doc Check' },
-      {
-        actor: {
-          type: 'user',
-          userId: owner,
-          aal: 'aal1',
-          mcp: {
-            grantId,
-            clientId: `cid-${grantId}`,
-            clientName: 'MCP Test',
-            scopes: ['ludy.read', 'ludy.engage.write'],
-            kind: 'company',
-          },
-        },
-        orgId,
-      },
-    );
-
-    await api.execute('kernel.personal_data.erase', { value: 'documented@example.com' }, { actor: asMfa(owner), orgId });
-
-    const remaining = await admin(async (c) =>
-      c.query<{ proposed_value: string; source_label: string; status: string }>(
-        'SELECT proposed_value, source_label, status FROM ludy_crm.enrichment_external_proposal WHERE org_id = $1 AND party_id = $2',
-        [orgId, docPartyId],
-      ),
-    );
-    expect(remaining.rows).toEqual([{ proposed_value: '[đã xóa]', source_label: '[đã xóa]', status: 'dismissed' }]);
   });
 });

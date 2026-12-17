@@ -8,6 +8,9 @@
 //   authHeaderName changes without re-supplying a sealed apiKey, and authMode='none' drops any stored secret row;
 // - Member URL redaction: crm.enrichment.connectors.list returns only the endpoint origin to plain members so capability
 //   paths or unrecognized query parameters stay owner/admin-only;
+// - PDPL erasure on ludy_crm.enrichment_external_proposal: personal_data.erase redacts proposed_value (and mcp_external
+//   source_label) to '[đã xóa]', forces pending rows to 'dismissed', covers retained documented accounting persons, and
+//   blocks later apply with 409 ENRICHMENT_PROPOSAL_ERASED.
 // - Worker reseal CAS guard: enrichment_connector_secret_reseal refuses mismatched from_key_id, stale from_sha256, or same-key rewrites.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +56,13 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
   const vaultA = new CredentialVault([keyA]);
   const vaultB = new CredentialVault([keyB]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -490,5 +500,112 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
     await expect(
       api.query('crm.enrichment.connectors.list', {}, { actor: asUser(viewer), orgId }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('redacts external enrichment proposals on PDPL erasure for forgotten and documented accounting persons', async () => {
+    const owner = await person('pdpl-owner');
+    const { orgId } = await createOrg(api, asUser(owner), `PdplInv ${randomUUID().slice(0, 6)}`);
+
+    const { partyId: regularPersonId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Nguyen Regular', email: 'regular-pdpl@inv.test' },
+      { actor: asUser(owner), orgId },
+    );
+    const { partyId: documentedPersonId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Tran Documented', email: 'documented-pdpl@inv.test' },
+      { actor: asUser(owner), orgId },
+    );
+
+    // Link a purchase document under replica trigger mode so documentedPersonId is retained on books.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document
+         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'C26TAA', '1', '2026-12-01', 100000, 0, 100000)`,
+        [orgId, randomUUID(), documentedPersonId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant
+         (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'MCP Test', 'mcp.test', ARRAY['ludy.read', 'ludy.engage.write'], $5, now(), now() + interval '7 days', $3, 'company', NULL)`,
+        [orgId, grantId, owner, `cid-${grantId}`, `og-${grantId}`],
+      ),
+    );
+    const mcpActor = {
+      type: 'user' as const,
+      userId: owner,
+      aal: 'aal1' as const,
+      mcp: {
+        grantId,
+        clientId: `cid-${grantId}`,
+        clientName: 'MCP Test',
+        scopes: ['ludy.read', 'ludy.engage.write'],
+        kind: 'company' as const,
+      },
+    };
+
+    const mcpRegular = await api.execute<{ proposalId: string }>(
+      'crm.mcp.enrichment_propose_external',
+      { partyId: regularPersonId, field: 'phone', proposedValue: '0900000008', sourceLabel: 'Apollo B2B' },
+      { actor: mcpActor, orgId },
+    );
+    const byoRegular = await api.execute<{ items: Array<{ id: string; partyVersion: number }> }>(
+      'crm.enrichment.external_proposal.stage',
+      {
+        partyId: regularPersonId,
+        sourceLabel: 'Vendor Directory',
+        candidates: [{ field: 'description', proposedValue: 'Secret contact bio detail' }],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await api.execute(
+      'crm.enrichment.external_proposal.decide',
+      {
+        proposalId: byoRegular.items[0]!.id,
+        decision: 'apply',
+        expectedPartyVersion: byoRegular.items[0]!.partyVersion,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const mcpDoc = await api.execute<{ proposalId: string }>(
+      'crm.mcp.enrichment_propose_external',
+      { partyId: documentedPersonId, field: 'phone', proposedValue: '0900000009', sourceLabel: 'Doc Check' },
+      { actor: mcpActor, orgId },
+    );
+
+    // Erase both persons via MFA R3 command and verify both pending & applied proposals are redacted.
+    await api.execute('kernel.personal_data.erase', { value: 'regular-pdpl@inv.test' }, { actor: asMfa(owner), orgId });
+    await api.execute('kernel.personal_data.erase', { value: 'documented-pdpl@inv.test' }, { actor: asMfa(owner), orgId });
+
+    const { rows } = await admin((c) =>
+      c.query<{ id: string; source: string; proposed_value: string; source_label: string; status: string }>(
+        `SELECT id, source, proposed_value, source_label, status
+         FROM ludy_crm.enrichment_external_proposal
+         WHERE org_id = $1
+         ORDER BY id`,
+        [orgId],
+      ),
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.every((r) => r.proposed_value === '[đã xóa]' && r.status !== 'pending')).toBe(true);
+    expect(rows.filter((r) => r.source === 'mcp_external').every((r) => r.source_label === '[đã xóa]')).toBe(true);
+    expect(rows.find((r) => r.id === mcpRegular.proposalId)?.status).toBe('dismissed');
+    expect(rows.find((r) => r.id === mcpDoc.proposalId)?.status).toBe('dismissed');
+
+    await expect(
+      api.execute(
+        'crm.enrichment.external_proposal.decide',
+        { proposalId: mcpRegular.proposalId, decision: 'apply', expectedPartyVersion: 1 },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ENRICHMENT_PROPOSAL_ERASED', status: 409 });
   });
 });

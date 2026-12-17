@@ -120,10 +120,29 @@ function hasCredentialQueryParam(parsed: URL): boolean {
   return false;
 }
 
-/** Ensures a connector URL is valid public HTTPS without embedded credentials, query secrets, private IPs, or custom ports. */
+function hasTemplatePlaceholderInAuthority(rawUrl: string, parsed: URL): boolean {
+  let decodedHost = parsed.hostname;
+  try {
+    decodedHost = decodeURIComponent(parsed.hostname);
+  } catch {
+    return true;
+  }
+  const authorityMatch = /^https:\/\/([^/?#]+)/i.exec(rawUrl.trim());
+  const rawAuthority = authorityMatch?.[1] ?? '';
+  return (
+    TAX_TEMPLATE_RE.test(parsed.hostname) ||
+    TAX_TEMPLATE_RE.test(decodedHost) ||
+    TAX_TEMPLATE_RE.test(rawAuthority) ||
+    parsed.hostname.includes('%') ||
+    decodedHost.includes('{') ||
+    decodedHost.includes('}')
+  );
+}
+
+/** Ensures a connector URL is valid public HTTPS without embedded credentials, authority templates, query secrets, private IPs, or custom ports. */
 export function assertPublicConnectorUrl(rawUrl: string): string {
   const parsed = normalizePublicHttpsUrl(rawUrl);
-  if (!parsed || parsed.toString().length > ENRICHMENT_CONNECTOR_URL_MAX) {
+  if (!parsed || parsed.toString().length > ENRICHMENT_CONNECTOR_URL_MAX || hasTemplatePlaceholderInAuthority(rawUrl, parsed)) {
     throw new DomainError(
       'ENRICHMENT_CONNECTOR_URL_INVALID',
       422,
@@ -586,13 +605,16 @@ function buildConnectorRequest(
   }
 
   if (connector.preset === 'vn_registry_openapi') {
+    if (hasTemplatePlaceholderInAuthority(connector.endpointUrl, parsedUrl)) {
+      return null;
+    }
     const rawTax = party?.taxCode ?? '';
-    const urlText = parsedUrl.toString();
-    if (TAX_TEMPLATE_RE.test(urlText)) {
+    const pathAndSearch = `${parsedUrl.pathname}${parsedUrl.search}`;
+    if (TAX_TEMPLATE_RE.test(pathAndSearch)) {
       const taxSegment = encodeURIComponent(mode === 'lookup' ? rawTax : '0100000000');
-      const replaced = urlText.replace(TAX_TEMPLATE_GLOBAL_RE, taxSegment);
+      const replaced = `${parsedUrl.origin}${pathAndSearch.replace(TAX_TEMPLATE_GLOBAL_RE, taxSegment)}`;
       const safeTemplateUrl = normalizePublicHttpsUrl(replaced);
-      if (!safeTemplateUrl) return null;
+      if (!safeTemplateUrl || safeTemplateUrl.origin !== parsedUrl.origin) return null;
       return { url: safeTemplateUrl.toString(), init: { method: 'GET', headers } };
     }
     if (mode === 'lookup' && party) {
@@ -719,7 +741,11 @@ export function createEnrichmentConnectorService(
     const { connector, sealedCredential, party } = execContext;
 
     const parsedBaseUrl = normalizePublicHttpsUrl(connector.endpointUrl);
-    if (!parsedBaseUrl || hasCredentialQueryParam(parsedBaseUrl)) {
+    if (
+      !parsedBaseUrl ||
+      hasCredentialQueryParam(parsedBaseUrl) ||
+      hasTemplatePlaceholderInAuthority(connector.endpointUrl, parsedBaseUrl)
+    ) {
       return { status: 'blocked', httpStatus: null, errorCode: 'SSRF_BLOCKED', candidates: [] };
     }
     if (
@@ -733,7 +759,7 @@ export function createEnrichmentConnectorService(
     if (
       connector.preset === 'vn_registry_openapi' &&
       mode === 'lookup' &&
-      TAX_TEMPLATE_RE.test(parsedBaseUrl.toString()) &&
+      TAX_TEMPLATE_RE.test(`${parsedBaseUrl.pathname}${parsedBaseUrl.search}`) &&
       !party?.taxCode
     ) {
       throw new DomainError(

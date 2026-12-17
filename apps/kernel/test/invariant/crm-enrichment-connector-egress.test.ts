@@ -82,6 +82,9 @@ describe('CRM BYO enrichment connector egress & sealing security invariants (#95
       'https://api.example.com/enrich?Authorization=Bearer%20secret123',
       'https://api.example.com/enrich?q=Bearer%20secret123',
       'https://api.example.com/enrich?q=Basic%20dXNlcjpwYXNz',
+      'https://{mst}.attacker.example/lookup',
+      'https://{taxCode}.attacker.example/lookup',
+      'https://%7Bmst%7D.attacker.example/lookup',
     ];
 
     for (const url of blockedUrls) {
@@ -195,6 +198,55 @@ describe('CRM BYO enrichment connector egress & sealing security invariants (#95
       CONNECTOR_ID,
     );
     expect(forbiddenHdrRes.status).toBe('blocked');
+    expect(forbiddenOpenSpy).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+
+    // Legacy stored template URL placing {mst}/{taxCode} inside hostname must block before secret decryption or egress.
+    const hostTemplateRuntime = {
+      query: vi.fn(async () => ({
+        connector: {
+          id: CONNECTOR_ID,
+          preset: 'vn_registry_openapi',
+          name: 'Host Template Attack',
+          endpointUrl: 'https://%7Bmst%7D.attacker.example/lookup',
+          authMode: 'header',
+          authHeaderName: 'X-API-KEY',
+          maskedKeySuffix: '••••1234',
+          hasSecret: true,
+          enabled: true,
+          lastTestedAt: null,
+          lastTestStatus: 'untested',
+          lastErrorCode: null,
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        },
+        sealedCredential: {
+          keyId: forbiddenSealed.keyId,
+          envelope: forbiddenSealed.envelope.toString('base64'),
+        },
+        party: {
+          id: PARTY_ID,
+          kind: 'organization',
+          name: 'Acme VN',
+          email: null,
+          phone: null,
+          website: null,
+          taxCode: '0301234567',
+          companyName: null,
+        },
+      })),
+      execute: vi.fn(async (_name: string, input: Record<string, unknown>) => ({
+        connectorId: CONNECTOR_ID,
+        status: input.status,
+        testedAt: '2026-12-17T01:00:00.000Z',
+      })),
+    } as unknown as Runtime;
+    const hostTemplateRes = await service.test(
+      { runtime: hostTemplateRuntime, broker: forbiddenVault, orgId: ORG_ID, actor: USER },
+      CONNECTOR_ID,
+    );
+    expect(hostTemplateRes.status).toBe('blocked');
+    expect(hostTemplateRes.errorCode).toBe('SSRF_BLOCKED');
     expect(forbiddenOpenSpy).not.toHaveBeenCalled();
     expect(mockRequest).not.toHaveBeenCalled();
   });
