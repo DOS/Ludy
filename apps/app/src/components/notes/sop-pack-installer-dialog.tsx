@@ -105,7 +105,7 @@ function SopPackInstallerDialogInner({
       } else if (created > 0) {
         toast(t('templates.sopPackInstalledToast', { created: String(created) }), 'success');
       } else {
-        toast(t('templates.sopPackAllSkippedToast', { skipped: String(skipped) }), 'info');
+        toast(t('templates.sopPackAllSkippedToast', { skipped: String(skipped) }), 'success');
       }
       onOpenChange(false);
       onInstalled?.(result);
@@ -160,7 +160,7 @@ function SopPackInstallerDialogInner({
           <DialogDescription>{t('templates.sopPackDialogDescription')}</DialogDescription>
         </DialogHeader>
 
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={handleSubmit} data-testid="sop-pack-install-form">
           <div className="space-y-1.5">
             <label htmlFor={`${fieldId}-notebook`} className="block text-xs font-medium text-muted-foreground">
               {t('templates.sopPackNotebookLabel')}

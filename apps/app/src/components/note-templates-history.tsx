@@ -607,7 +607,8 @@ function NewFromTemplatePickerContent({
                     </div>
                   </div>
                   <div
-                    className="max-h-64 overflow-y-auto rounded-lg border border-border/70 bg-muted/10 p-3 text-sm"
+                    tabIndex={0}
+                    className="max-h-64 overflow-y-auto rounded-lg border border-border/70 bg-muted/10 p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     data-testid="notes-sop-template-preview-body"
                   >
                     <Markdown text={previewTemplate.body} />

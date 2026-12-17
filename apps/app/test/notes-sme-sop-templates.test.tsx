@@ -386,7 +386,7 @@ describe('Notes built-in SME SOP templates picker & 1-click SOP Hub (#8533, #958
 
     // Submit form -> calls notes.installSopPack with the 8 selected keys.
     await act(async () => {
-      container.querySelector('[data-testid="notes-sop-pack-installer-dialog"] form')!.dispatchEvent({
+      container.querySelector('[data-testid="sop-pack-install-form"]')!.dispatchEvent({
         type: 'submit',
         bubbles: true,
         cancelable: true,
@@ -418,7 +418,7 @@ describe('Notes built-in SME SOP templates picker & 1-click SOP Hub (#8533, #958
       });
     });
     await act(async () => {
-      container.querySelector('[data-testid="notes-sop-pack-installer-dialog"] form')!.dispatchEvent({
+      container.querySelector('[data-testid="sop-pack-install-form"]')!.dispatchEvent({
         type: 'submit',
         bubbles: true,
         cancelable: true,
