@@ -23,7 +23,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
-import { InvoiceCollectionPanel } from '../components/finance/virtual-account-panel.tsx';
+import { InvoiceCollectionPanel, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -1370,7 +1370,13 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
-  const collectionIntents = useQuery(orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }));
+  const collectionAvailable = isPaymentCollectionConfigured();
+  const collectionIntents = useQuery({
+    ...orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }),
+    enabled: collectionAvailable,
+  });
+  const collectionIntentsComplete =
+    collectionIntents.data !== undefined && collectionIntents.data.length < 100;
   const intentsByRef = useMemo(() => {
     const map = new Map<string, NonNullable<typeof collectionIntents.data>>();
     for (const intent of collectionIntents.data ?? []) {
@@ -1690,14 +1696,18 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               </TableCell>
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">
-                  <InvoiceCollectionPanel
-                    referenceId={d.id}
-                    referenceLabel={d.issuedNumber ?? d.id}
-                    buyerName={d.buyerName}
-                    amount={d.total}
-                    canEdit={canWrite}
-                    preloadedIntents={intentsByRef.get(d.id)}
-                  />
+                  {collectionAvailable && d.state === 'issued' && !d.replaced && (
+                    <InvoiceCollectionPanel
+                      referenceId={d.id}
+                      referenceLabel={d.issuedNumber ?? d.id}
+                      buyerName={d.buyerName}
+                      amount={d.total}
+                      canEdit={canWrite}
+                      preloadedIntents={
+                        intentsByRef.get(d.id) ?? (collectionIntentsComplete ? [] : undefined)
+                      }
+                    />
+                  )}
                   {canWrite && d.state === 'draft' && (
                     <>
                       <Button variant="ghost" size="sm" className="min-h-11" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">

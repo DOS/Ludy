@@ -48665,6 +48665,8 @@ export const vi = {
     }
   },
   tingeeCollection: {
+    copy: 'Sao chép',
+    copied: 'Đã sao chép',
     settings: {
       title: 'Thu hộ Tingee (Payment Link, VietQR & Tài khoản ảo)',
       intro: 'Tạo Payment Link, VietQR động và tài khoản ảo (VA). Tiền về cập nhật ngay và đưa vào hàng chờ duyệt phiếu thu.',
@@ -48743,6 +48745,7 @@ export const vi = {
       appendToReminder: 'Chèn link/VA vào lời nhắc',
       appendedNotice: 'Đã chèn thông tin thanh toán vào lời kết nhắc nợ.',
       emptyHint: 'Chưa có yêu cầu thu tiền nào cho hóa đơn này. Chọn ngân hàng rồi tạo Payment Link & VietQR hoặc cấp VA.',
+      emptyReadOnlyHint: 'Chưa có yêu cầu thu tiền nào cho hóa đơn này.',
     },
     partnerVa: {
       title: 'Tài khoản ảo định danh (VA)',
@@ -48751,6 +48754,7 @@ export const vi = {
       toggleAria: 'Mở quản lý tài khoản ảo cho khách hàng {name}',
       activeHeading: 'Tài khoản ảo đang hoạt động',
       noneHint: 'Khách hàng này chưa có tài khoản ảo định danh. Cấp một số VA cố định để tự động đối soát khi khách chuyển khoản nhiều lần.',
+      noneReadOnlyHint: 'Khách hàng này chưa có tài khoản ảo định danh.',
       bankLabel: 'Ngân hàng cấp VA',
       accountNameLabel: 'Tên tài khoản hiển thị',
       assignButton: 'Cấp tài khoản ảo cho khách hàng',
