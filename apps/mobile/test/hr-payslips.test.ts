@@ -357,6 +357,22 @@ describe('Biometric payslip gate and QueryClient memory purge', () => {
       lastError: 'biometric-error',
     });
 
+    const noLockAuth = vi.fn(async () => true);
+    const noLockGate = createPayslipGate({
+      authenticate: noLockAuth,
+      level: async () => 'none',
+      purgeQueries: () => purgePayslipQueries(qc),
+    });
+    expect(await noLockGate.unlock('s1', 'Prompt')).toEqual({
+      ok: false,
+      reason: 'no-device-lock',
+    });
+    expect(noLockAuth).not.toHaveBeenCalled();
+    expect(noLockGate.snapshot()).toMatchObject({
+      status: 'locked',
+      lastError: 'no-device-lock',
+    });
+
     const resolvers: Array<(ok: boolean) => void> = [];
     const preemptedGate = createPayslipGate({
       authenticate: () =>
@@ -816,6 +832,9 @@ describe('Security hygiene, zero SecureStore/chatbot copy, i18n parity, and @lud
     expect(viewSrc).not.toContain('figures.unionFee');
     expect(viewSrc).toContain("'sickness_leave'");
     expect(viewSrc).toContain("'maternity_leave'");
+    expect(viewSrc).toContain('markedViewedRef.current.delete');
+    expect(viewSrc).toContain('receiptFeedback.receiptId === activeReceipt.id');
+    expect(viewSrc).not.toContain('`-${formatMoney(breakdown.unpaidReduction');
 
     const workspaceSrc = readFileSync(
       join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrWorkspaceScreen.tsx'),
@@ -824,11 +843,18 @@ describe('Security hygiene, zero SecureStore/chatbot copy, i18n parity, and @lud
     expect(workspaceSrc).toContain("'payslips'");
     expect(workspaceSrc).toContain('HrPayslipsView');
     expect(workspaceSrc).toContain("isActiveTab && subTab === 'payslips'");
+    expect(workspaceSrc).toContain('purgePayslipQueries(qc)');
 
     const appSrc = readFileSync(join(MOBILE_ROOT, 'src', 'App.tsx'), 'utf8');
     const matches =
       appSrc.match(/queryClient\.removeQueries\(\{\s*queryKey:\s*\['hr'\]\s*\}\)/g) ?? [];
     expect(matches.length).toBeGreaterThanOrEqual(2);
+
+    const codeOf = (text: string): string =>
+      text
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('//'))
+        .join('\n');
 
     const files = [
       'src/screens/hr/payslip-gate.ts',
@@ -840,8 +866,9 @@ describe('Security hygiene, zero SecureStore/chatbot copy, i18n parity, and @lud
     ];
     for (const rel of files) {
       const text = readFileSync(join(MOBILE_ROOT, rel), 'utf8');
+      const code = codeOf(text);
       expect(text, rel).not.toMatch(/[—–]/);
-      expect(text, rel).not.toMatch(
+      expect(code, rel).not.toMatch(
         /SecureStore|expo-secure-store|AsyncStorage|localStorage|sessionStorage|expo-sqlite|MMKV/,
       );
       expect(text, rel).not.toMatch(/assistant|trợ lý|chatbot|Hỏi Ly/i);

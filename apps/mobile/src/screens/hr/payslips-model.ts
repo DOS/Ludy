@@ -611,14 +611,17 @@ export function buildVarianceExplainInput(params: {
   lang: Locale;
   withAi?: boolean;
 }): Parameters<LudyClient['hr']['self']['hub']['explainVariance']>[0] {
-  const hasValidYear =
-    typeof params.taxYear === 'number' &&
-    Number.isInteger(params.taxYear) &&
-    params.taxYear >= 2020 &&
-    params.taxYear <= 2100;
-  return {
-    ...(hasValidYear ? { taxYear: params.taxYear } : {}),
+  const payload: Parameters<LudyClient['hr']['self']['hub']['explainVariance']>[0] = {
     lang: params.lang,
     withAi: params.withAi ?? true,
   };
+  if (
+    typeof params.taxYear === 'number' &&
+    Number.isInteger(params.taxYear) &&
+    params.taxYear >= 2020 &&
+    params.taxYear <= 2100
+  ) {
+    payload.taxYear = params.taxYear;
+  }
+  return payload;
 }

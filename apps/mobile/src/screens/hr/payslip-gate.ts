@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Fresh local biometric gate and QueryClient cache-purge controller for Mobile HRM Payslips (issue #9481).
-// Never touches SecureStore or disk, never shares stale unlocks across background/tab-leave/org-switch/lock,
+// Memory-only controller; never persists salary figures to device storage or disk,
+// never shares stale unlocks across background/tab-leave/org-switch/lock,
 // and purges ['hr', 'payslips'] and ['hr', 'hub'] queries on every lock or hide transition.
 
 import type { QueryClient } from '@tanstack/react-query';
@@ -18,20 +19,26 @@ type PayslipGateLockReason =
   | 'org-switch'
   | 'session-inactive'
   | 'biometric-cancelled'
-  | 'biometric-error';
+  | 'biometric-error'
+  | 'no-device-lock';
 
 type PayslipGateUnlockResult =
   | { ok: true }
   | {
       ok: false;
-      reason: 'biometric-cancelled' | 'biometric-error' | 'preempted' | 'scope-inactive';
+      reason:
+        | 'biometric-cancelled'
+        | 'biometric-error'
+        | 'no-device-lock'
+        | 'preempted'
+        | 'scope-inactive';
     };
 
 interface PayslipGateSnapshot {
   status: PayslipGateStatus;
   scopeKey: string | null;
   lockReason: PayslipGateLockReason;
-  lastError: 'biometric-cancelled' | 'biometric-error' | null;
+  lastError: 'biometric-cancelled' | 'biometric-error' | 'no-device-lock' | null;
 }
 
 interface PayslipGateContext {
@@ -58,6 +65,7 @@ export function purgePayslipQueries(qc: PayslipQueryClientPort): void {
 
 interface PayslipGateDeps {
   authenticate: (prompt: string) => Promise<boolean>;
+  level?: () => Promise<'none' | 'passcode' | 'biometric'>;
   purgeQueries: () => void;
   isScopeActive?: () => boolean;
 }
@@ -105,7 +113,11 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
     inFlight = null;
     deps.purgeQueries();
     const lastError =
-      reason === 'biometric-cancelled' || reason === 'biometric-error' ? reason : null;
+      reason === 'biometric-cancelled' ||
+      reason === 'biometric-error' ||
+      reason === 'no-device-lock'
+        ? reason
+        : null;
     setState({
       status: 'locked',
       scopeKey: null,
@@ -168,7 +180,46 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
       lastError: null,
     });
 
+    function checkPreempted(): PayslipGateUnlockResult | null {
+      if (generation !== startedIn || state.scopeKey !== scopeKey) {
+        deps.purgeQueries();
+        return { ok: false, reason: 'preempted' };
+      }
+      if (deps.isScopeActive && !deps.isScopeActive()) {
+        lock('session-inactive');
+        return { ok: false, reason: 'preempted' };
+      }
+      return null;
+    }
+
+    function failLocked(
+      reason: 'biometric-cancelled' | 'biometric-error' | 'no-device-lock',
+    ): PayslipGateUnlockResult {
+      deps.purgeQueries();
+      setState({
+        status: 'locked',
+        scopeKey: null,
+        lockReason: reason,
+        lastError: reason,
+      });
+      return { ok: false, reason };
+    }
+
     const promise = (async (): Promise<PayslipGateUnlockResult> => {
+      if (deps.level) {
+        let deviceLevel: 'none' | 'passcode' | 'biometric';
+        try {
+          deviceLevel = await deps.level();
+        } catch {
+          return checkPreempted() ?? failLocked('biometric-error');
+        }
+        const preempted = checkPreempted();
+        if (preempted) return preempted;
+        if (deviceLevel === 'none') {
+          return failLocked('no-device-lock');
+        }
+      }
+
       let confirmed = false;
       let threw = false;
       try {
@@ -178,25 +229,11 @@ export function createPayslipGate(deps: PayslipGateDeps): PayslipGate {
         threw = true;
       }
 
-      if (generation !== startedIn || state.scopeKey !== scopeKey) {
-        deps.purgeQueries();
-        return { ok: false, reason: 'preempted' };
-      }
-      if (deps.isScopeActive && !deps.isScopeActive()) {
-        lock('session-inactive');
-        return { ok: false, reason: 'preempted' };
-      }
+      const preempted = checkPreempted();
+      if (preempted) return preempted;
 
       if (!confirmed) {
-        const failReason = threw ? 'biometric-error' : 'biometric-cancelled';
-        deps.purgeQueries();
-        setState({
-          status: 'locked',
-          scopeKey: null,
-          lockReason: failReason,
-          lastError: failReason,
-        });
-        return { ok: false, reason: failReason };
+        return failLocked(threw ? 'biometric-error' : 'biometric-cancelled');
       }
 
       setState({

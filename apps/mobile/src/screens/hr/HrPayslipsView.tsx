@@ -267,9 +267,17 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
-  const [receiptBusy, setReceiptBusy] = useState<'confirm' | 'dispute' | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [receiptBusy, setReceiptBusy] = useState<{
+    lineId: string;
+    receiptId: string;
+    mode: 'confirm' | 'dispute';
+  } | null>(null);
+  const [receiptFeedback, setReceiptFeedback] = useState<{
+    lineId: string;
+    receiptId: string;
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [varianceExpanded, setVarianceExpanded] = useState(false);
   const [explainingPayslipLineId, setExplainingPayslipLineId] = useState<string | null>(null);
   const [payslipExplainResult, setPayslipExplainResult] = useState<{
@@ -300,6 +308,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   localAuthRef.current = localAuth;
   const markedViewedRef = useRef<Set<string>>(new Set());
   const requestEpochRef = useRef(0);
+  const effectiveLineIdRef = useRef<string | null>(null);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
@@ -326,8 +335,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     setDisputeOpen(false);
     setDisputeReason('');
     setReceiptBusy(null);
-    setActionError(null);
-    setActionSuccess(null);
+    setReceiptFeedback(null);
     setVarianceExpanded(false);
     setExplainingPayslipLineId(null);
     setPayslipExplainResult(null);
@@ -343,6 +351,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     () =>
       createPayslipGate({
         authenticate: (prompt) => localAuthRef.current.authenticate(prompt),
+        level: () => localAuthRef.current.level(),
         purgeQueries: () => purgePayslipQueries(qc),
         isScopeActive: () =>
           mountedRef.current &&
@@ -589,6 +598,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     }
     return payslips[0]?.lineId ?? null;
   }, [gateUnlocked, payslips, selectedLineId]);
+  effectiveLineIdRef.current = effectiveLineId;
 
   const detailQueryKey = useMemo(
     () =>
@@ -634,7 +644,8 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
     const callScope = scopeRef.current;
     const callEpoch = requestEpochRef.current;
-    markedViewedRef.current.add(activeReceipt.id);
+    const receiptId = activeReceipt.id;
+    markedViewedRef.current.add(receiptId);
     void markHrPayslipViewed(
       {
         client,
@@ -642,8 +653,11 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         isGateUnlocked: () => isGateUnlockedForScope(callScope),
         onKernelError: (err) => void session.reportKernelError(err),
       },
-      activeReceipt.id,
+      receiptId,
     ).then((outcome) => {
+      if (!outcome.ok && outcome.reason !== 'not-found' && outcome.reason !== 'receipt-invalid-state') {
+        markedViewedRef.current.delete(receiptId);
+      }
       if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
         handleMutationFailure(outcome);
@@ -666,8 +680,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
   async function handleUnlock() {
     if (isReadOnly || !isActive || !isAppActive || gateState.status === 'unlocking') return;
-    setActionError(null);
-    setActionSuccess(null);
+    setReceiptFeedback(null);
     setMfaFeedback(null);
     await gate.unlock(currentScope, t('hr.payslips.gate.prompt'));
   }
@@ -679,8 +692,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
 
   function handleRefresh() {
     if (!gateUnlocked || isReadOnly) return;
-    setActionError(null);
-    setActionSuccess(null);
+    setReceiptFeedback(null);
     setMfaFeedback(null);
     void payslipsQuery.refetch();
     void receiptsQuery.refetch();
@@ -710,7 +722,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
         return;
       }
       setNeedsMfaStepUp(false);
-      setActionError(null);
+      setReceiptFeedback(null);
       if (gate.snapshot().status !== 'unlocked' || gate.snapshot().scopeKey !== callScope) {
         const unlocked = await gate.unlock(callScope, t('hr.payslips.gate.prompt'));
         if (!unlocked.ok) return;
@@ -725,23 +737,31 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     }
   }
 
-  async function handleConfirmReceipt(receipt: HrSelfPayslipReceipt) {
+  async function handleConfirmReceipt(receipt: HrSelfPayslipReceipt, lineId: string) {
     if (receiptBusy !== null || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
     const callEpoch = requestEpochRef.current;
-    setReceiptBusy('confirm');
-    setActionError(null);
-    setActionSuccess(null);
+    setReceiptBusy({ lineId, receiptId: receipt.id, mode: 'confirm' });
+    setReceiptFeedback(null);
     try {
       const outcome = await confirmHrPayslipReceipt(buildDeps(callScope), receipt.id);
       if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        handleMutationFailure(outcome, setActionError);
+        handleMutationFailure(outcome, (message) =>
+          setReceiptFeedback({ lineId, receiptId: receipt.id, tone: 'error', message }),
+        );
         return;
       }
-      setDisputeOpen(false);
-      setDisputeReason('');
-      setActionSuccess(t('hr.payslips.receipt.confirmedSuccess'));
+      if (effectiveLineIdRef.current === lineId) {
+        setDisputeOpen(false);
+        setDisputeReason('');
+      }
+      setReceiptFeedback({
+        lineId,
+        receiptId: receipt.id,
+        tone: 'success',
+        message: t('hr.payslips.receipt.confirmedSuccess'),
+      });
       await qc.invalidateQueries({ queryKey: ['hr', 'payslips', 'receipts', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'hub', 'read', serverUrl, orgSlug] });
     } finally {
@@ -755,13 +775,12 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
     }
   }
 
-  async function handleDisputeReceipt(receipt: HrSelfPayslipReceipt) {
+  async function handleDisputeReceipt(receipt: HrSelfPayslipReceipt, lineId: string) {
     if (receiptBusy !== null || !gateUnlocked || isReadOnly) return;
     const callScope = scopeRef.current;
     const callEpoch = requestEpochRef.current;
-    setReceiptBusy('dispute');
-    setActionError(null);
-    setActionSuccess(null);
+    setReceiptBusy({ lineId, receiptId: receipt.id, mode: 'dispute' });
+    setReceiptFeedback(null);
     try {
       const outcome = await disputeHrPayslipReceipt(buildDeps(callScope), {
         receiptId: receipt.id,
@@ -769,12 +788,21 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
       });
       if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) return;
       if (!outcome.ok) {
-        handleMutationFailure(outcome, setActionError);
+        handleMutationFailure(outcome, (message) =>
+          setReceiptFeedback({ lineId, receiptId: receipt.id, tone: 'error', message }),
+        );
         return;
       }
-      setDisputeOpen(false);
-      setDisputeReason('');
-      setActionSuccess(t('hr.payslips.receipt.disputedSuccess'));
+      if (effectiveLineIdRef.current === lineId) {
+        setDisputeOpen(false);
+        setDisputeReason('');
+      }
+      setReceiptFeedback({
+        lineId,
+        receiptId: receipt.id,
+        tone: 'success',
+        message: t('hr.payslips.receipt.disputedSuccess'),
+      });
       await qc.invalidateQueries({ queryKey: ['hr', 'payslips', 'receipts', serverUrl, orgSlug] });
       await qc.invalidateQueries({ queryKey: ['hr', 'hub', 'read', serverUrl, orgSlug] });
     } finally {
@@ -874,6 +902,10 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
             <Banner tone="warn">
               <Body tone="warning">{t('hr.payslips.gate.cancelled')}</Body>
             </Banner>
+          ) : gateState.lastError === 'no-device-lock' ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.payslips.gate.noDeviceLock')}</Body>
+            </Banner>
           ) : gateState.lastError === 'biometric-error' ? (
             <Banner tone="danger">
               <Body tone="danger">{t('hr.payslips.gate.error')}</Body>
@@ -934,6 +966,14 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
   const signedNetPct = formatSignedPercent(variance?.netChangePct, locale);
   const activeReceiptCanAct =
     activeReceipt?.status === 'published' || activeReceipt?.status === 'viewed';
+  const activeReceiptFeedback =
+    receiptFeedback &&
+    activeDetail &&
+    activeReceipt &&
+    receiptFeedback.lineId === activeDetail.lineId &&
+    receiptFeedback.receiptId === activeReceipt.id
+      ? receiptFeedback
+      : null;
 
   return (
     <ScrollView
@@ -1072,8 +1112,6 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     setSelectedLineId(item.lineId);
                     setDisputeOpen(false);
                     setDisputeReason('');
-                    setActionError(null);
-                    setActionSuccess(null);
                     setPayslipExplainError(null);
                   }}
                 />
@@ -1143,24 +1181,6 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                     value={formatMoney(breakdown.otherRegularPay, 'VND', locale)}
                   />
                 ) : null}
-                {isPositiveMoney(breakdown.unpaidReduction) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.unpaidReduction')}
-                    value={`-${formatMoney(breakdown.unpaidReduction, 'VND', locale)}`}
-                  />
-                ) : null}
-                {isPositiveMoney(breakdown.sicknessBhxhReduction) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.sicknessBhxhReduction')}
-                    value={`-${formatMoney(breakdown.sicknessBhxhReduction, 'VND', locale)}`}
-                  />
-                ) : null}
-                {isPositiveMoney(breakdown.maternityBhxhReduction) ? (
-                  <AmountRow
-                    label={t('hr.payslips.detail.maternityBhxhReduction')}
-                    value={`-${formatMoney(breakdown.maternityBhxhReduction, 'VND', locale)}`}
-                  />
-                ) : null}
                 {breakdown.overtime.map((o, idx) => (
                   <AmountRow
                     key={`${o.dayKind}-${idx}`}
@@ -1212,6 +1232,43 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                   value={formatMoney(activeDetail.figures.gross, 'VND', locale)}
                   emphasized
                 />
+                {isPositiveMoney(breakdown.unpaidReduction) ||
+                isPositiveMoney(breakdown.sicknessBhxhReduction) ||
+                isPositiveMoney(breakdown.maternityBhxhReduction) ? (
+                  <View
+                    style={[
+                      styles.banner,
+                      {
+                        borderColor: palette.border,
+                        backgroundColor: palette.background,
+                        gap: 4,
+                        marginTop: 4,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                      {t('hr.payslips.detail.prorationNote')}
+                    </Text>
+                    {isPositiveMoney(breakdown.unpaidReduction) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.unpaidReduction')}
+                        value={formatMoney(breakdown.unpaidReduction, 'VND', locale)}
+                      />
+                    ) : null}
+                    {isPositiveMoney(breakdown.sicknessBhxhReduction) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.sicknessBhxhReduction')}
+                        value={formatMoney(breakdown.sicknessBhxhReduction, 'VND', locale)}
+                      />
+                    ) : null}
+                    {isPositiveMoney(breakdown.maternityBhxhReduction) ? (
+                      <AmountRow
+                        label={t('hr.payslips.detail.maternityBhxhReduction')}
+                        value={formatMoney(breakdown.maternityBhxhReduction, 'VND', locale)}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
               </View>
 
               <View style={[styles.divider, { backgroundColor: palette.border }]} />
@@ -1351,13 +1408,19 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                         <View style={{ flex: 1, minWidth: 140 }}>
                           <PrimaryButton
                             label={
-                              receiptBusy === 'confirm'
+                              receiptBusy?.receiptId === activeReceipt.id &&
+                              receiptBusy.mode === 'confirm'
                                 ? t('hr.payslips.receipt.confirmingBtn')
                                 : t('hr.payslips.receipt.confirmBtn')
                             }
-                            busy={receiptBusy === 'confirm'}
+                            busy={
+                              receiptBusy?.receiptId === activeReceipt.id &&
+                              receiptBusy.mode === 'confirm'
+                            }
                             disabled={receiptBusy !== null}
-                            onPress={() => void handleConfirmReceipt(activeReceipt)}
+                            onPress={() =>
+                              void handleConfirmReceipt(activeReceipt, activeDetail.lineId)
+                            }
                           />
                         </View>
                         {!disputeOpen ? (
@@ -1366,8 +1429,7 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                             disabled={receiptBusy !== null}
                             onPress={() => {
                               setDisputeOpen(true);
-                              setActionError(null);
-                              setActionSuccess(null);
+                              setReceiptFeedback(null);
                             }}
                           />
                         ) : null}
@@ -1402,15 +1464,21 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                           <View style={{ flex: 1, minWidth: 140 }}>
                             <PrimaryButton
                               label={
-                                receiptBusy === 'dispute'
+                                receiptBusy?.receiptId === activeReceipt.id &&
+                                receiptBusy.mode === 'dispute'
                                   ? t('hr.payslips.receipt.disputeSubmittingBtn')
                                   : t('hr.payslips.receipt.disputeSubmitBtn')
                               }
-                              busy={receiptBusy === 'dispute'}
+                              busy={
+                                receiptBusy?.receiptId === activeReceipt.id &&
+                                receiptBusy.mode === 'dispute'
+                              }
                               disabled={
                                 receiptBusy !== null || disputeReason.trim().length === 0
                               }
-                              onPress={() => void handleDisputeReceipt(activeReceipt)}
+                              onPress={() =>
+                                void handleDisputeReceipt(activeReceipt, activeDetail.lineId)
+                              }
                             />
                           </View>
                           <SecondaryButton
@@ -1449,16 +1517,15 @@ export function HrPayslipsView(props: HrPayslipsViewProps) {
                       </Text>
                     ) : null}
 
-                    {actionSuccess ? (
+                    {activeReceiptFeedback?.tone === 'success' ? (
                       <Banner tone="info">
                         <Text style={[styles.body, { color: palette.success, fontWeight: '600' }]}>
-                          {actionSuccess}
+                          {activeReceiptFeedback.message}
                         </Text>
                       </Banner>
-                    ) : null}
-                    {actionError ? (
+                    ) : activeReceiptFeedback?.tone === 'error' ? (
                       <Banner tone="danger">
-                        <Body tone="danger">{actionError}</Body>
+                        <Body tone="danger">{activeReceiptFeedback.message}</Body>
                       </Banner>
                     ) : null}
                   </View>

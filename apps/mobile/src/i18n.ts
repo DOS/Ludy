@@ -985,7 +985,6 @@ const vi = {
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
 } as const;
-} as const;
 
 export type MessageKey = keyof typeof vi;
 
@@ -1964,7 +1963,6 @@ const en: Record<MessageKey, string> = {
   ...HR_MESSAGES_EN,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
-};
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };
