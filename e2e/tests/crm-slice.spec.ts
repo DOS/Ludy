@@ -16,7 +16,7 @@ test('import contacts, find and save a view, add a deal, move it to Won, read th
   await page.goto('/');
   await signInNewUser(page, email);
   const slug = await createOrg(page, 'Công ty Cả Luồng');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('imports three contacts from a CSV', async () => {
     await openApp(page, 'CRM');

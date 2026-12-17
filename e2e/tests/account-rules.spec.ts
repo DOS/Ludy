@@ -25,7 +25,7 @@ const internetRow = (page: Page) => page.getByRole('row').filter({ hasText: 'Cư
 
 async function openProposal(page: Page, file: ReturnType<typeof invoice>) {
   await openApp(page, 'Tài chính');
-  await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
   await page.locator('input[type=file]').setInputFiles(file);
   await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
   await page.getByRole('link', { name: SELLER }).click();
@@ -57,7 +57,7 @@ test('an approver teaches a line rule, Settings lists and removes rules, and the
   const card = page.locator('[aria-label="Quy tắc định khoản đã học"]');
 
   await test.step('Settings lists the learned rule with its provenance', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'accounting');
     const rule = card.getByRole('listitem').filter({ hasText: 'Cước dịch vụ internet tháng 9/2026' });
     await expect(rule).toBeVisible();

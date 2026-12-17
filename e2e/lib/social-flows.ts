@@ -9,7 +9,7 @@ import { connectSandboxChannel } from './social-channels.ts';
 // From the org's first screen: connects one sandbox channel per name, and stays on the channels screen.
 export async function connectSandbox(page: Page, ...names: string[]): Promise<void> {
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   for (const name of names) {
     await connectSandboxChannel(page, name);

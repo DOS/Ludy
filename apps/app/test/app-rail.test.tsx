@@ -20,7 +20,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@ludy/ui/components/tooltip', () => ({
   TooltipProvider: ({ children }: any) => <>{children}</>,
   Tooltip: ({ children }: any) => <>{children}</>,
-  TooltipTrigger: ({ children, asChild }: any) => asChild ? children : <button>{children}</button>,
+  TooltipTrigger: ({ children, asChild, render }: any) => render ? render : asChild ? children : <button>{children}</button>,
   TooltipContent: ({ children }: any) => <div data-testid="tooltip-content">{children}</div>,
 }));
 

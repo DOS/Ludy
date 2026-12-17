@@ -18,7 +18,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
   await page.goto('/');
   await signUp(page, email);
   const slug = await createOrg(page, 'Công ty Khóa sổ');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('lock September 2026 on the ledger screen', async () => {
     await openApp(page, 'Tài chính');

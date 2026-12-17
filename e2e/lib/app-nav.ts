@@ -2,7 +2,7 @@
 // Shared Playwright helper for switching Apps via the single-column 240px sidebar (#7972):
 // on Overview/Notifications/Personal Data the direct App list is visible in the sidebar;
 // inside any App or Settings, clicks `app-switcher-trigger` and selects from `app-switcher-popover`.
-import { expect, type Page } from '@playwright/test';
+import { type Page } from '@playwright/test';
 
 const APP_DISPLAY_NAME: Record<string, string> = {
   eSign: 'Ludy eSign',
