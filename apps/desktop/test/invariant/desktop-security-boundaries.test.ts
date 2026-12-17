@@ -58,6 +58,8 @@ describe('desktop security boundaries invariants', () => {
     if (mainSrc.includes('isAllowedDesktopNavigationOrigin')) {
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
       expect(mainSrc).toContain("contents.on('will-redirect', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
+      expect(mainSrc).toContain('if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin))');
+      expect(mainSrc).toContain('return false;');
     } else {
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
     }
