@@ -134,11 +134,10 @@ async function main(): Promise<void> {
 
   function isAllowedDesktopNavigationOrigin(contents: Electron.WebContents, url: string): boolean {
     const workspaceWin = getWorkspaceWindow();
-    if (workspaceWin && contents === workspaceWin.webContents) {
-      const allowedOrigin = config.ludyUrl;
-      if (allowedOrigin && isExpectedUiOrigin(url, allowedOrigin)) return true;
-      return false;
-    }
+    const isWorkspace = workspaceWin && contents === workspaceWin.webContents;
+    const allowedOrigin = config.ludyUrl;
+    if (isWorkspace && allowedOrigin && isExpectedUiOrigin(url, allowedOrigin)) return true;
+    if (isWorkspace) return false;
     if (isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) return true;
     return false;
   }

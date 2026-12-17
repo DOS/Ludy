@@ -1,7 +1,7 @@
 import { getWorkspaceWindow } from '../src/workspace-window.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { setupWorkspaceHandlers, ensureWorkspaceWindow, closeWorkspaceWindow } from '../src/workspace-window.ts';
+import { setupWorkspaceHandlers, ensureWorkspaceWindow, closeWorkspaceWindow, __resetWorkspaceHandlersForTest } from '../src/workspace-window.ts';
 import { app, shell, ipcMain, Notification, globalShortcut, BrowserWindow } from 'electron';
 
 vi.mock('electron', () => {
@@ -99,6 +99,7 @@ describe('Workspace Shell', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     closeWorkspaceWindow();
+    __resetWorkspaceHandlersForTest();
   });
 
   it('webPreferences hardening', async () => {

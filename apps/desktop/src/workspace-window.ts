@@ -120,6 +120,10 @@ export function getWorkspaceWindow(): BrowserWindow | null {
 
 let workspaceHandlersRegistered = false;
 
+export function __resetWorkspaceHandlersForTest(): void {
+  workspaceHandlersRegistered = false;
+}
+
 export function setupWorkspaceHandlers(config: DesktopConfig) {
   if (workspaceHandlersRegistered) return;
   workspaceHandlersRegistered = true;
