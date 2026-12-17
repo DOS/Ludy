@@ -829,7 +829,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
     const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
     expect(mainSrc).toContain("app.on('activate'");
-    expect(mainSrc).toContain('isWindowMainFrameSender(ev, getWorkspaceWindow(), config.ludyUrl ? new URL(config.ludyUrl).origin : CAPTURE_UI_SPECS.origin)');
+    expect(mainSrc).toContain('return ev.sender === win.webContents && ev.senderFrame === win.webContents.mainFrame && isExpectedUiOrigin(ev.senderFrame.url, allowedOrigin);');
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-init'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-action'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-refresh-agenda'");
