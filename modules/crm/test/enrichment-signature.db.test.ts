@@ -400,7 +400,7 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       externalUserId: 'entity@cluster.test',
       messages: [
         {
-          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Named: blocked&commat;cluster&period;test<br>Hotline: 0900000007</p>',
+          body: '<p>Tran trong,<br>Email: &#98;locked&#64;cluster.test<br>Named: blocked&commat;cluster&period;test<br>Inline: blocked<span>@</span><b>cluster</b><!-- s -->.test<br>Hotline: 0900000007</p>',
         },
       ],
     });

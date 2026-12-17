@@ -333,12 +333,12 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
                 id: 'm-redact',
                 sourceKind: 'email_signature',
                 label: 'Sig',
-                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Inline: <span>inline</span><span>@</span><b>hoamai</b><!-- s -->.test | Team: our@ourorg.test | Alt: public@hoamai.test',
               },
             ],
           },
         ],
-        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test', 'nosemi@hoamai.test'],
+        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test', 'nosemi@hoamai.test', 'inline@hoamai.test'],
         excludedDomains: ['ourorg.test'],
       }),
     );
@@ -349,6 +349,8 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     expect(wire).not.toContain('suppressed@hoamai.test');
     expect(wire).not.toContain('erased@hoamai.test');
     expect(wire).not.toContain('nosemi@hoamai.test');
+    expect(wire).not.toContain('inline@hoamai.test');
+    expect(wire).not.toContain('inline<span>');
     expect(wire).not.toContain('our@ourorg.test');
     expect(wire).toContain('public@hoamai.test');
     expect(wire).toContain('[redacted-email]');

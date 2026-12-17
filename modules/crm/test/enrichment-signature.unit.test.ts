@@ -283,8 +283,12 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
   });
 
   it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named and semicolonless HTML entities', () => {
-    expect(stripSignatureHtml('<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test</p>')).toBe(
-      'Email: erased@cluster.test | Bare: erased@cluster.test',
+    expect(
+      stripSignatureHtml(
+        '<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test | Inline: <span>erased</span><span>@</span><b>cluster</b>.test | Comment: erased<!-- s -->@cluster.test</p>',
+      ),
+    ).toBe(
+      'Email: erased@cluster.test | Bare: erased@cluster.test | Inline: erased@cluster.test | Comment: erased@cluster.test',
     );
 
     const existingOrg = {

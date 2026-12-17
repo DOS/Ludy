@@ -359,6 +359,42 @@ function stripTagBlocks(html: string, tagNames: readonly string[]): string {
   return current;
 }
 
+const INLINE_HTML_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'bdi',
+  'bdo',
+  'cite',
+  'code',
+  'data',
+  'del',
+  'dfn',
+  'em',
+  'font',
+  'i',
+  'ins',
+  'kbd',
+  'label',
+  'mark',
+  'q',
+  'rp',
+  'rt',
+  'ruby',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'time',
+  'tt',
+  'u',
+  'var',
+  'wbr',
+]);
+
 function stripHtmlTagsLinear(input: string): string {
   let out = '';
   let pos = 0;
@@ -386,7 +422,8 @@ function stripHtmlTagsLinear(input: string): string {
       continue;
     }
     out += input.slice(pos, lt);
-    const tagHead = input.slice(lt + 1, Math.min(gt, lt + 8)).toLowerCase();
+    const tagHead = input.slice(lt + 1, Math.min(gt, lt + 24)).toLowerCase();
+    const bareName = tagHead.replace(/^\//, '').split(/[\s/>]/, 1)[0] ?? '';
     if (
       tagHead.startsWith('br') ||
       tagHead.startsWith('/p') ||
@@ -396,7 +433,7 @@ function stripHtmlTagsLinear(input: string): string {
       tagHead.startsWith('hr')
     ) {
       out += '\n';
-    } else {
+    } else if (!INLINE_HTML_TAGS.has(bareName)) {
       out += ' ';
     }
     pos = gt + 1;
@@ -421,7 +458,7 @@ function stripHtmlComments(rawBody: string): string {
       current += rawBody.slice(i);
       break;
     }
-    current += rawBody.slice(i, start) + ' ';
+    current += rawBody.slice(i, start);
     const end = rawBody.indexOf('-->', start + 4);
     i = end < 0 ? rawBody.length : end + 3;
   }

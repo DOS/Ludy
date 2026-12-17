@@ -6,7 +6,7 @@
 // - Treats all model output as tainted data: enforces strict Zod schema, prompt-injection guards,
 //   host/PII safety filters, and per-party verbatim grounding. Refuses the entire batch on any violation.
 import { z } from 'zod';
-import { hasHtmlTag, stripUntrustedHtml } from './contact-profile.ts';
+import { hasHtmlTag } from './contact-profile.ts';
 import {
   escapePromptFences,
   hasAutonomousActionDirective,
@@ -19,6 +19,7 @@ import {
   hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
   plainLine,
+  stripInvisibleFormat,
 } from './injection-guards.ts';
 
 export const ENRICHMENT_SIGNATURE_PARTIES_MAX = 5;
@@ -348,6 +349,144 @@ const SAFE_NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
   hellip: '...',
 };
 
+const SIGNATURE_HIDDEN_BLOCKS = ['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'embed', 'head', 'title'] as const;
+const SIGNATURE_INLINE_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'bdi',
+  'bdo',
+  'cite',
+  'code',
+  'data',
+  'del',
+  'dfn',
+  'em',
+  'font',
+  'i',
+  'ins',
+  'kbd',
+  'label',
+  'mark',
+  'q',
+  'rp',
+  'rt',
+  'ruby',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'time',
+  'tt',
+  'u',
+  'var',
+  'wbr',
+]);
+
+function stripHtmlCommentsAndHidden(html: string): string {
+  let current = '';
+  let i = 0;
+  while (i < html.length) {
+    const start = html.indexOf('<!--', i);
+    if (start < 0) {
+      current += html.slice(i);
+      break;
+    }
+    current += html.slice(i, start);
+    const end = html.indexOf('-->', start + 4);
+    i = end < 0 ? html.length : end + 3;
+  }
+
+  for (const tag of SIGNATURE_HIDDEN_BLOCKS) {
+    const lower = current.toLowerCase();
+    const openPrefix = `<${tag}`;
+    const closeNeedle = `</${tag}`;
+    let out = '';
+    let pos = 0;
+    while (pos < current.length) {
+      const idx = lower.indexOf(openPrefix, pos);
+      if (idx < 0) {
+        out += current.slice(pos);
+        break;
+      }
+      const nextCh = lower[idx + openPrefix.length] ?? '';
+      if (nextCh !== '>' && !/\s/.test(nextCh)) {
+        out += current.slice(pos, idx + openPrefix.length);
+        pos = idx + openPrefix.length;
+        continue;
+      }
+      out += current.slice(pos, idx) + ' ';
+      const openEnd = lower.indexOf('>', idx + openPrefix.length);
+      if (openEnd < 0) {
+        pos = current.length;
+        break;
+      }
+      if (current[openEnd - 1] === '/') {
+        pos = openEnd + 1;
+        continue;
+      }
+      const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
+      if (closeStart < 0) {
+        pos = current.length;
+        break;
+      }
+      const closeEnd = lower.indexOf('>', closeStart + closeNeedle.length);
+      pos = closeEnd < 0 ? current.length : closeEnd + 1;
+    }
+    current = out;
+  }
+  return current;
+}
+
+function stripSignatureHtmlTagsInlineSafe(input: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < input.length) {
+    const lt = input.indexOf('<', pos);
+    if (lt < 0) {
+      out += input.slice(pos);
+      break;
+    }
+    const gt = input.indexOf('>', lt + 1);
+    if (gt < 0) {
+      out += input.slice(pos);
+      break;
+    }
+    const next = input[lt + 1] ?? '';
+    const isTagStart =
+      next === '/' ||
+      next === '!' ||
+      next === '?' ||
+      (next >= 'a' && next <= 'z') ||
+      (next >= 'A' && next <= 'Z');
+    if (!isTagStart) {
+      out += input.slice(pos, lt + 1);
+      pos = lt + 1;
+      continue;
+    }
+    out += input.slice(pos, lt);
+    const tagHead = input.slice(lt + 1, Math.min(gt, lt + 24)).toLowerCase();
+    const bareName = tagHead.replace(/^\//, '').split(/[\s/>]/, 1)[0] ?? '';
+    if (
+      tagHead.startsWith('br') ||
+      tagHead.startsWith('/p') ||
+      tagHead.startsWith('/div') ||
+      tagHead.startsWith('/li') ||
+      tagHead.startsWith('/tr') ||
+      tagHead.startsWith('hr')
+    ) {
+      out += '\n';
+    } else if (!SIGNATURE_INLINE_TAGS.has(bareName)) {
+      out += ' ';
+    }
+    pos = gt + 1;
+  }
+  return out;
+}
+
 function decodeSignatureEntities(text: string): string {
   return text.replace(/&(?:(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7});?|([a-zA-Z][a-zA-Z0-9]{1,23});)/g, (whole, numBody: string | undefined, namedBody: string | undefined) => {
     const body = numBody ?? namedBody;
@@ -362,12 +501,27 @@ function decodeSignatureEntities(text: string): string {
       if (code === 0x3c || code === 0x3e) return whole;
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
-    return SAFE_NAMED_HTML_ENTITIES[body.toLowerCase()] ?? whole;
+    const namedLower = body.toLowerCase();
+    if (namedLower === 'lt' || namedLower === 'gt') return whole;
+    return SAFE_NAMED_HTML_ENTITIES[namedLower] ?? whole;
   });
 }
 
+function stripSignatureHtmlPreserveInline(rawBody: string): string {
+  const withoutHidden = stripHtmlCommentsAndHidden(rawBody);
+  const withoutTags = stripSignatureHtmlTagsInlineSafe(withoutHidden);
+  const decoded = decodeSignatureEntities(withoutTags);
+  const stripped = stripInvisibleFormat(decoded).replace(/\r\n?/g, '\n');
+  return stripped
+    .split('\n')
+    .map((line) => line.replace(/[\t ]+/g, ' ').trim())
+    .filter((line) => line !== '')
+    .join('\n')
+    .trim();
+}
+
 export function prepareSignatureSnippetText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
-  const cleanHtml = decodeSignatureEntities(stripUntrustedHtml(rawText));
+  const cleanHtml = stripSignatureHtmlPreserveInline(rawText);
   if (cleanHtml === '') return '';
   const candidate = sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
   if (candidate === '') return '';
