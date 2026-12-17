@@ -49,6 +49,7 @@ import {
   hrRequestsScopeKey,
   isBhxhLeaveKind,
   isCancellableRequestStatus,
+  isOvertimePreviewSyncPending,
   isValidCalendarDate,
   leaveKindMessageKey,
   leaveOtFailureMessageKey,
@@ -57,6 +58,7 @@ import {
   parseOvertimeHoursCenti,
   requestStatusBadgeTone,
   requestStatusMessageKey,
+  resetOvertimeDateChangeState,
   stepYear,
   type HrEffectiveHolidayItem,
   type HrLeaveRequestActionResult,
@@ -597,6 +599,147 @@ describe('Mobile HR Leave & OT decimal math, date/holiday helpers, and validatio
     });
   });
 
+  it('resets stale OT dayType and comp-off on workDate change and gates submit while preview syncs', () => {
+    // Prior weekend/holiday draft could validly set comp-off; changing workDate immediately clears both.
+    const priorWeekendResult = buildOvertimeSubmitInput({
+      workDate: '2026-12-20',
+      hours: '2',
+      dayType: 'weekend',
+      creditToCompOff: true,
+    });
+    expect(priorWeekendResult).toEqual({
+      ok: true,
+      payload: {
+        workDate: '2026-12-20',
+        hours: '2',
+        dayType: 'weekend',
+        isNight: false,
+        creditToCompOff: true,
+      },
+    });
+
+    const resetFromWeekend = resetOvertimeDateChangeState();
+    expect(resetFromWeekend).toEqual({
+      dayType: 'weekday',
+      dayTypeManual: false,
+      creditToCompOff: false,
+    });
+
+    // Switching from a holiday with comp-off enabled also resets to safe weekday defaults.
+    const resetFromHoliday = resetOvertimeDateChangeState();
+    expect(
+      buildOvertimeSubmitInput({
+        workDate: '2026-12-21',
+        hours: '2',
+        dayType: resetFromHoliday.dayType,
+        creditToCompOff: resetFromHoliday.creditToCompOff,
+      }),
+    ).toEqual({
+      ok: true,
+      payload: {
+        workDate: '2026-12-21',
+        hours: '2',
+        dayType: 'weekday',
+        isNight: false,
+        creditToCompOff: false,
+      },
+    });
+
+    // Blocks submit while preview for the new workDate is pending or fetching.
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: '2026-12-21',
+        dayTypeManual: false,
+        previewWorkDate: undefined,
+        isPending: true,
+        isFetching: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: ' 2026-12-21 ',
+        dayTypeManual: false,
+        previewWorkDate: '2026-12-20',
+        isPending: false,
+        isFetching: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: '2026-12-21',
+        dayTypeManual: false,
+        previewWorkDate: null,
+        isPending: true,
+        isFetching: false,
+      }),
+    ).toBe(true);
+
+    // Unblocks once preview resolves for workDate.trim().
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: ' 2026-12-21 ',
+        dayTypeManual: false,
+        previewWorkDate: '2026-12-21',
+        isPending: false,
+        isFetching: false,
+      }),
+    ).toBe(false);
+
+    // Background refetch for the already-matching workDate does not block submit.
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: '2026-12-21',
+        dayTypeManual: false,
+        previewWorkDate: '2026-12-21',
+        isPending: false,
+        isFetching: true,
+      }),
+    ).toBe(false);
+
+    // Unblocks when user explicitly picks a manual dayType override.
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: '2026-12-21',
+        dayTypeManual: true,
+        previewWorkDate: undefined,
+        isPending: true,
+        isFetching: true,
+      }),
+    ).toBe(false);
+
+    // Unblocks on settled preview error (isPending: false && isFetching: false) with safe weekday defaults.
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: true,
+        workDate: '2026-12-21',
+        dayTypeManual: false,
+        previewWorkDate: undefined,
+        isPending: false,
+        isFetching: false,
+      }),
+    ).toBe(false);
+
+    // Invalid/partial workDate returns false here (handled by buildOvertimeSubmitInput).
+    expect(
+      isOvertimePreviewSyncPending({
+        validWorkDate: false,
+        workDate: '2026-12-',
+        dayTypeManual: false,
+        previewWorkDate: undefined,
+        isPending: true,
+        isFetching: true,
+      }),
+    ).toBe(false);
+  });
+
   it('classifies Leave & OT server errors and resolves status/kind helpers', () => {
     expect(classifyLeaveOtError({ code: 'HR_LEAVE_REQUEST_MULTI_MONTH', status: 422 }).reason).toBe('multi-month');
     expect(classifyLeaveOtError({ code: 'HR_LEAVE_REQUEST_DAYS_EXCEED_SPAN', status: 422 }).reason).toBe(
@@ -887,6 +1030,9 @@ describe('Org-scope safety, UI wiring, i18n parity, and @ludy/kernel-contract sy
     expect(viewSrc).toContain('hrRequestsScopeKey');
     expect(viewSrc).toContain('isTenantScopeCurrent');
     expect(viewSrc).toContain('isScopeActive');
+    expect(viewSrc).toContain('resetOvertimeDateChangeState');
+    expect(viewSrc).toContain('isOvertimePreviewSyncPending');
+    expect(viewSrc).toContain('otPreviewSyncPending');
     expect(viewSrc).not.toContain('teamPending');
 
     const modelSrc = readFileSync(

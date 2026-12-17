@@ -606,6 +606,46 @@ export function buildOvertimeSubmitInput(draft: OvertimeRequestDraft): BuiltOver
   };
 }
 
+export interface OvertimeDateChangeResetState {
+  dayType: 'weekday';
+  dayTypeManual: false;
+  creditToCompOff: false;
+}
+
+/**
+ * Reset OT dayType and comp-off flag whenever workDate changes so a previously
+ * inspected weekend or holiday cannot carry over if the new preview is loading or errors.
+ */
+export function resetOvertimeDateChangeState(): OvertimeDateChangeResetState {
+  return {
+    dayType: 'weekday',
+    dayTypeManual: false,
+    creditToCompOff: false,
+  };
+}
+
+export interface OvertimePreviewSyncGateInput {
+  validWorkDate: boolean;
+  workDate: string;
+  dayTypeManual: boolean;
+  previewWorkDate: string | null | undefined;
+  isPending: boolean;
+  isFetching: boolean;
+}
+
+/**
+ * Block OT submission while an automatic dayType preview for the current workDate
+ * has not settled yet, unless the user explicitly chose a manual dayType override.
+ */
+export function isOvertimePreviewSyncPending(input: OvertimePreviewSyncGateInput): boolean {
+  return (
+    input.validWorkDate &&
+    !input.dayTypeManual &&
+    input.previewWorkDate !== input.workDate.trim() &&
+    (input.isPending || input.isFetching)
+  );
+}
+
 interface AnnualOvertimeCapEvaluation {
   level: 'ok' | 'near' | 'exceeded';
   nearAnnualCap: boolean;

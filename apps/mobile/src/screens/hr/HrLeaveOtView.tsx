@@ -59,6 +59,7 @@ import {
   hrRequestsScopeKey,
   isBhxhLeaveKind,
   isCancellableRequestStatus,
+  isOvertimePreviewSyncPending,
   isValidCalendarDate,
   leaveKindMessageKey,
   leaveOtFailureMessageKey,
@@ -67,6 +68,7 @@ import {
   parseOvertimeHoursCenti,
   requestStatusBadgeTone,
   requestStatusMessageKey,
+  resetOvertimeDateChangeState,
   stepYear,
   type HrLeaveRequestKind,
   type HrLeaveRequestView,
@@ -435,6 +437,14 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
       )
     : null;
   const otPreview = otPreviewQuery.data ?? null;
+  const otPreviewSyncPending = isOvertimePreviewSyncPending({
+    validWorkDate: validOtWorkDate,
+    workDate: otWorkDate,
+    dayTypeManual: otDayTypeManual,
+    previewWorkDate: otPreview?.workDate,
+    isPending: otPreviewQuery.isPending,
+    isFetching: otPreviewQuery.isFetching,
+  });
   const ytdCapFromPreview = otPreview
     ? evaluateAnnualOvertimeCapStatus(
         otPreview.projectedYtdHours,
@@ -602,7 +612,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
   }
 
   async function handleSubmitOvertime() {
-    if (inFlightRef.current || busy || isReadOnly || isEnded) return;
+    if (inFlightRef.current || busy || isReadOnly || isEnded || otPreviewSyncPending) return;
     if (!otDraftBuilt.ok) {
       setOtActionError(t(leaveOtFailureMessageKey(otDraftBuilt.reason)));
       return;
@@ -1349,8 +1359,11 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                 accessibilityLabel={t('hr.requests.ot.workDateLabel')}
                 value={otWorkDate}
                 onChangeText={(nextDate) => {
+                  const reset = resetOvertimeDateChangeState();
                   setOtWorkDate(nextDate);
-                  setOtDayTypeManual(false);
+                  setOtDayType(reset.dayType);
+                  setOtDayTypeManual(reset.dayTypeManual);
+                  setOtCreditToCompOff(reset.creditToCompOff);
                 }}
                 maxLength={10}
                 autoCapitalize="none"
@@ -1618,7 +1631,7 @@ export function HrLeaveOtView(props: HrLeaveOtViewProps) {
                   : t('hr.requests.ot.submit')
               }
               busy={submittingKind === 'ot'}
-              disabled={busy || isReadOnly || isEnded || !otDraftBuilt.ok}
+              disabled={busy || isReadOnly || isEnded || !otDraftBuilt.ok || otPreviewSyncPending}
               onPress={() => void handleSubmitOvertime()}
             />
           </View>
