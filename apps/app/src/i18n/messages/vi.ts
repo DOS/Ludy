@@ -166,6 +166,7 @@ export const vi = {
     hr: 'Nhân sự',
     sign: 'eSign',
     analytics: 'Phân tích',
+    messenger: 'Tin nhắn',
   },
   nav: {
     legalEntity: 'Pháp nhân',
@@ -36166,6 +36167,36 @@ export const vi = {
     status_matched: 'Đã khớp',
   },
   commands: {
+    messenger: {
+      channel: {
+        list: 'Xem danh sách kênh Tin nhắn',
+        get: 'Xem chi tiết kênh Tin nhắn',
+        create: 'Tạo kênh Tin nhắn mới',
+        update: 'Cập nhật kênh Tin nhắn',
+        archive: 'Lưu trữ hoặc khôi phục kênh Tin nhắn',
+      },
+      dm: {
+        open: 'Mở cuộc trò chuyện trực tiếp',
+      },
+      member: {
+        list: 'Xem danh sách thành viên kênh Tin nhắn',
+        add: 'Thêm thành viên vào kênh Tin nhắn',
+        remove: 'Xóa thành viên khỏi kênh Tin nhắn',
+      },
+      message: {
+        list: 'Xem danh sách tin nhắn trong kênh',
+        send: 'Gửi tin nhắn trong Tin nhắn',
+        vy_reply: 'Ghi nhận phản hồi của trợ lý AI trong Tin nhắn',
+        edit: 'Chỉnh sửa tin nhắn',
+        delete: 'Xóa tin nhắn',
+      },
+      reaction: {
+        toggle: 'Thêm hoặc bỏ biểu cảm cho tin nhắn',
+      },
+      read: {
+        mark: 'Đánh dấu đã đọc kênh Tin nhắn',
+      },
+    },
     analytics: {
       metric: {
         import_csv: 'Nhập chỉ số phân tích hàng ngày từ CSV',

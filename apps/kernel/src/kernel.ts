@@ -127,6 +127,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
+import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
 import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -482,6 +483,7 @@ export function moduleDefinitions(
     sign: () => ({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
+    messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
   };
   const enabled = config.LUDY_MODULES.map((module) => all[module]());
   return { commands: enabled.flatMap((m) => m.commands), queries: enabled.flatMap((m) => m.queries) };
@@ -524,6 +526,7 @@ const MODULE_MANIFESTS: Record<ModuleId, ModuleManifest> = {
   sign: signManifest,
   hr: hrManifest,
   analytics: analyticsManifest,
+  messenger: messengerManifest,
 };
 
 export function moduleManifests(config: Pick<Config, 'LUDY_MODULES'>): ModuleManifest[] {
