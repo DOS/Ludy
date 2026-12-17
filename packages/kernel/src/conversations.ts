@@ -1309,7 +1309,7 @@ async function ingestEvents(
       await scrubRemovedInboundBundles(ctx, {
         messageIds: bundleScrubQueue.editedMessageIds,
         conversationIds: bundleScrubQueue.editedConversationIds,
-        pendingOnly: true,
+        mode: 'edited',
       });
     }
     if (bundleScrubQueue.supersededCutoffByConv.size > 0) {
@@ -2571,7 +2571,7 @@ async function ingestEvent(
           await scrubRemovedInboundBundles(ctx, {
             messageIds: [existing.id],
             conversationIds: [existing.conversation_id],
-            pendingOnly: true,
+            mode: 'edited',
           });
         }
       }

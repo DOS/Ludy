@@ -38,14 +38,14 @@ export async function acquireDyBundleConvLocks(ctx: CommandContext, conversation
   }
 }
 
-// Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed, purged, or (when pendingOnly) edited (#9313).
+// Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed, purged, or edited (#9313).
 export async function scrubRemovedInboundBundles(
   ctx: CommandContext,
-  targets: { messageIds: readonly string[]; conversationIds?: readonly string[]; pendingOnly?: boolean },
+  targets: { messageIds: readonly string[]; conversationIds?: readonly string[]; mode?: 'removed' | 'edited' },
 ): Promise<number> {
   const msgIds = [...new Set(targets.messageIds)];
   let convIds = [...new Set(targets.conversationIds ?? [])];
-  const pendingOnly = targets.pendingOnly === true;
+  const editedOnly = targets.mode === 'edited';
   if (msgIds.length === 0 && convIds.length === 0) return 0;
   if (convIds.length === 0 && msgIds.length > 0) {
     const inferred = await sql<{ conversation_id: string }>`
@@ -69,13 +69,16 @@ export async function scrubRemovedInboundBundles(
           OR context_message_ids && ${msgIds}::uuid[]
         ))
         OR (${convIds.length > 0} AND conversation_id = ANY(${convIds}::uuid[]) AND (
-          ${!pendingOnly}
-          OR origin = 'mcp'
+          ${!editedOnly}
+          OR (
+            (origin = 'mcp' AND (status = 'pending' OR pg_catalog.cardinality(context_message_ids) = 0 OR source_version IS NULL))
+            OR (status = 'pending' AND (pg_catalog.cardinality(context_message_ids) = 0 OR source_version IS NULL))
+          )
         ))
       )
       AND (
         status = 'pending'
-        OR (${!pendingOnly} AND items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb)
+        OR items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb
       )
     ORDER BY id
     FOR UPDATE`.execute(ctx.trx);

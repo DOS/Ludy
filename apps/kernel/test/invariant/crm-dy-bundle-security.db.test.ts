@@ -1421,6 +1421,55 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           {
             kind: 'direct',
             threadId: 'th-edit-9313',
+            messageId: 'ext-edit-m0',
+            direction: 'in',
+            contact: { id: 'lan-edit-fb', name: 'Chị Lan' },
+            text: 'Tin nhắn đầu tiên không liên quan tới m1.',
+            at: new Date(Date.now() - 180_000).toISOString(),
+            verified: true,
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'inv-edit-ingest-m0' }, orgId: o.orgId },
+    );
+    const m0 = (
+      await rows<{ id: string; conversation_id: string }>(
+        `SELECT id, conversation_id FROM ludy_kernel.conversation_message
+          WHERE org_id = $1 AND external_message_id = 'ext-edit-m0'`,
+        [o.orgId],
+      )
+    )[0]!;
+    await rows(
+      `UPDATE ludy_kernel.conversation
+          SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false
+        WHERE org_id = $1 AND id = $3`,
+      [o.orgId, partyId, m0.conversation_id],
+    );
+    const dealEdit = await o.deal(partyId, 'Deal Edit Race', m0.conversation_id);
+    const m0ConvToken = await convSnapToken(o.orgId, o.engageActor, m0.conversation_id);
+    const appliedPriorM0 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m0.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m0.id,
+        sourceSnapshotToken: m0ConvToken,
+        idempotencyKey: 'inv-edit-applied-prior-m0',
+        dealNote: { summary: 'Ghi chú độc lập từ tin m0', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedPriorM0.id, applyItems: ['deal_note'] });
+
+    await worker.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: o.directConn,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'th-edit-9313',
             messageId: 'ext-edit-m1',
             direction: 'in',
             contact: { id: 'lan-edit-fb', name: 'Chị Lan' },
@@ -1461,19 +1510,20 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const m1 = msgs.find((r) => r.external_message_id === 'ext-edit-m1')!;
     const m2 = msgs.find((r) => r.external_message_id === 'ext-edit-m2')!;
     const mRace = msgs.find((r) => r.external_message_id === 'ext-edit-race-1')!;
+    expect(m1.conversation_id).toBe(m0.conversation_id);
     expect(m2.conversation_id).toBe(m1.conversation_id);
     expect(mRace.conversation_id).not.toBe(m1.conversation_id);
     await rows(
       `UPDATE ludy_kernel.conversation
           SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false
-        WHERE org_id = $1 AND id = ANY($3::uuid[])`,
-      [o.orgId, partyId, [m1.conversation_id, mRace.conversation_id]],
+        WHERE org_id = $1 AND id = $3`,
+      [o.orgId, partyId, mRace.conversation_id],
     );
-    const dealEdit = await o.deal(partyId, 'Deal Edit Race', m1.conversation_id);
 
-    // Stage 1 applied bundle (must survive edit), 1 pending builtin anchored at m2 with context [m1, m2], and 1 pending MCP bundle.
+    // Stage dependent non-pending (applied, dismissed, partially_applied, expired) and pending (builtin + MCP) bundles
+    // anchored on or referencing m1, while appliedPriorM0 remains anchored only on m0.
     const m1ConvPreEditToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
-    const appliedInbound = await rt.execute<{ id: string }>(
+    const appliedDependentM1 = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealEdit.id,
@@ -1482,11 +1532,68 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         sourceId: m1.id,
         sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-applied-m1',
-        dealNote: { summary: 'Đã chốt ghi chú hợp lệ', nextStep: null, dueOn: null },
+        dealNote: { summary: 'OLD_M1_PRICE ghi chú đã áp dụng V1', nextStep: null, dueOn: null },
       },
       { actor: o.engageActor, orgId: o.orgId },
     );
-    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedInbound.id, applyItems: ['deal_note'] });
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedDependentM1.id, applyItems: ['deal_note'] });
+
+    const dismissedDependentM1 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPreEditToken,
+        idempotencyKey: 'inv-edit-dismissed-m1',
+        dealNote: { summary: 'OLD_M1_PRICE gợi ý đã bỏ qua V1', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.dismiss', { bundleId: dismissedDependentM1.id });
+
+    const partialDependentM1 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPreEditToken,
+        idempotencyKey: 'inv-edit-partial-m1',
+        dealNote: { summary: 'OLD_M1_PRICE áp dụng một phần V1', nextStep: null, dueOn: null },
+        proposedTask: { title: 'Việc còn pending từ V1', description: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: partialDependentM1.id, applyItems: ['deal_note'] });
+
+    const expiredDependentM1 = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPreEditToken,
+        idempotencyKey: 'inv-edit-expired-m1',
+        dealNote: { summary: 'OLD_M1_PRICE gợi ý hết hạn V1', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await withAdmin(async (admin) => {
+      await admin.query('BEGIN');
+      await admin.query("SET LOCAL session_replication_role = 'replica'");
+      await admin.query(
+        `UPDATE ludy_crm.dy_action_bundle
+            SET status = 'expired',
+                expires_at = now() - interval '1 day'
+          WHERE org_id = $1 AND id = $2`,
+        [o.orgId, expiredDependentM1.id],
+      );
+      await admin.query('COMMIT');
+    });
 
     const pendingContextBuiltin = await worker.execute<{ created: boolean; bundle: { id: string } }>(
       'crm.dy_bundle.stage',
@@ -1518,7 +1625,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     );
 
     // Concurrent edit of mRace mid-AI generation on its own conversation rejects late stage with CONTENT_CHANGED (skip_source_changed),
-    // and editing m1 dismisses/scrubs pending builtin/MCP bundles sharing that conversation while preserving applied bundles.
+    // and editing m1 scrubs ALL dependent bundles across every status (preserving appliedPriorM0 anchored solely on m0).
     const editMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };
     const dealGenEdit = await o.deal(partyId, 'Deal Edit Mid-AI', mRace.conversation_id);
     const editGenRes = await runDyBundleGenerate(
@@ -1588,16 +1695,67 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: { type: 'system', component: 'inv-edit-ingest-m1' }, orgId: o.orgId },
     );
 
-    const editBundleRows = await rows<{ id: string; status: string; items: unknown }>(
-      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-      [o.orgId, [appliedInbound.id, pendingContextBuiltin.bundle.id, pendingMcp.id]],
+    const editBundleRows = await rows<{ id: string; status: string; decided_at: Date | null; items: unknown }>(
+      `SELECT id, status, decided_at, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [
+        o.orgId,
+        [
+          appliedPriorM0.id,
+          appliedDependentM1.id,
+          dismissedDependentM1.id,
+          partialDependentM1.id,
+          expiredDependentM1.id,
+          pendingContextBuiltin.bundle.id,
+          pendingMcp.id,
+        ],
+      ],
     );
-    expect(editBundleRows.find((r) => r.id === appliedInbound.id)?.status).toBe('applied');
-    expect(JSON.stringify(editBundleRows.find((r) => r.id === appliedInbound.id)?.items)).toContain('Đã chốt ghi chú hợp lệ');
+    expect(editBundleRows.find((r) => r.id === appliedPriorM0.id)?.status).toBe('applied');
+    expect(JSON.stringify(editBundleRows.find((r) => r.id === appliedPriorM0.id)?.items)).toContain('Ghi chú độc lập từ tin m0');
+    expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.status).toBe('applied');
+    expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.decided_at).not.toBeNull();
+    expect(editBundleRows.find((r) => r.id === appliedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.status).toBe('dismissed');
+    expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.decided_at).not.toBeNull();
+    expect(editBundleRows.find((r) => r.id === dismissedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(editBundleRows.find((r) => r.id === partialDependentM1.id)?.status).toBe('partially_applied');
+    expect(editBundleRows.find((r) => r.id === partialDependentM1.id)?.decided_at).not.toBeNull();
+    expect(editBundleRows.find((r) => r.id === partialDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    expect(editBundleRows.find((r) => r.id === expiredDependentM1.id)?.status).toBe('expired');
+    expect(editBundleRows.find((r) => r.id === expiredDependentM1.id)?.decided_at).toBeNull();
+    expect(editBundleRows.find((r) => r.id === expiredDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(editBundleRows.find((r) => r.id === pendingContextBuiltin.bundle.id)?.status).toBe('dismissed');
     expect(editBundleRows.find((r) => r.id === pendingContextBuiltin.bundle.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.status).toBe('dismissed');
     expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
+    // Grant o.member conversation read access AFTER m1 was edited: crm.dy_bundle.list across all statuses
+    // never leaks V1 text from edited source/context messages while preserving unrelated m0 bundles & scrubbed tombstones.
+    await rows(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by)
+       VALUES ($1, $2, 'desk.agent', $3) ON CONFLICT DO NOTHING`,
+      [o.orgId, o.member, o.owner],
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.channel_access (org_id, channel_connection_id, user_id, created_by)
+       VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+      [o.orgId, o.directConn, o.member, o.owner],
+    );
+    expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealEdit.id, status: 'pending' })).bundles).toEqual([]);
+    for (const st of [undefined, 'applied', 'dismissed', 'partially_applied', 'expired'] as const) {
+      const listed = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+        dealId: dealEdit.id,
+        ...(st ? { status: st } : {}),
+      });
+      expect(JSON.stringify(listed.bundles)).not.toContain('OLD_M1_PRICE');
+    }
+    const postEditApplied = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealEdit.id,
+      status: 'applied',
+    });
+    expect(postEditApplied.bundles.find((b) => b.id === appliedPriorM0.id)?.items.dealNote?.summary).toBe('Ghi chú độc lập từ tin m0');
+    expect(postEditApplied.bundles.find((b) => b.id === appliedDependentM1.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+
     // Stale V1 snapshot token read before m1 edit MUST be rejected with 409 CONTENT_CHANGED even with sourceId = convId.
     await expect(
       rt.execute(
@@ -1615,14 +1773,45 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       ),
     ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
 
-    // Hiding a qualifying inbound message after context read rotates sourceSnapshotToken and rejects prior tokens with 409 CONTENT_CHANGED.
+    // Hiding a qualifying inbound message after context read rotates sourceSnapshotToken, rejects prior tokens with 409 CONTENT_CHANGED,
+    // and hides un-scrubbed non-pending bundles referencing m1 at 0ms while keeping appliedPriorM0 (anchored on m0) visible.
     const m1ConvPostEditToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
     expect(m1ConvPostEditToken).not.toBe(m1ConvPreEditToken);
+    const appliedPostEdit = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPostEditToken,
+        idempotencyKey: 'inv-hide-applied-m1',
+        dealNote: { summary: 'POST_EDIT_HIDDEN_M1 mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedPostEdit.id, applyItems: ['deal_note'] });
     await rows(`UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND id = $2`, [
       o.orgId,
       m1.id,
     ]);
     expect(await convSnapToken(o.orgId, o.engageActor, m1.conversation_id)).not.toBe(m1ConvPostEditToken);
+    const postHideApplied = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealEdit.id,
+      status: 'applied',
+    });
+    expect(postHideApplied.bundles.some((b) => b.id === appliedPostEdit.id)).toBe(false);
+    expect(postHideApplied.bundles.some((b) => b.id === appliedPriorM0.id)).toBe(true);
+    // Out-of-band source_version mismatch on un-scrubbed non-pending deal_inbound row is also hidden at 0ms by crm.dy_bundle.list.
+    await rows(`UPDATE ludy_kernel.conversation_message SET body = 'Out-of-band body change V2' WHERE org_id = $1 AND id = $2`, [
+      o.orgId,
+      m0.id,
+    ]);
+    const postBodyChangeApplied = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealEdit.id,
+      status: 'applied',
+    });
+    expect(postBodyChangeApplied.bundles.some((b) => b.id === appliedPriorM0.id)).toBe(false);
     await expect(
       rt.execute(
         'crm.mcp.dy_bundle_stage',

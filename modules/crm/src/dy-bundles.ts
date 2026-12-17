@@ -516,9 +516,14 @@ async function verifyInboundBundleMessages(
 
 async function findStaleInboundBundleIds(
   ctx: Pick<CommandContext, 'trx' | 'orgId'>,
-  pendingInboundRows: ReadonlyArray<BundleQueryRow>,
+  inboundRows: ReadonlyArray<BundleQueryRow>,
 ): Promise<Set<string>> {
-  const rows = pendingInboundRows.filter((r) => r.source_kind === 'deal_inbound' && r.status === 'pending' && r.conversation_id !== null);
+  const rows = inboundRows.filter(
+    (r) =>
+      r.source_kind === 'deal_inbound' &&
+      r.conversation_id !== null &&
+      (r.status === 'pending' || !isScrubbedDyBundleItems(r.items)),
+  );
   const staleIds = new Set<string>();
   if (rows.length === 0) return staleIds;
 
@@ -526,6 +531,7 @@ async function findStaleInboundBundleIds(
   const allCheckIds = [...new Set(rows.flatMap((r) => [r.source_id, ...(r.context_message_ids ?? [])]))];
   const pairMap = new Map<string, { conversationId: string; occurredAt: string }>();
   for (const r of rows) {
+    if (r.status !== 'pending') continue;
     const occurredAt = isoOf(r.source_occurred_at);
     const key = `${r.conversation_id!}:${occurredAt}`;
     if (!pairMap.has(key)) pairMap.set(key, { conversationId: r.conversation_id!, occurredAt });
@@ -541,23 +547,25 @@ async function findStaleInboundBundleIds(
       WHERE org_id = ${ctx.orgId}::uuid
         AND conversation_id = ANY(${convIds}::uuid[])
         AND id = ANY(${allCheckIds}::uuid[])`.execute(ctx.trx),
-    sql<{ conversation_id: string; cutoff_iso: string; max_seq: number | null }>`
-      SELECT p.conversation_id,
-             to_char(p.cutoff_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS cutoff_iso,
-             latest.seq AS max_seq
-      FROM ROWS FROM (
-        pg_catalog.unnest(${pairConvIds}::uuid[]),
-        pg_catalog.unnest(${pairCutoffs}::timestamptz[])
-      ) AS p(conversation_id, cutoff_at)
-      LEFT JOIN LATERAL (
-        SELECT m.seq
-        FROM ludy_kernel.conversation_message m
-        WHERE m.org_id = ${ctx.orgId}::uuid
-          AND m.conversation_id = p.conversation_id
-          AND ${qualifyingInboundCustomerWhere({ historyCutoffSql: sql`p.cutoff_at` })}
-        ORDER BY m.seq DESC
-        LIMIT 1
-      ) AS latest ON true`.execute(ctx.trx),
+    pairs.length > 0
+      ? sql<{ conversation_id: string; cutoff_iso: string; max_seq: number | null }>`
+          SELECT p.conversation_id,
+                 to_char(p.cutoff_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS cutoff_iso,
+                 latest.seq AS max_seq
+          FROM ROWS FROM (
+            pg_catalog.unnest(${pairConvIds}::uuid[]),
+            pg_catalog.unnest(${pairCutoffs}::timestamptz[])
+          ) AS p(conversation_id, cutoff_at)
+          LEFT JOIN LATERAL (
+            SELECT m.seq
+            FROM ludy_kernel.conversation_message m
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.conversation_id = p.conversation_id
+              AND ${qualifyingInboundCustomerWhere({ historyCutoffSql: sql`p.cutoff_at` })}
+            ORDER BY m.seq DESC
+            LIMIT 1
+          ) AS latest ON true`.execute(ctx.trx)
+      : Promise.resolve({ rows: [] as Array<{ conversation_id: string; cutoff_iso: string; max_seq: number | null }> }),
   ]);
 
   const byConvAndId = new Map<string, Map<string, InboundContextMessageRow>>();
@@ -590,13 +598,11 @@ async function findStaleInboundBundleIds(
       staleIds.add(row.id);
       continue;
     }
-    if (row.source_version !== null && matched.length > 0) {
-      if (computeInboundSourceVersion(matched) !== row.source_version) {
-        staleIds.add(row.id);
-        continue;
-      }
+    if (row.source_version !== null && computeInboundSourceVersion(matched) !== row.source_version) {
+      staleIds.add(row.id);
+      continue;
     }
-    if (matched.length > 0) {
+    if (row.status === 'pending' && matched.length > 0) {
       const maxCoveredSeq = matched.reduce((max, r) => (r.seq > max ? r.seq : max), 0);
       if ((maxSeqByPair.get(pairKey) ?? 0) > maxCoveredSeq) {
         staleIds.add(row.id);
@@ -1150,7 +1156,10 @@ export const dyBundleList = defineQuery({
         visibleMeetingPairs(ctx, meetingChecks),
         findStaleInboundBundleIds(
           ctx,
-          rows.filter((r: BundleQueryRow) => r.source_kind === 'deal_inbound' && r.status === 'pending'),
+          rows.filter(
+            (r: BundleQueryRow) =>
+              r.source_kind === 'deal_inbound' && (r.status === 'pending' || !isScrubbedDyBundleItems(r.items)),
+          ),
         ),
       ]);
 
