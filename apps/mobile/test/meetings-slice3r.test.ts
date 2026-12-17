@@ -435,7 +435,8 @@ describe('Slice 3r - Recurring Series Follow-Through actions', () => {
     expect(listInputs).toEqual([{ limit: SERIES_PICKER_LIST_LIMIT }]);
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
-      expect(loaded.value.map((m) => m.id)).toEqual([MEETING_1]);
+      expect(loaded.value.items.map((m) => m.id)).toEqual([MEETING_1]);
+      expect(loaded.value.truncated).toBe(false);
     }
   });
 
@@ -500,6 +501,43 @@ describe('Slice 3r - Recurring Series Follow-Through actions', () => {
     );
     expect(noop).toEqual({ ok: true, value: { meetingId: MEETING_2, inSeries: true } });
     expect(setCalls).toHaveLength(0);
+
+    // Best-effort rollback when switching fails after unlink
+    const rollbackCalls: Array<{ meetingId: string; previousMeetingId: string | null }> = [];
+    const rollbackClient = {
+      meetings: {
+        series: {
+          set: async (input: { meetingId: string; previousMeetingId: string | null }) => {
+            rollbackCalls.push(input);
+            if (input.previousMeetingId === MEETING_3) {
+              throw makeDomainError('SERIES_ORDER', 422);
+            }
+            return { meetingId: input.meetingId, inSeries: input.previousMeetingId !== null };
+          },
+        },
+      },
+    } as unknown as LudyClient;
+    const failedSwitch = await setMeetingSeries(
+      { client: rollbackClient },
+      {
+        meetingId: MEETING_2,
+        previousMeetingId: MEETING_3,
+        currentInSeries: true,
+        currentPreviousMeetingId: MEETING_1,
+        role: 'member',
+        isRecorder: true,
+      },
+    );
+    expect(failedSwitch).toEqual({
+      ok: false,
+      reason: 'series-order',
+      code: 'SERIES_ORDER',
+    });
+    expect(rollbackCalls).toEqual([
+      { meetingId: MEETING_2, previousMeetingId: null },
+      { meetingId: MEETING_2, previousMeetingId: MEETING_3 },
+      { meetingId: MEETING_2, previousMeetingId: MEETING_1 },
+    ]);
 
     // Server error mapping
     for (const [code, expectedReason] of [

@@ -452,11 +452,18 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
       if (options?.preserveSelection) {
         setSelectedVersions(
-          selectedMatchesAtSameVersion(options.preserveSelection, outcome.value.matches),
+          selectedMatchesAtSameVersion(
+            options.preserveSelection,
+            outcome.value.matches.filter((match) => segmentById.has(match.segmentId)),
+          ),
         );
       } else {
         setSelectedVersions(
-          new Map(outcome.value.matches.map((match) => [match.segmentId, match.version])),
+          new Map(
+            outcome.value.matches
+              .filter((match) => segmentById.has(match.segmentId))
+              .map((match) => [match.segmentId, match.version]),
+          ),
         );
       }
     } finally {
@@ -923,7 +930,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                         }
                         onPress={() =>
                           setSelectedVersions(
-                            new Map(previewState.matches.map((m) => [m.segmentId, m.version])),
+                            new Map(
+                              previewState.matches
+                                .filter((m) => segmentById.has(m.segmentId))
+                                .map((m) => [m.segmentId, m.version]),
+                            ),
                           )
                         }
                       />
@@ -938,8 +949,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                   <View style={{ gap: 8 }}>
                     {previewState.matches.map((match) => {
                       const seg = segmentById.get(match.segmentId);
+                      const hasVisibleLine = seg !== undefined;
                       const timeLabel = formatTranscriptClock(seg?.startSeconds ?? 0) ?? '00:00';
-                      const checked = selectedVersions.get(match.segmentId) === match.version;
+                      const checked =
+                        hasVisibleLine && selectedVersions.get(match.segmentId) === match.version;
+                      const rowDisabled = busy || !hasVisibleLine;
 
                       return (
                         <Pressable
@@ -949,8 +963,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             time: timeLabel,
                             occurrences: String(match.occurrences),
                           })}
-                          accessibilityState={{ checked, disabled: busy }}
-                          disabled={busy}
+                          accessibilityState={{ checked, disabled: rowDisabled }}
+                          disabled={rowDisabled}
                           onPress={() => handleToggleSegment(match)}
                           style={{
                             minHeight: 48,
@@ -960,7 +974,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                             backgroundColor: palette.background,
                             padding: 12,
                             gap: 4,
-                            opacity: busy ? 0.6 : 1,
+                            opacity: rowDisabled ? 0.6 : 1,
                           }}
                         >
                           <View style={styles.row}>
@@ -984,9 +998,13 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                               </Text>
                             ) : null}
                           </View>
-                          {seg?.text ? (
+                          {hasVisibleLine ? (
                             <Text style={[styles.body, { color: palette.text }]}>{seg.text}</Text>
-                          ) : null}
+                          ) : (
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('meetings.detail.wordReplace.lineSyncing')}
+                            </Text>
+                          )}
                         </Pressable>
                       );
                     })}

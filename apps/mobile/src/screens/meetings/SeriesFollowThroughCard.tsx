@@ -42,6 +42,7 @@ import {
   resolveContextHistoryAssignee,
   safeMeetingErrorKey,
   SERIES_ITEMS_MAX,
+  SERIES_PICKER_LIST_LIMIT,
   type MeetingListItem,
   type MeetingNotes,
   type MeetingSeriesOpenItems,
@@ -124,6 +125,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   const [pickerLoadError, setPickerLoadError] = useState<string | null>(null);
   const [pickerSaveError, setPickerSaveError] = useState<string | null>(null);
   const [pickerCandidates, setPickerCandidates] = useState<MeetingListItem[]>([]);
+  const [pickerTruncated, setPickerTruncated] = useState(false);
   const [selectedPreviousId, setSelectedPreviousId] = useState<string | null>(null);
   const [savingSeries, setSavingSeries] = useState(false);
   const [seriesFeedback, setSeriesFeedback] = useState<InlineFeedback | null>(null);
@@ -158,6 +160,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     setPickerLoadError(null);
     setPickerSaveError(null);
     setPickerCandidates([]);
+    setPickerTruncated(false);
     setSelectedPreviousId(null);
     setSavingSeries(false);
     setSeriesFeedback(null);
@@ -345,7 +348,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       return;
     }
 
-    setPickerCandidates(outcome.value);
+    setPickerCandidates(outcome.value.items);
+    setPickerTruncated(outcome.value.truncated);
   }
 
   function handleOpenPicker() {
@@ -962,6 +966,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                     </Pressable>
                   );
                 })}
+                {pickerTruncated ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('meetings.detail.series.pickerTruncated', {
+                      count: String(SERIES_PICKER_LIST_LIMIT),
+                    })}
+                  </Text>
+                ) : null}
               </View>
             )}
 

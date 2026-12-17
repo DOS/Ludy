@@ -3444,7 +3444,7 @@ export async function loadEligibleSeriesPreviousMeetings(
     role: OrgRole;
     isRecorder: boolean;
   },
-): Promise<MeetingActionOutcome<MeetingListItem[]>> {
+): Promise<MeetingActionOutcome<{ items: MeetingListItem[]; truncated: boolean }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
   if (!canManageMeetingSeries({ role: input.role, isRecorder: input.isRecorder, isReadOnly: false })) {
@@ -3462,7 +3462,13 @@ export async function loadEligibleSeriesPreviousMeetings(
       currentCreatedAt: input.currentCreatedAt,
       recorderUserId: input.recorderUserId,
     });
-    return { ok: true, value: eligible };
+    return {
+      ok: true,
+      value: {
+        items: eligible,
+        truncated: list.length >= SERIES_PICKER_LIST_LIMIT,
+      },
+    };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
@@ -3511,16 +3517,30 @@ export async function setMeetingSeries(
     };
   }
 
+  let didUnlink = false;
   try {
     if (built.payload.previousMeetingId !== null && input.currentInSeries === true) {
       await deps.client.meetings.series.set({
         meetingId: built.payload.meetingId,
         previousMeetingId: null,
       });
+      didUnlink = true;
     }
     const result = await deps.client.meetings.series.set(built.payload);
     return { ok: true, value: result };
   } catch (error) {
+    if (
+      didUnlink &&
+      typeof input.currentPreviousMeetingId === 'string' &&
+      isValidUuid(input.currentPreviousMeetingId)
+    ) {
+      await deps.client.meetings.series
+        .set({
+          meetingId: built.payload.meetingId,
+          previousMeetingId: input.currentPreviousMeetingId,
+        })
+        .catch(() => undefined);
+    }
     return mapMeetingError(error, deps.onKernelError);
   }
 }
