@@ -62,7 +62,7 @@ export interface MeetingSettingsCardProps {
   isReadOnly: boolean;
   isDetailPending: boolean;
   hasLiveDetail: boolean;
-  onRefreshMeeting: () => Promise<void>;
+  onRefreshMeeting: () => Promise<boolean>;
   onMeetingDeleted: (meetingId: string) => Promise<void>;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
@@ -98,7 +98,8 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
 
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [savingTemplateKey, setSavingTemplateKey] = useState<string | null>(null);
-  const [templateFeedback, setTemplateFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [templateSyncPending, setTemplateSyncPending] = useState(false);
+  const [templateFeedback, setTemplateFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
 
   const [addReaderOpen, setAddReaderOpen] = useState(false);
   const [addingReaderId, setAddingReaderId] = useState<string | null>(null);
@@ -110,8 +111,9 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const revokedQueryErrRef = useRef<Error | null>(null);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scopeRef = useRef(currentScope);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -121,9 +123,12 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
   }, []);
 
   useEffect(() => {
+    scopeRef.current = currentScope;
     actingRef.current = false;
+    revokedQueryErrRef.current = null;
     setTemplatePickerOpen(false);
     setSavingTemplateKey(null);
+    setTemplateSyncPending(false);
     setTemplateFeedback(null);
     setAddReaderOpen(false);
     setAddingReaderId(null);
@@ -131,7 +136,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     setReadersFeedback(null);
     setDeletingMeeting(false);
     setDeleteFeedback(null);
-  }, [serverUrl, orgSlug, userId, meetingId]);
+  }, [currentScope]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -172,6 +177,10 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
       setTemplatePickerOpen(false);
     }
   }, [isReadOnly, canSwitchTemplate]);
+
+  useEffect(() => {
+    setTemplateSyncPending(false);
+  }, [summaryTemplate, minutesTemplate]);
 
   useEffect(() => {
     if (isReadOnly || !canManageReaders) {
@@ -245,9 +254,6 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
-        }
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
@@ -261,6 +267,22 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     retry: false,
     refetchOnWindowFocus: false,
   });
+
+  useEffect(() => {
+    if (!orgTemplatesQuery.isError) {
+      revokedQueryErrRef.current = null;
+      return;
+    }
+    const err = orgTemplatesQuery.error;
+    if (
+      err &&
+      err !== revokedQueryErrRef.current &&
+      (err.reason === 'module-disabled' || err.reason === 'auth')
+    ) {
+      revokedQueryErrRef.current = err;
+      onScopeRevoked();
+    }
+  }, [orgTemplatesQuery.isError, orgTemplatesQuery.error, onScopeRevoked]);
 
   const orgTemplates = orgTemplatesQuery.data ?? [];
   const activeTemplateInfo = resolveActiveMeetingTemplateLabel({
@@ -312,7 +334,10 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
 
   async function handleSelectBuiltInTemplate(code: BuiltInSummaryTemplate) {
     if (actingRef.current || anyBusy || actionsDisabled || !canSwitchTemplate) return;
-    if (isBuiltInTemplateActive({ summaryTemplate, minutesTemplate, candidate: code })) {
+    if (
+      !templateSyncPending &&
+      isBuiltInTemplateActive({ summaryTemplate, minutesTemplate, candidate: code })
+    ) {
       setTemplatePickerOpen(false);
       return;
     }
@@ -350,7 +375,23 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         return;
       }
 
-      await onRefreshMeeting();
+      const detailQueryKey = ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const;
+      qc.setQueryData<{ meeting: { id: string; summaryTemplate: MeetingSummaryTemplate; minutesTemplate: MinutesTemplateCopy | null } } & Record<string, unknown>>(
+        detailQueryKey,
+        (prev) =>
+          prev && prev.meeting && prev.meeting.id === meetingId
+            ? {
+                ...prev,
+                meeting: {
+                  ...prev.meeting,
+                  summaryTemplate: code,
+                  minutesTemplate: null,
+                },
+              }
+            : prev,
+      );
+
+      const refreshedOk = await onRefreshMeeting();
       if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
@@ -358,15 +399,21 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
           queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
           exact: true,
         }),
+        ...(!refreshedOk ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true })] : []),
       ]);
       if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
+      const label = t(builtInSummaryTemplateLabelKey(code));
+      setTemplateSyncPending(!refreshedOk);
       setTemplatePickerOpen(false);
       setTemplateFeedback({
-        tone: 'info',
-        text: t('meetings.detail.settings.template.updatedSuccess', {
-          name: t(builtInSummaryTemplateLabelKey(code)),
-        }),
+        tone: refreshedOk ? 'info' : 'warn',
+        text: t(
+          refreshedOk
+            ? 'meetings.detail.settings.template.updatedSuccess'
+            : 'meetings.detail.settings.template.syncPending',
+          { name: label },
+        ),
       });
     } finally {
       if (scopeRef.current === activeScope) {
@@ -420,7 +467,8 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         return;
       }
 
-      await onRefreshMeeting();
+      const detailQueryKey = ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const;
+      const refreshedOk = await onRefreshMeeting();
       if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
@@ -428,13 +476,20 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
           queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
           exact: true,
         }),
+        ...(!refreshedOk ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true })] : []),
       ]);
       if (!isSameTenantEpoch(activeScope, startEpoch)) return;
 
+      setTemplateSyncPending(!refreshedOk);
       setTemplatePickerOpen(false);
       setTemplateFeedback({
-        tone: 'info',
-        text: t('meetings.detail.settings.template.updatedSuccess', { name: tpl.name }),
+        tone: refreshedOk ? 'info' : 'warn',
+        text: t(
+          refreshedOk
+            ? 'meetings.detail.settings.template.updatedSuccess'
+            : 'meetings.detail.settings.template.syncPending',
+          { name: tpl.name },
+        ),
       });
     } finally {
       if (scopeRef.current === activeScope) {
@@ -858,8 +913,16 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         ) : null}
 
         {templateFeedback ? (
-          <Banner tone={templateFeedback.tone === 'danger' ? 'danger' : 'info'}>
-            <Body tone={templateFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+          <Banner tone={templateFeedback.tone}>
+            <Body
+              tone={
+                templateFeedback.tone === 'danger'
+                  ? 'danger'
+                  : templateFeedback.tone === 'warn'
+                    ? 'warning'
+                    : 'normal'
+              }
+            >
               {templateFeedback.text}
             </Body>
           </Banner>

@@ -1725,8 +1725,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     };
   }
 
-  async function handleRefreshMeetingSettings(): Promise<void> {
-    await detailQuery.refetch();
+  async function handleRefreshMeetingSettings(): Promise<boolean> {
+    const refreshed = await detailQuery.refetch();
+    return !refreshed.isError && Boolean(refreshed.data?.meeting);
   }
 
   async function handleMeetingDeleted(deletedId: string): Promise<void> {
@@ -1747,6 +1748,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       orgSlug,
       meetingId: deletedId,
     });
+    // Always notify the parent list even if the user navigated Back mid-delete so its offline cachedSnapshot drops the deleted meeting.
+    onMeetingNotFound?.(deletedId);
     if (mountedRef.current && scopeRef.current === activeScope) {
       resetRenameEditor();
       resetActionEditors();
@@ -1754,7 +1757,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setPendingCitation(null);
       setCitationNotice(null);
       setCachedDetail(null);
-      onMeetingNotFound?.(deletedId);
       onBack();
     }
   }
@@ -3272,6 +3274,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           </View>
 
           <MeetingSettingsCard
+            key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
             meetingId={meetingId}
             meetingTitle={meeting.title}
             visibility={meeting.visibility}
