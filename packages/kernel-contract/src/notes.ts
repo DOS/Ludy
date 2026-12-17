@@ -17,6 +17,21 @@ export const NOTE_SOP_STATUS_FILTERS = ['draft', 'active', 'archived', 'review_d
 export type NoteSopStatusFilter = (typeof NOTE_SOP_STATUS_FILTERS)[number];
 export const NOTE_SOP_REVIEW_CYCLE_DAYS = [90, 180, 365] as const;
 
+const SOP_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Adds `days` calendar days to a YYYY-MM-DD date string using UTC calendar arithmetic. */
+export function addCalendarDaysIso(baseIso: string, days: number): string {
+  const match = SOP_ISO_DATE_RE.exec(baseIso.trim());
+  if (!match) return baseIso;
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+  return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+/** Normalizes a note/SOP title for case-insensitive, whitespace-collapsed, Unicode NFC comparisons. */
+export function normalizeSopTitle(title: string): string {
+  return title.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 /** Whether an active SOP has passed its scheduled review date (`reviewDueOn < todayIso`). */
 export function isSopReviewOverdue(
   docKind: NoteDocKind | null | undefined,
@@ -694,18 +709,30 @@ export const zNoteTemplate = z.object({
 });
 export type NoteTemplate = z.infer<typeof zNoteTemplate>;
 
-// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2).
+// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2; expanded to 9 SOPs in Wave 26 Slice 1 #9587).
 export const BUILTIN_NOTE_SOP_TEMPLATE_KEYS = [
   'sop-standard',
   'handover-checklist',
   'decision-record',
   'team-policy',
+  'employee-onboarding',
+  'weekly-team-meeting',
+  'contract-signing-handover',
+  'incident-complaint-handling',
+  'expense-advance-approval',
 ] as const;
 export type BuiltinNoteSopTemplateKey = (typeof BUILTIN_NOTE_SOP_TEMPLATE_KEYS)[number];
 export const zBuiltinNoteSopTemplateKey = z.enum(BUILTIN_NOTE_SOP_TEMPLATE_KEYS);
 
+export const NOTE_SOP_TEMPLATE_CATEGORIES = ['operations', 'hr', 'sales', 'finance'] as const;
+export type NoteSopTemplateCategory = (typeof NOTE_SOP_TEMPLATE_CATEGORIES)[number];
+export const zNoteSopTemplateCategory = z.enum(NOTE_SOP_TEMPLATE_CATEGORIES);
+
 export const zNoteStarterTemplate = z.object({
   key: zBuiltinNoteSopTemplateKey,
+  category: zNoteSopTemplateCategory,
+  docKind: z.literal('sop'),
+  defaultReviewCycleDays: z.number().int().positive(),
   name: z.string(),
   description: z.string(),
   title: z.string(),
@@ -726,6 +753,26 @@ export const zNoteStarterTemplatesResult = z.object({
   templates: z.array(zNoteStarterTemplate),
 });
 export type NoteStarterTemplatesResult = z.infer<typeof zNoteStarterTemplatesResult>;
+
+// Idempotent 1-click starter SME SOP Hub installer (Wave 26 Slice 1, #9587, Refs #9586).
+export const zNoteInstallSopPack = z.strictObject({
+  keys: z
+    .array(zBuiltinNoteSopTemplateKey)
+    .min(1)
+    .max(BUILTIN_NOTE_SOP_TEMPLATE_KEYS.length)
+    .transform((keys) => [...new Set(keys)])
+    .optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+  notebookName: zNotebookName.optional(),
+});
+export type NoteInstallSopPackInput = z.input<typeof zNoteInstallSopPack>;
+
+export const zNoteInstallSopPackResult = z.object({
+  notebookId: z.string(),
+  createdIds: z.array(z.string()),
+  skippedKeys: z.array(zBuiltinNoteSopTemplateKey),
+});
+export type NoteInstallSopPackResult = z.infer<typeof zNoteInstallSopPackResult>;
 
 export const zNoteVersion = z.object({
   id: z.string(),
