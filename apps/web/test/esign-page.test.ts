@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -180,6 +180,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // and instant Vietnamese diacritic-aware template search, compact 1-row quick filter chips & deterministic sorting on /sign/templates (Slice 92, #8969 / PR #8975).
       // Wave 28 eSign UX upgrades (#9035): Grouped eSign Settings Hub (3 task sections) & 5-point workspace readiness checklist (X/5) with 1-click setup jumps (Slice 93, #8994 / PR #8999),
       // and calm Bulk Send progress overview (1-glance progress bar & 1-click Failed/Waiting filter jumps) + Public Direct Link / Self-Service Template Hub instant accent-free search & 44 px mobile touch targets (Slice 94, #8995 / PR #9000).
+      // Wave 33 eSign upgrades (#9647): Auto-fill Contact Info fields & Sender Pre-Fill (Slice 96, #9614 / PR #9625),
+      // pre-send PDF page rotate/delete/reorder & 1-20 photo-to-PDF A4 conversion (Slice 97, #9615 / PR #9629),
+      // and per-field input validation (VN MST, 12-digit CCCD, VN Phone, Email) & inline image embedding on PDF pages (Slice 98, #9616 / PR #9630).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -297,6 +300,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình',
               'Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký',
               'Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px',
+              'Ô liên hệ tự điền (Họ tên, Email, Công ty, Chức danh, SĐT) & Người gửi tự điền sẵn trước khi gửi',
+              'Xoay/xóa/đổi thứ tự trang PDF & gộp 1-20 ảnh chụp thành PDF A4',
+              'Kiểm tra định dạng ô (MST, CCCD 12 số, SĐT VN, Email) & chèn ảnh trực tiếp lên trang PDF',
             ]
           : [
               'Folders',
@@ -413,6 +419,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Grouped Settings Hub (3 task sections) & 5-point readiness checklist (X/5) with 1-click setup jumps',
               'Calm bulk send overview: 1-glance progress bar & 1-click Failed/Waiting filter jumps',
               'Public direct link & template hub: instant accent-free search & 44 px mobile targets',
+              'Auto-fill Contact Info fields (Full Name, Email, Company, Title, Phone) & Sender Pre-Fill before send',
+              'Pre-send PDF page rotate/delete/reorder & 1-20 photo-to-PDF A4 conversion',
+              'Per-field validation (VN MST, 12-digit CCCD, VN Phone, Email) & inline image on PDF pages',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
@@ -523,9 +532,6 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
     expect(en.modules.sign.soon).not.toContain('direct signing links');
     expect(vi.modules.sign.soon).not.toContain('mẫu tài liệu dùng lại');
     expect(vi.modules.sign.soon).not.toContain('liên kết ký cố định');
-
-    const enSignCard = en.appCards.apps.find((item: any) => item.key === "sign");
-    const viSignCard = vi.appCards.apps.find((item: any) => item.key === "sign");
 
     expect(en.modules.sign.body).toContain('.docx');
     expect(en.modules.sign.body).toContain('QR deposits');
