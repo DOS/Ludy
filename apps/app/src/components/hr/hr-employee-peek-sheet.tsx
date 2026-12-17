@@ -72,8 +72,8 @@ export const refreshHrEmployees = () => queryClient.invalidateQueries({ queryKey
 // A sensitive read leaves an audit row each time: the screen reads once and again only after its own change.
 export const HR_ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 export const HR_NUM_CELL = 'text-right font-sans tabular-nums whitespace-nowrap';
-export const HR_PHONE_TARGET = 'max-md:min-h-11';
-export const HR_PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+export const HR_PHONE_TARGET = 'max-md:min-h-11 max-md:min-w-11';
+export const HR_PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 
 export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
 export type EmployeePeekQuickTab = (typeof EMPLOYEE_PEEK_QUICK_TABS)[number];
@@ -1414,14 +1414,14 @@ export function Detail({
         <dt className="text-muted-foreground">{t('jobTitle')}</dt>
         <dd data-testid="hr-employee-job-title">{e.jobTitle ?? none}</dd>
       </div>
-      <div>
+      <div className="min-w-0">
         <dt className="text-muted-foreground">{t('linkedMember')}</dt>
-        <dd data-testid="hr-employee-linked-member">
+        <dd className="min-w-0" data-testid="hr-employee-linked-member">
           {active && linkableMembers.length > 0 ? (
             <div className="mt-1 space-y-1">
               <NativeSelect
                 aria-label={t('linkedMember')}
-                className={HR_PHONE_SELECT_TARGET}
+                className={`w-full ${HR_PHONE_SELECT_TARGET}`}
                 value={e.linkedUserId ?? ''}
                 disabled={linkMember.isPending}
                 onChange={(ev) => linkMember.mutate(ev.target.value || null)}
@@ -1726,7 +1726,7 @@ export function Detail({
           </div>
           <div className="space-y-1">
             <Label htmlFor="hr-dep-relation">{t('relation')}</Label>
-            <NativeSelect id="hr-dep-relation" value={dep.relation} onChange={(ev) => setDep({ ...dep, relation: ev.target.value as HrRelation })}>
+            <NativeSelect id="hr-dep-relation" className="w-full max-w-full" value={dep.relation} onChange={(ev) => setDep({ ...dep, relation: ev.target.value as HrRelation })}>
               {HR_RELATIONS.map((k) => (
                 <NativeSelectOption key={k} value={k}>
                   {t(`relations.${k}`)}

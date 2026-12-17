@@ -68,7 +68,7 @@ export function CommandPalettePanel({
 
   return (
     <>
-      <div className="flex items-center gap-2 border-b px-4 py-3">
+      <div className="flex items-center gap-2 border-b px-4 py-3 max-md:py-1.5">
         {activeSubmenu && (
           <Button
             type="button"
@@ -96,7 +96,7 @@ export function CommandPalettePanel({
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-subtle-foreground"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-subtle-foreground max-md:min-h-11"
         />
       </div>
       <ul id={listId} role="listbox" aria-label={activeSubmenu ? activeSubmenu.label : t('label')} className="max-h-[min(24rem,60vh)] overflow-y-auto p-1.5">
