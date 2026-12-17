@@ -57,6 +57,12 @@ export type MeetingResultSaved = Awaited<ReturnType<LudyClient['meetings']['resu
 export type MeetingSummaryStatus = Awaited<ReturnType<LudyClient['meetings']['results']['summaryStatus']>>;
 export type MeetingSummarized = Awaited<ReturnType<LudyClient['meetings']['results']['summarize']>>;
 export type MeetingSummaryCopied = Awaited<ReturnType<LudyClient['meetings']['results']['copySummary']>>;
+export type MeetingNotes = Awaited<ReturnType<LudyClient['meetings']['results']['notesGet']>>;
+export type MeetingNotesSaveInput = Parameters<LudyClient['meetings']['results']['notesSave']>[0];
+export type MeetingNotesSaved = Awaited<ReturnType<LudyClient['meetings']['results']['notesSave']>>;
+export type MeetingNotesEnhanced = Awaited<ReturnType<LudyClient['meetings']['results']['enhance']>>;
+export type MeetingNotesPreview = Awaited<ReturnType<LudyClient['meetings']['results']['enhancePreview']>>;
+export type MeetingTranscriptDownloadResult = Awaited<ReturnType<LudyClient['meetings']['transcript']['download']>>;
 export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
 export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
 export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
@@ -150,6 +156,11 @@ export const ASK_QUESTION_MAX = 300;
 export const TRANSCRIPT_SPEAKER_MAX = 80;
 export const SPEAKER_QUICK_PICKS_MAX = 30;
 export const TEMPLATES_ACTIVE_MAX = 50;
+export const NOTES_BODY_MAX = 6000;
+export const NOTE_BOOKMARK_SNIPPET_MAX = 96;
+export const MOBILE_TRANSCRIPT_EXPORT_FORMATS = ['txt', 'srt'] as const;
+export type MobileTranscriptExportFormat = (typeof MOBILE_TRANSCRIPT_EXPORT_FORMATS)[number];
+export const MAX_TRANSCRIPT_SHARE_BYTES = 2 * 1024 * 1024;
 
 export type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
 export const BUILT_IN_SUMMARY_TEMPLATES: readonly BuiltInSummaryTemplate[] = [
@@ -1389,6 +1400,11 @@ export type MeetingFailureReasonKey =
   | 'label-invalid'
   | 'label-limit'
   | 'label-not-found'
+  | 'notes-stale'
+  | 'notes-too-long'
+  | 'notes-empty'
+  | 'transcript-export-empty'
+  | 'transcript-export-decode'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1461,6 +1477,11 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.labels.error.invalid'
   | 'meetings.detail.labels.error.limit'
   | 'meetings.detail.labels.error.notFound'
+  | 'meetings.detail.notes.error.stale'
+  | 'meetings.detail.notes.error.tooLong'
+  | 'meetings.detail.notes.error.empty'
+  | 'meetings.detail.transcript.export.empty'
+  | 'meetings.detail.transcript.export.decodeError'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1585,6 +1606,16 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.labels.error.limit';
     case 'label-not-found':
       return 'meetings.detail.labels.error.notFound';
+    case 'notes-stale':
+      return 'meetings.detail.notes.error.stale';
+    case 'notes-too-long':
+      return 'meetings.detail.notes.error.tooLong';
+    case 'notes-empty':
+      return 'meetings.detail.notes.error.empty';
+    case 'transcript-export-empty':
+      return 'meetings.detail.transcript.export.empty';
+    case 'transcript-export-decode':
+      return 'meetings.detail.transcript.export.decodeError';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1692,6 +1723,8 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'links',
   'link-suggestions',
   'labels',
+  'notes',
+  'notes-enhance-preview',
 ]);
 
 /**
@@ -4054,6 +4087,418 @@ export function updateMeetingLabelsInCaches(
       return changed ? { ...prev, pages } : prev;
     },
   );
+}
+
+// --- Slice 3m: Recorder rough notes, [mm:ss] seek, Vy expansion preview, and transcript export/share (#9632) ---
+
+export type NoteTimestampPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'timestamp'; label: string; seconds: number };
+
+export interface NoteBookmarkItem {
+  key: string;
+  label: string;
+  seconds: number;
+  snippet: string;
+  lineIndex: number;
+}
+
+export interface MeetingNotesDraft {
+  text: string;
+  basedOn: string | null;
+}
+
+// Linear-time matcher for [mm:ss] or [h:mm:ss] live timestamps captured during recording (matches Web `meeting-notes.tsx`).
+const NOTE_TIMESTAMP_RE = /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]/g;
+
+/** Splits a note line into plain text and `[mm:ss]` / `[h:mm:ss]` timestamp segments. */
+export function parseNoteTimestamps(text: string): NoteTimestampPart[] {
+  if (typeof text !== 'string' || text === '') return [];
+  const parts: NoteTimestampPart[] = [];
+  let lastIndex = 0;
+  NOTE_TIMESTAMP_RE.lastIndex = 0;
+  for (const match of text.matchAll(NOTE_TIMESTAMP_RE)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      parts.push({ kind: 'text', text: text.slice(lastIndex, index) });
+    }
+    const first = Number.parseInt(match[1] ?? '0', 10);
+    const second = Number.parseInt(match[2] ?? '0', 10);
+    const third = match[3] !== undefined ? Number.parseInt(match[3], 10) : null;
+    const seconds = third !== null ? first * 3600 + second * 60 + third : first * 60 + second;
+    parts.push({ kind: 'timestamp', label: match[0], seconds });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ kind: 'text', text: text.slice(lastIndex) });
+  }
+  return parts;
+}
+
+/**
+ * Extracts tappable `[mm:ss]` / `[h:mm:ss]` live bookmarks from recorder rough notes in order,
+ * preserving a clean UTF-16-safe snippet from each line for compact mobile rendering.
+ */
+export function extractNoteBookmarks(text: string): NoteBookmarkItem[] {
+  if (typeof text !== 'string' || text.trim() === '') return [];
+  const lines = text.split(/\r?\n/);
+  const out: NoteBookmarkItem[] = [];
+  let seq = 0;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex] ?? '';
+    if (line.trim() === '') continue;
+    const parts = parseNoteTimestamps(line);
+    const timestamps = parts.filter(
+      (part): part is Extract<NoteTimestampPart, { kind: 'timestamp' }> => part.kind === 'timestamp',
+    );
+    if (timestamps.length === 0) continue;
+    const rawSnippet = parts
+      .filter((part): part is Extract<NoteTimestampPart, { kind: 'text' }> => part.kind === 'text')
+      .map((part) => part.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const snippet =
+      rawSnippet.length > NOTE_BOOKMARK_SNIPPET_MAX
+        ? `${sliceUtf16Safe(rawSnippet, NOTE_BOOKMARK_SNIPPET_MAX - 1).trimEnd()}…`
+        : rawSnippet;
+    for (const stamp of timestamps) {
+      out.push({
+        key: `bm-${lineIndex}-${seq++}-${stamp.seconds}`,
+        label: stamp.label,
+        seconds: stamp.seconds,
+        snippet,
+        lineIndex,
+      });
+    }
+  }
+  return out;
+}
+
+/** Counts Unicode code points (matching `@ludy/kernel-contract` `zNotesSave` and DB `char_length`). */
+export function countNoteCodePoints(text: string): number {
+  return typeof text === 'string' ? Array.from(text).length : 0;
+}
+
+/** True when rough note text fits within `NOTES_BODY_MAX` Unicode code points. */
+export function withinNotesLimit(text: string): boolean {
+  return countNoteCodePoints(text) <= NOTES_BODY_MAX;
+}
+
+/** Updates local draft text while keeping the original loaded `basedOn` concurrency stamp pinned. */
+export function editMeetingNotes(
+  draft: MeetingNotesDraft | null,
+  text: string,
+  loadedAt: string | null,
+): MeetingNotesDraft {
+  return {
+    text,
+    basedOn: draft ? draft.basedOn : loadedAt,
+  };
+}
+
+/**
+ * Reconciles local draft after a save completes: clears draft when unchanged during flight,
+ * otherwise preserves newer keystrokes anchored to the returned `savedAt` stamp.
+ */
+export function draftAfterNotesSave(
+  draft: MeetingNotesDraft | null,
+  sentText: string,
+  savedAt: string | null,
+): MeetingNotesDraft | null {
+  if (draft === null || draft.text === sentText) return null;
+  return { text: draft.text, basedOn: savedAt };
+}
+
+export type NotesSavePayloadResult =
+  | { ok: true; payload: MeetingNotesSaveInput }
+  | { ok: false; reason: 'invalid-input' | 'notes-too-long' };
+
+/**
+ * Validates and builds the `meetings.results.notesSave` payload.
+ * Empty trimmed text is permitted and instructs the kernel to delete the recorder's notes.
+ */
+export function buildNotesSavePayload(input: {
+  meetingId: string;
+  body: string;
+  basedOn: string | null;
+}): NotesSavePayloadResult {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (typeof input.body !== 'string' || input.body.includes('\u0000')) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.basedOn !== null) {
+    if (typeof input.basedOn !== 'string' || input.basedOn.length > 64 || input.basedOn.includes('\u0000')) {
+      return { ok: false, reason: 'invalid-input' };
+    }
+  }
+  const trimmed = input.body.trim();
+  if (!withinNotesLimit(trimmed)) {
+    return { ok: false, reason: 'notes-too-long' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      body: trimmed,
+      basedOn: input.basedOn,
+    },
+  };
+}
+
+/** Recorder rough notes are strictly private to the meeting recorder (never shown to viewers or other members). */
+export function canViewMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.isRecorder && options.role !== 'viewer' && !options.accessRevoked);
+}
+
+export function canEditMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return canViewMeetingNotes(options) && !options.isReadOnly;
+}
+
+export function canEnhanceMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  aiEnabled: boolean;
+  summaryEnabled: boolean;
+  hasTranscript: boolean;
+  savedBody: string;
+  dirty: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    canEditMeetingNotes(options) &&
+      options.aiEnabled &&
+      options.summaryEnabled &&
+      options.hasTranscript &&
+      typeof options.savedBody === 'string' &&
+      options.savedBody.trim().length > 0 &&
+      !options.dirty,
+  );
+}
+
+/** Resolves a section heading for Vy's enhanced notes preview using the meeting's active template copy. */
+export function resolveEnhancedSectionHeading(
+  sectionKey: string | null,
+  template: MeetingSummaryTemplate,
+  minutesTemplate: MinutesTemplateCopy | null,
+): string | null {
+  if (sectionKey === null) return null;
+  const defs = resolveMeetingTemplateSections(template, minutesTemplate);
+  const found = defs.find((def) => def.key === sectionKey);
+  return found ? found.title : sectionKey;
+}
+
+const MOBILE_EXPORT_FORMAT_SET: ReadonlySet<string> = new Set(MOBILE_TRANSCRIPT_EXPORT_FORMATS);
+
+export function isMobileTranscriptExportFormat(
+  value: unknown,
+): value is MobileTranscriptExportFormat {
+  return typeof value === 'string' && MOBILE_EXPORT_FORMAT_SET.has(value);
+}
+
+export function canExportMeetingTranscript(options: {
+  role: OrgRole;
+  hasTranscript: boolean;
+  segmentCount: number;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked &&
+      (options.hasTranscript || options.segmentCount > 0),
+  );
+}
+
+const BASE64_STD_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const BASE64_DECODE_TABLE = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < BASE64_STD_ALPHABET.length; i += 1) {
+    table[BASE64_STD_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+function decodeBase64Char(ch: string): number {
+  const code = ch.charCodeAt(0);
+  if (code >= 128) return -1;
+  return BASE64_DECODE_TABLE[code] ?? -1;
+}
+
+/**
+ * Pure RFC 4648 standard base64 decoder returning `Uint8Array` with zero reliance on Node `Buffer`
+ * or browser `atob` (safe across React Native Hermes and Vitest).
+ */
+export function decodeBase64ToBytes(raw: string): Uint8Array | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\r\n\t ]+/g, '');
+  if (cleaned.length === 0 || cleaned.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+
+  const padLen = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const byteLength = (cleaned.length / 4) * 3 - padLen;
+  if (byteLength <= 0) return null;
+
+  const out = new Uint8Array(byteLength);
+  let outIdx = 0;
+  for (let i = 0; i < cleaned.length; i += 4) {
+    const c0 = decodeBase64Char(cleaned[i] ?? '');
+    const c1 = decodeBase64Char(cleaned[i + 1] ?? '');
+    const ch2 = cleaned[i + 2] ?? '=';
+    const ch3 = cleaned[i + 3] ?? '=';
+    const c2 = ch2 === '=' ? 0 : decodeBase64Char(ch2);
+    const c3 = ch3 === '=' ? 0 : decodeBase64Char(ch3);
+    if (c0 < 0 || c1 < 0 || (ch2 !== '=' && c2 < 0) || (ch3 !== '=' && c3 < 0)) {
+      return null;
+    }
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (outIdx < byteLength) out[outIdx++] = (triple >> 16) & 0xff;
+    if (ch2 !== '=' && outIdx < byteLength) out[outIdx++] = (triple >> 8) & 0xff;
+    if (ch3 !== '=' && outIdx < byteLength) out[outIdx++] = triple & 0xff;
+  }
+  return out;
+}
+
+/** Decodes UTF-8 bytes to string using `TextDecoder` when available, with a pure JS fallback. */
+export function decodeUtf8Bytes(bytes: Uint8Array): string | null {
+  if (!(bytes instanceof Uint8Array)) return null;
+  if (typeof TextDecoder !== 'undefined') {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
+  }
+  const chunks: string[] = [];
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++] ?? 0;
+    if (b0 < 0x80) {
+      chunks.push(String.fromCharCode(b0));
+    } else if ((b0 & 0xe0) === 0xc0) {
+      if (i >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else if ((b0 & 0xf0) === 0xe0) {
+      if (i + 1 >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      const b2 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else if ((b0 & 0xf8) === 0xf0) {
+      if (i + 2 >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      const b2 = bytes[i++] ?? 0;
+      const b3 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else {
+      return null;
+    }
+  }
+  return chunks.join('');
+}
+
+export interface DecodedTranscriptExport {
+  format: MobileTranscriptExportFormat;
+  filename: string;
+  text: string;
+  lines: number;
+  bytes: number;
+}
+
+export type DecodeTranscriptExportResult =
+  | { ok: true; value: DecodedTranscriptExport }
+  | { ok: false; reason: 'invalid-input' | 'transcript-export-decode' };
+
+/**
+ * Validates and safely decodes a `meetings.transcript.download` `.txt` or `.srt` base64 payload
+ * into shareable UTF-8 text bounded by `MAX_TRANSCRIPT_SHARE_BYTES`.
+ */
+export function decodeTranscriptExportPayload(
+  result: MeetingTranscriptDownloadResult | null | undefined,
+  options?: { maxBytes?: number },
+): DecodeTranscriptExportResult {
+  if (!result || typeof result !== 'object') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (!isMobileTranscriptExportFormat(result.format)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (typeof result.filename !== 'string' || result.filename.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  if (typeof result.contentBase64 !== 'string' || result.contentBase64.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const maxBytes = Math.max(1024, Math.trunc(options?.maxBytes ?? MAX_TRANSCRIPT_SHARE_BYTES));
+  if (
+    typeof result.bytes !== 'number' ||
+    !Number.isFinite(result.bytes) ||
+    result.bytes <= 0 ||
+    result.bytes > maxBytes
+  ) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  // Quick upper bound on base64 length before decoding (~4/3 expansion + line wraps).
+  if (result.contentBase64.length > Math.ceil((maxBytes / 3) * 4) + 1024) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const bytes = decodeBase64ToBytes(result.contentBase64);
+  if (!bytes || bytes.length === 0 || bytes.length > maxBytes) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const decoded = decodeUtf8Bytes(bytes);
+  if (decoded === null || decoded.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  return {
+    ok: true,
+    value: {
+      format: result.format,
+      filename: result.filename.trim(),
+      text: decoded,
+      lines: typeof result.lines === 'number' && Number.isFinite(result.lines) ? Math.max(0, Math.trunc(result.lines)) : 0,
+      bytes: bytes.length,
+    },
+  };
+}
+
+/** Builds the native `Share.share(...)` payload for a decoded `.txt` or `.srt` transcript export. */
+export function buildTranscriptSharePayload(input: {
+  text: string;
+  filename: string;
+  meetingTitle?: string | null;
+}): { title: string; message: string } {
+  const filename = typeof input.filename === 'string' ? input.filename.trim() : '';
+  const fallbackTitle = typeof input.meetingTitle === 'string' ? input.meetingTitle.trim() : '';
+  const title = filename || fallbackTitle || 'Transcript';
+  return {
+    title,
+    message: input.text,
+  };
 }
 
 export { isLikelyNetworkError };

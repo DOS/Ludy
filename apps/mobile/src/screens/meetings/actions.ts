@@ -11,6 +11,7 @@ import {
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
+  buildNotesSavePayload,
   buildOpenActionsInput,
   buildSaveSummaryPayload,
   buildSetTemplatePayload,
@@ -20,12 +21,14 @@ import {
   canManageMeetingMinutesLinks,
   cleanMeetingLabelText,
   cleanSpeakerDisplayName,
+  decodeTranscriptExportPayload,
   filterActiveOrgTemplates,
   hasDuplicateMeetingLabel,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  isMobileTranscriptExportFormat,
   isOptionalModuleForbiddenError,
   isOptionalModuleUnavailableError,
   isRecorderUserId,
@@ -55,6 +58,7 @@ import {
   type ActionItemEditDraft,
   type ActionItemEdited,
   type ChartPosition,
+  type DecodedTranscriptExport,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
   type MeetingAddableLinkKind,
@@ -76,6 +80,10 @@ import {
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingNotes,
+  type MeetingNotesEnhanced,
+  type MeetingNotesPreview,
+  type MeetingNotesSaved,
   type MeetingPartyChoice,
   type MeetingProjectPickerItem,
   type MeetingReaderResult,
@@ -99,6 +107,7 @@ import {
   type MinutesLinkSwitch,
   type MinutesTemplateCopy,
   type MinutesTemplateView,
+  type MobileTranscriptExportFormat,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
@@ -310,6 +319,18 @@ function mapMeetingError<T>(
   }
   if (code === 'MEETING_LABEL_NOT_FOUND') {
     return { ok: false, reason: 'label-not-found', code };
+  }
+  if (code === 'NOTES_STALE') {
+    return { ok: false, reason: 'notes-stale', code };
+  }
+  if (code === 'NOTES_TOO_LONG') {
+    return { ok: false, reason: 'notes-too-long', code };
+  }
+  if (code === 'NOTES_EMPTY') {
+    return { ok: false, reason: 'notes-empty', code };
+  }
+  if (code === 'TRANSCRIPT_EXPORT_EMPTY') {
+    return { ok: false, reason: 'transcript-export-empty', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -2367,6 +2388,178 @@ export async function removeMeetingLabel(
       labelId: input.labelId,
     });
     return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3m: Recorder rough notes, Vy expansion preview, and transcript export/share (#9632) ---
+
+/**
+ * Loads the recorder's private rough notes (`meetings.results.notesGet`).
+ * Strictly recorder-only and non-viewer; audited sensitive read on the kernel.
+ */
+export async function loadMeetingNotes(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingNotes>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.results.notesGet({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: {
+        meetingId: raw.meetingId,
+        body: typeof raw.body === 'string' ? raw.body : '',
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves or clears (when empty) the recorder's private rough notes (`meetings.results.notesSave`)
+ * with optimistic locking (`basedOn`). Works 100% deterministically with AI off.
+ */
+export async function saveMeetingNotes(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    body: string;
+    basedOn: string | null;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesSaved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildNotesSavePayload({
+    meetingId: input.meetingId,
+    body: input.body,
+    basedOn: input.basedOn,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.notesSave(built.payload);
+    return {
+      ok: true,
+      value: {
+        meetingId: saved.meetingId,
+        saved: Boolean(saved.saved),
+        updatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : null,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Runs Vy's "Viết lại đầy đủ" expansion over the recorder's saved rough notes and transcript
+ * (`meetings.results.enhance`). Strictly recorder-only and requires AI on, saved non-empty notes,
+ * and a transcript; never modifies draft minutes directly.
+ */
+export async function enhanceMeetingNotesWithVy(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+    hasTranscript: boolean;
+    savedBody: string;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesEnhanced>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.hasTranscript) return { ok: false, reason: 'transcript-empty' };
+  if (typeof input.savedBody !== 'string' || input.savedBody.trim().length === 0) {
+    return { ok: false, reason: 'notes-empty' };
+  }
+
+  try {
+    const enhanced = await deps.client.meetings.results.enhance({ meetingId: input.meetingId });
+    return { ok: true, value: enhanced };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the tainted preview of a finished Vy rough-notes expansion (`meetings.results.enhancePreview`),
+ * keeping the recorder's own verbatim lines distinct from lines Vy added from the transcript.
+ */
+export async function loadMeetingNotesEnhancePreview(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    runId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesPreview>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.runId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const preview = await deps.client.meetings.results.enhancePreview({
+      meetingId: input.meetingId,
+      runId: input.runId,
+    });
+    return { ok: true, value: preview };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Exports a reader-scoped, redaction-safe `.txt` or `.srt` transcript via `meetings.transcript.download`
+ * and safely decodes its base64 payload to UTF-8 text ready for React Native `Share.share(...)`.
+ */
+export async function downloadMeetingTranscriptExport(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    format: MobileTranscriptExportFormat;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<DecodedTranscriptExport>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId) || !isMobileTranscriptExportFormat(input.format)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.download({
+      meetingId: input.meetingId,
+      format: input.format,
+    });
+    const decoded = decodeTranscriptExportPayload(raw);
+    if (!decoded.ok) {
+      return { ok: false, reason: decoded.reason };
+    }
+    return { ok: true, value: decoded.value };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
