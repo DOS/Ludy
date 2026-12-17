@@ -9,7 +9,105 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-import { dongInWords, money } from '@ludy/l10n-vn';
+import { dongInWords, money, toMoney } from '@ludy/l10n-vn';
+
+export interface JournalLineForPrint {
+  account_code: string;
+  debit: string;
+  credit: string;
+  memo?: string | null;
+}
+
+interface SideBucket {
+  accountCode: string;
+  remaining: ReturnType<typeof money>;
+  memo: string | null;
+}
+
+function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: number, creditCount: number): string | null {
+  if (!debit.memo) return credit.memo;
+  if (!credit.memo) return debit.memo;
+  if (debit.memo === credit.memo) return debit.memo;
+  const debitIsVat = debit.accountCode.startsWith('133') || debit.accountCode.startsWith('333');
+  const creditIsVat = credit.accountCode.startsWith('133') || credit.accountCode.startsWith('333');
+  if (debitIsVat && !creditIsVat) return debit.memo;
+  if (creditIsVat && !debitIsVat) return credit.memo;
+  if (debitCount === 1 && creditCount > 1) return credit.memo;
+  return debit.memo;
+}
+
+export function buildVoucherPrintLinesFromJournal(
+  jlines: readonly JournalLineForPrint[],
+  currency = 'VND',
+): FinanceVoucherPrintPayloadLine[] {
+  const debits: SideBucket[] = [];
+  const credits: SideBucket[] = [];
+
+  for (const jl of jlines) {
+    const d = money(jl.debit);
+    const c = money(jl.credit);
+    const memo = jl.memo ?? null;
+    if (d.greaterThan(0)) {
+      debits.push({ accountCode: jl.account_code, remaining: d, memo });
+    }
+    if (c.greaterThan(0)) {
+      credits.push({ accountCode: jl.account_code, remaining: c, memo });
+    }
+  }
+
+  const result: FinanceVoucherPrintPayloadLine[] = [];
+  let di = 0;
+  let ci = 0;
+
+  while (di < debits.length && ci < credits.length) {
+    const d = debits[di]!;
+    const c = credits[ci]!;
+    const paired = d.remaining.lessThan(c.remaining) ? d.remaining : c.remaining;
+
+    if (paired.greaterThan(0)) {
+      result.push({
+        debitAccount: d.accountCode,
+        creditAccount: c.accountCode,
+        amount: toMoney(paired),
+        currency,
+        memo: pickPairedMemo(d, c, debits.length, credits.length),
+      });
+      d.remaining = d.remaining.minus(paired);
+      c.remaining = c.remaining.minus(paired);
+    }
+
+    if (d.remaining.lessThanOrEqualTo(0)) di++;
+    if (c.remaining.lessThanOrEqualTo(0)) ci++;
+  }
+
+  while (di < debits.length) {
+    const d = debits[di++]!;
+    if (d.remaining.greaterThan(0)) {
+      result.push({
+        debitAccount: d.accountCode,
+        creditAccount: null,
+        amount: toMoney(d.remaining),
+        currency,
+        memo: d.memo,
+      });
+    }
+  }
+
+  while (ci < credits.length) {
+    const c = credits[ci++]!;
+    if (c.remaining.greaterThan(0)) {
+      result.push({
+        debitAccount: null,
+        creditAccount: c.accountCode,
+        amount: toMoney(c.remaining),
+        currency,
+        memo: c.memo,
+      });
+    }
+  }
+
+  return result;
+}
 
 export const printPayload = defineQuery({
   name: 'finance.voucher.print_payload',
@@ -132,41 +230,23 @@ export const printPayload = defineQuery({
 
     if (pd) {
       const lines: FinanceVoucherPrintPayloadLine[] = [];
-      const plines = await ctx.trx
-        .selectFrom('ludy_finance.purchase_line')
-        .select(['debit_account', 'credit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
-        .where('org_id', '=', ctx.orgId)
-        .where('document_id', '=', input.id)
-        .orderBy('line_no')
-        .execute();
-
-      let opposingAccount: string | null = null;
       if (pd.entry_id) {
         const jlines = await ctx.trx
           .selectFrom('ludy_finance.journal_line')
-          .select(['account_code', 'debit', 'credit'])
+          .select(['account_code', 'debit', 'credit', 'memo'])
           .where('org_id', '=', ctx.orgId)
           .where('entry_id', '=', pd.entry_id)
+          .orderBy('line_no')
           .execute();
-        
-        for (const jl of jlines) {
-          if (money(jl.debit).greaterThan(0) && money(jl.credit).greaterThan(0)) continue;
-          if (pd.direction === 'purchase' && money(jl.credit).greaterThan(0) && !jl.account_code.startsWith('133')) opposingAccount = jl.account_code;
-          if (pd.direction === 'sale' && money(jl.debit).greaterThan(0) && !jl.account_code.startsWith('333')) opposingAccount = jl.account_code;
-        }
-
-        for (const jl of jlines) {
-          if (pd.direction === 'purchase') {
-            if (money(jl.debit).greaterThan(0)) {
-              lines.push({ debitAccount: jl.account_code, creditAccount: opposingAccount, amount: jl.debit, currency: 'VND', memo: null });
-            }
-          } else {
-            if (money(jl.credit).greaterThan(0)) {
-              lines.push({ debitAccount: opposingAccount, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: null });
-            }
-          }
-        }
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
       } else {
+        const plines = await ctx.trx
+          .selectFrom('ludy_finance.purchase_line')
+          .select(['debit_account', 'credit_account', 'amount', 'description', 'unit', 'quantity', 'unit_price'])
+          .where('org_id', '=', ctx.orgId)
+          .where('document_id', '=', input.id)
+          .orderBy('line_no')
+          .execute();
         for (const pl of plines) {
           lines.push({
             debitAccount: pd.direction === 'purchase' ? pl.debit_account : pl.credit_account,

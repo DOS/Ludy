@@ -167,6 +167,102 @@ suite('finance.voucher.print_payload', () => {
     expect(res.watermarkKind).toBe('voided');
   });
 
+  it('prints purchase credit-memo adjustment journal without dropping VAT 1331', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Vendor Adj')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', -110, -100, -10, 'VND', '2023-01-01', 'ADJ-P1', $4)`,
+          [orgId, pd1, e1, partyId],
+        );
+        const jeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date, description) VALUES ($1, $2, $3, 'finance.purchase_document', $4, '2023-01-01', 'Purchase credit memo')`,
+          [orgId, jeId, e1, pd1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 1, '6422', 0, 100, 'Purchase credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 2, '1331', 0, 10, 'Thuế GTGT Purchase credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 3, '331', 110, 0, 'Purchase credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.template).toBe('01-VT');
+    expect(res.lines).toEqual([
+      { debitAccount: '331', creditAccount: '6422', amount: '100', currency: 'VND', memo: 'Purchase credit memo' },
+      { debitAccount: '331', creditAccount: '1331', amount: '10', currency: 'VND', memo: 'Thuế GTGT Purchase credit memo' },
+    ]);
+  });
+
+  it('prints sales adjustment journal without dropping VAT 3331', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Customer Adj')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'sale', -110, -100, -10, 'VND', '2023-01-01', 'ADJ-S1', $4)`,
+          [orgId, pd1, e1, partyId],
+        );
+        const jeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date, description) VALUES ($1, $2, $3, 'finance.purchase_document', $4, '2023-01-01', 'Sales credit memo')`,
+          [orgId, jeId, e1, pd1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 1, '131', 0, 110, 'Sales credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 2, '511', 100, 0, 'Sales credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id) VALUES ($1, $2, 3, '3331', 10, 0, 'Thuế GTGT Sales credit memo', $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.template).toBe('02-VT');
+    expect(res.lines).toEqual([
+      { debitAccount: '511', creditAccount: '131', amount: '100', currency: 'VND', memo: 'Sales credit memo' },
+      { debitAccount: '3331', creditAccount: '131', amount: '10', currency: 'VND', memo: 'Thuế GTGT Sales credit memo' },
+    ]);
+  });
+
   it('prints pending cash voucher proposal returns draft', async () => {
     const { orgId, owner } = await setupOrg();
     
