@@ -1508,6 +1508,29 @@ export function SignEnvelopeDetailPage() {
     ...(dirtyMetaFields.has('autoRemindBeforeExpiry') ? { autoRemindBeforeExpiry: autoRemindInput } : {}),
   });
 
+  const prepPagesMutation = useMutation({
+    mutationFn: async (vars: {
+      pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
+      confirmDropAffectedFields: boolean;
+    }) =>
+      signApi.prepEnvelopePages({
+        envelopeId: id,
+        ...(activeDocId ? { documentId: activeDocId } : {}),
+        pages: vars.pages,
+        confirmDropAffectedFields: vars.confirmDropAffectedFields,
+      }),
+    onSuccess: (result) => {
+      setPageNumber((prev) => Math.max(1, Math.min(prev, result.pageCount)));
+      setDetectedPages(result.pageCount);
+      setFieldsDirty(false);
+      void queryClient.invalidateQueries({ queryKey: orpc.sign.envelope.get.key() });
+      toast(t('prepareStudio.pagePrep.appliedToast'));
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
   const updateMetaMutation = useMutation({
     mutationFn: async (input: {
       routingMode?: SignRoutingMode;
@@ -5247,6 +5270,11 @@ export function SignEnvelopeDetailPage() {
           vySuggestingFields={analyzeMutation.isPending}
           vyConfidentialBlocked={vyConfidentialBlocked}
           inspectorContent={fieldInspectorNode}
+          canPrepPages={canEditDraft && !isViewingSealedUnified && envelope.inspectStatus === 'passed'}
+          preppingPages={prepPagesMutation.isPending}
+          onApplyPagePrep={async (pages, confirmDropAffectedFields) => {
+            await prepPagesMutation.mutateAsync({ pages, confirmDropAffectedFields });
+          }}
         />
       ) : null}
       <SignSignerDryRunDialog

@@ -35,7 +35,7 @@ import {
 } from '../../lib/sign-prepare-studio.ts';
 import { FieldOverlayLayer } from './field-placer.tsx';
 import { PdfCanvasViewer } from './pdf-canvas-viewer.tsx';
-import { PdfPageThumbnailsRail } from './pdf-page-thumbnails-rail.tsx';
+import { PdfPageThumbnailsRail, type PdfPagePrepOp } from './pdf-page-thumbnails-rail.tsx';
 import { SignStudioCoachmark } from './sign-studio-coachmark.tsx';
 
 function FieldTypeIcon({ fieldType, className }: { fieldType: SignFieldType; className?: string }) {
@@ -594,6 +594,9 @@ export interface SignPrepareStudioProps {
   primaryActionLoading?: boolean;
   hidePrimaryAction?: boolean;
   externalAnnouncement?: string;
+  canPrepPages?: boolean;
+  preppingPages?: boolean;
+  onApplyPagePrep?: (pages: PdfPagePrepOp[], confirmDropAffectedFields: boolean) => Promise<void> | void;
 }
 
 const MIN_STUDIO_SCALE = 0.4;
@@ -676,6 +679,9 @@ export function SignPrepareStudio({
   primaryActionLoading = false,
   hidePrimaryAction = false,
   externalAnnouncement,
+  canPrepPages = false,
+  preppingPages = false,
+  onApplyPagePrep,
 }: SignPrepareStudioProps) {
   const t = useTranslations('sign');
   const tStudio = useTranslations('sign.prepareStudio');
@@ -1130,6 +1136,9 @@ export function SignPrepareStudio({
                 activeDocKey={activeDocKey}
                 onSelectDocument={onSelectDocument}
                 onSelectPage={onPageChange}
+                canPrepPages={canPrepPages}
+                preppingPages={preppingPages}
+                {...(onApplyPagePrep ? { onApplyPagePrep } : {})}
               />
             ) : selectedFieldId ? (
               inspectorContent

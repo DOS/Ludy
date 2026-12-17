@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
@@ -12580,6 +12580,146 @@ export function createRpcHandler(
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         folder_set: os.sign.envelope.folder_set.handler(signCommand('sign.envelope.folder_set')),
         star_set: os.sign.envelope.star_set.handler(signCommand('sign.envelope.star_set')),
+        prep_pages: os.sign.envelope.prep_pages.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!store || !extract) {
+              throw new ORPCError('SERVICE_UNAVAILABLE', {
+                status: 503,
+                message: 'Dịch vụ xử lý và lưu trữ tệp PDF chưa được cấu hình',
+              });
+            }
+            const source = await runtime.query<{
+              envelopeId: string;
+              documentId: string | null;
+              docIndex: number;
+              fileId: string;
+              storageKey: string;
+              generation: string;
+              sha256: string;
+              filename: string;
+              expectedVersion: number;
+              pageCount: number | null;
+            }>(
+              'sign.envelope.prep_pages_source',
+              {
+                envelopeId: input.envelopeId,
+                ...(input.documentId !== undefined ? { documentId: input.documentId } : {}),
+                pages: input.pages,
+                ...(input.confirmDropAffectedFields !== undefined
+                  ? { confirmDropAffectedFields: input.confirmDropAffectedFields }
+                  : {}),
+              },
+              { actor, orgId },
+            );
+
+            let sourceBytes: Uint8Array;
+            try {
+              sourceBytes = await readVerified(
+                store,
+                {
+                  key: source.storageKey,
+                  sha256: source.sha256,
+                  generation: source.generation,
+                },
+                EXTRACT_LIMITS.maxFileBytes,
+              );
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError) {
+                throw new ORPCError('CONFLICT', {
+                  status: 409,
+                  message: 'Không thể đọc tệp PDF nguồn để chỉnh sửa trang',
+                });
+              }
+              throw error;
+            }
+
+            const requestBytes = encodePdfTransformInput({
+              pdfBase64: Buffer.from(sourceBytes).toString('base64'),
+              pages: input.pages,
+            });
+            const transformed = await extract.extract('pdf_transform', requestBytes);
+            if (!transformed.ok) {
+              throw new ORPCError(transformed.code === 'too_large' ? 'PAYLOAD_TOO_LARGE' : 'UNPROCESSABLE_CONTENT', {
+                status: transformed.code === 'too_large' ? 413 : 422,
+                message: transformed.message,
+              });
+            }
+
+            const outBytes = new Uint8Array(Buffer.from(transformed.pdfBase64, 'base64'));
+            const computedSha256 = sha256Hex(outBytes);
+            if (computedSha256 !== transformed.sha256 || outBytes.byteLength !== transformed.byteSize) {
+              throw new ORPCError('INTERNAL_SERVER_ERROR', {
+                status: 500,
+                message: 'Kết quả chỉnh sửa PDF không khớp mã kiểm tra toàn vẹn',
+              });
+            }
+
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: outBytes.byteLength, sha256: transformed.sha256 },
+              { actor, orgId },
+            );
+            const newStorageKey = fileKey(orgId, transformed.sha256);
+            const generation = await putFile(store, newStorageKey, outBytes, 'application/pdf', transformed.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: source.filename,
+                contentType: 'application/pdf',
+                sizeBytes: outBytes.byteLength,
+                sha256: transformed.sha256,
+                storageKey: newStorageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            const pageDimensions = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              widthPt: p.widthPt,
+              heightPt: p.heightPt,
+              rotation: p.rotation,
+            }));
+            const pageTexts = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              text: p.text,
+            }));
+
+            return runtime.execute<{
+              envelopeId: string;
+              documentId: string | null;
+              fileId: string;
+              sha256: string;
+              pageCount: number;
+              version: number;
+              droppedFieldCount: number;
+              remappedFieldCount: number;
+            }>(
+              'sign.envelope.prep_pages',
+              {
+                envelopeId: input.envelopeId,
+                documentId: source.documentId,
+                expectedVersion: source.expectedVersion,
+                newFileId: ingested.fileId,
+                newSha256: transformed.sha256,
+                pages: input.pages,
+                pageCount: transformed.inspect.pageCount,
+                pageDimensions,
+                detectedTags: transformed.inspect.detectedTags,
+                pageTexts,
+                confirmDropAffectedFields: input.confirmDropAffectedFields ?? false,
+                actedByUserId: actor.userId,
+                actedByLabel: `user:${actor.userId}`,
+              },
+              {
+                actor: { type: 'system', component: 'sign.envelope.prep_pages' },
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
+          }),
+        ),
         document: {
           add: os.sign.envelope.document.add.handler(signCommand('sign.envelope.document.add')),
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),

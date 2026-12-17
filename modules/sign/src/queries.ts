@@ -76,12 +76,14 @@ import {
 import {
   applyMeetingMinutesVisibilityFilter,
   assertCanAccessMeetingMinutesEnvelopeRow,
+  assertCanActOnMeetingMinutesEnvelope,
   currentMeetingMinutesRevision,
   isMinutesEnvelopeStale,
 } from './meeting-visibility.ts';
 import type { SignFieldForSeal, SignSignerForSeal } from './sealing.ts';
 import { SIGN_PRE_EXPIRY_REMIND_MAIL_SOURCE } from './sign-mail.ts';
 import { SIGN_WRITERS,
+  assertEnvelopeDraftUnlocked,
   isDirectLinkEnvelopeInTrx,
   isErasedMinutesEnvelope,
   parseDetectedTags,
@@ -3215,7 +3217,231 @@ const envelopeFieldResponses = defineQuery({
 });
 
 
+const zEnvelopePrepPagesSourceInput = z
+  .strictObject({
+    envelopeId: zId,
+    documentId: zId.nullable().optional(),
+    pages: z
+      .array(
+        z.strictObject({
+          sourcePage: z.number().int().min(1).max(200),
+          rotateDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+        }),
+      )
+      .min(1)
+      .max(200),
+    confirmDropAffectedFields: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    const seen = new Set<number>();
+    for (let i = 0; i < value.pages.length; i += 1) {
+      const pageOp = value.pages[i];
+      if (!pageOp) continue;
+      if (seen.has(pageOp.sourcePage)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'sourcePage'],
+          message: `Duplicate sourcePage ${pageOp.sourcePage} is not allowed`,
+        });
+      }
+      seen.add(pageOp.sourcePage);
+    }
+  });
+
+const envelopePrepPagesSource = defineQuery({
+  name: 'sign.envelope.prep_pages_source',
+  input: zEnvelopePrepPagesSourceInput,
+  access: SIGN_WRITERS,
+  handler: async (ctx, input) => {
+    assertUser(ctx);
+    const userId = ctx.actor.type === 'user' ? ctx.actor.userId : '';
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'approval_status',
+        'direct_link_id',
+        'pending_merge_values_json',
+        'source_kind',
+        'source_id',
+        'source_file_id',
+        'source_storage_key',
+        'source_generation',
+        'source_sha256',
+        'inspect_status',
+        'page_count',
+        'version',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.envelopeId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Envelope not found');
+    }
+    assertCanAccessEnvelopeRow(ctx, row);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
+    assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+    assertEnvelopeDraftUnlocked(row);
+    if (row.direct_link_id !== null || row.pending_merge_values_json !== null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        409,
+        'Draft PDF pages cannot be edited while preparing a public self-serve or Word-merge envelope',
+      );
+    }
+
+    let targetDoc: {
+      id: string;
+      doc_index: number;
+      file_id: string;
+      storage_key: string;
+      generation: string;
+      source_sha256: string;
+      inspect_status: string;
+      page_count: number | null;
+    } | null = null;
+
+    if (input.documentId) {
+      const found = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select([
+          'id',
+          'doc_index',
+          'file_id',
+          'storage_key',
+          'generation',
+          'source_sha256',
+          'inspect_status',
+          'page_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('id', '=', input.documentId)
+        .executeTakeFirst();
+      if (!found) {
+        throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
+      }
+      targetDoc = found;
+    } else {
+      const firstDoc = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select([
+          'id',
+          'doc_index',
+          'file_id',
+          'storage_key',
+          'generation',
+          'source_sha256',
+          'inspect_status',
+          'page_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .orderBy('doc_index', 'asc')
+        .orderBy('id', 'asc')
+        .executeTakeFirst();
+      targetDoc = firstDoc ?? null;
+    }
+
+    const inspectStatus = targetDoc ? targetDoc.inspect_status : row.inspect_status;
+    if (inspectStatus === 'failed') {
+      throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot edit pages of a PDF whose inspection failed');
+    }
+
+    const effectivePageCount = targetDoc ? targetDoc.page_count : row.page_count;
+    if (effectivePageCount !== null) {
+      for (const op of input.pages) {
+        if (op.sourcePage > effectivePageCount) {
+          throw new DomainError(
+            'SIGN_INVALID_PAGE_PREP',
+            422,
+            `Requested sourcePage ${op.sourcePage} exceeds document page count ${effectivePageCount}`,
+          );
+        }
+      }
+    }
+
+    const fileId = targetDoc ? targetDoc.file_id : row.source_file_id;
+    const storageKey = targetDoc ? targetDoc.storage_key : row.source_storage_key;
+    const generation = targetDoc ? targetDoc.generation : row.source_generation;
+    const sha256 = targetDoc ? targetDoc.source_sha256 : row.source_sha256;
+    if (!fileId || !storageKey || !generation || !sha256) {
+      throw new DomainError('SIGN_INVALID_SOURCE_FILE', 409, 'Draft envelope has no source PDF file');
+    }
+
+    const fileRow = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'filename'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', fileId)
+      .executeTakeFirst();
+
+    let fieldsQuery = ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select(['id', 'page_number', 'document_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id);
+    if (targetDoc) {
+      if (targetDoc.doc_index === 1) {
+        const docId = targetDoc.id;
+        fieldsQuery = fieldsQuery.where((eb) =>
+          eb.or([eb('document_id', '=', docId), eb('document_id', 'is', null)]),
+        );
+      } else {
+        fieldsQuery = fieldsQuery.where('document_id', '=', targetDoc.id);
+      }
+    } else {
+      fieldsQuery = fieldsQuery.where('document_id', 'is', null);
+    }
+    const fields = await fieldsQuery.execute();
+
+    const opBySourcePage = new Map<number, { newPage: number; rotateDeg: 0 | 90 | 180 | 270 }>();
+    for (let i = 0; i < input.pages.length; i += 1) {
+      const op = input.pages[i];
+      if (!op) continue;
+      opBySourcePage.set(op.sourcePage, { newPage: i + 1, rotateDeg: op.rotateDeg });
+    }
+
+    const affectedPagesSet = new Set<number>();
+    let affectedFieldCount = 0;
+    for (const field of fields) {
+      const mapped = opBySourcePage.get(field.page_number);
+      if (!mapped || mapped.rotateDeg === 90 || mapped.rotateDeg === 270) {
+        affectedFieldCount += 1;
+        affectedPagesSet.add(field.page_number);
+      }
+    }
+    if (affectedFieldCount > 0 && !input.confirmDropAffectedFields) {
+      const affectedPages = [...affectedPagesSet].sort((a, b) => a - b);
+      throw new DomainError(
+        'SIGN_PREP_AFFECTS_FIELDS',
+        409,
+        'Some placed fields sit on deleted or 90/270-rotated pages and require confirmation to drop',
+        { affectedFieldCount, affectedPages },
+      );
+    }
+
+    return {
+      envelopeId: row.id,
+      documentId: targetDoc?.id ?? null,
+      docIndex: targetDoc?.doc_index ?? 1,
+      fileId,
+      storageKey,
+      generation,
+      sha256,
+      filename: fileRow?.filename ?? 'document.pdf',
+      expectedVersion: row.version,
+      pageCount: effectivePageCount,
+    };
+  },
+});
+
 export const signQueries: SignQueryList = [
+  envelopePrepPagesSource,
   envelopeList,
   envelopeFieldResponses,
   signerDirectory,

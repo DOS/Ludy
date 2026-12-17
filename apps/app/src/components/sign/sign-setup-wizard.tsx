@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Calm DocuSign Step-1 collapsible accordion setup wizard for draft eSign envelopes (Slice 88, #8764).
-import { useId, useRef, type ChangeEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -12,6 +12,13 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import { SIGN_UPLOAD_ACCEPT, type SignDocxConvertCompletedResult } from '../../lib/sign-api.ts';
+import {
+  SIGN_PHOTO_ACCEPT,
+  SIGN_PHOTO_PDF_MAX_PHOTOS,
+  convertPhotosToPdfFile,
+  isSupportedPhotoFile,
+  type PhotoRotateDeg,
+} from '../../lib/sign-photo-to-pdf.ts';
 import type { SignDeliveryMode, SignRoutingMode, SignSignerRole } from '../../lib/sign-fields.ts';
 import {
   canAddSetupExtraDoc,
@@ -36,6 +43,7 @@ export interface SignSetupWizardFieldsProps {
   docxStatus: DocxConversionStatus;
   docxResult: SignDocxConvertCompletedResult | null;
   onPrimaryFileChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onPhotoPdfReady?: (pdfFile: File) => void;
   additionalDocs: readonly SetupAdditionalDocument[];
   onAddExtraDoc: (file: File | null) => void;
   onRemoveExtraDoc: (localId: string) => void;
@@ -73,6 +81,7 @@ export function SignSetupWizardFields({
   docxStatus,
   docxResult,
   onPrimaryFileChange,
+  onPhotoPdfReady,
   additionalDocs,
   onAddExtraDoc,
   onRemoveExtraDoc,
@@ -103,6 +112,115 @@ export function SignSetupWizardFields({
   const t = useTranslations('sign');
   const idPrefix = useId();
   const extraDocInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoCounterRef = useRef(0);
+  const [photoQueue, setPhotoQueue] = useState<
+    Array<{ localId: string; file: File; previewUrl: string; rotateDeg: PhotoRotateDeg }>
+  >([]);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [buildingPhotoPdf, setBuildingPhotoPdf] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      for (const item of photoQueue) {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+    };
+  }, [photoQueue]);
+
+  const handlePhotoFilesPicked = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setPhotoError(null);
+    const picked = Array.from(files);
+    const valid = picked.filter(isSupportedPhotoFile);
+    if (valid.length < picked.length) {
+      setPhotoError(t('setupWizard.photoInvalidType'));
+    }
+    if (valid.length === 0) return;
+    setPhotoQueue((prev) => {
+      const remaining = Math.max(0, SIGN_PHOTO_PDF_MAX_PHOTOS - prev.length);
+      if (remaining === 0) {
+        setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
+        return prev;
+      }
+      const toAdd = valid.slice(0, remaining).map((file) => ({
+        localId: `photo-${++photoCounterRef.current}`,
+        file,
+        previewUrl: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '',
+        rotateDeg: 0 as PhotoRotateDeg,
+      }));
+      if (valid.length > remaining) {
+        setPhotoError(t('setupWizard.photoMaxLimit', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) }));
+      }
+      return [...prev, ...toAdd];
+    });
+  };
+
+  const handleRotatePhoto = (localId: string) => {
+    setPhotoQueue((prev) =>
+      prev.map((item) =>
+        item.localId === localId
+          ? { ...item, rotateDeg: (((item.rotateDeg + 90) % 360) as PhotoRotateDeg) }
+          : item,
+      ),
+    );
+  };
+
+  const handleMovePhoto = (index: number, delta: -1 | 1) => {
+    setPhotoQueue((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const current = next[index]!;
+      next[index] = next[target]!;
+      next[target] = current;
+      return next;
+    });
+  };
+
+  const handleRemovePhoto = (localId: string) => {
+    setPhotoQueue((prev) => {
+      const removed = prev.find((item) => item.localId === localId);
+      if (removed?.previewUrl) {
+        try {
+          URL.revokeObjectURL(removed.previewUrl);
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+      return prev.filter((item) => item.localId !== localId);
+    });
+  };
+
+  const handleBuildPhotoPdf = async () => {
+    if (!onPhotoPdfReady || photoQueue.length === 0 || buildingPhotoPdf) return;
+    setPhotoError(null);
+    setBuildingPhotoPdf(true);
+    try {
+      const pdfFile = await convertPhotosToPdfFile(
+        photoQueue.map((item) => ({ file: item.file, rotateDeg: item.rotateDeg })),
+      );
+      onPhotoPdfReady(pdfFile);
+      for (const item of photoQueue) {
+        if (item.previewUrl) {
+          try {
+            URL.revokeObjectURL(item.previewUrl);
+          } catch {
+            // Ignore revoke errors.
+          }
+        }
+      }
+      setPhotoQueue([]);
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : t('setupWizard.photoBuildError'));
+    } finally {
+      setBuildingPhotoPdf(false);
+    }
+  };
   const aiAvailability = useAiAvailability('sign', { enabled: aiStatusOverride === undefined });
   const aiStatus: AiAvailabilityStatus = aiStatusOverride ?? aiAvailability.status;
 
@@ -278,6 +396,135 @@ export function SignSetupWizardFields({
             ) : null}
             <DocxConversionNotice status={docxStatus} result={docxResult} />
           </div>
+
+          {onPhotoPdfReady ? (
+            <div className="space-y-2 rounded-lg border border-dashed border-border bg-muted/20 p-2.5" data-testid="sign-photo-to-pdf-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-foreground">{t('setupWizard.photoSectionTitle')}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {t('setupWizard.photoSectionHint', { max: String(SIGN_PHOTO_PDF_MAX_PHOTOS) })}
+                  </p>
+                </div>
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept={SIGN_PHOTO_ACCEPT}
+                  multiple
+                  aria-label={t('setupWizard.photoInputAria')}
+                  tabIndex={-1}
+                  className="sr-only"
+                  data-testid="sign-photo-upload-input"
+                  onChange={(e) => {
+                    handlePhotoFilesPicked(e.target.files);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 shrink-0 text-xs"
+                  disabled={busy || buildingPhotoPdf || photoQueue.length >= SIGN_PHOTO_PDF_MAX_PHOTOS}
+                  onClick={() => photoInputRef.current?.click()}
+                  data-testid="sign-photo-pick-btn"
+                >
+                  {t('setupWizard.photoPickButton')}
+                </Button>
+              </div>
+              {photoError ? <ErrorText>{photoError}</ErrorText> : null}
+              {photoQueue.length > 0 ? (
+                <div className="space-y-2" data-testid="sign-photo-preview-strip">
+                  <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label={t('setupWizard.photoListAria')}>
+                    {photoQueue.map((item, idx) => (
+                      <li
+                        key={item.localId}
+                        className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-2"
+                        data-testid={`sign-photo-item-${idx + 1}`}
+                      >
+                        <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded bg-muted/40">
+                          {item.previewUrl ? (
+                            <img
+                              src={item.previewUrl}
+                              alt={t('setupWizard.photoPreviewAlt', { index: String(idx + 1), name: item.file.name })}
+                              className={cn(
+                                'max-h-full max-w-full object-contain transition-transform',
+                                item.rotateDeg === 90 && 'rotate-90',
+                                item.rotateDeg === 180 && 'rotate-180',
+                                item.rotateDeg === 270 && '-rotate-90',
+                              )}
+                            />
+                          ) : (
+                            <span className="text-xs text-muted-foreground">{idx + 1}</span>
+                          )}
+                        </div>
+                        <p className="truncate text-xs font-medium text-foreground">
+                          {idx + 1}. {item.file.name}
+                        </p>
+                        <div className="grid grid-cols-2 gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 px-1 text-xs"
+                            disabled={buildingPhotoPdf}
+                            aria-label={t('setupWizard.photoRotateAria', { index: String(idx + 1) })}
+                            onClick={() => handleRotatePhoto(item.localId)}
+                          >
+                            {t('setupWizard.photoRotateButton')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 px-1 text-xs"
+                            disabled={buildingPhotoPdf}
+                            aria-label={t('setupWizard.photoRemoveAria', { index: String(idx + 1) })}
+                            onClick={() => handleRemovePhoto(item.localId)}
+                          >
+                            {t('setupWizard.photoRemoveButton')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 px-1 text-xs"
+                            disabled={buildingPhotoPdf || idx === 0}
+                            aria-label={t('setupWizard.photoMoveUpAria', { index: String(idx + 1) })}
+                            onClick={() => handleMovePhoto(idx, -1)}
+                          >
+                            {t('setupWizard.photoMoveUpButton')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 px-1 text-xs"
+                            disabled={buildingPhotoPdf || idx === photoQueue.length - 1}
+                            aria-label={t('setupWizard.photoMoveDownAria', { index: String(idx + 1) })}
+                            onClick={() => handleMovePhoto(idx, 1)}
+                          >
+                            {t('setupWizard.photoMoveDownButton')}
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-11 w-full text-xs"
+                    disabled={busy || buildingPhotoPdf}
+                    loading={buildingPhotoPdf}
+                    onClick={() => void handleBuildPhotoPdf()}
+                    data-testid="sign-photo-build-pdf-btn"
+                  >
+                    {t('setupWizard.photoBuildPdfButton', { count: String(photoQueue.length) })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="space-y-1.5">
             <Label htmlFor="sign-new-title">{t('titleLabel')}</Label>
