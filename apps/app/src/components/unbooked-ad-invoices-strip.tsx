@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react';
-import { useQueries } from '@tanstack/react-query';
+import { useQueries, useQuery, useMutation } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -37,8 +37,11 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   const [prepared, setPrepared] = useState<JournalVoucherRequest | null>(null);
   const [rate, setRate] = useState<string>('');
   
-  const prepareMut = orpc.journalVoucher.prepare.useMutation();
-  const spendQuery = orpc.ads.managedSpend.useQuery({ adAccountId: account.id, month: invoice.month }, { enabled: !!prepared });
+  const prepareMut = useMutation(orpc.journalVoucher.prepare.mutationOptions());
+  const spendQuery = useQuery({
+    ...orpc.ads.managedSpend.queryOptions({ input: { adAccountId: account.id, month: invoice.month } }),
+    enabled: !!prepared,
+  });
   
   const isForeign = invoice.currency !== 'VND';
   
@@ -48,7 +51,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       const req = await prepareMut.mutateAsync({ adInvoicePosting: { adInvoiceId: invoice.id, rate: isForeign && rate ? Number(rate) : undefined } });
       setPrepared(req);
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     } finally {
       setPreparing(false);
     }
@@ -63,9 +66,9 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
         idempotencyKey: crypto.randomUUID(),
         input: prepared,
       });
-      toast.success(t('submitSuccess'));
+      toast(t('submitSuccess'), 'success');
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     } finally {
       setPreparing(false);
     }
@@ -149,7 +152,10 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
 export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
   const t = useTranslations('adInvoicePosting');
   
-  const accountsQuery = orpc.ads.accounts.useQuery(undefined, { retry: false, throwOnError: false });
+  const accountsQuery = useQuery({
+    ...orpc.ads.accounts.queryOptions(),
+    retry: false,
+  });
   const accounts = accountsQuery.data ?? [];
   
   const invoicesQuery = useQueries({
@@ -167,10 +173,13 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
 
   const invoiceIds = allInvoices.map(x => x.invoice.id);
   
-  const statusQuery = orpc.adInvoicePosting.postingStatus.useQuery(
-    { adInvoiceIds: invoiceIds },
-    { enabled: invoiceIds.length > 0, retry: false, throwOnError: false }
-  );
+  const statusQuery = useQuery({
+    ...orpc.adInvoicePosting.postingStatus.queryOptions({
+      input: { adInvoiceIds: invoiceIds },
+    }),
+    enabled: invoiceIds.length > 0,
+    retry: false,
+  });
 
   const statuses = statusQuery.data ?? {};
   
