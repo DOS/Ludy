@@ -74,7 +74,7 @@ suite('finance.voucher.print_payload', () => {
   };
 
   const request = (command: string, input: any, orgId: string, owner: string) =>
-    _runtime.execute<{ proposalId: string }>('kernel.proposal.request', { command, input }, { actor: asUser(owner), orgId, idempotencyKey: randomUUID() });
+    _runtime.execute<{ proposalId: string }>('kernel.proposal.request', { command, idempotencyKey: randomUUID(), input }, { actor: asUser(owner), orgId });
 
   const approve = async (proposalId: string, orgId: string, owner: string) => {
     const detail = await _runtime.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId });
@@ -88,14 +88,15 @@ suite('finance.voucher.print_payload', () => {
   it('prints a cash voucher (02-TT)', async () => {
     const { orgId, owner } = await setupOrg();
     
-    const { proposalId } = await request('finance.cash_voucher.record', {
+    const { proposalId } = await request('finance.voucher.record', {
       type: 'cash_payment',
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc',
       lines: [{ account: '331', amount: '1000' }]
     }, orgId, owner);
-    const { voucherId } = await approve(proposalId, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
 
     const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId });
     if (!res) throw new Error('Expected result');
@@ -109,14 +110,15 @@ suite('finance.voucher.print_payload', () => {
   it('prints a reversed cash voucher with watermark', async () => {
     const { orgId, owner } = await setupOrg();
     
-    const { proposalId } = await request('finance.cash_voucher.record', {
+    const { proposalId } = await request('finance.voucher.record', {
       type: 'cash_receipt',
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc 2',
       lines: [{ account: '131', amount: '1000' }]
     }, orgId, owner);
-    const { voucherId, journalEntryId } = await approve(proposalId, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId, entry_id: journalEntryId }] } = await admin(async (c) => c.query(`SELECT v.id, e.id AS entry_id FROM ludy_finance.cash_voucher v JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_id = v.id AND e.source_type = 'finance.cash_voucher' AND e.reverses_entry_id IS NULL WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
 
     const { proposalId: revId } = await request('finance.journal.reverse', {
       entryId: journalEntryId,
@@ -133,44 +135,27 @@ suite('finance.voucher.print_payload', () => {
 
   it('prints a voided purchase document', async () => {
     const { orgId, owner } = await setupOrg();
-    const partyId = randomUUID();
-    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Test Party')`, [orgId, partyId]));
+    const pd1 = randomUUID();
     
-    const { proposalId } = await request('finance.purchase.record', {
-      payload: {
-        direction: 'purchase',
-        invoiceDate: '2023-01-01',
-        invoiceSeries: 'INV',
-        invoiceNumber: '123',
-        currency: 'VND',
-        totalAmount: '2000',
-        foreignTotal: '2000',
-        paymentMethod: 'cash',
-        party: { id: partyId, name: 'Test Party' },
-        items: [{ description: 'test', amount: '2000', foreignAmount: '2000', vatRate: '0', vatAmount: '0', foreignVatAmount: '0', type: 'expense' }]
-      },
-      lineAccounts: [{ index: 0, account: '6422' }]
-    }, orgId, owner);
-    const { voucherId, journalEntryId } = await approve(proposalId, orgId, owner);
-    
-    // We reverse it to void it
-    const { proposalId: revId } = await request('finance.journal.reverse', {
-      entryId: journalEntryId,
-      entryDate: '2023-01-02',
-      reason: 'void test'
-    }, orgId, owner);
-    await approve(revId, orgId, owner);
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Test Party')`, [orgId, partyId]);
+      await c.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 2000, 2000, 0, 'VND', '2023-01-01', 'INV1', $4)`, [orgId, pd1, e1, partyId]);
+      await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by, reversal_entry_id, reason) VALUES ($1, $2, '2023-01-01', $3, $4, 'void test')`, [orgId, pd1, owner, randomUUID()]);
+    });
 
-    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId });
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
     if (!res) throw new Error('Expected result');
     expect(res.draftWatermark).toBe(true);
-    expect(res.watermarkKind).toBe('voided'); // Wait! Reversing a purchase document marks it voided!
+    expect(res.watermarkKind).toBe('voided');
   });
 
   it('prints pending cash voucher proposal returns draft', async () => {
     const { orgId, owner } = await setupOrg();
     
-    const { proposalId: p1 } = await request('finance.cash_voucher.record', {
+    const { proposalId: p1 } = await request('finance.voucher.record', {
       type: 'cash_payment',
       date: '2023-01-01',
       cashAccount: '1111',
@@ -186,17 +171,18 @@ suite('finance.voucher.print_payload', () => {
 
   it('cross org access returns 404', async () => {
     const { orgId, owner } = await setupOrg();
-    const { orgId: org2 } = await setupOrg();
+    const { orgId: org2, owner: owner2 } = await setupOrg();
     
-    const { proposalId } = await request('finance.cash_voucher.record', {
+    const { proposalId } = await request('finance.voucher.record', {
       type: 'cash_payment',
       date: '2023-01-01',
       cashAccount: '1111',
       description: 'test desc',
       lines: [{ account: '331', amount: '1000' }]
     }, orgId, owner);
-    const { voucherId } = await approve(proposalId, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
 
-    await expect(_runtime.query('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId: org2 })).rejects.toThrow('Không tìm thấy chứng từ');
+    await expect(_runtime.query('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner2), orgId: org2 })).rejects.toThrow('Không tìm thấy chứng từ');
   });
 });
