@@ -6,22 +6,24 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type {
-  BankAccountBalanceCheck,
-  BankCashTransferCandidate,
-  BankImportPreview,
-  BankImportResult,
-  BankInternalTransferCandidate,
-  BankLine,
-  BankLineStatus,
-  BankLineVoucher,
-  BankRowError,
-  BankSignDepositCandidate,
-  SkippedStatementRow,
+import {
+  vietnamToday,
+  type BankAccountBalanceCheck,
+  type BankCashTransferCandidate,
+  type BankImportPreview,
+  type BankImportResult,
+  type BankInternalTransferCandidate,
+  type BankLine,
+  type BankLineStatus,
+  type BankLineVoucher,
+  type BankRowError,
+  type BankSignDepositCandidate,
+  type SkippedStatementRow,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -48,6 +50,7 @@ import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
+import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
   MAX_STATEMENT_BYTES,
@@ -744,6 +747,24 @@ export function BankPage() {
   const internalTransferByLine = new Map(
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
+
+  const documentRequests = useQuery({
+    ...orpc.financeDocumentRequests.byBankLines.queryOptions({
+      input: { bankLineIds: openBankLines.slice(0, 500).map((l) => l.id) },
+    }),
+    enabled: canImport && openBankLines.length > 0,
+  });
+  const requestsByLine = new Map<string, NonNullable<typeof documentRequests.data>[number]>();
+  for (const r of documentRequests.data ?? []) {
+    const existing = requestsByLine.get(r.bank_line_id);
+    if (!existing) {
+      requestsByLine.set(r.bank_line_id, r);
+    } else if ((existing.item_status === 'matched' || existing.status === 'completed') && r.item_status !== 'matched' && r.status !== 'completed') {
+      requestsByLine.set(r.bank_line_id, r);
+    }
+  }
+  const todayYmd = vietnamToday();
+
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
   const [linking, setLinking] = useState<BankLine | null>(null);
@@ -752,6 +773,16 @@ export function BankPage() {
     fromLine: BankLineVoucher;
     counterBankLine?: { id: string; bankAccount: string; date: string };
   } | null>(null);
+  const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
+  const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  useEffect(() => {
+    setSelectedLineIds(new Set());
+  }, [account, month, entity.legalEntityId]);
+  const openBankLineIdSet = useMemo(() => new Set(openBankLines.map((l) => l.id)), [openBankLines]);
+  const activeSelectedCount = useMemo(
+    () => [...selectedLineIds].filter((id) => openBankLineIdSet.has(id)).length,
+    [selectedLineIds, openBankLineIdSet],
+  );
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const matchGroups = useQuery({
@@ -969,13 +1000,40 @@ export function BankPage() {
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
+                {(() => {
+                  const visibleOpenIds = visibleBankLines.filter((l) => l.state.status === 'open').map((l) => l.id);
+                  if (visibleOpenIds.length === 0) return null;
+                  const selectableOpenIds = visibleOpenIds.slice(0, 50);
+                  const allVisibleSelected = selectableOpenIds.every((id) => selectedLineIds.has(id));
+                  return (
+                    <div className="flex min-h-11 items-center gap-2 border-b border-border px-4 py-1 text-sm text-muted-foreground">
+                      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+                        <Checkbox
+                          checked={allVisibleSelected}
+                          onCheckedChange={(c) => {
+                            if (c) {
+                              setSelectedLineIds(new Set(selectableOpenIds));
+                            } else {
+                              setSelectedLineIds(new Set());
+                            }
+                          }}
+                          aria-label={t('selectAll')}
+                        />
+                        <span>{t('selectAll')}</span>
+                      </label>
+                    </div>
+                  );
+                })()}
                 <DataTable
                   stacked
-                  numeric={[3, 4, 5]}
-                  head={[t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]}
+                  numeric={[4, 5, 6]}
+                  head={[
+                    '',
+                    t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')
+                  ]}
                   foot={
                     <TableRow>
-                      <TableCell className="text-foreground" colSpan={3}>
+                      <TableCell className="text-foreground" colSpan={4}>
                         {t('total')}
                       </TableCell>
                       <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
@@ -989,10 +1047,41 @@ export function BankPage() {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
                 <TableRow key={line.id}>
+                  <TableCell>
+                    {line.state.status === 'open' && (
+                      <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
+                        <Checkbox
+                          checked={selectedLineIds.has(line.id)}
+                          disabled={!selectedLineIds.has(line.id) && activeSelectedCount >= 50}
+                          onCheckedChange={(c) => {
+                            const next = new Set([...selectedLineIds].filter((id) => openBankLineIdSet.has(id)));
+                            if (c) {
+                              if (next.size < 50) next.add(line.id);
+                            } else {
+                              next.delete(line.id);
+                            }
+                            setSelectedLineIds(next);
+                          }}
+                          aria-label={t('selectRow')}
+                        />
+                      </label>
+                    )}
+                  </TableCell>
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
                   <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
                   <TableCell className="text-foreground">
                     {line.description}
+                    {(() => {
+                      const req = requestsByLine.get(line.id);
+                      if (!req) return null;
+                      const isMatched = req.item_status === 'matched' || req.status === 'completed';
+                      const isOverdue = !isMatched && req.due_date < todayYmd;
+                      return (
+                        <Badge variant={isMatched ? 'success' : isOverdue ? 'destructive' : 'warning'} className="ml-2">
+                          {isMatched ? t('doc_req_matched') : isOverdue ? t('doc_req_overdue') : t('doc_req_pending')}
+                        </Badge>
+                      );
+                    })()}
                     {line.ambiguous && (
                       <Badge variant="warning" className="ml-2">
                         {t('status.ambiguous')}
@@ -1134,6 +1223,28 @@ export function BankPage() {
           </Card>
         </>
       )}
+
+      {(() => {
+        const selectedOpenLines = openBankLines.filter((l) => selectedLineIds.has(l.id));
+        if (selectedOpenLines.length === 0) return null;
+        return (
+          <>
+            <StickyActionBar>
+              <Button className="min-h-11" onClick={() => setDocumentRequestDrawerOpen(true)}>
+                {t('document_request_action', { count: String(selectedOpenLines.length), max: '50' })}
+              </Button>
+            </StickyActionBar>
+            {documentRequestDrawerOpen && entity.legalEntityId && (
+              <DocumentRequestDrawer
+                bankLines={selectedOpenLines}
+                legalEntityId={entity.legalEntityId}
+                open={documentRequestDrawerOpen}
+                onOpenChange={setDocumentRequestDrawerOpen}
+              />
+            )}
+          </>
+        );
+      })()}
     </PageCanvas>
   );
 }

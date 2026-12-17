@@ -4,10 +4,19 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  addCalendarDaysIso,
+  DEFAULT_TIME_ZONE,
   NOTE_BODY_MAX,
+  NOTE_SOP_TEMPLATE_CATEGORIES,
   NOTE_TEMPLATE_NAME_MAX,
   NOTE_TITLE_MAX,
+  zonedDate,
+  type BuiltinNoteSopTemplateKey,
   type Note,
+  type NoteDocKind,
+  type NoteInstallSopPackResult,
+  type NoteSopStatus,
+  type NoteSopTemplateCategory,
   type NoteStarterTemplate,
   type NoteTemplate,
   type NoteVersion,
@@ -38,10 +47,14 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { ClientError } from '../lib/errors.ts';
+import { Markdown } from '../lib/markdown.tsx';
 import { computeNoteVersionDiff, starterNoteTemplates, type StarterNoteTemplate } from '../lib/note-templates.ts';
+import { isSameOrgContext } from '../lib/notes-cache-guard.ts';
 import { parseTags } from '../lib/notes.ts';
 import { toast } from '../lib/toast.ts';
+import { SopPackInstallerDialog } from './notes/sop-pack-installer-dialog.tsx';
 import { refreshNotes } from './notes-panel.tsx';
 import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 
@@ -115,6 +128,7 @@ export function TemplateFormFields({
         </label>
         <Input
           id={`${idPrefix}-name`}
+          type="text"
           value={form.name}
           maxLength={NOTE_TEMPLATE_NAME_MAX}
           disabled={disabled}
@@ -179,6 +193,7 @@ export function TemplateFormFields({
         </label>
         <Input
           id={`${idPrefix}-title`}
+          type="text"
           value={form.title}
           maxLength={NOTE_TITLE_MAX}
           disabled={disabled}
@@ -207,6 +222,7 @@ export function TemplateFormFields({
         </label>
         <Input
           id={`${idPrefix}-tags`}
+          type="text"
           value={form.tags}
           disabled={disabled}
           placeholder={t('tagsHint')}
@@ -218,31 +234,51 @@ export function TemplateFormFields({
   );
 }
 
-export function NewFromTemplateButton({
+type SopCategoryFilter = 'all' | NoteSopTemplateCategory;
+
+const SOP_CATEGORY_FILTERS: readonly SopCategoryFilter[] = ['all', ...NOTE_SOP_TEMPLATE_CATEGORIES];
+
+interface CreateFromTemplateVars {
+  name: string;
+  title: string;
+  body: string;
+  tags: string[];
+  visibility?: NoteVisibility | undefined;
+  editableByOrg?: boolean | undefined;
+  docKind?: NoteDocKind | undefined;
+  sopStatus?: NoteSopStatus | undefined;
+  reviewDueOn?: string | null | undefined;
+  originSlug: string;
+  originEpoch: number;
+}
+
+interface TemplateMutationContext {
+  originSlug: string;
+  originEpoch: number;
+}
+
+function NewFromTemplatePickerContent({
   slug,
   role,
   onCreated,
-  open: controlledOpen,
-  onOpenChange,
-  hideTrigger = false,
+  onClose,
+  onOpenPackInstaller,
 }: {
   slug: string;
   role: string | undefined;
   onCreated: (noteId: string) => void;
-  open?: boolean | undefined;
-  onOpenChange?: ((open: boolean) => void) | undefined;
-  hideTrigger?: boolean | undefined;
+  onClose: () => void;
+  onOpenPackInstaller: () => void;
 }) {
   const t = useTranslations('notes');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
   const api = useMemo(() => clientForOrg(slug), [slug]);
-  const [internalOpen, setInternalOpen] = useState(false);
-  const open = controlledOpen ?? internalOpen;
-  const setOpen = (next: boolean) => {
-    if (controlledOpen === undefined) setInternalOpen(next);
-    onOpenChange?.(next);
-  };
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+
+  const [categoryFilter, setCategoryFilter] = useState<SopCategoryFilter>('all');
+  const [previewKey, setPreviewKey] = useState<BuiltinNoteSopTemplateKey | null>(null);
   const [editing, setEditing] = useState<NoteTemplate | null>(null);
   const [editForm, setEditForm] = useState<TemplateFormState>({
     name: '',
@@ -253,7 +289,6 @@ export function NewFromTemplateButton({
   });
   const [deleting, setDeleting] = useState<NoteTemplate | null>(null);
 
-  const writer = role !== undefined && role !== 'viewer';
   const manager = role === 'owner' || role === 'admin';
   const orgDetail = useQuery(orpc.org.get.queryOptions());
   const orgScope = resolveTemplateOrgScope(orgDetail);
@@ -261,12 +296,18 @@ export function NewFromTemplateButton({
   const starters = useMemo(() => starterNoteTemplates(locale), [locale]);
   const sopStartersQuery = useQuery({
     ...orpc.notes.starterTemplates.queryOptions({ input: { language } }),
-    enabled: open && writer,
   });
   const sopStarters: readonly NoteStarterTemplate[] = sopStartersQuery.data?.templates ?? [];
+  const filteredSopStarters = useMemo(
+    () => (categoryFilter === 'all' ? sopStarters : sopStarters.filter((item) => item.category === categoryFilter)),
+    [sopStarters, categoryFilter],
+  );
+  const previewTemplate = useMemo(
+    () => (previewKey ? (sopStarters.find((item) => item.key === previewKey) ?? null) : null),
+    [sopStarters, previewKey],
+  );
   const templatesQuery = useQuery({
     ...orpc.notes.templates.list.queryOptions({ input: {} }),
-    enabled: open && writer,
   });
 
   const customTemplates = templatesQuery.data ?? [];
@@ -274,14 +315,7 @@ export function NewFromTemplateButton({
   const sharedOrg = customTemplates.filter((item) => item.visibility === 'org');
 
   const createFromTemplate = useMutation({
-    mutationFn: async (tpl: {
-      name: string;
-      title: string;
-      body: string;
-      tags: string[];
-      visibility?: NoteVisibility | undefined;
-      editableByOrg?: boolean | undefined;
-    }) => {
+    mutationFn: async (tpl: CreateFromTemplateVars) => {
       const visibility: NoteVisibility = tpl.visibility === 'org' && orgScope === 'whole_org' ? 'org' : 'private';
       return api.notes.create({
         title: tpl.title.trim() || tpl.name.trim() || t('newTitle'),
@@ -289,29 +323,48 @@ export function NewFromTemplateButton({
         tags: tpl.tags,
         visibility,
         ...(visibility === 'org' && tpl.editableByOrg ? { editableByOrg: true } : {}),
+        ...(tpl.docKind === 'sop'
+          ? {
+              docKind: 'sop' as const,
+              sopStatus: tpl.sopStatus ?? 'draft',
+              ...(tpl.reviewDueOn ? { reviewDueOn: tpl.reviewDueOn } : {}),
+            }
+          : {}),
       });
     },
     onSuccess: (done, tpl) => {
-      setOpen(false);
+      if (!isSameOrgContext(tpl.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== tpl.originEpoch) {
+        return;
+      }
+      onClose();
       void refreshNotes();
-      toast(t('templates.createdNoteToast', { name: tpl.name }), 'success');
+      toast(
+        tpl.docKind === 'sop'
+          ? t('templates.createdSopToast', { name: tpl.name })
+          : t('templates.createdNoteToast', { name: tpl.name }),
+        'success',
+      );
       onCreated(done.noteId);
     },
   });
 
   const updateTemplate = useMutation({
-    mutationFn: async (target: NoteTemplate) =>
-      api.notes.templates.update({
+    mutationFn: async ({ target, savedName }: { target: NoteTemplate; savedName: string } & TemplateMutationContext) => {
+      await api.notes.templates.update({
         templateId: target.id,
         revision: target.revision,
-        name: editForm.name.trim(),
+        name: savedName,
         title: editForm.title.trim(),
         body: editForm.body,
         tags: parseTags(editForm.tags),
         visibility: target.mine ? editForm.visibility : 'org',
-      }),
-    onSuccess: () => {
-      const savedName = editForm.name.trim();
+      });
+      return savedName;
+    },
+    onSuccess: (savedName, vars) => {
+      if (!isSameOrgContext(vars.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== vars.originEpoch) {
+        return;
+      }
       setEditing(null);
       void invalidateTemplates();
       toast(t('templates.updatedToast', { name: savedName }), 'success');
@@ -319,15 +372,34 @@ export function NewFromTemplateButton({
   });
 
   const deleteTemplate = useMutation({
-    mutationFn: async (target: NoteTemplate) => api.notes.templates.delete({ templateId: target.id }),
-    onSuccess: () => {
+    mutationFn: async ({ target }: { target: NoteTemplate } & TemplateMutationContext) =>
+      api.notes.templates.delete({ templateId: target.id }),
+    onSuccess: (_res, vars) => {
+      if (!isSameOrgContext(vars.originSlug, activeSlugRef) || getCacheEpoch(queryClient) !== vars.originEpoch) {
+        return;
+      }
       setDeleting(null);
       void invalidateTemplates();
       toast(t('templates.deletedToast'), 'success');
     },
   });
 
-  if (!writer) return null;
+  const createSopFromStarter = (tpl: NoteStarterTemplate) => {
+    const todayIso = zonedDate(DEFAULT_TIME_ZONE, Date.now());
+    createFromTemplate.mutate({
+      name: tpl.name,
+      title: tpl.title,
+      body: tpl.body,
+      tags: [...tpl.tags],
+      visibility: tpl.defaultVisibility,
+      editableByOrg: tpl.editableByOrg,
+      docKind: tpl.docKind,
+      sopStatus: 'draft',
+      reviewDueOn: addCalendarDaysIso(todayIso, tpl.defaultReviewCycleDays),
+      originSlug: slug,
+      originEpoch: getCacheEpoch(queryClient),
+    });
+  };
 
   const startEdit = (tpl: NoteTemplate) => {
     updateTemplate.reset();
@@ -377,6 +449,7 @@ export function NewFromTemplateButton({
                 disabled={createFromTemplate.isPending}
                 onClick={() => startEdit(tpl)}
                 data-testid={`note-template-edit-${tpl.id}`}
+                className="max-md:min-h-11"
               >
                 {t('templates.editBtn')}
               </Button>
@@ -390,6 +463,7 @@ export function NewFromTemplateButton({
                   setDeleting(tpl);
                 }}
                 data-testid={`note-template-delete-${tpl.id}`}
+                className="max-md:min-h-11"
               >
                 {t('templates.deleteBtn')}
               </Button>
@@ -401,8 +475,18 @@ export function NewFromTemplateButton({
             variant="outline"
             loading={createFromTemplate.isPending && createFromTemplate.variables?.name === tpl.name}
             disabled={createFromTemplate.isPending}
-            onClick={() => createFromTemplate.mutate({ name: tpl.name, title: tpl.title, body: tpl.body, tags: tpl.tags })}
+            onClick={() =>
+              createFromTemplate.mutate({
+                name: tpl.name,
+                title: tpl.title,
+                body: tpl.body,
+                tags: tpl.tags,
+                originSlug: slug,
+                originEpoch: getCacheEpoch(queryClient),
+              })
+            }
             data-testid={`note-template-use-${tpl.id}`}
+            className="max-md:min-h-11"
           >
             {t('templates.useBtn')}
           </Button>
@@ -413,14 +497,12 @@ export function NewFromTemplateButton({
 
   return (
     <>
-      {!hideTrigger && (
-        <Button variant="outline" onClick={() => setOpen(true)} data-testid="notes-new-from-template">
-          {t('templates.newFromTemplate')}
-        </Button>
-      )}
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent closeLabel={common('close')} className="sm:max-w-xl" data-testid="notes-template-picker-dialog">
+      <Dialog open onOpenChange={(next) => !next && onClose()}>
+        <DialogContent
+          closeLabel={common('close')}
+          className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl"
+          data-testid="notes-template-picker-dialog"
+        >
           <DialogHeader>
             <DialogTitle>{t('templates.pickerTitle')}</DialogTitle>
             <DialogDescription>{t('templates.pickerDescription')}</DialogDescription>
@@ -428,72 +510,180 @@ export function NewFromTemplateButton({
 
           <div className="space-y-4">
             <section
-              className="space-y-2"
+              className="space-y-3"
               aria-labelledby="notes-sme-sop-templates-heading"
               data-testid="notes-sme-sop-templates-section"
             >
+              <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-semibold text-foreground">{t('templates.sopPackTitle')}</p>
+                  <p className="text-xs text-muted-foreground">{t('templates.sopPackBannerHint')}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onOpenPackInstaller}
+                  data-testid="notes-open-sop-pack-installer"
+                  className="shrink-0 min-h-11 md:min-h-8"
+                >
+                  {t('templates.sopPackOpenBtn')}
+                </Button>
+              </div>
+
               <div className="space-y-0.5">
                 <h3 id="notes-sme-sop-templates-heading" className="text-xs font-semibold text-muted-foreground">
                   {t('templates.sopStarterHeading')}
                 </h3>
                 <p className="text-xs text-muted-foreground">{t('templates.sopStarterHint')}</p>
               </div>
+
+              <div
+                role="group"
+                aria-label={t('templates.sopCategoryFilterLabel')}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="notes-sop-category-filters"
+              >
+                {SOP_CATEGORY_FILTERS.map((cat) => {
+                  const active = categoryFilter === cat;
+                  return (
+                    <Button
+                      key={cat}
+                      type="button"
+                      size="xs"
+                      variant={active ? 'default' : 'outline'}
+                      aria-pressed={active}
+                      onClick={() => setCategoryFilter(cat)}
+                      data-testid={`note-template-sop-category-${cat}`}
+                      className="rounded-full max-md:min-h-11"
+                    >
+                      {t(`templates.sopCategories.${cat}`)}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              {previewTemplate && (
+                <section
+                  aria-label={t('templates.sopPreviewPaneLabel')}
+                  data-testid="notes-sop-template-preview-pane"
+                  className="space-y-3 rounded-xl border border-border bg-card p-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h4 className="text-sm font-semibold text-foreground">{previewTemplate.title}</h4>
+                        <Badge variant="secondary" className="text-xs">
+                          {t(`templates.sopCategories.${previewTemplate.category}`)}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {t('templates.sopPreviewReviewCycle', {
+                          days: String(previewTemplate.defaultReviewCycleDays),
+                        })}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        loading={createFromTemplate.isPending && createFromTemplate.variables?.name === previewTemplate.name}
+                        disabled={createFromTemplate.isPending}
+                        onClick={() => createSopFromStarter(previewTemplate)}
+                        data-testid="note-template-sop-preview-use-btn"
+                        className="min-h-11 md:min-h-8"
+                      >
+                        {t('templates.useBtn')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setPreviewKey(null)}
+                        data-testid="note-template-sop-preview-close-btn"
+                        className="min-h-11 md:min-h-8"
+                      >
+                        {t('templates.sopPreviewCloseBtn')}
+                      </Button>
+                    </div>
+                  </div>
+                  <div
+                    tabIndex={0}
+                    className="max-h-64 overflow-y-auto rounded-lg border border-border/70 bg-muted/10 p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    data-testid="notes-sop-template-preview-body"
+                  >
+                    <Markdown text={previewTemplate.body} />
+                  </div>
+                </section>
+              )}
+
               {sopStartersQuery.isPending ? (
                 <p className="text-xs text-muted-foreground">{t('templates.sopStarterLoading')}</p>
               ) : sopStartersQuery.error ? (
                 <ErrorText>{errorMessage(sopStartersQuery.error)}</ErrorText>
-              ) : sopStarters.length > 0 ? (
+              ) : filteredSopStarters.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
+                  {t('templates.sopEmptyCategory')}
+                </p>
+              ) : (
                 <ul className="grid gap-2 sm:grid-cols-2">
-                  {sopStarters.map((tpl) => (
-                    <li
-                      key={tpl.key}
-                      className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-muted/20 p-3"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-medium text-foreground">{tpl.name}</p>
-                          <Badge variant="secondary" className="text-xs">
-                            {t('templates.sopStarterBadge')}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-muted-foreground">{tpl.description}</p>
-                        {tpl.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {tpl.tags.map((tag) => (
-                              <Badge key={tag} variant="outline" className="text-xs">
-                                {tag}
-                              </Badge>
-                            ))}
+                  {filteredSopStarters.map((tpl) => {
+                    const isPreviewing = previewKey === tpl.key;
+                    return (
+                      <li
+                        key={tpl.key}
+                        className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-muted/20 p-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-medium text-foreground">{tpl.name}</p>
+                            <Badge variant="secondary" className="text-xs">
+                              {t(`templates.sopCategories.${tpl.category}`)}
+                            </Badge>
+                            <Badge variant="outline" className="text-xs tabular-nums">
+                              {t('templates.sopReviewCycleBadge', { days: String(tpl.defaultReviewCycleDays) })}
+                            </Badge>
                           </div>
-                        )}
-                      </div>
-                      <div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11 md:min-h-8"
-                          loading={createFromTemplate.isPending && createFromTemplate.variables?.name === tpl.name}
-                          disabled={createFromTemplate.isPending}
-                          onClick={() =>
-                            createFromTemplate.mutate({
-                              name: tpl.name,
-                              title: tpl.title,
-                              body: tpl.body,
-                              tags: [...tpl.tags],
-                              visibility: tpl.defaultVisibility,
-                              editableByOrg: tpl.editableByOrg,
-                            })
-                          }
-                          data-testid={`note-template-sop-${tpl.key}`}
-                        >
-                          {t('templates.useBtn')}
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
+                          <p className="text-xs text-muted-foreground">{tpl.description}</p>
+                          {tpl.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {tpl.tags.map((tag) => (
+                                <Badge key={tag} variant="outline" className="text-xs">
+                                  {tag}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isPreviewing ? 'secondary' : 'ghost'}
+                            aria-pressed={isPreviewing}
+                            className="min-h-11 md:min-h-8"
+                            onClick={() => setPreviewKey(isPreviewing ? null : tpl.key)}
+                            data-testid={`note-template-sop-preview-${tpl.key}`}
+                          >
+                            {t('templates.sopPreviewBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 md:min-h-8"
+                            loading={createFromTemplate.isPending && createFromTemplate.variables?.name === tpl.name}
+                            disabled={createFromTemplate.isPending}
+                            onClick={() => createSopFromStarter(tpl)}
+                            data-testid={`note-template-sop-${tpl.key}`}
+                          >
+                            {t('templates.useBtn')}
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
-              ) : null}
+              )}
             </section>
 
             <section className="space-y-2" aria-labelledby="notes-starter-templates-heading">
@@ -512,6 +702,7 @@ export function NewFromTemplateButton({
                         type="button"
                         size="sm"
                         variant="outline"
+                        className="min-h-11 md:min-h-8"
                         loading={createFromTemplate.isPending && createFromTemplate.variables?.name === tpl.name}
                         disabled={createFromTemplate.isPending}
                         onClick={() =>
@@ -520,6 +711,8 @@ export function NewFromTemplateButton({
                             title: tpl.title,
                             body: tpl.body,
                             tags: [...tpl.tags],
+                            originSlug: slug,
+                            originEpoch: getCacheEpoch(queryClient),
                           })
                         }
                         data-testid={`note-template-starter-${tpl.id}`}
@@ -565,26 +758,32 @@ export function NewFromTemplateButton({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+            <Button type="button" variant="ghost" onClick={onClose} className="max-md:min-h-11">
               {t('cancel')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={editing !== null} onOpenChange={(next) => !next && setEditing(null)}>
-        <DialogContent closeLabel={common('close')} data-testid="note-template-edit-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('templates.editDialogTitle')}</DialogTitle>
-            <DialogDescription>{t('templates.saveDialogDescription')}</DialogDescription>
-          </DialogHeader>
-          {editing && (
+      {editing !== null && (
+        <Dialog open onOpenChange={(next) => !next && setEditing(null)}>
+          <DialogContent closeLabel={common('close')} data-testid="note-template-edit-dialog">
+            <DialogHeader>
+              <DialogTitle>{t('templates.editDialogTitle')}</DialogTitle>
+              <DialogDescription>{t('templates.saveDialogDescription')}</DialogDescription>
+            </DialogHeader>
             <form
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!editForm.name.trim() || updateTemplate.isPending || isEditNoteTemplateVisibilityBlocked(editing.mine, editForm.visibility, orgScope)) return;
-                updateTemplate.mutate(editing);
+                const savedName = editForm.name.trim();
+                if (!savedName || updateTemplate.isPending || isEditNoteTemplateVisibilityBlocked(editing.mine, editForm.visibility, orgScope)) return;
+                updateTemplate.mutate({
+                  target: editing,
+                  savedName,
+                  originSlug: slug,
+                  originEpoch: getCacheEpoch(queryClient),
+                });
               }}
             >
               <TemplateFormFields
@@ -598,7 +797,7 @@ export function NewFromTemplateButton({
               />
               {updateTemplate.error && <ErrorText>{errorMessage(updateTemplate.error)}</ErrorText>}
               <DialogFooter>
-                <Button type="button" variant="ghost" onClick={() => setEditing(null)}>
+                <Button type="button" variant="ghost" onClick={() => setEditing(null)} className="max-md:min-h-11">
                   {t('cancel')}
                 </Button>
                 <Button
@@ -606,39 +805,112 @@ export function NewFromTemplateButton({
                   loading={updateTemplate.isPending}
                   disabled={!editForm.name.trim() || updateTemplate.isPending || isEditNoteTemplateVisibilityBlocked(editing.mine, editForm.visibility, orgScope)}
                   data-testid="note-template-edit-submit"
+                  className="max-md:min-h-11"
                 >
                   {t('templates.saveSubmitBtn')}
                 </Button>
               </DialogFooter>
             </form>
-          )}
-        </DialogContent>
-      </Dialog>
+          </DialogContent>
+        </Dialog>
+      )}
 
-      <Dialog open={deleting !== null} onOpenChange={(next) => !next && setDeleting(null)}>
-        <DialogContent variant="destructive" closeLabel={common('close')} data-testid="note-template-delete-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('templates.deleteConfirmTitle')}</DialogTitle>
-            {deleting && <DialogDescription>{t('templates.deleteConfirmDescription', { name: deleting.name })}</DialogDescription>}
-          </DialogHeader>
-          {deleteTemplate.error && <ErrorText>{errorMessage(deleteTemplate.error)}</ErrorText>}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setDeleting(null)}>
-              {t('cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              loading={deleteTemplate.isPending}
-              disabled={deleteTemplate.isPending || deleting === null}
-              onClick={() => deleting && deleteTemplate.mutate(deleting)}
-              data-testid="note-template-delete-confirm"
-            >
-              {t('templates.confirmDeleteBtn')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {deleting !== null && (
+        <Dialog open onOpenChange={(next) => !next && setDeleting(null)}>
+          <DialogContent variant="destructive" closeLabel={common('close')} data-testid="note-template-delete-dialog">
+            <DialogHeader>
+              <DialogTitle>{t('templates.deleteConfirmTitle')}</DialogTitle>
+              <DialogDescription>{t('templates.deleteConfirmDescription', { name: deleting.name })}</DialogDescription>
+            </DialogHeader>
+            {deleteTemplate.error && <ErrorText>{errorMessage(deleteTemplate.error)}</ErrorText>}
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setDeleting(null)} className="max-md:min-h-11">
+                {t('cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                loading={deleteTemplate.isPending}
+                disabled={deleteTemplate.isPending}
+                onClick={() =>
+                  deleteTemplate.mutate({
+                    target: deleting,
+                    originSlug: slug,
+                    originEpoch: getCacheEpoch(queryClient),
+                  })
+                }
+                data-testid="note-template-delete-confirm"
+                className="max-md:min-h-11"
+              >
+                {t('templates.confirmDeleteBtn')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+export function NewFromTemplateButton({
+  slug,
+  role,
+  onCreated,
+  onPackInstalled,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger = false,
+}: {
+  slug: string;
+  role: string | undefined;
+  onCreated: (noteId: string) => void;
+  onPackInstalled?: ((result: NoteInstallSopPackResult) => void) | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+  hideTrigger?: boolean | undefined;
+}) {
+  const t = useTranslations('notes');
+  const [internalOpen, setInternalOpen] = useState(false);
+  const [packOpen, setPackOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+  };
+
+  const writer = role !== undefined && role !== 'viewer';
+  if (!writer) return null;
+
+  return (
+    <>
+      {!hideTrigger && (
+        <Button variant="outline" onClick={() => setOpen(true)} data-testid="notes-new-from-template">
+          {t('templates.newFromTemplate')}
+        </Button>
+      )}
+
+      {open && (
+        <NewFromTemplatePickerContent
+          slug={slug}
+          role={role}
+          onCreated={onCreated}
+          onClose={() => setOpen(false)}
+          onOpenPackInstaller={() => {
+            setOpen(false);
+            setPackOpen(true);
+          }}
+        />
+      )}
+
+      {packOpen && (
+        <SopPackInstallerDialog
+          open={packOpen}
+          onOpenChange={setPackOpen}
+          slug={slug}
+          role={role}
+          onInstalled={onPackInstalled}
+        />
+      )}
     </>
   );
 }

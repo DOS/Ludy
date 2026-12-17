@@ -12,11 +12,11 @@ import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { DealBookings } from './booking-deal.tsx';
+import { DealActivityTimeline } from './deal-activity-timeline.tsx';
 import { HygieneRiskBanner, isCrmAiEnabled, readPartyHygieneResult } from './crm-hygiene-badge.tsx';
 import { DealForm, type Member } from './deal-form.tsx';
 import { DealQuotes } from './deal-quotes.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
-import { RecordNotesPanel, notesInstalled } from './notes-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { newerDeal } from '../lib/deal-form-values.ts';
@@ -26,7 +26,7 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
 import { DealSettlementSummary } from './order-settlement-chip.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
-import { Empty, MoneyText } from './ui.tsx';
+import { MoneyText } from './ui.tsx';
 
 // What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or not), or a deal that exists.
 export type DealSheetTarget = { kind: 'new'; presetParty?: PartyChoice | null } | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
@@ -46,7 +46,6 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function DealSheet({ target, members, canEdit, onClose }: { target: DealSheetTarget; members: readonly Member[]; canEdit: boolean; onClose: () => void }) {
   const t = useTranslations('deals');
-  const tn = useTranslations('notes');
   const tRoadmap = useTranslations('projects.roadmap.admin');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
@@ -68,8 +67,6 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
     setKickoffOpen(false);
   }, [deal?.id, focusQuotes]);
   const hasMeetings = meetingsInstalled();
-  const hasNotes = notesInstalled();
-  const hasActivityContent = canEdit || hasMeetings || hasNotes;
   const hygiene = useQuery({
     ...orpc.crm.contacts.hygiene.queryOptions({
       input: {
@@ -226,6 +223,14 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
               </TabsContent>
 
               <TabsContent value="activity" keepMounted className="space-y-6 pt-3">
+                <DealActivityTimeline
+                  key={`deal-timeline-${deal.id}`}
+                  mode="deal"
+                  dealId={deal.id}
+                  partyId={deal.partyId}
+                  partyName={deal.partyName}
+                  canEdit={canEdit}
+                />
                 {canEdit && (
                   <Section id="deal-sheet-bookings" title={t('bookings')}>
                     <DealBookings key={deal.id} deal={deal} canEdit={canEdit} />
@@ -233,18 +238,9 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                 )}
                 {hasMeetings && (
                   <Section id="deal-sheet-meetings" title={t('meetings')}>
-                    <LinkedMeetings kind="deal" targetId={deal.id} />
+                    <LinkedMeetings kind="deal" targetId={deal.id} partyId={deal.partyId} />
                   </Section>
                 )}
-                {hasNotes && (
-                  <RecordNotesPanel
-                    slug={slug ?? ''}
-                    target={{ targetType: 'kernel.party', targetId: deal.partyId }}
-                    headingId={`deal-notes-${deal.id}`}
-                    label={tn('panel.toggleOf', { name: deal.partyName })}
-                  />
-                )}
-                {!hasActivityContent && <Empty compact title={t('sheet.activityEmpty')} />}
               </TabsContent>
             </Tabs>
           )}

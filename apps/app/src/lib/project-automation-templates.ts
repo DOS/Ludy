@@ -58,7 +58,8 @@ export type StarterTemplateId =
   | 'milestone_done_acceptance_handoff'
   | 'urgent_unassigned_alert'
   | 'due_soon_2d_high_priority_remind'
-  | 'custom_field_changed_notify';
+  | 'custom_field_changed_notify'
+  | 'budget_threshold_alert';
 
 export interface ProjectAutomationStarterTemplate {
   readonly id: StarterTemplateId;
@@ -352,10 +353,24 @@ export const PROJECT_AUTOMATION_STARTER_TEMPLATES: readonly ProjectAutomationSta
       en: 'Whenever a task custom field changes value, notify the project owner automatically.',
     },
   },
+  {
+    id: 'budget_threshold_alert',
+    category: 'sla_alerts',
+    triggerEvent: 'budget.threshold_crossed',
+    tier: 1,
+    name: {
+      vi: 'Cảnh báo vượt 80% ngân sách / biên lợi nhuận âm',
+      en: 'Alert on 80% budget burn / negative margin',
+    },
+    description: {
+      vi: 'Khi chi phí dự án vượt 80% hoặc 100% dự toán hoặc biên lợi nhuận chuyển âm, báo riêng cho chủ dự án để kiểm soát tài chính.',
+      en: 'When project cost crosses 80% or 100% of budget or gross margin turns negative, privately notify the project owner for financial review.',
+    },
+  },
 ] as const;
 
 /**
- * Filters starter recipes by category (`all` returns all 16 recipes in catalog order).
+ * Filters starter recipes by category (`all` returns all 17 recipes in catalog order).
  */
 export function filterStarterTemplatesByCategory(
   category: AutomationRecipeCategoryFilter,
@@ -554,6 +569,15 @@ export function buildStarterRuleInput(
         conditions: [],
         actions: [{ type: 'notify_member', target: 'project_owner' }],
       };
+    case 'budget_threshold_alert':
+      return {
+        ...base,
+        conditions: [],
+        // Manager-private by default (#9584): avoid pre-filling a board-visible task that could
+        // act as a coarse threshold-crossing side-channel for non-manager readers. Managers can
+        // still opt into create_task explicitly via the Automation Studio action builder.
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
+      };
   }
 }
 
@@ -599,6 +623,10 @@ const TRIGGER_SENTENCE_LABELS: Record<ProjectAutomationTriggerEvent, { readonly 
   'goal.health_changed': { vi: 'sức khỏe mục tiêu thay đổi', en: 'goal health changes' },
   'cycle.started': { vi: 'bắt đầu chu kỳ mới', en: 'a new cycle starts' },
   'milestone.completed': { vi: 'hoàn thành cột mốc', en: 'a milestone is completed' },
+  'budget.threshold_crossed': {
+    vi: 'chi phí vượt ngưỡng ngân sách hoặc biên lợi nhuận âm',
+    en: 'project budget threshold is crossed or margin turns negative',
+  },
 };
 
 const TASK_STATUS_LABELS: Record<ProjectAutomationTaskStatus, { readonly vi: string; readonly en: string }> = {

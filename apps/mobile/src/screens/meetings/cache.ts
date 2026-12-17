@@ -84,6 +84,16 @@ export interface MeetingsCache {
       taskId: string;
     } & CacheWriteOptions,
   ): Promise<CachedMeetingsSnapshot | null>;
+  renameMeeting(
+    params: {
+      serverUrl: string;
+      orgSlug: string;
+      userId: string | null;
+      savedAt: number;
+      meetingId: string;
+      title: string;
+    } & CacheWriteOptions,
+  ): Promise<CachedMeetingsSnapshot | null>;
   evictMeeting(
     params: {
       serverUrl: string;
@@ -406,13 +416,16 @@ export function evictMeetingFromSnapshot(
   meetingId: string,
 ): CachedMeetingsSnapshot | null {
   if (!snapshot) return snapshot;
-  const hadDetail = Object.hasOwn(snapshot.details, meetingId);
-  const nextMeetings = snapshot.meetings.filter((m) => m.id !== meetingId);
-  if (!hadDetail && nextMeetings.length === snapshot.meetings.length) {
+  const target = meetingId.toLowerCase();
+  const detailKeysToRemove = Object.keys(snapshot.details).filter((key) => key.toLowerCase() === target);
+  const nextMeetings = snapshot.meetings.filter((m) => m.id.toLowerCase() !== target);
+  if (detailKeysToRemove.length === 0 && nextMeetings.length === snapshot.meetings.length) {
     return snapshot;
   }
   const nextDetails = { ...snapshot.details };
-  delete nextDetails[meetingId];
+  for (const key of detailKeysToRemove) {
+    delete nextDetails[key];
+  }
   return {
     ...snapshot,
     meetings: nextMeetings,
@@ -737,6 +750,41 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
                 },
               },
             },
+          },
+          params,
+        );
+      });
+    },
+
+    renameMeeting(params) {
+      if (!params.userId || isWriteStale(params)) return Promise.resolve(null);
+      const userId = params.userId;
+      return serialize(async () => {
+        if (isWriteStale(params)) return null;
+        const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId);
+        if (!existing) return null;
+        const nextTitle = truncateText(params.title, 200);
+        const existingDetail = existing.details[params.meetingId];
+        const nextMeetings = existing.meetings.map((m) =>
+          m.id === params.meetingId ? { ...m, title: nextTitle } : m,
+        );
+        const nextDetails = existingDetail
+          ? {
+              ...existing.details,
+              [params.meetingId]: {
+                ...existingDetail,
+                meeting: { ...existingDetail.meeting, title: nextTitle },
+              },
+            }
+          : existing.details;
+        return saveUnlocked(
+          {
+            serverUrl: existing.serverUrl,
+            orgSlug: existing.orgSlug,
+            userId: existing.userId,
+            savedAt: params.savedAt,
+            meetings: nextMeetings,
+            details: nextDetails,
           },
           params,
         );

@@ -19,6 +19,11 @@ import type { MemberRole } from '@ludy/db';
 import {
   bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
+  CRM_ACTIVITY_ATTENDEE_NAME_MAX,
+  CRM_ACTIVITY_ATTENDEE_ROLE_MAX,
+  CRM_ACTIVITY_NEXT_STEP_MAX,
+  CRM_ACTIVITY_SUMMARY_MAX,
+  CRM_ACTIVITY_TITLE_MAX,
   RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
@@ -39,9 +44,15 @@ import {
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
   PROJECT_CUSTOM_FIELD_OPTION_LABEL_MAX,
   PROJECT_CUSTOM_FIELD_TEXT_MAX,
+  PROJECT_META_FIELD_LABEL_MAX,
+  PROJECT_META_FIELD_TEXT_MAX,
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_EXPENSE_INVOICE_REF_MAX,
+  PROJECT_EXPENSE_NOTE_MAX,
+  PROJECT_EXPENSE_TITLE_MAX,
+  PROJECT_EXPENSE_VENDOR_MAX,
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
@@ -187,6 +198,11 @@ export const PERSONAL_DATA_COLUMNS = {
   // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
   'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
   'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
+  // Manual CRM activity logs (#9550): free text and attendee lists on meetings, calls, and deal notes, scrubbed for an erased person and redacted on free-text match.
+  'ludy_crm.activity_log.title': { kind: 'free_text', handling: 'erase', reason: 'Title of a CRM activity log entry, which may name or describe a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.activity_log.attendees': { kind: 'free_text', handling: 'erase', reason: 'Attendee names and roles on a CRM activity log entry, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.activity_log.summary': { kind: 'free_text', handling: 'erase', reason: 'Summary text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
+  'ludy_crm.activity_log.next_step_text': { kind: 'free_text', handling: 'erase', reason: 'Follow-up next step text on a CRM activity log entry, which may quote a person; cleared for an erased person contact and redacted in place on free-text match' },
   // Per-phone monthly Zalo ZNS ceiling (#8197): org-scoped keyed hash only, never raw phone numbers.
   'ludy_crm.booking_zns_send.phone_hash': {
     kind: 'other',
@@ -334,6 +350,17 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'address',
     handling: 'keep_org',
     reason: "The street address of the org's own warehouse or stock location, kept with the org and removed on offboarding (#7040)",
+  },
+  // Transaction-linked document requests on bank lines (#9415): counterparty contact details for missing voucher follow-ups, removed with the org on offboarding.
+  'ludy_finance.document_request.recipient_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: 'Name of the counterparty or person asked to supply missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
+  },
+  'ludy_finance.document_request.recipient_email': {
+    kind: 'email',
+    handling: 'keep_org',
+    reason: 'Email address used to request missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
   },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
@@ -1136,6 +1163,21 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "Text or URL value stored in a task's custom field, which may mention a person: mentions are replaced with a redaction marker",
   },
+  'ludy_projects.project_meta_field.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An organization-wide project meta field's label, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_meta_field.options_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Select option labels stored on a project meta field, which may mention a person: matching option labels are replaced with a redaction marker',
+  },
+  'ludy_projects.project_meta_field_value.value_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "Text value stored in a project's org-wide meta field, which may mention a person: mentions are replaced with a redaction marker",
+  },
   'ludy_projects.project_cycle.name': {
     kind: 'free_text',
     handling: 'erase',
@@ -1377,6 +1419,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Draft sales invoice reference written by a member on a billed time entry (#8347), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'A project expense title written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.vendor_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'A project expense vendor or contractor name written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional project expense note written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.invoice_ref': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional project expense invoice reference written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -2403,6 +2465,18 @@ const recordMinutesActionItemsMatch = (probe: Probe, column: RawBuilder<unknown>
         )
   )`;
 
+const crmActivityAttendeesMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS att(val)
+     WHERE pg_catalog.jsonb_typeof(att.val) = 'object'
+       AND (
+         (pg_catalog.jsonb_typeof(att.val -> 'name') = 'string' AND ${freeTextMatch(probe, sql`att.val ->> 'name'`)})
+         OR (pg_catalog.jsonb_typeof(att.val -> 'role') = 'string' AND ${freeTextMatch(probe, sql`att.val ->> 'role'`)})
+       )
+  )`;
+
 const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
   COALESCE(
     (
@@ -3410,7 +3484,7 @@ async function findPersonalData(
           ? templateTasksMatch(probe, ref)
           : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
             ? projectSavedViewFiltersMatch(probe, ref)
-            : key === 'ludy_projects.project_custom_field.options'
+            : key === 'ludy_projects.project_custom_field.options' || key === 'ludy_projects.project_meta_field.options_json'
               ? projectCustomFieldOptionsMatch(probe, ref)
               : key === 'ludy_projects.project_intake_form.custom_questions'
                 ? projectIntakeCustomQuestionsMatch(probe, ref)
@@ -3424,7 +3498,9 @@ async function findPersonalData(
             ? recordMinutesDecisionsMatch(probe, ref)
             : key === 'ludy_hr.record_minutes.action_items'
               ? recordMinutesActionItemsMatch(probe, ref)
-              : columnMatch(entry.kind, probe, expr);
+              : key === 'ludy_crm.activity_log.attendees'
+                ? crmActivityAttendeesMatch(probe, ref)
+                : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
     // Row security already hides other members' private notes; the finder's own private ones are counted below too,
     // not listed, so every author's are reported alike.
@@ -3655,6 +3731,56 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  const seenActivityIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.activity_log.') && m.rowId !== null).map((m) => m.rowId!));
+  const activityEntry = PERSONAL_DATA_COLUMNS['ludy_crm.activity_log.title'];
+  const linkedActivities = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT a.id,
+           pg_catalog.to_jsonb(a) AS row
+      FROM ludy_crm.activity_log a
+      JOIN ludy_kernel.party p ON p.org_id = a.org_id AND p.id = a.party_id
+     WHERE a.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (a.title <> ${ERASED_TEXT_MARK} OR a.attendees <> '[]'::jsonb OR a.summary <> '' OR a.next_step_text IS NOT NULL)
+     ORDER BY a.created_at DESC, a.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedActivities.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedActivities.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenActivityIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.activity_log.title',
+      handling: activityEntry.handling,
+      reason: 'A CRM activity log entry linked to a person the value matches: its title, attendees, summary and next step are cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
+  const seenTaskIds = new Set(matches.filter((m) => m.column.startsWith('ludy_kernel.task.') && m.rowId !== null).map((m) => m.rowId!));
+  const activityTaskEntry = PERSONAL_DATA_COLUMNS['ludy_kernel.task.title'];
+  const linkedActivityTasks = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT DISTINCT ON (t.created_at, t.id)
+           t.id,
+           pg_catalog.to_jsonb(t) AS row
+      FROM ludy_crm.activity_log a
+      JOIN ludy_kernel.party p ON p.org_id = a.org_id AND p.id = a.party_id
+      JOIN ludy_kernel.task t ON t.org_id = a.org_id AND t.id = a.linked_task_id
+     WHERE a.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (t.title <> ${ERASED_TEXT_MARK} OR t.description IS NOT NULL)
+     ORDER BY t.created_at DESC, t.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedActivityTasks.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedActivityTasks.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenTaskIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_kernel.task.title',
+      handling: activityTaskEntry.handling,
+      reason: 'A follow-up task linked from a CRM activity log entry of a matched person: its title and description are cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Meeting text the owner cannot read (an attendees-only meeting, a draft that is not theirs): counted per recorder, never listed (#2594, ADR-0047 points 2 and 7).
   let meetingText: PersonalDataResult['meetingText'] = null;
   if (privateCounts) {
@@ -3846,6 +3972,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_custom_field.name',
   'ludy_projects.project_custom_field.options',
   'ludy_projects.project_task_field_value.text_value',
+  'ludy_projects.project_meta_field.label',
+  'ludy_projects.project_meta_field.options_json',
+  'ludy_projects.project_meta_field_value.value_text',
   'ludy_projects.project_issue_template.name',
   'ludy_projects.project_issue_template.title_prefix',
   'ludy_projects.project_issue_template.body_template',
@@ -3874,6 +4003,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.roadmap_announcement.body_md',
   'ludy_projects.time_entry.note',
   'ludy_projects.time_entry.invoice_ref',
+  'ludy_projects.project_expense.title',
+  'ludy_projects.project_expense.vendor_name',
+  'ludy_projects.project_expense.note',
+  'ludy_projects.project_expense.invoice_ref',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -3888,6 +4021,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_hr.record_minutes.summary',
   'ludy_hr.record_minutes.decisions',
   'ludy_hr.record_minutes.action_items',
+  'ludy_crm.activity_log.title',
+  'ludy_crm.activity_log.attendees',
+  'ludy_crm.activity_log.summary',
+  'ludy_crm.activity_log.next_step_text',
   'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
@@ -4542,6 +4679,65 @@ export const personalDataErase = defineCommand({
       for (const b of prepared) {
         add('ludy_crm.booking.prep_summary', Number(b.prep_summary));
         add('ludy_crm.booking.prep_points', Number(b.prep_points));
+      }
+    }
+    // Manual CRM activity logs linked to a person party the erasure reached: clear their free-text and attendee fields by the link while keeping structure/timestamps/linked tasks intact (#9550).
+    if (linkedPartyIds.length > 0) {
+      const { rows: erasedLinkedActivities } = await sql<{ title: boolean; attendees: boolean; summary: boolean; next_step_text: boolean }>`
+        UPDATE ludy_crm.activity_log a
+           SET title = ${ERASED_TEXT_MARK},
+               attendees = '[]'::jsonb,
+               summary = '',
+               next_step_text = NULL,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.activity_log o
+         WHERE o.org_id = a.org_id
+           AND o.id = a.id
+           AND a.org_id = ${ctx.orgId}::uuid
+           AND a.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+              WHERE lp.org_id = a.org_id
+                AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                AND lp.kind = 'person'
+           )
+           AND (a.title <> ${ERASED_TEXT_MARK} OR a.attendees <> '[]'::jsonb OR a.summary <> '' OR a.next_step_text IS NOT NULL)
+         RETURNING (o.title <> ${ERASED_TEXT_MARK}) AS title,
+                   (o.attendees <> '[]'::jsonb) AS attendees,
+                   (o.summary <> '') AS summary,
+                   (o.next_step_text IS NOT NULL) AS next_step_text`.execute(ctx.trx);
+      add('ludy_crm.activity_log.title', erasedLinkedActivities.filter((r) => r.title).length);
+      add('ludy_crm.activity_log.attendees', erasedLinkedActivities.filter((r) => r.attendees).length);
+      add('ludy_crm.activity_log.summary', erasedLinkedActivities.filter((r) => r.summary).length);
+      add('ludy_crm.activity_log.next_step_text', erasedLinkedActivities.filter((r) => r.next_step_text).length);
+
+      // Clear any follow-up ludy_kernel.task rows created from those person-linked activities (#9550).
+      const { rows: linkedActivityTaskRows } = await sql<{ linked_task_id: string }>`
+        SELECT DISTINCT a.linked_task_id
+          FROM ludy_crm.activity_log a
+          JOIN ludy_kernel.party lp
+            ON lp.org_id = a.org_id AND lp.id = a.party_id
+         WHERE a.org_id = ${ctx.orgId}::uuid
+           AND lp.id = ANY(${linkedPartyIds}::uuid[])
+           AND lp.kind = 'person'
+           AND a.linked_task_id IS NOT NULL
+         ORDER BY a.linked_task_id ASC`.execute(ctx.trx);
+      const linkedActivityTaskIds = linkedActivityTaskRows.map((r) => r.linked_task_id);
+      if (linkedActivityTaskIds.length > 0) {
+        const { rows: erasedLinkedActivityTasks } = await sql<{ title: boolean; description: boolean }>`
+          UPDATE ludy_kernel.task t
+             SET title = ${ERASED_TEXT_MARK},
+                 description = NULL
+            FROM ludy_kernel.task o
+           WHERE o.org_id = t.org_id
+             AND o.id = t.id
+             AND t.org_id = ${ctx.orgId}::uuid
+             AND t.id = ANY(${linkedActivityTaskIds}::uuid[])
+             AND (t.title <> ${ERASED_TEXT_MARK} OR t.description IS NOT NULL)
+           RETURNING (o.title <> ${ERASED_TEXT_MARK}) AS title,
+                     (o.description IS NOT NULL) AS description`.execute(ctx.trx);
+        add('ludy_kernel.task.title', erasedLinkedActivityTasks.filter((t) => t.title).length);
+        add('ludy_kernel.task.description', erasedLinkedActivityTasks.filter((t) => t.description).length);
       }
     }
     // Any engage proposals referencing an erased party or erased booking (such as crm.booking.create_approved and
@@ -6154,6 +6350,91 @@ export const personalDataErase = defineCommand({
          RETURNING ptfv.id`.execute(ctx.trx);
       add('ludy_projects.project_task_field_value.text_value', customFieldValues.length);
 
+      const metaFieldLabelMatch = freeTextMatch(probe, sql.ref('pmf.label'));
+      const metaFieldOptionsMatch = projectCustomFieldOptionsMatch(probe, sql.ref('pmf.options_json'));
+      const { rows: metaFields } = await sql<{ label: boolean; options_json: boolean }>`
+        WITH matched AS (
+          SELECT pmf.org_id,
+                 pmf.id,
+                 pmf.archived_at,
+                 ${metaFieldLabelMatch} AS label_matched,
+                 (pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)) AS options_matched,
+                 CASE
+                   WHEN ${metaFieldLabelMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmf.label'), REDACTED_MARK)}, ${PROJECT_META_FIELD_LABEL_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pmf.label
+                 END AS base_label,
+                 CASE
+                   WHEN pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)
+                     THEN ${projectCustomFieldOptionsRedact(probe, sql.ref('pmf.options_json'), REDACTED_MARK)}
+                   ELSE pmf.options_json
+                 END AS next_options
+            FROM ludy_projects.project_meta_field pmf
+           WHERE pmf.org_id = ${ctx.orgId}::uuid
+             AND (${metaFieldLabelMatch} OR (pmf.options_json IS NOT NULL AND coalesce(${metaFieldOptionsMatch}, false)))
+        ),
+        deduped AS (
+          SELECT m.org_id,
+                 m.id,
+                 m.label_matched,
+                 m.options_matched,
+                 m.next_options,
+                 CASE
+                   WHEN m.label_matched AND m.archived_at IS NULL AND (
+                     EXISTS (
+                       SELECT 1
+                         FROM ludy_projects.project_meta_field ex
+                        WHERE ex.org_id = m.org_id
+                          AND ex.archived_at IS NULL
+                          AND ex.id <> m.id
+                          AND NOT EXISTS (
+                            SELECT 1
+                              FROM matched m2
+                             WHERE m2.org_id = ex.org_id
+                               AND m2.id = ex.id
+                               AND m2.label_matched
+                          )
+                          AND pg_catalog.lower(ex.label) = pg_catalog.lower(m.base_label)
+                     )
+                     OR pg_catalog.row_number() OVER (
+                       PARTITION BY m.org_id, pg_catalog.lower(m.base_label), m.label_matched, (m.archived_at IS NULL)
+                       ORDER BY m.id
+                     ) > 1
+                   )
+                     THEN pg_catalog.btrim(pg_catalog.left(m.base_label, ${PROJECT_META_FIELD_LABEL_MAX - 9}::int)) || ' ' || pg_catalog.right(m.id::text, 8)
+                   ELSE m.base_label
+                 END AS final_label
+            FROM matched m
+        )
+        UPDATE ludy_projects.project_meta_field pmf
+           SET label = d.final_label,
+               options_json = d.next_options,
+               updated_at = ${ctx.now}
+          FROM deduped d
+         WHERE pmf.org_id = d.org_id
+           AND pmf.id = d.id
+         RETURNING d.label_matched AS label, d.options_matched AS options_json`.execute(ctx.trx);
+      add('ludy_projects.project_meta_field.label', metaFields.filter((f) => f.label).length);
+      add('ludy_projects.project_meta_field.options_json', metaFields.filter((f) => f.options_json).length);
+
+      const metaFieldValueMatch = freeTextMatch(probe, sql.ref('pmfv.value_text'));
+      const { rows: metaFieldValues } = await sql<{ id: string }>`
+        UPDATE ludy_projects.project_meta_field_value pmfv
+           SET value_text = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pmfv.value_text'), REDACTED_MARK)}, ${PROJECT_META_FIELD_TEXT_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_by = NULL,
+               updated_at = ${ctx.now}
+         WHERE pmfv.org_id = ${ctx.orgId}::uuid
+           AND pmfv.value_text IS NOT NULL
+           AND ${metaFieldValueMatch}
+         RETURNING pmfv.id`.execute(ctx.trx);
+      add('ludy_projects.project_meta_field_value.value_text', metaFieldValues.length);
+
       const commsChannelNameMatch = freeTextMatch(probe, sql.ref('pcc.name'));
       const commsChannelDescMatch = freeTextMatch(probe, sql.ref('pcc.description'));
       const { rows: commsChannels } = await sql<{
@@ -6739,6 +7020,145 @@ export const personalDataErase = defineCommand({
                    (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
       add('ludy_projects.time_entry.note', timeEntries.filter((e) => e.note).length);
       add('ludy_projects.time_entry.invoice_ref', timeEntries.filter((e) => e.invoice_ref).length);
+
+      // Project expense text fields that quote the person (#9539): replace mentions in place while preserving CHECK constraints.
+      const expenseTitleMatch = freeTextMatch(probe, sql.ref('pe.title'));
+      const expenseVendorMatch = freeTextMatch(probe, sql.ref('pe.vendor_name'));
+      const expenseNoteMatch = freeTextMatch(probe, sql.ref('pe.note'));
+      const expenseInvoiceRefMatch = freeTextMatch(probe, sql.ref('pe.invoice_ref'));
+      const { rows: projectExpenses } = await sql<{
+        title: boolean;
+        vendor_name: boolean;
+        note: boolean;
+        invoice_ref: boolean;
+      }>`
+        UPDATE ludy_projects.project_expense pe
+           SET title = CASE
+                 WHEN ${expenseTitleMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.title'), REDACTED_MARK)}, ${PROJECT_EXPENSE_TITLE_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.title
+               END,
+               vendor_name = CASE
+                 WHEN pe.vendor_name IS NOT NULL AND ${expenseVendorMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.vendor_name'), REDACTED_MARK)}, ${PROJECT_EXPENSE_VENDOR_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.vendor_name
+               END,
+               note = CASE
+                 WHEN pe.note IS NOT NULL AND ${expenseNoteMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.note'), REDACTED_MARK)}, ${PROJECT_EXPENSE_NOTE_MAX}::int)
+                 ELSE pe.note
+               END,
+               invoice_ref = CASE
+                 WHEN pe.invoice_ref IS NOT NULL AND ${expenseInvoiceRefMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.invoice_ref'), REDACTED_MARK)}, ${PROJECT_EXPENSE_INVOICE_REF_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.invoice_ref
+               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_expense o
+         WHERE o.org_id = pe.org_id AND o.id = pe.id AND pe.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${expenseTitleMatch}
+             OR (pe.vendor_name IS NOT NULL AND ${expenseVendorMatch})
+             OR (pe.note IS NOT NULL AND ${expenseNoteMatch})
+             OR (pe.invoice_ref IS NOT NULL AND ${expenseInvoiceRefMatch})
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.vendor_name IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.vendor_name'))}) AS vendor_name,
+                   (o.note IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.note'))}) AS note,
+                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
+      add('ludy_projects.project_expense.title', projectExpenses.filter((e) => e.title).length);
+      add('ludy_projects.project_expense.vendor_name', projectExpenses.filter((e) => e.vendor_name).length);
+      add('ludy_projects.project_expense.note', projectExpenses.filter((e) => e.note).length);
+      add('ludy_projects.project_expense.invoice_ref', projectExpenses.filter((e) => e.invoice_ref).length);
+
+      // Manual CRM activity log text fields on remaining rows that quote the probe (#9550): redact mentions in place while preserving CHECK constraints.
+      const actTitleMatch = freeTextMatch(probe, sql.ref('a.title'));
+      const actAttMatch = crmActivityAttendeesMatch(probe, sql.ref('a.attendees'));
+      const actSummaryMatch = freeTextMatch(probe, sql.ref('a.summary'));
+      const actNextStepMatch = freeTextMatch(probe, sql.ref('a.next_step_text'));
+      const actTitleRedact = freeTextRedact(probe, sql.ref('a.title'), REDACTED_MARK);
+      const actSummaryRedact = freeTextRedact(probe, sql.ref('a.summary'), REDACTED_MARK);
+      const actNextStepRedact = freeTextRedact(probe, sql.ref('a.next_step_text'), REDACTED_MARK);
+      const actAttElemName = sql`att.elem ->> 'name'`;
+      const actAttElemRole = sql`att.elem ->> 'role'`;
+      const actAttNameMatch = freeTextMatch(probe, actAttElemName);
+      const actAttRoleMatch = freeTextMatch(probe, actAttElemRole);
+      const actAttNameRedact = freeTextRedact(probe, actAttElemName, REDACTED_MARK);
+      const actAttRoleRedact = freeTextRedact(probe, actAttElemRole, REDACTED_MARK);
+      const { rows: crmActivities } = await sql<{ title: boolean; attendees: boolean; summary: boolean; next_step_text: boolean }>`
+        UPDATE ludy_crm.activity_log a
+           SET title = CASE
+                 WHEN ${actTitleMatch}
+                   THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${actTitleRedact}, ${CRM_ACTIVITY_TITLE_MAX}::int)), ''), ${REDACTED_MARK})
+                 ELSE a.title
+               END,
+               attendees = CASE
+                 WHEN coalesce(${actAttMatch}, false)
+                   THEN COALESCE(
+                     (
+                       SELECT pg_catalog.jsonb_agg(
+                         CASE
+                           WHEN pg_catalog.jsonb_typeof(att.elem) = 'object' THEN
+                             pg_catalog.jsonb_strip_nulls(
+                               pg_catalog.jsonb_build_object(
+                                 'name',
+                                 CASE
+                                   WHEN pg_catalog.jsonb_typeof(att.elem -> 'name') = 'string' AND ${actAttNameMatch}
+                                     THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${actAttNameRedact}, ${CRM_ACTIVITY_ATTENDEE_NAME_MAX}::int)), ''), ${REDACTED_MARK})
+                                   ELSE att.elem ->> 'name'
+                                 END,
+                                 'role',
+                                 CASE
+                                   WHEN pg_catalog.jsonb_typeof(att.elem -> 'role') = 'string' AND ${actAttRoleMatch}
+                                     THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${actAttRoleRedact}, ${CRM_ACTIVITY_ATTENDEE_ROLE_MAX}::int)), '')
+                                   ELSE att.elem ->> 'role'
+                                 END
+                               )
+                             )
+                           ELSE att.elem
+                         END
+                         ORDER BY att.ord
+                       )
+                       FROM pg_catalog.jsonb_array_elements(a.attendees) WITH ORDINALITY AS att(elem, ord)
+                     ),
+                     '[]'::jsonb
+                   )
+                 ELSE a.attendees
+               END,
+               summary = CASE
+                 WHEN a.summary <> '' AND coalesce(${actSummaryMatch}, false)
+                   THEN pg_catalog.left(${actSummaryRedact}, ${CRM_ACTIVITY_SUMMARY_MAX}::int)
+                 ELSE a.summary
+               END,
+               next_step_text = CASE
+                 WHEN a.next_step_text IS NOT NULL AND coalesce(${actNextStepMatch}, false)
+                   THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${actNextStepRedact}, ${CRM_ACTIVITY_NEXT_STEP_MAX}::int)), '')
+                 ELSE a.next_step_text
+               END,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.activity_log o
+         WHERE o.org_id = a.org_id
+           AND o.id = a.id
+           AND a.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${actTitleMatch}
+             OR coalesce(${actAttMatch}, false)
+             OR (a.summary <> '' AND coalesce(${actSummaryMatch}, false))
+             OR (a.next_step_text IS NOT NULL AND coalesce(${actNextStepMatch}, false))
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   coalesce(${crmActivityAttendeesMatch(probe, sql.ref('o.attendees'))}, false) AS attendees,
+                   (o.summary <> '' AND coalesce(${freeTextMatch(probe, sql.ref('o.summary'))}, false)) AS summary,
+                   (o.next_step_text IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.next_step_text'))}, false)) AS next_step_text`.execute(ctx.trx);
+      add('ludy_crm.activity_log.title', crmActivities.filter((r) => r.title).length);
+      add('ludy_crm.activity_log.attendees', crmActivities.filter((r) => r.attendees).length);
+      add('ludy_crm.activity_log.summary', crmActivities.filter((r) => r.summary).length);
+      add('ludy_crm.activity_log.next_step_text', crmActivities.filter((r) => r.next_step_text).length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

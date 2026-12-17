@@ -40,6 +40,7 @@ export interface LudyAnalyticsSchema {
 }
 
 export interface LudyCrmSchema {
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_feed': CrmBookingFeedTable;
   'ludy_crm.booking_zns_config': CrmBookingZnsConfigTable;
@@ -109,6 +110,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
+  'ludy_finance.document_request': FinanceDocumentRequestTable;
+  'ludy_finance.document_request_item': FinanceDocumentRequestItemTable;
   'ludy_finance.einvoice_connection': FinanceEinvoiceConnectionTable;
   'ludy_finance.einvoice_draft': FinanceEinvoiceDraftTable;
   'ludy_finance.einvoice_draft_line': FinanceEinvoiceDraftLineTable;
@@ -433,12 +436,15 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
+  'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
+  'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
@@ -951,6 +957,29 @@ export interface AnalyticsSavedViewTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.activity_log */
+export interface CrmActivityLogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  kind: string;
+  channel: string | null;
+  deal_id: string | null;
+  party_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  occurred_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  duration_min: number | null;
+  attendees: ColumnType<unknown, string | undefined, string>;
+  outcome: string | null;
+  summary: Generated<string>;
+  next_step_text: string | null;
+  next_step_due_on: string | null;
+  linked_task_id: string | null;
+  created_by_user_id: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_feed */
@@ -2124,6 +2153,38 @@ export interface FinanceDepreciationLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   generation: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_finance.document_request_item */
+export interface FinanceDocumentRequestItemTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  request_id: string;
+  bank_line_id: string;
+  status: Generated<string>;
+  matched_document_id: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.document_request */
+export interface FinanceDocumentRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  recipient_name: string;
+  recipient_email: string | null;
+  channel: string;
+  status: Generated<string>;
+  due_date: string;
+  remind_every_days: Generated<number>;
+  next_remind_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.einvoice_connection */
@@ -7554,6 +7615,26 @@ export interface ProjectsProjectCycleTaskHistoryTable {
   left_reason: string | null;
 }
 
+/** ludy_projects.project_expense */
+export interface ProjectsProjectExpenseTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  category: string;
+  title: string;
+  vendor_name: string | null;
+  incurred_on: string;
+  amount: string;
+  currency: Generated<string>;
+  billable: Generated<boolean>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_goal_link */
 export interface ProjectsProjectGoalLinkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7648,6 +7729,38 @@ export interface ProjectsProjectMemberTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_meta_field */
+export interface ProjectsProjectMetaFieldTable {
+  org_id: string;
+  id: Generated<string>;
+  key: string;
+  label: string;
+  field_type: string;
+  currency_code: string | null;
+  options_json: ColumnType<unknown, string | null | undefined, string | null>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_meta_field_value */
+export interface ProjectsProjectMetaFieldValueTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  field_id: string;
+  value_text: string | null;
+  value_number: string | null;
+  value_money: string | null;
+  value_currency: string | null;
+  value_date: string | null;
+  value_option: string | null;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_milestone */
 export interface ProjectsProjectMilestoneTable {
   org_id: string;
@@ -7703,6 +7816,9 @@ export interface ProjectsProjectTable {
   start_on: string | null;
   target_on: string | null;
   health_status: string | null;
+  default_hourly_cost_rate: string | null;
+  cost_alert_tier: Generated<string>;
+  margin_negative_alerted: Generated<boolean>;
 }
 
 /** ludy_projects.project_task_field_value */
@@ -7913,6 +8029,7 @@ export interface ProjectsTimeEntryTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   invoice_ref: string | null;
+  cost_rate: string | null;
 }
 
 /** ludy_sign.ai_analysis */

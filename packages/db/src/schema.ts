@@ -1231,6 +1231,30 @@ export type PortalInvoiceRowTable = Refine<
 >;
 
 // Finance tables refined only for their legal entity (#1280).
+export const DOCUMENT_REQUEST_CHANNELS = ['email', 'zalo_copy', 'link'] as const;
+export type DocumentRequestChannel = (typeof DOCUMENT_REQUEST_CHANNELS)[number];
+export const DOCUMENT_REQUEST_STATUSES = ['draft', 'sent', 'partially_received', 'completed', 'cancelled'] as const;
+export type DocumentRequestStatus = (typeof DOCUMENT_REQUEST_STATUSES)[number];
+export const DOCUMENT_REQUEST_ITEM_STATUSES = ['pending', 'received', 'matched', 'waived'] as const;
+export type DocumentRequestItemStatus = (typeof DOCUMENT_REQUEST_ITEM_STATUSES)[number];
+
+export type DocumentRequestTable = Refine<
+  G.FinanceDocumentRequestTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    channel: DocumentRequestChannel;
+    status: Generated<DocumentRequestStatus>;
+  },
+  'legal_entity_id'
+>;
+export type DocumentRequestItemTable = Refine<
+  G.FinanceDocumentRequestItemTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<DocumentRequestItemStatus>;
+  },
+  'legal_entity_id'
+>;
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
 export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -1449,6 +1473,18 @@ export type CrmDealNextStepTable = Refine<
     reason: (typeof DEAL_NEXT_STEP_REASONS)[number];
     status: Generated<(typeof DEAL_NEXT_STEP_STATUSES)[number]>;
     closed_reason: (typeof DEAL_NEXT_STEP_CLOSE_REASONS)[number] | null;
+  }
+>;
+// Manual meetings, calls, and deal/contact activity notes (#9550).
+export const CRM_ACTIVITY_KINDS = ['meeting', 'call', 'note'] as const;
+export const CRM_ACTIVITY_CHANNELS = ['in_person', 'phone', 'video', 'zalo', 'other'] as const;
+export const CRM_ACTIVITY_OUTCOMES = ['completed', 'no_show', 'rescheduled', 'follow_up_needed'] as const;
+export type CrmActivityLogTable = Refine<
+  G.CrmActivityLogTable,
+  {
+    kind: (typeof CRM_ACTIVITY_KINDS)[number];
+    channel: (typeof CRM_ACTIVITY_CHANNELS)[number] | null;
+    outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
   }
 >;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
@@ -2886,6 +2922,10 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
+export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
+export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
+export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
@@ -2910,6 +2950,15 @@ export type ProjectsProjectTable = Refine<
     billing_mode: ProjectBillingMode | null;
     budget_currency: Generated<ProjectBudgetCurrency>;
     health_status: ProjectHealthStatus | null;
+    cost_alert_tier: Generated<ProjectCostAlertTier>;
+  }
+>;
+
+export type ProjectsProjectExpenseTable = Refine<
+  G.ProjectsProjectExpenseTable,
+  {
+    category: ProjectExpenseCategory;
+    currency: Generated<ProjectBudgetCurrency>;
   }
 >;
 
@@ -2929,6 +2978,7 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 
@@ -3120,6 +3170,9 @@ export const PROJECT_CUSTOM_FIELD_TYPES = [
 ] as const;
 export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
 
+export const PROJECT_META_FIELD_TYPES = ['text', 'number', 'money', 'date', 'select'] as const;
+export type ProjectMetaFieldType = (typeof PROJECT_META_FIELD_TYPES)[number];
+
 export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
 export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
 
@@ -3134,6 +3187,13 @@ export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
     field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
+  }
+>;
+
+export type ProjectsProjectMetaFieldTable = Refine<
+  G.ProjectsProjectMetaFieldTable,
+  {
+    field_type: ColumnType<ProjectMetaFieldType, ProjectMetaFieldType, G.NotGranted>;
   }
 >;
 
@@ -3674,6 +3734,7 @@ type Refined = Tables<{
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
@@ -3805,9 +3866,12 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
+  'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
@@ -3994,6 +4058,8 @@ type Refined = Tables<{
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
+  'ludy_finance.document_request': DocumentRequestTable;
+  'ludy_finance.document_request_item': DocumentRequestItemTable;
   'ludy_finance.bank_line': BankLineTable;
   'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;

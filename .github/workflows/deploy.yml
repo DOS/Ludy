@@ -60,11 +60,13 @@ jobs:
     permissions:
       contents: read
       checks: read
+      actions: read
     outputs:
       environment: ${{ steps.target.outputs.environment }}
       action: ${{ steps.target.outputs.action }}
       release: ${{ steps.target.outputs.release }}
       sha: ${{ steps.target.outputs.sha }}
+      skip: ${{ steps.ci.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,9 +131,17 @@ jobs:
 
       # A release must have passed CI: the required check runs on its commit (DEPLOY_REQUIRED_CHECKS, one name per
       # line) all succeeded. Waits up to 30 minutes for runs that are still going, as after a tag right after a merge.
+      # A push to `dev` whose commit is no longer the head of `dev` and is not green yet (a newer push cancelled its CI, a
+      # check failed or is still running) is superseded once the newer head has its own deploy run: this run then skips
+      # the release and stays green instead of failing or holding the queue (#9567). If the newer head has no deploy run
+      # (a `[skip ci]` commit, a push by GITHUB_TOKEN), nothing is skipped. Tags, manual runs and the current `dev` head
+      # still fail on a red check.
       - name: CI is green on the release commit
+        id: ci
         if: steps.target.outputs.action == 'deploy'
         env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
@@ -140,7 +150,28 @@ jobs:
           set -euo pipefail
           if [ -z "$REQUIRED" ]; then REQUIRED=$'Lint, typecheck, test\nPlaywright on docker compose'; fi
           deadline=$((SECONDS + 1800))
+          superseded() {
+            [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ] || return 1
+            local head
+            head="$(gh api "repos/$REPO/git/ref/heads/dev" --jq .object.sha)" || return 1
+            [ -n "$head" ] && [ "$head" != "$SHA" ] || return 1
+            # The head must be a descendant of this commit (not a force-push back) and have a deploy run that is still
+            # going or succeeded, so the newer commit really takes over the release.
+            [ "$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status)" = ahead ] || return 1
+            local runs_for_head
+            runs_for_head="$(gh api "repos/$REPO/actions/workflows/deploy.yml/runs?event=push&branch=dev&head_sha=$head&per_page=20" \
+              --jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length')" || return 1
+            [ "${runs_for_head:-0}" -gt 0 ] 2>/dev/null
+          }
+          skip_superseded() {
+            echo "::notice::$SHA is no longer the head of dev and its CI is not green yet ($1); skipping this release, the newer commit's run deploys"
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+            echo "Skipped: superseded by a newer \`dev\` commit ($1)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          polls=0
           while :; do
+            polls=$((polls + 1))
             runs="$(gh api "repos/$REPO/commits/$SHA/check-runs?filter=latest&per_page=100" --paginate \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')"
             pending=() failed=()
@@ -150,9 +181,21 @@ jobs:
               status="$(cut -f2 <<<"$row")" conclusion="$(cut -f3 <<<"$row")"
               if [ "$status" != completed ]; then pending+=("$name"); elif [ "$conclusion" != success ]; then failed+=("$name: $conclusion"); fi
             done <<<"$REQUIRED"
-            if ((${#failed[@]} > 0)); then printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1; fi
+            if ((${#failed[@]} > 0)); then
+              # The newer head's deploy run can show up a few seconds after its push cancelled this commit's CI.
+              for i in 1 2 3; do
+                if superseded; then skip_superseded "${failed[*]}"; fi
+                ((i < 3)) && [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ] && [[ "${failed[*]}" == *cancelled* ]] || break
+                sleep 15
+              done
+              printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1
+            fi
             if ((${#pending[@]} == 0)); then echo 'every required check passed'; break; fi
-            if ((SECONDS > deadline)); then printf '::error::required check missing or still running: %s\n' "${pending[@]}"; exit 1; fi
+            # Every two minutes, to keep the API calls of a long wait low.
+            if ((polls % 4 == 1)) && superseded; then skip_superseded "still running: ${pending[*]}"; fi
+            if ((SECONDS > deadline)); then
+              printf '::error::required check missing or still running: %s\n' "${pending[@]}"; exit 1
+            fi
             echo "waiting for: ${pending[*]}"
             sleep 30
           done
@@ -160,7 +203,7 @@ jobs:
   build:
     name: Build and push the images
     needs: target
-    if: needs.target.outputs.action == 'deploy'
+    if: needs.target.outputs.action == 'deploy' && needs.target.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -494,6 +537,64 @@ jobs:
             echo "file=$file"
           } >> "$GITHUB_OUTPUT"
 
+      # Opt-in (#9505): when DEPLOY_MCP_OAUTH_ENVIRONMENT names this environment, write the allowlisted MCP OAuth
+      # settings to a private file, check it with deploy.sh check-mcp-oauth, upload it with the release, and pass
+      # --mcp-oauth-settings to deploy.sh deploy. Define all of these in the environment only.
+      - name: Prepare the MCP OAuth settings
+        id: mcp_oauth
+        if: steps.config.outputs.ready == 'true' && needs.target.outputs.action == 'deploy'
+        env:
+          ENVIRONMENT: ${{ needs.target.outputs.environment }}
+          OPT_IN: ${{ vars.DEPLOY_MCP_OAUTH_ENVIRONMENT }}
+          DEPLOY_OAUTH_SERVER: ${{ vars.DEPLOY_OAUTH_SERVER }}
+          DEPLOY_OAUTH_JWKS: ${{ secrets.DEPLOY_OAUTH_JWKS }}
+          DEPLOY_OAUTH_COOKIE_KEYS: ${{ secrets.DEPLOY_OAUTH_COOKIE_KEYS }}
+          DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN: ${{ secrets.DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          any_set=0
+          for src in DEPLOY_OAUTH_SERVER DEPLOY_OAUTH_JWKS DEPLOY_OAUTH_COOKIE_KEYS DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN; do
+            if [ -n "${!src}" ]; then any_set=1; break; fi
+          done
+          if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            if ((any_set)); then
+              echo "::notice title=MCP OAuth settings ignored::DEPLOY_OAUTH_*, DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN settings are defined but DEPLOY_MCP_OAUTH_ENVIRONMENT is not '$ENVIRONMENT': the host env file is left alone. Define them in the environment only."
+            else
+              echo 'No MCP OAuth settings opted in for this environment: the host env file is left alone.'
+            fi
+            exit 0
+          fi
+          for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
+            case "$check_val" in
+              *$'\n'* | *$'\r'*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
+            esac
+          done
+          dir="$RUNNER_TEMP/mcp-oauth-settings"
+          install -m 700 -d "$dir"
+          file="$dir/mcp-oauth-settings.env"
+          (
+            umask 077
+            { set +x; } 2>/dev/null
+            {
+              if [ -n "$DEPLOY_OAUTH_SERVER" ]; then
+                printf 'OAUTH_SERVER=%s\n' "$DEPLOY_OAUTH_SERVER"
+              fi
+              if [ -n "$DEPLOY_OAUTH_JWKS" ]; then
+                printf 'OAUTH_JWKS=%s\n' "$DEPLOY_OAUTH_JWKS"
+              fi
+              if [ -n "$DEPLOY_OAUTH_COOKIE_KEYS" ]; then
+                printf 'OAUTH_COOKIE_KEYS=%s\n' "$DEPLOY_OAUTH_COOKIE_KEYS"
+              fi
+              if [ -n "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN" ]; then
+                printf 'OPENAI_APPS_CHALLENGE_TOKEN=%s\n' "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"
+              fi
+            } > "$file"
+          )
+          bash tools/deploy/deploy.sh check-mcp-oauth "$file"
+          echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
       - name: Upload the deploy script and the compose file
         if: steps.config.outputs.ready == 'true'
         env:
@@ -501,6 +602,7 @@ jobs:
           REMOTE: ${{ steps.config.outputs.remote }}
           IDP_FILE: ${{ steps.idp.outputs.file }}
           MEETINGS_AI_FILE: ${{ steps.meetings_ai.outputs.file }}
+          MCP_OAUTH_FILE: ${{ steps.mcp_oauth.outputs.file }}
         run: |
           set -euo pipefail
           # compose.pilot.yml travels with the release (#2133): deploy.sh stages it from the directory of the compose file.
@@ -511,6 +613,7 @@ jobs:
           extra=()
           if [ -n "$IDP_FILE" ]; then extra+=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
           if [ -n "$MEETINGS_AI_FILE" ]; then extra+=(-C "$(dirname "$MEETINGS_AI_FILE")" meetings-ai-settings.env); fi
+          if [ -n "$MCP_OAUTH_FILE" ]; then extra+=(-C "$(dirname "$MCP_OAUTH_FILE")" mcp-oauth-settings.env); fi
           tar -cf - -C tools/deploy "${files[@]}" -C "$GITHUB_WORKSPACE" docker-compose.yml "${extra[@]}" \
             | ssh -F "$SSH_CONFIG" ludy-target "umask 077 && mkdir -p '$REMOTE' && tar -xf - -C '$REMOTE'"
 
@@ -528,6 +631,7 @@ jobs:
           MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
           MODULES: ${{ steps.modules.outputs.modules }}
           MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
+          MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
         run: |
           set -euo pipefail
           [[ "$ACTOR" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || { echo '::error::unexpected actor name'; exit 1; }
@@ -546,6 +650,7 @@ jobs:
               settings+=" --modules '$MODULES'"
             fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
+            if [ "$MCP_OAUTH_ENABLED" = true ]; then settings+=" --mcp-oauth-settings '$REMOTE/mcp-oauth-settings.env'"; fi
             printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target \
               "bash '$REMOTE/deploy.sh' deploy $registry --release '$RELEASE' --image '$IMAGE' --extract-image '$EXTRACT' --media-image '$MEDIA' --build '$BUILD' --compose '$REMOTE/docker-compose.yml'$settings"
           fi
@@ -592,12 +697,14 @@ jobs:
           MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
           MODULES: ${{ steps.modules.outputs.modules }}
           MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
+          MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
         run: |
           {
             echo "- $ACTION on the host: $HOST_OUTCOME"
             if [ "$IDP_ENABLED" = true ]; then echo '- identity provider settings: given to the deploy (the host log names what changed)'; fi
             if [ "$MODULES_ENABLED" = true ]; then echo "- module settings: updated for LUDY_MODULES=$MODULES (when changed; see host log)"; fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then echo '- meetings AI settings: given to the deploy (the host log names what changed)'; fi
+            if [ "$MCP_OAUTH_ENABLED" = true ]; then echo '- MCP OAuth settings: given to the deploy (the host log names what changed)'; fi
             echo "- public smoke test: ${SMOKE_OUTCOME:-not run (no DEPLOY_PUBLIC_URL)}"
             if [ "$ACTION" = deploy ]; then echo "- release: $RELEASE"; fi
           } >> "$GITHUB_STEP_SUMMARY"

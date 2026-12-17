@@ -81,7 +81,7 @@ function decodeXmlEntity(entity: string): string {
   return `&${entity};`;
 }
 
-function decodeEntities(raw: string): string {
+export function decodeEntities(raw: string): string {
   if (!raw.includes('&')) return raw;
   const parts: string[] = [];
   let i = 0;
@@ -113,7 +113,7 @@ function decodeEntities(raw: string): string {
   return parts.join('');
 }
 
-function localTagName(tagHeader: string): { closing: boolean; selfClosing: boolean; local: string } {
+export function localTagName(tagHeader: string): { closing: boolean; selfClosing: boolean; local: string } {
   let start = 0;
   let end = tagHeader.length;
   while (start < end && tagHeader.charCodeAt(start) <= 0x20) start++;

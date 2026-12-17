@@ -7,6 +7,7 @@ import {
   PROJECT_TIME_ENTRIES_PAGE_LIMIT,
   PROJECT_TIME_NOTE_MAX,
   type ProjectBoard,
+  type ProjectBudgetCurrency,
   type ProjectTaskCard,
   type ProjectTimeEntry,
   type ProjectTimeSummaryResult,
@@ -26,6 +27,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
+import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectTimeBillingHandoffDialog } from './projects/project-time-billing-handoff-dialog.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -64,11 +66,7 @@ import {
 import { taskTitleText } from '../lib/task-title.ts';
 
 function refreshTimeQueries() {
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.retainerRollover.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetHealthBrief.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
 }
 
@@ -305,6 +303,7 @@ function initialFormState(entry: ProjectTimeEntry | null, fixedTaskId?: string):
       timingMode: 'duration',
       billable: entry.billable,
       hourlyRate: entry.hourlyRate ?? '',
+      costRate: entry.costRate ?? '',
       note: entry.note ?? '',
     };
   }
@@ -317,6 +316,7 @@ function initialFormState(entry: ProjectTimeEntry | null, fixedTaskId?: string):
     timingMode: 'duration',
     billable: false,
     hourlyRate: '',
+    costRate: '',
     note: '',
   };
 }
@@ -327,6 +327,8 @@ function ProjectTimeEntryForm({
   projectTasks,
   editingEntry,
   canWrite = true,
+  canManageProject = false,
+  projectCurrency = 'VND',
   onSaved,
   onDone,
   onCancel,
@@ -336,6 +338,8 @@ function ProjectTimeEntryForm({
   projectTasks?: readonly ProjectTaskCard[];
   editingEntry: ProjectTimeEntry | null;
   canWrite?: boolean;
+  canManageProject?: boolean | undefined;
+  projectCurrency?: ProjectBudgetCurrency | undefined;
   onSaved?: () => void;
   onDone: () => void;
   onCancel: () => void;
@@ -418,7 +422,7 @@ function ProjectTimeEntryForm({
     if (!canWrite || submitting) return;
     setValidationError(null);
 
-    const result = buildTimeEntrySubmitPayload(form, editingEntry, fixedTaskId);
+    const result = buildTimeEntrySubmitPayload(form, editingEntry, fixedTaskId, Boolean(canManageProject));
     if (!result.ok) {
       setValidationError({ key: result.errorKey, seq: ++validationSeqRef.current });
       return;
@@ -459,6 +463,7 @@ function ProjectTimeEntryForm({
   const durationInvalid = validationErrorKey === 'invalidDurationError';
   const endInvalid = validationErrorKey === 'invalidRangeError';
   const rateInvalid = validationErrorKey === 'invalidRateError';
+  const costRateInvalid = validationErrorKey === 'invalidCostRateError';
 
   return (
     <form
@@ -610,6 +615,26 @@ function ProjectTimeEntryForm({
             className="min-h-11 text-xs tabular-nums"
           />
         </div>
+
+        {canManageProject && (
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor={`${idPrefix}-cost-rate`} className="text-xs">
+              {t('costRateLabel', { currency: projectCurrency })}
+            </Label>
+            <Input
+              id={`${idPrefix}-cost-rate`}
+              type="text"
+              inputMode="decimal"
+              value={form.costRate ?? ''}
+              placeholder={t('costRatePlaceholder')}
+              aria-invalid={costRateInvalid || undefined}
+              aria-describedby={costRateInvalid ? validationErrorId : undefined}
+              onChange={(e) => updateForm((prev) => ({ ...prev, costRate: e.target.value }))}
+              className="min-h-11 text-xs tabular-nums"
+              data-testid="project-time-cost-rate-input"
+            />
+          </div>
+        )}
       </div>
 
       {livePreviewAmount !== null && (
@@ -650,6 +675,7 @@ function ProjectTimeEntryForm({
 
 function TimeEntryRow({
   entry,
+  projectCurrency = 'VND',
   allowActions = true,
   canUnmarkBilled = false,
   unmarking = false,
@@ -658,6 +684,7 @@ function TimeEntryRow({
   onUnmarkBilled,
 }: {
   entry: ProjectTimeEntry;
+  projectCurrency?: ProjectBudgetCurrency | undefined;
   allowActions?: boolean;
   canUnmarkBilled?: boolean;
   unmarking?: boolean;
@@ -711,6 +738,14 @@ function TimeEntryRow({
           {entry.billableAmount !== null && (
             <span className="font-semibold text-foreground tabular-nums">
               {formatDecimalMoney(entry.billableAmount, locale)} {t('currencyUnit')}
+            </span>
+          )}
+          {entry.laborCostAmount !== undefined && entry.laborCostAmount !== null && (
+            <span className="text-muted-foreground tabular-nums" data-testid="time-entry-labor-cost">
+              {t('laborCostAmountLabel', {
+                amount: formatDecimalMoney(entry.laborCostAmount, locale),
+                currency: projectCurrency,
+              })}
             </span>
           )}
         </div>
@@ -1007,6 +1042,8 @@ export function TaskTimeTrackingPanel({
           fixedTaskId={taskId}
           editingEntry={formSession.editingEntry}
           canWrite={effectiveCanWrite}
+          canManageProject={data?.canManageProject}
+          projectCurrency={data?.projectCurrency}
           onSaved={pagination.reset}
           onDone={() => {
             const submittedSessionId = formSession.id;
@@ -1036,6 +1073,7 @@ export function TaskTimeTrackingPanel({
               <TimeEntryRow
                 key={entry.id}
                 entry={entry}
+                projectCurrency={data?.projectCurrency}
                 allowActions={effectiveCanWrite}
                 onEdit={(target) => {
                   if (!effectiveCanWrite) return;
@@ -1476,6 +1514,8 @@ export function ProjectTimeTab({
           projectTasks={tasks}
           editingEntry={formSession.editingEntry}
           canWrite={effectiveCanWrite}
+          canManageProject={summary?.canManageProject}
+          projectCurrency={summary?.projectCurrency}
           onSaved={pagination.reset}
           onDone={() => {
             const submittedSessionId = formSession.id;
@@ -1585,7 +1625,18 @@ export function ProjectTimeTab({
             slug={slug}
             timeZone={timeZone}
             summary={summary.budgetSummary}
+            marginSummary={summary.marginSummary}
+            defaultHourlyCostRate={summary.defaultHourlyCostRate}
             canManage={effectiveCanWrite && summary.canManageProject}
+          />
+
+          <ProjectExpensesCard
+            slug={slug}
+            projectId={projectId}
+            canManage={effectiveCanWrite && summary.canManageProject}
+            canView={summary.canManageProject}
+            projectCurrency={summary.projectCurrency}
+            marginSummary={summary.marginSummary}
           />
 
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
@@ -1681,6 +1732,7 @@ export function ProjectTimeTab({
                   <TimeEntryRow
                     key={entry.id}
                     entry={entry}
+                    projectCurrency={summary.projectCurrency}
                     allowActions={effectiveCanWrite}
                     canUnmarkBilled={canManageBilling}
                     unmarking={unmarkingId === entry.id && unmarkBilled.isPending}

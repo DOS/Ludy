@@ -16,6 +16,11 @@ import {
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
+import {
+  zProjectMetaField,
+  zProjectMetaFieldRollup,
+  zProjectMetaFieldValue,
+} from './projects-meta-fields.ts';
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalStatus } from './projects-goals.ts';
@@ -250,6 +255,24 @@ export const PROJECT_BUDGET_STATUSES = ['none', 'healthy', 'warning_80', 'over_1
 export type ProjectBudgetStatus = (typeof PROJECT_BUDGET_STATUSES)[number];
 export const zProjectBudgetStatus = z.enum(PROJECT_BUDGET_STATUSES);
 
+export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
+export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
+export const zProjectCostAlertTier = z.enum(PROJECT_COST_ALERT_TIERS);
+
+export const PROJECT_MARGIN_STATUSES = ['none', 'healthy', 'thin', 'negative'] as const;
+export type ProjectMarginStatus = (typeof PROJECT_MARGIN_STATUSES)[number];
+export const zProjectMarginStatus = z.enum(PROJECT_MARGIN_STATUSES);
+
+export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
+export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
+export const zProjectExpenseCategory = z.enum(PROJECT_EXPENSE_CATEGORIES);
+
+export const PROJECT_EXPENSE_TITLE_MAX = 200;
+export const PROJECT_EXPENSE_VENDOR_MAX = 120;
+export const PROJECT_EXPENSE_INVOICE_REF_MAX = 120;
+export const PROJECT_EXPENSE_NOTE_MAX = 1000;
+export const PROJECT_EXPENSE_LIST_LIMIT = 200;
+
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const zProjectHealthStatus = z.enum(PROJECT_HEALTH_STATUSES);
@@ -263,6 +286,48 @@ export const zProjectBudgetHours = z
   .string()
   .trim()
   .regex(/^\d{1,8}(\.\d{1,2})?$/, 'non-negative decimal hours up to 2 decimal places');
+
+export const zProjectCostRate = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,4})?$/, 'non-negative decimal cost rate up to 4 decimal places');
+
+export const zProjectExpenseAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,4})?$/, 'positive decimal expense amount up to 4 decimal places')
+  .refine((v) => /[1-9]/.test(v), 'amount must be greater than zero');
+
+export const zProjectExpenseNonNegMoney = z
+  .string()
+  .regex(/^\d{1,24}\.\d{4}$/, 'non-negative decimal string formatted to 4 decimals');
+
+export const zProjectExpenseSignedMoney = z
+  .string()
+  .regex(/^-?\d{1,24}\.\d{4}$/, 'decimal string formatted to 4 decimals');
+
+export const zProjectMarginSummary = z.object({
+  currency: zProjectBudgetCurrency,
+  defaultHourlyCostRate: z.string().nullable(),
+  budgetAmount: z.string().nullable(),
+  laborMinutesTotal: z.number().int().nonnegative(),
+  laborHoursTotal: z.string(),
+  laborCostAmount: zProjectExpenseNonNegMoney,
+  expenseTotalAmount: zProjectExpenseNonNegMoney,
+  billableExpenseAmount: zProjectExpenseNonNegMoney,
+  unbilledExpenseAmount: zProjectExpenseNonNegMoney,
+  expenseCount: z.number().int().nonnegative(),
+  totalActualCostAmount: zProjectExpenseNonNegMoney,
+  grossMarginAmount: zProjectExpenseSignedMoney.nullable(),
+  grossMarginPct: z.string().nullable(),
+  costBurnPct: z.string().nullable(),
+  costAlertTier: zProjectCostAlertTier,
+  marginStatus: zProjectMarginStatus,
+  weeklyBurnRateAmount: zProjectExpenseNonNegMoney,
+  estimatedRunwayWeeks: z.string().nullable(),
+  hasCostData: z.boolean(),
+});
+export type ProjectMarginSummary = z.infer<typeof zProjectMarginSummary>;
 
 export const zProjectBudgetSummary = z.object({
   billingMode: zProjectBillingMode.nullable(),
@@ -451,6 +516,7 @@ export const zProjectCreate = z.strictObject({
   budgetAmount: zProjectBudgetAmount.nullable().optional(),
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: zProjectBudgetHours.nullable().optional(),
+  defaultHourlyCostRate: zProjectCostRate.nullable().optional(),
   clientPartyId: zId.nullable().optional(),
   startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
@@ -473,6 +539,7 @@ export const zProjectUpdate = z.strictObject({
   budgetAmount: zProjectBudgetAmount.nullable().optional(),
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: zProjectBudgetHours.nullable().optional(),
+  defaultHourlyCostRate: zProjectCostRate.nullable().optional(),
   clientPartyId: zId.nullable().optional(),
   startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
@@ -567,6 +634,8 @@ export const zProjectSummary = z.object({
   budgetAmount: z.string().nullable().optional(),
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: z.string().nullable().optional(),
+  defaultHourlyCostRate: z.string().nullable().optional(),
+  costAlertTier: zProjectCostAlertTier.optional(),
   clientPartyId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
@@ -576,6 +645,7 @@ export const zProjectSummary = z.object({
   doneTaskCount: z.number().int().nonnegative(),
   canManage: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -598,14 +668,20 @@ export const zProjectDetail = z.object({
   budgetAmount: z.string().nullable().optional(),
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: z.string().nullable().optional(),
+  defaultHourlyCostRate: z.string().nullable().optional(),
+  costAlertTier: zProjectCostAlertTier.optional(),
+  marginNegativeAlerted: z.boolean().optional(),
   clientPartyId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
+  marginSummary: zProjectMarginSummary.optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
+  metaFields: z.array(zProjectMetaField).optional(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -734,6 +810,9 @@ export const zProjectListResult = z.object({
   projects: z.array(zProjectSummary),
   canWrite: z.boolean(),
   goalsEnabled: z.boolean().optional(),
+  metaFields: z.array(zProjectMetaField).optional(),
+  // Aggregated strictly over the returned caller-visible projects page (`limit <= 200`).
+  metaFieldRollups: z.array(zProjectMetaFieldRollup).optional(),
   truncated: z.boolean(),
   nextCursor: zId.nullable().optional(),
 });
@@ -861,9 +940,14 @@ export type ProjectWeeklyStatusState = (typeof PROJECT_WEEKLY_STATUS_STATES)[num
 
 export const PROJECT_WEEKLY_STATUS_BUCKET_LIMIT = 20;
 
+export const PROJECT_WEEKLY_STATUS_AUDIENCES = ['executive', 'client'] as const;
+export type ProjectWeeklyStatusAudience = (typeof PROJECT_WEEKLY_STATUS_AUDIENCES)[number];
+export const zProjectWeeklyStatusAudience = z.enum(PROJECT_WEEKLY_STATUS_AUDIENCES);
+
 export const zProjectWeeklyStatusInput = z.strictObject({
   projectId: zId,
   language: z.enum(['vi', 'en']).optional(),
+  audience: zProjectWeeklyStatusAudience.optional(),
 });
 export type ProjectWeeklyStatusInput = z.infer<typeof zProjectWeeklyStatusInput>;
 
@@ -936,8 +1020,42 @@ export const zProjectWeeklyStatusGoal = z.strictObject({
 });
 export type ProjectWeeklyStatusGoal = z.infer<typeof zProjectWeeklyStatusGoal>;
 
+// Cumulative budget and optional executive-only cost/margin telemetry attached to weekly status (#9542).
+// Internal cost/margin/expense/runway fields MUST be omitted server-side when audience === 'client' or !canManageProject.
+export const zProjectWeeklyStatusBudgetHealth = z.strictObject({
+  hasBudget: z.boolean(),
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentAmount: z.string(),
+  remainingAmount: z.string().nullable(),
+  burnPct: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  hoursUsed: z.string(),
+  remainingHours: z.string().nullable(),
+  hoursBurnPct: z.string().nullable(),
+  status: zProjectBudgetStatus,
+  // Executive-only internal cost & margin telemetry (omitted for client audience and non-managers).
+  laborCostAmount: zProjectExpenseNonNegMoney.optional(),
+  expenseTotalAmount: zProjectExpenseNonNegMoney.optional(),
+  totalActualCostAmount: zProjectExpenseNonNegMoney.optional(),
+  grossMarginAmount: zProjectExpenseSignedMoney.nullable().optional(),
+  grossMarginPct: z.string().nullable().optional(),
+  costBurnPct: z.string().nullable().optional(),
+  costAlertTier: zProjectCostAlertTier.optional(),
+  marginStatus: zProjectMarginStatus.optional(),
+  weeklyBurnRateAmount: zProjectExpenseNonNegMoney.optional(),
+  estimatedRunwayWeeks: z.string().nullable().optional(),
+  expenseCount: z.number().int().nonnegative().optional(),
+  hasCostData: z.boolean().optional(),
+});
+export type ProjectWeeklyStatusBudgetHealth = z.infer<typeof zProjectWeeklyStatusBudgetHealth>;
+
+export const PROJECT_WEEKLY_STATUS_SUMMARY_MAX = 4000;
+
 export const zProjectWeeklyStatus = z.strictObject({
   ai: z.enum(PROJECT_WEEKLY_STATUS_STATES),
+  audience: zProjectWeeklyStatusAudience.optional(),
   project: z.strictObject({
     id: zId,
     name: z.string(),
@@ -956,9 +1074,12 @@ export const zProjectWeeklyStatus = z.strictObject({
   bottlenecks: z.array(zProjectWeeklyStatusBottleneck).optional(),
   timeThisWeek: zProjectWeeklyStatusTimeSummary.optional(),
   goals: z.array(zProjectWeeklyStatusGoal).optional(),
+  budgetHealth: zProjectWeeklyStatusBudgetHealth.optional(),
   hiddenByEntityCount: z.number().int().nonnegative(),
   // Vy's 3 to 5 plain sentences: empty unless `ai` is 'used'.
   sentences: z.array(z.string().max(400)).max(5),
+  // Deterministic audience-safe summary covering delivery, aligned OKRs, and budget health (AI-off parity, #9542).
+  deterministicSummary: z.string().max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX).optional(),
   truncated: z.boolean(),
 });
 export type ProjectWeeklyStatus = z.infer<typeof zProjectWeeklyStatus>;
@@ -966,7 +1087,6 @@ export type ProjectWeeklyStatus = z.infer<typeof zProjectWeeklyStatus>;
 export const PROJECT_WEEKLY_STATUS_NOTE_TAG = 'bao-cao-tuan';
 export const PROJECT_WEEKLY_STATUS_MAIL_SOURCE = 'projects.weekly_status.send_mail';
 export const PROJECT_WEEKLY_STATUS_MAIL_TEMPLATE = 'projects.weekly_status';
-export const PROJECT_WEEKLY_STATUS_SUMMARY_MAX = 4000;
 
 const zOneLineText = (max: number) =>
   z
@@ -992,6 +1112,7 @@ export const zProjectWeeklyStatusSendMailInput = z.strictObject({
   subject: zOneLineText(NOTE_TITLE_MAX),
   summary: z.string().trim().min(1).max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX),
   language: z.enum(['vi', 'en']).default('vi'),
+  audience: zProjectWeeklyStatusAudience.optional(),
   tainted: z.boolean().default(false),
   confirmed: z.literal(true),
 });
@@ -1018,6 +1139,7 @@ export const zProjectWeeklyStatusMailPayload = z.strictObject({
   counts: zProjectWeeklyStatusCounts,
   summary: z.string().trim().min(1).max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX),
   language: z.enum(['vi', 'en']),
+  audience: zProjectWeeklyStatusAudience.optional(),
   aiGenerated: z.boolean(),
 });
 export type ProjectWeeklyStatusMailPayload = z.infer<typeof zProjectWeeklyStatusMailPayload>;
@@ -1772,6 +1894,8 @@ export const zProjectTimeEntry = z.object({
   billable: z.boolean(),
   hourlyRate: zProjectTimeHourlyRate.nullable(),
   billableAmount: zProjectTimeMoneyTotal.nullable(),
+  costRate: zProjectCostRate.nullable().optional(),
+  laborCostAmount: zProjectExpenseNonNegMoney.nullable().optional(),
   note: z.string().nullable(),
   billedAt: z.string().nullable(),
   invoiceRef: z.string().nullable(),
@@ -1821,6 +1945,7 @@ export const zProjectTimeStartInput = z.strictObject({
   taskId: zId.nullable().optional(),
   billable: z.boolean().default(false),
   hourlyRate: zProjectTimeHourlyRate.nullable().optional(),
+  costRate: zProjectCostRate.nullable().optional(),
   note: zProjectTimeNoteInput.nullable().optional(),
   stopExisting: z.boolean().default(false),
 });
@@ -1838,6 +1963,7 @@ export const zProjectTimeStopInput = z.strictObject({
   note: zProjectTimeNoteInput.nullable().optional(),
   billable: z.boolean().optional(),
   hourlyRate: zProjectTimeHourlyRate.nullable().optional(),
+  costRate: zProjectCostRate.nullable().optional(),
 });
 export type ProjectTimeStopInput = z.infer<typeof zProjectTimeStopInput>;
 
@@ -1868,6 +1994,7 @@ export const zProjectTimeLogFields = z.strictObject({
   durationMinutes: zProjectTimeDurationMinutes.optional(),
   billable: z.boolean().default(false),
   hourlyRate: zProjectTimeHourlyRate.nullable().optional(),
+  costRate: zProjectCostRate.nullable().optional(),
   note: zProjectTimeNoteInput.nullable().optional(),
 });
 export const zProjectTimeLogInput = zProjectTimeLogFields.refine(validTimeLogRange, PROJECT_TIME_LOG_RANGE_ISSUE);
@@ -1896,6 +2023,7 @@ export const zProjectTimeUpdateFields = z.strictObject({
   durationMinutes: zProjectTimeDurationMinutes.optional(),
   billable: z.boolean().optional(),
   hourlyRate: zProjectTimeHourlyRate.nullable().optional(),
+  costRate: zProjectCostRate.nullable().optional(),
   note: zProjectTimeNoteInput.nullable().optional(),
 });
 export const zProjectTimeUpdateInput = zProjectTimeUpdateFields.refine(validTimeUpdateRange, PROJECT_TIME_UPDATE_RANGE_ISSUE);
@@ -1949,7 +2077,10 @@ export const zProjectTimeSummaryResult = z.object({
   entries: z.array(zProjectTimeEntry),
   totalEntries: z.number().int().nonnegative(),
   hasMore: z.boolean(),
+  defaultHourlyCostRate: z.string().nullable().optional(),
+  projectCurrency: zProjectBudgetCurrency.optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
+  marginSummary: zProjectMarginSummary.optional(),
 });
 export type ProjectTimeSummaryResult = z.infer<typeof zProjectTimeSummaryResult>;
 
@@ -2150,6 +2281,14 @@ export const zProjectBudgetHealthMetrics = z.object({
   openTaskCount: z.number().int().nonnegative(),
   scopeCreepSignal: z.boolean(),
   scopeCreepReasons: z.array(z.enum(PROJECT_BUDGET_SCOPE_CREEP_REASONS)),
+  totalActualCostAmount: z.string().optional(),
+  laborCostAmount: z.string().optional(),
+  expenseTotalAmount: z.string().optional(),
+  grossMarginAmount: z.string().nullable().optional(),
+  grossMarginPct: z.string().nullable().optional(),
+  weeklyBurnRateAmount: z.string().optional(),
+  estimatedRunwayWeeks: z.string().nullable().optional(),
+  marginStatus: zProjectMarginStatus.optional(),
 });
 export type ProjectBudgetHealthMetrics = z.infer<typeof zProjectBudgetHealthMetrics>;
 
@@ -3366,6 +3505,8 @@ export const zProjectPortfolioItem = z.object({
   completionPct: z.number().int().min(0).max(100),
   milestones: z.array(zProjectPortfolioMilestone),
   budgetSummary: zProjectBudgetSummary.nullable(),
+  marginSummary: zProjectMarginSummary.nullable().optional(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   updatedAt: z.string(),
@@ -3399,6 +3540,9 @@ export const zProjectPortfolioOverviewResult = z.object({
   owners: z.array(zProjectPortfolioOwnerOption),
   workload: z.array(zProjectPortfolioOwnerWorkload),
   totals: zProjectPortfolioOverviewTotals,
+  metaFields: z.array(zProjectMetaField).optional(),
+  // Aggregated strictly over the loaded caller-visible portfolio slice (`limit <= 200`).
+  metaFieldRollups: z.array(zProjectMetaFieldRollup).optional(),
   canWrite: z.boolean(),
   truncated: z.boolean(),
 });
@@ -3488,3 +3632,131 @@ export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';
+export * from './projects-meta-fields.ts';
+
+// Wave 25 Slice 1 (#9539, Refs #9538): Non-labor project expenses and project margin tracking.
+export const zProjectExpense = z.object({
+  id: zId,
+  projectId: zId,
+  category: zProjectExpenseCategory,
+  title: z.string(),
+  vendorName: z.string().nullable(),
+  incurredOn: zLocalDate,
+  amount: z.string(),
+  currency: zProjectBudgetCurrency,
+  billable: z.boolean(),
+  billedAt: z.string().nullable(),
+  invoiceRef: z.string().nullable(),
+  note: z.string().nullable(),
+  createdBy: zId.nullable(),
+  createdByDisplayName: z.string().nullable(),
+  canManage: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectExpense = z.infer<typeof zProjectExpense>;
+
+export const zProjectExpenseListInput = z
+  .strictObject({
+    projectId: zId,
+    category: zProjectExpenseCategory.optional(),
+    from: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+    to: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+    billableOnly: z.boolean().optional(),
+    limit: z.number().int().min(1).max(PROJECT_EXPENSE_LIST_LIMIT).default(PROJECT_EXPENSE_LIST_LIMIT),
+    offset: z.number().int().min(0).default(0),
+  })
+  .refine((v) => v.from === undefined || v.to === undefined || v.from <= v.to, {
+    message: 'from must be on or before to',
+    path: ['to'],
+  });
+export type ProjectExpenseListInput = z.input<typeof zProjectExpenseListInput>;
+
+export const zProjectExpenseListResult = z.object({
+  projectId: zId,
+  projectCurrency: zProjectBudgetCurrency,
+  defaultHourlyCostRate: z.string().nullable(),
+  expenses: z.array(zProjectExpense),
+  totalCount: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+  canManageProject: z.boolean(),
+  canWrite: z.boolean(),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseListResult = z.infer<typeof zProjectExpenseListResult>;
+
+export const zProjectExpenseCreateInput = z.strictObject({
+  projectId: zId,
+  category: zProjectExpenseCategory,
+  title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX),
+  vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
+  incurredOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date'),
+  amount: zProjectExpenseAmount,
+  currency: zProjectBudgetCurrency.optional(),
+  billable: z.boolean().default(false),
+  note: z.string().trim().max(PROJECT_EXPENSE_NOTE_MAX).nullable().optional(),
+});
+export type ProjectExpenseCreateInput = z.input<typeof zProjectExpenseCreateInput>;
+
+export const zProjectExpenseUpdateFields = z.strictObject({
+  projectId: zId,
+  expenseId: zId,
+  category: zProjectExpenseCategory.optional(),
+  title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX).optional(),
+  vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
+  incurredOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  amount: zProjectExpenseAmount.optional(),
+  currency: zProjectBudgetCurrency.optional(),
+  billable: z.boolean().optional(),
+  note: z.string().trim().max(PROJECT_EXPENSE_NOTE_MAX).nullable().optional(),
+});
+
+export const validProjectExpenseUpdateInput = (v: {
+  category?: ProjectExpenseCategory | undefined;
+  title?: string | undefined;
+  vendorName?: string | null | undefined;
+  incurredOn?: string | undefined;
+  amount?: string | undefined;
+  currency?: ProjectBudgetCurrency | undefined;
+  billable?: boolean | undefined;
+  note?: string | null | undefined;
+}): boolean =>
+  v.category !== undefined ||
+  v.title !== undefined ||
+  v.vendorName !== undefined ||
+  v.incurredOn !== undefined ||
+  v.amount !== undefined ||
+  v.currency !== undefined ||
+  v.billable !== undefined ||
+  v.note !== undefined;
+
+export const PROJECT_EXPENSE_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update',
+  path: ['title'],
+};
+
+export const zProjectExpenseUpdateInput = zProjectExpenseUpdateFields.refine(
+  validProjectExpenseUpdateInput,
+  PROJECT_EXPENSE_UPDATE_ISSUE,
+);
+export type ProjectExpenseUpdateInput = z.infer<typeof zProjectExpenseUpdateInput>;
+
+export const zProjectExpenseMutateResult = z.object({
+  expense: zProjectExpense,
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseMutateResult = z.infer<typeof zProjectExpenseMutateResult>;
+
+export const zProjectExpenseDeleteInput = z.strictObject({
+  projectId: zId,
+  expenseId: zId,
+});
+export type ProjectExpenseDeleteInput = z.infer<typeof zProjectExpenseDeleteInput>;
+
+export const zProjectExpenseDeleteResult = z.object({
+  deleted: z.boolean(),
+  expenseId: zId,
+  projectId: zId,
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseDeleteResult = z.infer<typeof zProjectExpenseDeleteResult>;

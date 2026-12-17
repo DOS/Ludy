@@ -14,6 +14,7 @@ import {
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectHealthStatus,
+  type ProjectMarginSummary,
   type ProjectMilestoneStatus,
   type ProjectPortfolioBriefCounts,
   type ProjectPortfolioBriefOverloadedMember,
@@ -29,10 +30,16 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  computeProjectMetaFieldRollups,
+  loadOrgMetaFields,
+  loadProjectMetaFieldValuesMap,
+} from './meta-fields.ts';
+import {
   READERS,
   canManageProject,
   canWriteProject,
   loadProjectBudgetSummariesBatch,
+  loadProjectMarginSummariesBatch,
   memberProfilesMap,
   ownerDisplayName,
   userOf,
@@ -85,6 +92,7 @@ async function loadPortfolioOverviewData(
   const userId = userOf(ctx.actor);
   const canWrite = ctx.role !== null && ctx.role !== 'viewer';
 
+    const metaFields = await loadOrgMetaFields(ctx.trx, ctx.orgId, false);
     const emptyResult = (owners: ProjectPortfolioOwnerOption[] = []): ProjectPortfolioOverviewResult => ({
       asOfDate,
       projects: [],
@@ -100,6 +108,8 @@ async function loadPortfolioOverviewData(
         completedTasks: 0,
         overdueTasks: 0,
       },
+      metaFields,
+      metaFieldRollups: [],
       canWrite,
       truncated: false,
     });
@@ -139,6 +149,7 @@ async function loadPortfolioOverviewData(
         'p.budget_amount',
         'p.budget_currency',
         'p.budget_hours',
+        'p.default_hourly_cost_rate',
         'p.updated_at',
       ])
       .where('p.org_id', '=', ctx.orgId)
@@ -192,7 +203,7 @@ async function loadPortfolioOverviewData(
 
     const projectIds = page.map((r) => r.id);
 
-    const [taskStatsRes, milestoneRows, budgetMap, workloadRes] = await Promise.all([
+    const [taskStatsRes, milestoneRows, budgetMap, marginMap, workloadRes, metaValuesByProject] = await Promise.all([
       // Batched task counts & derived task schedule bounds under caller le_scope RLS.
       sql<{
         project_id: string;
@@ -258,6 +269,21 @@ async function loadPortfolioOverviewData(
           budget_hours: r.budget_hours,
         })),
       ),
+      // Batched decimal.js cost & margin summaries (only for managers who can read internal costs).
+      (() => {
+        const manageable = page.filter((r) => canManageProject(ctx.role, userId, r.owner_user_id));
+        if (manageable.length === 0) return Promise.resolve(new Map<string, ProjectMarginSummary>());
+        return loadProjectMarginSummariesBatch(
+          ctx.trx,
+          ctx.orgId,
+          manageable.map((r) => ({
+            id: r.id,
+            budget_amount: r.budget_amount,
+            budget_currency: r.budget_currency as ProjectBudgetCurrency,
+            default_hourly_cost_rate: r.default_hourly_cost_rate,
+          })),
+        );
+      })(),
       // Batched member workload across caller-visible projects only.
       sql<{
         user_id: string;
@@ -287,6 +313,7 @@ async function loadPortfolioOverviewData(
         GROUP BY pos.holder_user_id
         ORDER BY overdue_task_count DESC, active_task_count DESC, pos.holder_user_id ASC
         LIMIT ${WORKLOAD_SUMMARY_LIMIT}`.execute(ctx.trx),
+      loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, projectIds),
     ]);
 
     const workloadUserIds = workloadRes.rows.map((r) => r.user_id);
@@ -350,6 +377,7 @@ async function loadPortfolioOverviewData(
       overdueTasksSum += overdueTasks;
 
       const status = r.status as ProjectStatus;
+      const canManage = canManageProject(ctx.role, userId, r.owner_user_id);
 
       return {
         id: r.id,
@@ -371,7 +399,9 @@ async function loadPortfolioOverviewData(
         completionPct,
         milestones: milestonesByProject.get(r.id) ?? [],
         budgetSummary: budgetMap.get(r.id) ?? null,
-        canManage: canManageProject(ctx.role, userId, r.owner_user_id),
+        marginSummary: canManage ? (marginMap.get(r.id) ?? null) : null,
+        metaFieldValues: metaValuesByProject.get(r.id) ?? [],
+        canManage,
         canWrite: canWriteProject(ctx.role, status),
         updatedAt: new Date(r.updated_at).toISOString(),
       };
@@ -415,6 +445,8 @@ async function loadPortfolioOverviewData(
         completedTasks: completedTasksSum,
         overdueTasks: overdueTasksSum,
       },
+      metaFields,
+      metaFieldRollups: computeProjectMetaFieldRollups(metaFields, metaValuesByProject),
       canWrite,
       truncated,
     };

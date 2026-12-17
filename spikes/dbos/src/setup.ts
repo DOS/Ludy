@@ -57,7 +57,7 @@ export async function setup(files: string[]): Promise<void> {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
   // Also drops the schema experiment's databases, so the roles below have no objects left anywhere.
-  const { rows: dbs } = await admin.query<{ datname: string }>(`SELECT datname FROM pg_database WHERE datname = $1 OR datname LIKE $1 || '\_%'`, [DB_NAME]);
+  const { rows: dbs } = await admin.query<{ datname: string }>(`SELECT datname FROM pg_database WHERE datname = $1 OR datname LIKE $1 || '_%'`, [DB_NAME]);
   for (const { datname } of dbs) await admin.query(`DROP DATABASE IF EXISTS "${datname}" WITH (FORCE)`);
   for (const role of ['spike_runner', 'spike_migrate']) {
     await admin.query(`DROP ROLE IF EXISTS ${role}`);

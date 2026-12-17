@@ -33,6 +33,7 @@ import {
   zProjectPortalUpdateDeleteInput,
   zProjectPortalUpdatePublishInput,
   zProjectPortalUpdateSaveDraftInput,
+  type ProjectBudgetStatus,
   type ProjectPortalFeedbackConvertToTaskResult,
   type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackListResult,
@@ -69,6 +70,7 @@ import {
   canWriteProject,
   descriptionOf,
   loadProject,
+  loadProjectBudgetSummary,
   memberProfilesMap,
   taskNotFound,
   userOf,
@@ -1296,12 +1298,21 @@ export const projectPortalTaskReorder = defineCommand({
   },
 });
 
+export interface ProjectPortalStatusDraftBudgetHealth {
+  burnPct: string | null;
+  hoursBurnPct: string | null;
+  budgetHours: string | null;
+  hoursUsed: string;
+  status: ProjectBudgetStatus;
+}
+
 export interface ProjectPortalStatusDraftSource {
   portalLabel: string;
   projectName: string;
   todayVn: string;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
+  budgetHealth?: ProjectPortalStatusDraftBudgetHealth;
   tasks: Array<{
     id: string;
     title: string;
@@ -1814,7 +1825,7 @@ export const projectPortalStatusDraftSource = defineQuery({
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
 
-    const [meta, taskRowsRes, feedbackRowsRes] = await Promise.all([
+    const [meta, taskRowsRes, feedbackRowsRes, budgetSummary] = await Promise.all([
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
       sql<{
         id: string;
@@ -1897,7 +1908,19 @@ export const projectPortalStatusDraftSource = defineQuery({
           AND pf.project_id = ${link.project_id}::uuid
         ORDER BY pf.created_at DESC, pf.id DESC
         LIMIT 20`.execute(ctx.trx),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
     ]);
+
+    // Client-safe budget progress only (% and hours when hasBudget): never load or expose internal cost/margin fields.
+    const budgetHealth: ProjectPortalStatusDraftBudgetHealth | undefined = budgetSummary.hasBudget
+      ? {
+          burnPct: budgetSummary.burnPct,
+          hoursBurnPct: budgetSummary.hoursBurnPct,
+          budgetHours: budgetSummary.budgetHours,
+          hoursUsed: budgetSummary.hoursUsed,
+          status: budgetSummary.status,
+        }
+      : undefined;
 
     return {
       portalLabel: link.label,
@@ -1905,6 +1928,7 @@ export const projectPortalStatusDraftSource = defineQuery({
       todayVn: meta.todayVn,
       aiStopped: meta.aiStopped,
       aiBudgetSpent: meta.aiBudgetSpent,
+      ...(budgetHealth ? { budgetHealth } : {}),
       tasks: taskRowsRes.rows.flatMap((r) => {
         if (!r.title || !r.title.trim()) return [];
         const refObj =

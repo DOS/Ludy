@@ -311,7 +311,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(allTab?.getAttribute('tabindex')).toBe('0');
     expect(slaTab?.getAttribute('aria-selected')).toBe('false');
     expect(slaTab?.getAttribute('tabindex')).toBe('-1');
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(16);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowRight moves from 'all' -> 'sla_alerts' and moves focus + roving tabIndex
     await pressKey(allTab, 'ArrowRight');
@@ -319,7 +319,8 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(slaTab?.getAttribute('tabindex')).toBe('0');
     expect(allTab?.getAttribute('tabindex')).toBe('-1');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(slaTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(5);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(6);
+    expect(byTestId(container, 'automation-template-card-budget_threshold_alert')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-overdue_2d_escalate')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-due_soon_2d_high_priority_remind')).not.toBeNull();
     expect(byTestId(container, 'automation-template-card-urgent_unassigned_alert')).not.toBeNull();
@@ -343,7 +344,7 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     await pressKey(gitTab, 'Home');
     expect(allTab?.getAttribute('aria-selected')).toBe('true');
     expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(allTab);
-    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(16);
+    expect(allByTestIdPrefix(container, 'automation-template-card-')).toHaveLength(17);
 
     // ArrowLeft from 'all' wraps around to 'software_git'
     await pressKey(allTab, 'ArrowLeft');
@@ -548,5 +549,42 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     const installPayload = apiState.ruleCreateMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(installPayload.triggerEvent).toBe('task.due_soon');
     expect(installPayload.triggerConfig).toEqual({ daysBefore: 2 });
+  });
+
+  it('keeps budget_threshold_alert starter template manager-private by default and shows visibility note when create_task is opted into (#9584)', async () => {
+    const container = await mountStudio('vi');
+
+    // 1-click install sends manager-private notify_member (project_owner) only (no create_task)
+    await clickNode(byTestId(container, 'automation-template-install-budget_threshold_alert'));
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(1);
+    const installedPayload = apiState.ruleCreateMock.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(installedPayload.triggerEvent).toBe('budget.threshold_crossed');
+    expect(installedPayload.conditions).toEqual([]);
+    expect(installedPayload.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    // Customize loads only notify_member into builder without create_task or visibility warning
+    await clickNode(byTestId(container, 'automation-template-load-budget_threshold_alert'));
+    const triggerSelect = byTestId(container, 'automations-rule-trigger-select');
+    expect(triggerSelect?.options.find((opt) => opt.value === 'budget.threshold_crossed')?.selected).toBe(true);
+    expect(byTestId(container, 'automations-rule-action-select-1')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')).toBeNull();
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+
+    // Manager can still explicitly opt into create_task and sees the board-visibility note
+    const actionSelect = byTestId(container, 'automations-rule-action-select');
+    await selectOption(actionSelect, 'create_task');
+    const taskTitleInput = byTestId(container, 'automation-create-task-title-0');
+    expect(taskTitleInput).not.toBeNull();
+    const visibilityNote = byTestId(container, 'automation-budget-create-task-note-0');
+    expect(visibilityNote).not.toBeNull();
+    expect(visibilityNote?.textContent).toContain('hiển thị với mọi thành viên');
+    const noteId = visibilityNote?.getAttribute('id');
+    expect(noteId).toBeTruthy();
+    expect(taskTitleInput?.getAttribute('aria-describedby')).toBe(noteId);
+
+    // Switching trigger away from budget.threshold_crossed hides the budget-specific visibility note
+    await selectOption(triggerSelect, 'milestone.completed');
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')?.getAttribute('aria-describedby')).toBeNull();
   });
 });

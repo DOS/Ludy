@@ -26,6 +26,7 @@ import {
   type HrApprovalDelegationView,
   type HrApprovalHubKind,
   type HrApprovalInboxItem,
+  type HrApprovalManagedEntity,
   type HrApprovalMemberOption,
   type HrApprovalTriageAiState,
   type HrApprovalsBatchDecide,
@@ -36,7 +37,7 @@ import {
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { memberLabel, resolveEntity, userOf } from './employees.ts';
+import { assertLegalEntityAllowed, memberLabel, resolveEntity, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -172,8 +173,12 @@ interface CallerApprovalScope {
   soleOwner: boolean;
   callerEmployeeId: string | null;
   managedDeptIds: Set<string>;
-  delegatedDeptMap: Map<string, { delegatorUserId: string; delegatorName: string }>;
+  delegatedDeptMap: Map<string, { delegatorUserId: string; delegatorName: string; legalEntityId: string }>;
   activeDelegationsAsDelegate: HrApprovalDelegationView[];
+}
+
+function approvalDelegationScopeKey(delegatorUserId: string, legalEntityId: string): string {
+  return `${delegatorUserId}:${legalEntityId}`;
 }
 
 async function resolveCallerApprovalScope(
@@ -194,30 +199,34 @@ async function resolveCallerApprovalScope(
     loadActiveDelegationsForDelegate(trx, orgId, callerUserId, todayVn),
     trx
       .selectFrom('ludy_hr.department')
-      .select(['id', 'manager_user_id', 'archived_at'])
+      .select(['id', 'legal_entity_id', 'manager_user_id', 'archived_at'])
       .where('org_id', '=', orgId)
       .where('archived_at', 'is', null)
       .execute(),
   ]);
 
   const managedDeptIds = new Set<string>();
-  const delegationByDelegator = new Map<string, HrApprovalDelegationView>();
+  const delegationByScope = new Map<string, HrApprovalDelegationView>();
   for (const d of activeDelegationsAsDelegate) {
-    if (!delegationByDelegator.has(d.delegatorUserId)) {
-      delegationByDelegator.set(d.delegatorUserId, d);
+    const scopeKey = approvalDelegationScopeKey(d.delegatorUserId, d.legalEntityId);
+    if (!delegationByScope.has(scopeKey)) {
+      delegationByScope.set(scopeKey, d);
     }
   }
 
-  const delegatedDeptMap = new Map<string, { delegatorUserId: string; delegatorName: string }>();
+  const delegatedDeptMap = new Map<string, { delegatorUserId: string; delegatorName: string; legalEntityId: string }>();
   for (const dept of orgDepts) {
     if (dept.manager_user_id === callerUserId) {
       managedDeptIds.add(dept.id);
-    } else if (dept.manager_user_id && delegationByDelegator.has(dept.manager_user_id)) {
-      const del = delegationByDelegator.get(dept.manager_user_id)!;
-      delegatedDeptMap.set(dept.id, {
-        delegatorUserId: del.delegatorUserId,
-        delegatorName: del.delegatorName,
-      });
+    } else if (dept.manager_user_id) {
+      const del = delegationByScope.get(approvalDelegationScopeKey(dept.manager_user_id, dept.legal_entity_id));
+      if (del && del.legalEntityId === dept.legal_entity_id) {
+        delegatedDeptMap.set(dept.id, {
+          delegatorUserId: del.delegatorUserId,
+          delegatorName: del.delegatorName,
+          legalEntityId: dept.legal_entity_id,
+        });
+      }
     }
   }
 
@@ -236,13 +245,14 @@ async function resolveCallerApprovalScope(
 function l1DeptMeta(
   scope: CallerApprovalScope,
   departmentId: string | null,
+  legalEntityId?: string,
 ): { authorizedL1: boolean; viaDelegation: boolean; delegatorUserId: string | null; delegatorName: string | null } {
   if (departmentId !== null) {
     if (scope.managedDeptIds.has(departmentId)) {
       return { authorizedL1: true, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     }
     const del = scope.delegatedDeptMap.get(departmentId);
-    if (del) {
+    if (del && (legalEntityId === undefined || del.legalEntityId === legalEntityId)) {
       return {
         authorizedL1: true,
         viaDelegation: true,
@@ -662,7 +672,7 @@ async function computeInboxPayload(
   for (const r of leaveRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -695,7 +705,7 @@ async function computeInboxPayload(
   for (const r of otRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags = [...(otEvalMap.get(r.id) ?? [])];
@@ -726,7 +736,7 @@ async function computeInboxPayload(
   for (const r of correctionRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending' || r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -759,7 +769,7 @@ async function computeInboxPayload(
     const reqName = swapEmpNameMap.get(r.requester_employee_id);
     const tgtName = swapEmpNameMap.get(r.target_employee_id);
     if (!reqName || !tgtName) continue;
-    const meta = l1DeptMeta(scope, r.department_id);
+    const meta = l1DeptMeta(scope, r.department_id, r.legal_entity_id);
     const selfSwap =
       (scope.callerEmployeeId === r.requester_employee_id || scope.callerEmployeeId === r.target_employee_id) &&
       !scope.soleOwner;
@@ -792,7 +802,7 @@ async function computeInboxPayload(
   for (const r of tripRows) {
     if (!r.employee_name) continue;
     const isL1 = r.status === 'pending_l1';
-    const meta = isL1 ? l1DeptMeta(scope, r.department_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
+    const meta = isL1 ? l1DeptMeta(scope, r.department_id, r.legal_entity_id) : { authorizedL1: scope.isAdmin, viaDelegation: false, delegatorUserId: null, delegatorName: null };
     const canApprove = (isL1 ? meta.authorizedL1 : scope.isAdmin) && !isSelfBlocked(scope, r.employee_id);
     if (!isInboxItemVisible(scope, isL1, meta.authorizedL1)) continue;
     const flags: string[] = [];
@@ -978,15 +988,15 @@ export const approvalsBatchDecide = defineCommand({
       if (item.kind === 'leave_request') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.leave_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_LEAVE_REQUEST_NOT_FOUND', 404, 'Không tìm thấy đơn xin nghỉ phép này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
-        const viaDelegation = parsed.decision === 'approve' ? row.status === 'pending_l1' && meta.viaDelegation : row.status === 'pending_l1' && meta.viaDelegation;
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
+        const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {
             const res = await ctx.run<{ status: string }>('hr.leave_request.approve_l1', { requestId: row.id, ...noteArg });
@@ -1003,14 +1013,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'overtime_request') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.overtime_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_OVERTIME_NOT_FOUND', 404, 'Không tìm thấy đơn xin làm thêm giờ này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {
@@ -1028,7 +1038,7 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'attendance_correction') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.attendance_correction_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
@@ -1036,7 +1046,7 @@ export const approvalsBatchDecide = defineCommand({
           throw new DomainError('HR_ATTENDANCE_CORRECTION_NOT_FOUND', 404, 'Không tìm thấy đơn giải trình công này');
         }
         const isL1 = row.status === 'pending' || row.status === 'pending_l1';
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = isL1 && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (isL1) {
@@ -1054,14 +1064,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'shift_swap') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.shift_swap_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy yêu cầu đổi ca');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = meta.viaDelegation;
         const cmd = parsed.decision === 'approve' ? 'hr.shift_swap.approve' : 'hr.shift_swap.reject';
         const res = await ctx.run<{ status: string }>(cmd, { swapId: row.id, ...decisionNoteArg });
@@ -1070,14 +1080,14 @@ export const approvalsBatchDecide = defineCommand({
       } else if (item.kind === 'business_trip') {
         const row = await ctx.trx
           .selectFrom('ludy_hr.business_trip_request')
-          .select(['id', 'department_id', 'status'])
+          .select(['id', 'legal_entity_id', 'department_id', 'status'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', item.id)
           .executeTakeFirst();
         if (!row) {
           throw new DomainError('HR_BUSINESS_TRIP_NOT_FOUND', 404, 'Không tìm thấy đơn công tác này');
         }
-        const meta = l1DeptMeta(scope, row.department_id);
+        const meta = l1DeptMeta(scope, row.department_id, row.legal_entity_id);
         const viaDelegation = row.status === 'pending_l1' && meta.viaDelegation;
         if (parsed.decision === 'approve') {
           if (row.status === 'pending_l1') {
@@ -1132,7 +1142,7 @@ export const approvalDelegationList = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrApprovalDelegationList): Promise<HrApprovalDelegationListResult> => {
     const parsed = zHrApprovalDelegationList.parse(input);
-    userOf(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const todayVn = vietnamToday(new Date());
 
     let q = ctx.trx
@@ -1160,13 +1170,27 @@ export const approvalDelegationList = defineQuery({
       q = q.where('status', '=', parsed.status);
     }
 
-    const [rows, members] = await Promise.all([
+    const [rows, members, managedEntityRows] = await Promise.all([
       q.execute(),
       ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
         .select(['user_id', 'role'])
         .where('org_id', '=', ctx.orgId)
         .where('role', 'in', ['owner', 'admin', 'member'])
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.department as d')
+        .innerJoin('ludy_kernel.legal_entity as le', (j) =>
+          j.onRef('le.org_id', '=', 'd.org_id').onRef('le.id', '=', 'd.legal_entity_id'),
+        )
+        .select(['le.id', 'le.name', 'le.is_default'])
+        .distinct()
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.manager_user_id', '=', callerUserId)
+        .where('d.archived_at', 'is', null)
+        .orderBy('le.is_default', 'desc')
+        .orderBy('le.name', 'asc')
+        .orderBy('le.id', 'asc')
         .execute(),
     ]);
 
@@ -1181,7 +1205,11 @@ export const approvalDelegationList = defineQuery({
       .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
     const items = await hydrateDelegationViews(ctx.trx, rows as RawDelegationRow[], todayVn);
-    return { todayVn, items, memberOptions };
+    const managedEntities: HrApprovalManagedEntity[] = managedEntityRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+    }));
+    return { todayVn, items, memberOptions, managedEntities };
   },
 });
 
@@ -1224,18 +1252,17 @@ export const approvalDelegationCreate = defineCommand({
       throw new DomainError('HR_APPROVAL_DELEGATION_SELF', 422, 'Không thể ủy quyền duyệt đơn cho chính mình');
     }
 
-    if (!isAdmin) {
-      const managed = await ctx.trx
-        .selectFrom('ludy_hr.department')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('manager_user_id', '=', callerUserId)
-        .where('archived_at', 'is', null)
-        .limit(1)
-        .executeTakeFirst();
-      if (!managed) {
-        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới tạo được ủy quyền duyệt đơn');
-      }
+    const managedDepts = await ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('manager_user_id', '=', delegatorUserId)
+      .where('archived_at', 'is', null)
+      .orderBy('id', 'asc')
+      .execute();
+
+    if (!isAdmin && managedDepts.length === 0) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên mới tạo được ủy quyền duyệt đơn');
     }
 
     const activeMembers = await ctx.trx
@@ -1256,10 +1283,47 @@ export const approvalDelegationCreate = defineCommand({
       );
     }
 
+    const managedEntityIds = [...new Set(managedDepts.map((d) => d.legal_entity_id))];
+    let legalEntityId: string;
+    if (parsed.legalEntityId !== undefined) {
+      legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+      // Members must manage at least one department (guarded above), and any delegator with
+      // managed departments must scope delegations to an entity they manage; 0-dept admins can
+      // still pass an allowed entity (such as activeEntityId in /hr/attendance).
+      if (managedEntityIds.length > 0 && !managedEntityIds.includes(legalEntityId)) {
+        if (isAdmin) {
+          throw new DomainError(
+            'HR_APPROVAL_DELEGATION_ENTITY_UNMANAGED',
+            422,
+            'Người ủy quyền không quản lý phòng ban nào thuộc pháp nhân này',
+          );
+        }
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Người ủy quyền không quản lý phòng ban nào thuộc pháp nhân này',
+        );
+      }
+    } else if (managedEntityIds.length === 1) {
+      legalEntityId = managedEntityIds[0]!;
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    } else if (managedEntityIds.length > 1) {
+      throw new DomainError(
+        'HR_APPROVAL_DELEGATION_LEGAL_ENTITY_REQUIRED',
+        422,
+        'Người quản lý phụ trách nhiều pháp nhân, vui lòng chọn pháp nhân cho ủy quyền này',
+      );
+    } else {
+      legalEntityId = await resolveEntity(ctx, undefined);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    }
+
     const overlapping = await ctx.trx
       .selectFrom('ludy_hr.approval_delegation')
       .select('id')
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
       .where('delegator_user_id', '=', delegatorUserId)
       .where('delegate_user_id', '=', parsed.delegateUserId)
       .where('status', '=', 'active')
@@ -1274,17 +1338,6 @@ export const approvalDelegationCreate = defineCommand({
         'Đã tồn tại ủy quyền đang hoạt động trùng khoảng thời gian này',
       );
     }
-
-    const managedDept = await ctx.trx
-      .selectFrom('ludy_hr.department')
-      .select('legal_entity_id')
-      .where('org_id', '=', ctx.orgId)
-      .where('manager_user_id', '=', delegatorUserId)
-      .where('archived_at', 'is', null)
-      .orderBy('id', 'asc')
-      .limit(1)
-      .executeTakeFirst();
-    const legalEntityId = managedDept?.legal_entity_id ?? (await resolveEntity(ctx, undefined));
 
     const inserted = (await ctx.trx
       .insertInto('ludy_hr.approval_delegation')
@@ -1320,6 +1373,7 @@ export const approvalDelegationCreate = defineCommand({
 
     ctx.audit({
       delegationId: inserted.id,
+      legalEntityId,
       delegatorUserId,
       delegateUserId: parsed.delegateUserId,
       startsOn: parsed.startsOn,

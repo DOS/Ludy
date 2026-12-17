@@ -158,8 +158,7 @@ const PENDING_TABLES = new Set<string>([
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
-  // #9550 (Step 0): CRM manual meeting, call, and note activity log (deal_id nullable, REVOKE DELETE soft-deleted via deleted_at, column-level GRANT UPDATE, RESTRICTIVE insert/update). Lands before its migration.
-  'ludy_crm.activity_log',
+  // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
   // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
@@ -184,8 +183,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
-  'ludy_finance.document_request',
-  'ludy_finance.document_request_item',
+  // 'ludy_finance.document_request',
+  // 'ludy_finance.document_request_item',
   // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
@@ -236,11 +235,8 @@ const PENDING_TABLES = new Set<string>([
   // #8340 (Wave 17D Slice 2): ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark graduated to active RLS checks.
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
-  // #9539 Step 0 (Wave 25 Slice 1; Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed. Lands before its table.
-  'ludy_projects.project_expense',
-  // #9476 (Wave 24 Slice 1, Step 0; Refs #9475): org-wide project meta field definitions and per-project typed values. Land before their tables.
-  'ludy_projects.project_meta_field',
-  'ludy_projects.project_meta_field_value',
+  // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
+  // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -8303,7 +8299,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; lands in PENDING_TABLES before its migration.
+  // Projects Wave 25 Slice 1 (#9539, Refs #9538): per-project non-labor expenses under #2604 project_visibility + user/system read + project_owner_write_allowed; Step 0 (#9544) graduated to active RLS checks.
   'ludy_projects.project_expense': {
     update: { set: 'note = note', blindSet: "note = 'RLS matrix expense'" },
     make: (o) => {
@@ -8411,12 +8407,12 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 24 Slice 1 (#9476, Refs #9475): org-wide project metadata field definitions (owner/admin write, user/system read); lands in PENDING_TABLES before its migration.
+  // Wave 24 Slice 1 (#9476, Refs #9475): org-wide project metadata field definitions (owner/admin write, user/system read); Step 0 (#9484) graduated to active RLS checks.
   'ludy_projects.project_meta_field': {
     update: { set: 'position = position', blindSet: 'position = 1' },
     make: (o) => ({ row: projectsMetaFieldRow(o) }),
   },
-  // Wave 24 Slice 1 (#9476, Refs #9475): per-project typed metadata field values under #2604 project_visibility + project_owner_write_allowed; lands in PENDING_TABLES before its migration.
+  // Wave 24 Slice 1 (#9476, Refs #9475): per-project typed metadata field values under #2604 project_visibility + project_owner_write_allowed; Step 0 (#9484) graduated to active RLS checks.
   'ludy_projects.project_meta_field_value': {
     update: { set: 'value_text = value_text', blindSet: "value_text = 'RLS matrix value'" },
     make: (o) => {

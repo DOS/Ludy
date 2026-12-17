@@ -39,7 +39,7 @@ export class CookieJar {
  * @param {{ method?: string, headers?: Record<string, string>, body?: string, jar?: CookieJar }} [options]
  */
 export async function request(url, options = {}) {
-  const headers = { ...(options.headers ?? {}) };
+  const headers = { ...options.headers };
   if (options.jar) {
     const cookie = options.jar.headerFor(url);
     if (cookie) headers['cookie'] = cookie;

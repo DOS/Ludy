@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { datesBlockSave } from '../src/components/date-input.tsx';
 
 const source = (name: string) => readFileSync(new URL(`../src/routes/${name}`, import.meta.url), 'utf8');
+const peekSheetSource = () =>
+  readFileSync(new URL('../src/components/hr/hr-employee-peek-sheet.tsx', import.meta.url), 'utf8');
 const FILES = ['hr-employees.tsx', 'hr-recruiting.tsx', 'hr-my.tsx'] as const;
 
 describe('HR date fields use the shared DateInput (#7469)', () => {
@@ -14,15 +16,21 @@ describe('HR date fields use the shared DateInput (#7469)', () => {
     expect(text).toContain("from '../components/date-input.tsx'");
   });
 
+  it('hr-employee-peek-sheet.tsx uses the shared DateInput with zero native date inputs', () => {
+    const text = peekSheetSource();
+    expect(text).not.toMatch(/type=["']date["']/);
+    expect(text).toContain("from '../date-input.tsx'");
+  });
+
   it('keeps the test ids and the bounds the native fields had', () => {
-    const employees = source('hr-employees.tsx');
+    const employees = `${source('hr-employees.tsx')}\n${peekSheetSource()}`;
     expect(employees).toMatch(/<DateInput[^>]*id="hr-edit-birth"|<DateInput\s+id="hr-edit-birth"/);
     expect(employees).toMatch(/min="1900-01-01"\s+max=\{vietnamToday\(\)\}/);
     expect(source('hr-my.tsx')).toMatch(/<DateInput\s+id="hr-my-end-on"[\s\S]*?min=\{startOn\}/);
   });
 
   it('the saves of the noValidate forms and of the button blocks stop on a half-typed date', () => {
-    const employees = source('hr-employees.tsx');
+    const employees = `${source('hr-employees.tsx')}\n${peekSheetSource()}`;
     // The edit and add forms are noValidate, so their submit asks.
     expect(employees.match(/hasInvalidDate\(event\.currentTarget\)/g)).toHaveLength(2);
     // The button saves (terms, dependent, end of employment) sit in a marked block and ask through datesBlockSave.

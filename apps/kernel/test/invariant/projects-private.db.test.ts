@@ -577,11 +577,13 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_comms_thread',
           'project_custom_field',
           'project_cycle',
+          'project_expense',
           'project_goal_link',
           'project_intake_form',
           'project_issue_template',
           'project_label',
           'project_member',
+          'project_meta_field_value',
           'project_milestone',
           'project_saved_view',
           'project_task',
@@ -949,6 +951,46 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         await attemptSql(
           actor,
           `DELETE FROM ludy_projects.project_task_field_value WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insMetaFieldValue = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_meta_field_value (org_id, project_id, field_id, value_text) VALUES ($1, $2, $3, 'Hijack meta value')`,
+        [orgId, privateProjectId, randomUUID()],
+      );
+      expect(insMetaFieldValue).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_meta_field_value SET value_text = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_meta_field_value WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insProjectExpense = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_expense (org_id, project_id, category, title, incurred_on, amount, currency, created_by) VALUES ($1, $2, 'other', 'Hijack expense', '2026-12-01', 100000, 'VND', $3)`,
+        [orgId, privateProjectId, targetUid],
+      );
+      expect(insProjectExpense).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_expense SET note = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_expense WHERE org_id = $1 AND project_id = $2`,
           [orgId, privateProjectId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });

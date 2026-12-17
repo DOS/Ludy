@@ -41,6 +41,14 @@ import {
   type ProjectBudgetHealthInputsSource,
 } from './budget-health.ts';
 import {
+  projectExpenseCommands,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseQueries,
+  projectExpenseUpdate,
+} from './expenses.ts';
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -378,6 +386,18 @@ import {
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
 } from './custom-fields.ts';
+import {
+  projectMetaFieldArchive,
+  projectMetaFieldCommands,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldQueries,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
+} from './meta-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
   projectColumnCreate,
@@ -590,6 +610,14 @@ export {
   projectTaskSetCustomField,
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
+  projectMetaFieldArchive,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
   projectCommsAiDigestSource,
   type ProjectCommsAiDigestSource,
   projectCommsAttachmentCreate,
@@ -670,6 +698,10 @@ export {
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
   projectBudgetRetainerRollover,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseUpdate,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -722,6 +754,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCycleCommands,
   ...projectLabelCommands,
   ...projectCustomFieldCommands,
+  ...projectMetaFieldCommands,
   ...projectCommsCommands,
   ...projectSavedViewCommands,
   ...projectBulkCommands,
@@ -746,6 +779,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
+  ...projectExpenseCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -775,6 +809,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCycleQueries,
   ...projectLabelQueries,
   ...projectCustomFieldQueries,
+  ...projectMetaFieldQueries,
   ...projectCommsQueries,
   ...projectSavedViewQueries,
   ...projectGoalQueries,
@@ -799,4 +834,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
+  ...projectExpenseQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
