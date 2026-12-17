@@ -1288,10 +1288,20 @@ export const approvalDelegationCreate = defineCommand({
     if (parsed.legalEntityId !== undefined) {
       legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
       await assertLegalEntityAllowed(ctx, legalEntityId);
-      if (!managedEntityIds.includes(legalEntityId)) {
+      // Members must manage at least one department (guarded above), and any delegator with
+      // managed departments must scope delegations to an entity they manage; 0-dept admins can
+      // still pass an allowed entity (such as activeEntityId in /hr/attendance).
+      if (managedEntityIds.length > 0 && !managedEntityIds.includes(legalEntityId)) {
+        if (isAdmin) {
+          throw new DomainError(
+            'HR_APPROVAL_DELEGATION_ENTITY_UNMANAGED',
+            422,
+            'Người ủy quyền không quản lý phòng ban nào thuộc pháp nhân này',
+          );
+        }
         throw new DomainError(
-          isAdmin ? 'HR_APPROVAL_DELEGATION_ENTITY_UNMANAGED' : 'FORBIDDEN',
-          isAdmin ? 422 : 403,
+          'FORBIDDEN',
+          403,
           'Người ủy quyền không quản lý phòng ban nào thuộc pháp nhân này',
         );
       }

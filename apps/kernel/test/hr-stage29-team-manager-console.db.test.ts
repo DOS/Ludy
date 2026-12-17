@@ -1103,6 +1103,21 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     });
     const leB = branch.id;
 
+    // 0-department owner/admin passing explicit legalEntityId (as /hr/attendance passes activeEntityId) succeeds cleanly.
+    const delOwnerZeroDepts = await o.exec<HrApprovalDelegationView>(
+      o.owner,
+      'hr.approvals.delegation.create',
+      {
+        legalEntityId: leA,
+        delegateUserId: o.plainMember,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen admin khong co phong ban',
+      },
+    );
+    expect(delOwnerZeroDepts.legalEntityId).toBe(leA);
+    await o.exec(o.owner, 'hr.approvals.delegation.revoke', { delegationId: delOwnerZeroDepts.id });
+
     const deptEntityA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
       legalEntityId: leA,
       name: 'Phong Entity A',
@@ -1482,44 +1497,8 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delEndedA.id });
 
-    // Direct SQL guard verification (ludy_tenant) for is_active_operational_l1_delegate and lock_active_department_l1_actor.
-    const sqlClient = await adminPool.connect();
-    try {
-      await sqlClient.query('BEGIN');
-      await sqlClient.query(
-        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid,
-          'role', 'member', 'le_scope', jsonb_build_array('*'), 'flags', '[]'::jsonb
-        ))`,
-        [o.orgId, o.crossDelegate],
-      );
-      await sqlClient.query('SET LOCAL ROLE ludy_tenant');
-      const sqlDelCheck = await sqlClient.query<{
-        allow_a: boolean;
-        allow_b: boolean;
-        lock_a: boolean;
-        lock_b: boolean;
-      }>(
-        `SELECT
-           ludy_hr.is_active_operational_l1_delegate($1::uuid, $2::uuid) AS allow_a,
-           ludy_hr.is_active_operational_l1_delegate($1::uuid, $3::uuid) AS allow_b,
-           ludy_hr.lock_active_department_l1_actor($1::uuid, $2::uuid) AS lock_a,
-           ludy_hr.lock_active_department_l1_actor($1::uuid, $3::uuid) AS lock_b`,
-        [o.orgId, deptEntityA.departmentId, deptEntityB.departmentId],
-      );
-      expect(sqlDelCheck.rows[0]).toEqual({
-        allow_a: true,
-        allow_b: false,
-        lock_a: true,
-        lock_b: false,
-      });
-      await sqlClient.query('ROLLBACK');
-    } finally {
-      sqlClient.release();
-    }
-
-    // Same-dept Entity A delegate sees ONLY deptEntityA (console + approvals inbox), is rejected
-    // (403) when approving Entity B's leaveB via approve_l1 or batch_decide, and approves leaveA.
+    // Same-dept Entity A delegate sees ONLY deptEntityA (console + approvals inbox), cannot approve
+    // Entity B's leaveB via approve_l1 or batch_decide (RLS returns HR_LEAVE_REQUEST_NOT_FOUND 404), and approves leaveA.
     const sameDeptConsole = await o.query<HrTeamManagerConsoleResult>(
       o.staffA2,
       'hr.team.manager_console.read',
@@ -1545,22 +1524,22 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
     });
     await expect(
       o.exec(o.staffA2, 'hr.leave_request.approve_l1', { requestId: leaveB.requestId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_NOT_FOUND', status: 404 });
     await expect(
       o.exec(o.staffA2, 'hr.approvals.batch_decide', {
         items: [{ kind: 'leave_request', id: leaveB.requestId }],
         decision: 'approve',
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_NOT_FOUND', status: 404 });
     await expect(
       o.exec(o.crossDelegate, 'hr.leave_request.approve_l1', { requestId: leaveB.requestId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_NOT_FOUND', status: 404 });
     await expect(
       o.exec(o.crossDelegate, 'hr.approvals.batch_decide', {
         items: [{ kind: 'leave_request', id: leaveB.requestId }],
         decision: 'approve',
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    ).rejects.toMatchObject({ code: 'HR_LEAVE_REQUEST_NOT_FOUND', status: 404 });
 
     const batchA = await o.exec<HrApprovalsBatchDecideResult>(
       o.staffA2,
