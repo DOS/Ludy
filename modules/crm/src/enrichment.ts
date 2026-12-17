@@ -114,7 +114,7 @@ function domainOfWebsite(website: string | null): string | null {
   }
 }
 
-function truncateSourceLabel(raw: string): string {
+export function truncateSourceLabel(raw: string): string {
   const cleaned = cleanOneLine(raw, ENRICHMENT_SOURCE_LABEL_MAX);
   return cleaned ?? '';
 }

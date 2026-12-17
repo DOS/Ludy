@@ -60,6 +60,14 @@ import {
   zCrmPartyHygieneInput,
   zCrmPartyHygieneOutput,
   zEnrichmentConnectorSummary,
+  zEnrichmentBatchRunGetInput,
+  zEnrichmentBatchRunGetOutput,
+  zEnrichmentBatchRunSummary,
+  zEnrichmentBatchRunsListInput,
+  zEnrichmentBatchRunsListOutput,
+  zEnrichmentBatchScheduleOutput,
+  zEnrichmentBatchScheduleSetRpcInput,
+  zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
 import {
   zHrCandidateEmailDeliveryView,
@@ -1188,6 +1196,11 @@ export const crmContract = {
       list: oc.input(zCrmEnrichmentExternalProposalListInput).output(zCrmEnrichmentExternalProposalListOutput),
       decide: oc.input(zCrmEnrichmentExternalProposalDecideInput).output(zCrmEnrichmentExternalProposalDecideOutput),
     },
+    batchScheduleGet: oc.input(z.strictObject({})).output(zEnrichmentBatchScheduleOutput),
+    batchScheduleSet: oc.input(zEnrichmentBatchScheduleSetRpcInput).output(zEnrichmentBatchScheduleOutput),
+    batchRuns: oc.input(zEnrichmentBatchRunsListInput).output(zEnrichmentBatchRunsListOutput),
+    batchRunGet: oc.input(zEnrichmentBatchRunGetInput).output(zEnrichmentBatchRunGetOutput),
+    batchStart: oc.input(zEnrichmentBatchStartRpcInput).output(zEnrichmentBatchRunSummary),
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every

@@ -42,6 +42,10 @@ import type {
   CrmEnrichmentExternalProposalDecideOutput,
   CrmEnrichmentExternalProposalListOutput,
   EnrichmentConnectorSummary,
+  EnrichmentBatchRunGetOutput,
+  EnrichmentBatchRunSummary,
+  EnrichmentBatchRunsListOutput,
+  EnrichmentBatchScheduleOutput,
   McpWakeView,
   MeetingHookView,
   MeetingResearchSourceOutput,
@@ -5393,6 +5397,48 @@ export function createRpcHandler(
             ),
           ),
         },
+        batchScheduleGet: os.crm.enrichment.batchScheduleGet.handler(({ context }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query<EnrichmentBatchScheduleOutput>('crm.enrichment.batch_schedule.get', {}, { actor, orgId }),
+          ),
+        ),
+        batchScheduleSet: os.crm.enrichment.batchScheduleSet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<EnrichmentBatchScheduleOutput>(
+              'crm.enrichment.batch_schedule.set',
+              { cadence: input.cadence },
+              { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
+        batchRuns: os.crm.enrichment.batchRuns.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const out = await runtime.query<EnrichmentBatchRunsListOutput>('crm.enrichment.batch_runs.list', input, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...out, taxLookupEnabled: out.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        batchRunGet: os.crm.enrichment.batchRunGet.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const out = await runtime.query<EnrichmentBatchRunGetOutput>('crm.enrichment.batch_run.get', input, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...out, taxLookupEnabled: out.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        batchStart: os.crm.enrichment.batchStart.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<EnrichmentBatchRunSummary>(
+              'crm.enrichment.batch_scan.start',
+              {
+                limit: input.limit,
+                includeMst: input.includeMst,
+                includeWebsite: input.includeWebsite,
+                triggerKind: 'manual',
+              },
+              { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
       },
       contactImport: {
         stage: os.crm.contactImport.stage.handler(crmCommand('crm.import.stage')),

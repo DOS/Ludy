@@ -159,12 +159,12 @@ const PENDING_TABLES = new Set<string>([
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
+  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, apply_tenant_rls, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE appending tainted mcpResearch). Lands before its migration.
+  'ludy_crm.company_dossier',
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
-  // #9548 Step 0 -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
-  // #9546 (Step 0): CRM batch company enrichment run history and recurring schedule (org_id scoped, REVOKE DELETE, worker/admin write gates). Lands before their tables.
-  'ludy_crm.enrichment_run',
-  'ludy_crm.enrichment_schedule',
+  // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
+  // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, REVOKE DELETE, owner/admin/member write) and monthly/quarterly Sales Revenue Targets (owner/admin write, org/member scope). Land before their tables.
   'ludy_crm.party_profile',
   'ludy_crm.sales_target',
@@ -2222,6 +2222,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #9552 (Step 0): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE for tainted mcpResearch). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.company_dossier': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        source_filename: `deck-${tag()}.pdf`,
+        status: 'ready',
+        created_by_user_id: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
   },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.

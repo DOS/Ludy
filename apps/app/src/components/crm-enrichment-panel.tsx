@@ -52,6 +52,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { CrmEnrichmentConnectorsPanel } from './crm-enrichment-connectors-panel.tsx';
+import { CrmEnrichmentBatchCard } from './crm-enrichment-batch-card.tsx';
 import { isCrmAiEnabled } from './crm-hygiene-badge.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
@@ -1194,6 +1195,11 @@ export function CrmEnrichmentPanel({
           )}
         </CardContent>
       </Card>
+
+      <CrmEnrichmentBatchCard
+        canEdit={canEdit}
+        onApplied={(count) => setStatusNotice(t('appliedNotice', { count: f.number(count) }))}
+      />
 
       <HygieneShieldCard
         canEdit={canEdit}

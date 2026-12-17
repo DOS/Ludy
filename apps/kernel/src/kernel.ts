@@ -92,6 +92,7 @@ import { createExtractClient } from '@ludy/extract-contract';
 import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/kernel-contract';
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
+  TaxLookupLimiter,
   buildKernelCommands,
   createEntitlementsReader,
   kernelManifest,
@@ -1424,6 +1425,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     nativePush: adapters.nativePush ?? null,
     partyTaxLookup: adapters.partyTaxLookup ?? {
       provider: defaultPartyTaxLookupProvider(config),
+      limiter: new TaxLookupLimiter(),
       onQuotaWarning: ({ orgId, provider, usedPercent }) => {
         console.warn(`[tax-lookup] WARNING org=${orgId} provider=${provider} quotaUsedPercent=${usedPercent}`);
       },
@@ -1741,7 +1743,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
         const instance = hostname().slice(0, 50);
-        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker');
+        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'granted');
