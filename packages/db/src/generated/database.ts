@@ -56,6 +56,7 @@ export interface LudyCrmSchema {
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -67,6 +68,7 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
 }
 
@@ -1306,6 +1308,20 @@ export interface CrmPartyAttentionSeenTable {
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.party_profile */
+export interface CrmPartyProfileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  lifecycle_stage: Generated<string>;
+  target_tier: string | null;
+  target_owner_user_id: string | null;
+  target_notes: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.party_zns_consent */
 export interface CrmPartyZnsConsentTable {
   org_id: string;
@@ -1540,6 +1556,23 @@ export interface CrmSalesOrderTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.sales_target */
+export interface CrmSalesTargetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  period_kind: ColumnType<string, string, NotGranted>;
+  period_start: ColumnType<string, string, NotGranted>;
+  period_end: ColumnType<string, string, NotGranted>;
+  scope_kind: ColumnType<string, string, NotGranted>;
+  user_id: ColumnType<string | null, string | null, NotGranted>;
+  target_amount: string;
+  currency: Generated<string>;
+  created_by_user_id: ColumnType<string, string, NotGranted>;
+  updated_by_user_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

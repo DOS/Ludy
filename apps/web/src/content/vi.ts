@@ -294,7 +294,7 @@ export const vi = {
         ]
       },
       {
-        key: 'hr' as const, name: 'Ludy Nhân sự', shortLabel: 'Nhân sự', coworker: N.gm,
+        key: 'hr' as const, name: 'Ludy Nhân sự', shortLabel: 'Nhân sự', coworker: N.finance,
         short: 'Chấm công, duyệt phép, hợp đồng và bảng lương BHXH.',
         bullets: [
           'Quản lý hồ sơ nhân sự, chấm công và duyệt nghỉ phép trong vài giây.',

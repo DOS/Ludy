@@ -87,4 +87,24 @@ describe('a row of the contacts lists', () => {
     expect(html).toContain('max-sm:[contain-intrinsic-size:auto_none_auto_160px]');
     expect(html).toContain('not-supports-[content-visibility:auto]:[contain:layout_style_paint]');
   });
+
+  it('renders lifecycle stage and Target Account tier badges when profile is present (#9551 Slice 2)', () => {
+    const targetCompany = {
+      ...company,
+      profile: {
+        id: '00000000-0000-4000-8000-000000000099',
+        partyId: company.id,
+        lifecycleStage: 'target',
+        targetTier: 'a',
+        targetOwnerUserId: null,
+        targetNotes: null,
+        updatedAt: '2026-11-01T00:00:00.000Z',
+      },
+    } as Contact;
+    const html = render('companies', targetCompany);
+    expect(html).toContain('data-testid="contact-lifecycle-stage-badge"');
+    expect(html).toContain('Mục tiêu');
+    expect(html).toContain('data-testid="contact-target-tier-badge"');
+    expect(html).toContain('Hạng A');
+  });
 });

@@ -205,7 +205,7 @@ describe('brand on the landing page (#1683)', () => {
       ['Ludy Cộng tác', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
-      ['Ludy Nhân sự', N.gm],
+      ['Ludy Nhân sự', N.finance],
       ['Ludy Ký số', N.gm]
     ]);
     expect(en.appCards.apps.map((item: any) => [item.name, item.coworker])).toEqual([
@@ -213,7 +213,7 @@ describe('brand on the landing page (#1683)', () => {
       ['Ludy Teamwork', N.gm],
       ['Ludy CRM', N.sales],
       ['Ludy Marketing', N.marketing],
-      ['Ludy HR', N.gm],
+      ['Ludy HR', N.finance],
       ['Ludy eSign', N.gm]
     ]);
   });

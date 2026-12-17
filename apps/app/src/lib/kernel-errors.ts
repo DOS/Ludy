@@ -195,6 +195,12 @@ export const KERNEL_ERROR_CODES = [
   'ACTIVITY_FORBIDDEN',
   'ACTIVITY_TITLE_INVALID',
   'ACTIVITY_DEAL_PARTY_MISMATCH',
+  // Target accounts, contact lifecycle stage, and sales revenue targets (#9551 Slice 2).
+  'MEMBER_REQUIRED',
+  'PARTY_PROFILE_NOTES_INVALID',
+  'SALES_TARGET_AMOUNT_INVALID',
+  'SALES_TARGET_NOT_FOUND',
+  'SALES_TARGET_PERIOD_INVALID',
   'ACTIVITY_NEXT_STEP_REQUIRED',
   'ACTIVITY_TASK_ALREADY_LINKED',
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).

@@ -1509,6 +1509,26 @@ export type CrmPartyAttentionSeenTable = Refine<
   G.CrmPartyAttentionSeenTable,
   { kind: (typeof PARTY_ATTENTION_KINDS)[number] }
 >;
+// Target Accounts & Contact Lifecycle Stage + Monthly/Quarterly Sales Revenue Targets (#9551 Slice 2).
+export const PARTY_LIFECYCLE_STAGES = ['target', 'lead', 'prospect', 'customer', 'churned'] as const;
+export const TARGET_ACCOUNT_TIERS = ['a', 'b', 'c'] as const;
+export type CrmPartyProfileTable = Refine<
+  G.CrmPartyProfileTable,
+  {
+    lifecycle_stage: Generated<(typeof PARTY_LIFECYCLE_STAGES)[number]>;
+    target_tier: (typeof TARGET_ACCOUNT_TIERS)[number] | null;
+  }
+>;
+export const SALES_TARGET_PERIOD_KINDS = ['month', 'quarter'] as const;
+export const SALES_TARGET_SCOPE_KINDS = ['org', 'member'] as const;
+export type CrmSalesTargetTable = Refine<
+  G.CrmSalesTargetTable,
+  {
+    period_kind: (typeof SALES_TARGET_PERIOD_KINDS)[number];
+    scope_kind: (typeof SALES_TARGET_SCOPE_KINDS)[number];
+    currency: Generated<(typeof DEAL_CURRENCIES)[number]>;
+  }
+>;
 export const DEAL_NEXT_STEP_STATUSES = ['open', 'done', 'closed'] as const;
 export const DEAL_NEXT_STEP_CLOSE_REASONS = ['deal_edited', 'deal_moved', 'deal_closed', 'quote_decided'] as const;
 export type CrmDealNextStepTable = Refine<
@@ -3852,6 +3872,7 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
@@ -3860,6 +3881,7 @@ type Refined = Tables<{
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
+  'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;

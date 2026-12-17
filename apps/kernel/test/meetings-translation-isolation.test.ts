@@ -384,6 +384,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_messenger.sql',
       // #9532 (Tingee payment collection & VA foundation): org_purge restates the full table list adding ludy_finance.payment_collection_webhook_event, payment_collection_intent, and virtual_account_assignment.
       'ludy_finance_payment_collection.sql',
+      // #9551 (Slice 2 Target Accounts & Sales Revenue Targets): org_purge restates the full table list adding ludy_crm.party_profile and ludy_crm.sales_target ahead of ludy_crm.party_attention_seen.
+      'ludy_crm_targets_and_profiles.sql',
       // #9552 (Partner pitch deck & company profile analyzer): org_purge restates the full table list adding ludy_crm.company_dossier ahead of ludy_crm.deal.
       'ludy_crm_company_dossier.sql',
     ]);
