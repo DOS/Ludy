@@ -297,6 +297,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.deal.referred_by_party_id',
       // Staged BYO/MCP external enrichment proposals (#9548) attach candidate updates to a party and re-verify party.kind under a lock when applied.
       'ludy_crm.enrichment_external_proposal.party_id',
+      // Manual CRM activity logs (#9550) attach meetings, calls, and notes to a customer party (person or company) without reading party.kind.
+      'ludy_crm.activity_log.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

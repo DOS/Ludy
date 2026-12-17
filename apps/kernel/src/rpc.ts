@@ -4946,10 +4946,17 @@ export function createRpcHandler(
         ),
         bookings: os.crm.deals.bookings.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.bookings', input, { actor, orgId }))),
         conversations: os.crm.deals.conversations.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.conversations', input, { actor, orgId }))),
+        timeline: os.crm.deals.timeline.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal.timeline', input, { actor, orgId }))),
         create: os.crm.deals.create.handler(crmCommand('crm.deal.create')),
         update: os.crm.deals.update.handler(crmCommand('crm.deal.update')),
         move: os.crm.deals.move.handler(crmCommand('crm.deal.move')),
         delete: os.crm.deals.delete.handler(crmCommand('crm.deal.delete')),
+      },
+      activities: {
+        byParty: os.crm.activities.byParty.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.activity_list', input, { actor, orgId }))),
+        create: os.crm.activities.create.handler(crmCommand('crm.activity.create')),
+        update: os.crm.activities.update.handler(crmCommand('crm.activity.update')),
+        delete: os.crm.activities.delete.handler(crmCommand('crm.activity.delete')),
       },
       // The stale-deal rule's next steps (#2381): read them, mark them done or snooze them; the rule itself runs in the worker.
       nextSteps: {

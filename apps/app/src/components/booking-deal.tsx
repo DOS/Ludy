@@ -23,6 +23,7 @@ import { whenOf } from '../routes/booking-page.tsx';
 const refreshBookings = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.bookings.list.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.bookings.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
 };
 
 // Dy's brief before a confirmed, upcoming booking that is linked to a deal (#3115). A person opens it; the server works it out when it is read (nothing is stored or sent): the facts from the books
