@@ -406,12 +406,13 @@ SUITE('crm.enrichment signature & document extractor over HTTP API on PostgreSQL
 
     // 8. Exhausted AI budget -> ai: 'budget'.
     await rows(
-      "INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, period, limit_usd, alert_pct, set_by) VALUES ($1, 'module', 'crm', 'monthly', 0.00001, 80, $2)",
+      "INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by) VALUES ($1, 'module', 'crm', 0.00001, 80, true, $2)",
       [org.orgId, owner.userId],
     );
     const budgetRes = await rpc(appOn, 'crm/enrichment/signatureRefine', owner, { kind: 'person', limit: 5, partyId });
     expect(budgetRes.status).toBe(200);
     expect((budgetRes.body as CrmEnrichmentSignatureOutput).ai).toBe('budget');
+    await rows("DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'module' AND target = 'crm'", [org.orgId]);
 
     // 9. Approved write strictly via crm/enrichment/apply (`Runtime.execute()`), respecting version locks.
     const applyRes = await rpc(appOn, 'crm/enrichment/apply', member, {

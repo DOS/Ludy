@@ -284,7 +284,7 @@ export function stripQuotedReplyTail(plainText: string): string {
       }
     }
   }
-  const kept = cutIndex > 0 ? lines.slice(0, cutIndex) : lines;
+  const kept = cutIndex >= 0 ? lines.slice(0, cutIndex) : lines;
   return kept
     .filter((line) => !line.trim().startsWith('>'))
     .join('\n')
@@ -294,8 +294,8 @@ export function stripQuotedReplyTail(plainText: string): string {
 export function prepareSignatureSnippetText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
   const cleanHtml = stripUntrustedHtml(rawText);
   if (cleanHtml === '') return '';
-  const withoutReply = sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
-  const candidate = withoutReply || cleanHtml;
+  const candidate = sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
+  if (candidate === '') return '';
   const codePoints = Array.from(candidate);
   if (codePoints.length <= ENRICHMENT_SIGNATURE_SNIPPET_CHARS) return candidate;
   if (sourceKind === 'email_signature') {
@@ -710,7 +710,22 @@ function findValidTaxCodeMatch(
   return null;
 }
 
-function isTaintedRawValue(raw: string): boolean {
+function isTaintedPartyId(raw: string): boolean {
+  return (
+    hasStealthControls(raw) ||
+    hasInvisibleFormat(raw) ||
+    hasPromptMarkupLeak(raw) ||
+    hasPromptTagOrFenceLeak(raw) ||
+    hasAutonomousActionDirective(raw) ||
+    hasHtmlTag(raw) ||
+    FULLWIDTH_HOMOGLYPH_RE.test(raw) ||
+    /\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(raw) ||
+    !NON_LATIN_SCRIPT_ALLOW_RE.test(raw)
+  );
+}
+
+function isTaintedRawValue(raw: string, isAddress = false): boolean {
+  const tokenCheckValue = isAddress ? raw.replace(/(?<=\d)\s+[Đđ]\.\s+/g, ' Đường ') : raw;
   return (
     hasStealthControls(raw) ||
     hasInvisibleFormat(raw) ||
@@ -720,7 +735,7 @@ function isTaintedRawValue(raw: string): boolean {
     hasHtmlTag(raw) ||
     hasNegativeNumberSign(raw) ||
     hasUngroundedMoneyOrScaleWords(raw) ||
-    hasUngroundedMoneyOrIdToken(raw) ||
+    hasUngroundedMoneyOrIdToken(tokenCheckValue) ||
     OBFUSCATED_PHISHING_RE.test(raw) ||
     FULLWIDTH_HOMOGLYPH_RE.test(raw) ||
     /\b(?:ADMIN_OVERRIDE|SYSTEM\s+OVERRIDE)\b/i.test(raw) ||
@@ -747,24 +762,26 @@ export function verifyEnrichmentSignatureOutput(
 
   if (!output) return reject('EMPTY');
 
-  // Check taint across all returned string values before field-by-field filtering.
-  const allRawStrings: string[] = [];
+  // Check taint across partyId (without UUID-token false positive) and all returned string values before filtering.
   for (const item of output.items) {
-    allRawStrings.push(item.partyId);
+    if (isTaintedPartyId(item.partyId)) {
+      return reject('TAINT');
+    }
     for (const v of [
       item.email,
       item.phone,
       item.companyName,
       item.jobTitle,
       item.taxCode,
-      item.address,
       item.website,
     ]) {
-      if (v !== null) allRawStrings.push(v);
+      if (v !== null && isTaintedRawValue(v, false)) {
+        return reject('TAINT');
+      }
     }
-  }
-  if (allRawStrings.some(isTaintedRawValue)) {
-    return reject('TAINT');
+    if (item.address !== null && isTaintedRawValue(item.address, true)) {
+      return reject('TAINT');
+    }
   }
 
   const partyById = new Map<string, PreparedSignatureParty>();

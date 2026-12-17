@@ -150,6 +150,55 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     expect(preparedText).toContain('Giám đốc Kinh doanh');
     expect(Array.from(preparedText).length).toBeLessThanOrEqual(ENRICHMENT_SIGNATURE_SNIPPET_CHARS);
 
+    // Email starting directly on line 0 with quoted/forwarded history yields empty snippet (no third-party leak).
+    expect(
+      prepareSignatureSnippetText(
+        '--- Forwarded message ---\nFrom: third@other.test\nTel: 0900000008\nCEO Other Co',
+        'email_signature',
+      ),
+    ).toBe('');
+
+    const streetAbbrInput = prepareEnrichmentSignatureInput({
+      parties: [
+        {
+          partyId: PARTY_A,
+          partyKind: 'organization',
+          missing: {
+            email: false,
+            phone: false,
+            company: false,
+            jobTitle: false,
+            taxCode: false,
+            address: true,
+            website: false,
+          },
+          snippets: [
+            {
+              id: 'm-addr',
+              sourceKind: 'quote',
+              label: 'Báo giá',
+              text: 'Địa chỉ: Số 10 Đ. Nguyễn Huệ, Quận 1, TP.HCM',
+            },
+          ],
+        },
+      ],
+    });
+    const addrRes = verifyEnrichmentSignatureOutput(streetAbbrInput, {
+      items: [
+        {
+          partyId: PARTY_A,
+          email: null,
+          phone: null,
+          companyName: null,
+          jobTitle: null,
+          taxCode: null,
+          address: 'Số 10 Đ. Nguyễn Huệ, Quận 1, TP.HCM',
+          website: null,
+        },
+      ],
+    });
+    expect(addrRes.kind).toBe('extracted');
+
     const manyParties = Array.from({ length: 8 }, (_, idx) => ({
       partyId: `00000000-0000-4000-8000-00000000020${idx}`,
       partyKind: 'person' as const,

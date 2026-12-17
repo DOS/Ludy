@@ -371,9 +371,8 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       messages: [{ body: 'Tran trong,\nChuc danh: Giam doc Ky thuat\nHotline: 0900000005' }],
     });
     await execute(o, 'kernel.party.mark_duplicate', {
+      partyId: mergedDup.partyId,
       keepId: canonical.partyId,
-      duplicateId: mergedDup.partyId,
-      version: mergedDup.version,
     });
 
     // Blocked / suppressed email candidate must never be suggested, while canonical gets phone & job_title from cluster.

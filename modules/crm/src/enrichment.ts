@@ -1581,6 +1581,8 @@ export const enrichmentApply = defineCommand({
               .where('duplicate_of', 'is', null)
               .where('erased_at', 'is', null)
               .where('name', '<>', ERASED_PARTY_NAME)
+              .orderBy('name', 'asc')
+              .orderBy('id', 'asc')
               .limit(500)
               .execute();
             const existingOrg = orgRows.find((r) => foldCompanyKey(r.name) === targetKey);

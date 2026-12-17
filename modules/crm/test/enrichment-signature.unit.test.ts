@@ -211,6 +211,12 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
     const cleanedTail = stripEmailQuotedTail('Main signature line\nFrom: sales@example.com\nSent: Monday\nTel: 0900000009');
     expect(cleanedTail).toBe('Main signature line');
 
+    // Quoted or forwarded body starting on line 0 strips cleanly without leaking third-party signature lines.
+    expect(
+      stripEmailQuotedTail('--- Forwarded message ---\nFrom: other@other.test\nTel: 0900000008\nCEO Other'),
+    ).toBe('');
+    expect(stripEmailQuotedTail('From: other@other.test\nSent: Monday\nTel: 0900000008')).toBe('');
+
     expect(coreCompanyKey('Công ty TNHH Thương mại Hoa Mai')).toBe('hoa mai');
     expect(
       matchOrgCompanyRef(
