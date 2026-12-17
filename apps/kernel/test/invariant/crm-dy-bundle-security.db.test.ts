@@ -478,6 +478,146 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     });
     expect(orgTask.title).toBe('Gửi đề xuất');
     expect(orgTask.description).toBe('Ghi chú họp công ty công khai');
+
+    // 5. meeting_published bundles carrying a restricted conversation_id / replyDraft (MCP or builtin) enforce
+    //    ludy_kernel.conversation RLS in list/approve/dismiss, while builtin no-reply bundles mask conversationId to null.
+    const dealMeetingReplyAcl = await o.deal(partyId, 'Deal Meeting Builtin Reply ACL', convHidden);
+    const dealMeetingConvAcl = await o.deal(partyId, 'Deal Meeting Conv Mask', convHidden);
+    const orgMeetingReplyId = randomUUID();
+    const orgMeetingMaskId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (
+         org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+         visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+         consent_notice_version, audio_retention_date, text_retention_date
+       ) VALUES ($1, $2, 'Org Meeting Reply ACL', 'vi', now() - interval '3 hours', now() - interval '2 hours', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365),
+                ($1, $4, 'Org Meeting Conv Mask', 'vi', now() - interval '2 hours', now() - interval '1 hour', 600, $3,
+                 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 20, current_date + 365)`,
+      [o.orgId, orgMeetingReplyId, o.owner, orgMeetingMaskId],
+    );
+    await rows(
+      `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by)
+       VALUES ($1, $2, $3, $4), ($1, $5, $6, $4)`,
+      [o.orgId, orgMeetingReplyId, dealMeetingReplyAcl.id, o.owner, orgMeetingMaskId, dealMeetingConvAcl.id],
+    );
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: orgMeetingReplyId, summary: 'Public reply meeting', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: orgMeetingReplyId, confirmed: true });
+    await o.exec(o.owner, 'meetings.summary.save', { meetingId: orgMeetingMaskId, summary: 'Public mask meeting', decisions: [] });
+    await o.exec(o.owner, 'meetings.result.publish', { meetingId: orgMeetingMaskId, confirmed: true });
+
+    const mcpHiddenConvMeetingBundle = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: deal.id,
+        conversationId: convHidden,
+        sourceKind: 'meeting_published',
+        sourceId: orgMeetingId,
+        sourceSnapshotToken: await meetingSnapToken(o.orgId, o.engageActor, deal.id, orgMeetingId),
+        idempotencyKey: 'inv-meeting-mcp-hidden-conv',
+        dealNote: { summary: 'SECRET_MEETING_HIDDEN_NOTE_9313', nextStep: 'SECRET_MEETING_HIDDEN_STEP_9313', dueOn: null },
+        replyDraft: {
+          subject: 'Re: Họp chốt lịch',
+          body: 'SECRET_MEETING_HIDDEN_REPLY_9313',
+          conversationId: convHidden,
+        },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
+    const builtinHiddenReplyMeetingBundle = await worker.execute<{ created: boolean; bundle: { id: string } }>(
+      'crm.dy_bundle.stage',
+      {
+        dealId: dealMeetingReplyAcl.id,
+        partyId,
+        conversationId: convHidden,
+        sourceKind: 'meeting_published',
+        sourceId: orgMeetingReplyId,
+        sourceOccurredAt: new Date().toISOString(),
+        idempotencyKey: 'inv-meeting-builtin-hidden-reply',
+        items: {
+          dealNote: { summary: 'SECRET_BUILTIN_HIDDEN_NOTE_9313', nextStep: null, dueOn: null },
+          replyDraft: {
+            subject: 'Re: Theo dõi họp',
+            body: 'SECRET_BUILTIN_HIDDEN_REPLY_9313',
+            conversationId: convHidden,
+          },
+          proposedTask: { title: 'SECRET_BUILTIN_HIDDEN_TASK_9313', description: null, dueOn: null },
+        },
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(builtinHiddenReplyMeetingBundle.created).toBe(true);
+    const builtinHiddenConvNoReplyBundle = await worker.execute<{ created: boolean; bundle: { id: string } }>(
+      'crm.dy_bundle.stage',
+      {
+        dealId: dealMeetingConvAcl.id,
+        partyId,
+        conversationId: convHidden,
+        sourceKind: 'meeting_published',
+        sourceId: orgMeetingMaskId,
+        sourceOccurredAt: new Date().toISOString(),
+        idempotencyKey: 'inv-meeting-builtin-no-reply-mask',
+        items: {
+          dealNote: { summary: 'Ghi chú họp chung không kèm reply', nextStep: 'Gửi hồ sơ chung', dueOn: null },
+          replyDraft: null,
+          proposedTask: null,
+        },
+      },
+      { actor: { type: 'system', component: 'crm.dy_bundle.generate' }, orgId: o.orgId },
+    );
+    expect(builtinHiddenConvNoReplyBundle.created).toBe(true);
+
+    const memberMeetingDealList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: deal.id });
+    const memberReplyDealList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealMeetingReplyAcl.id,
+    });
+    expect(memberMeetingDealList.bundles.some((b) => b.id === mcpHiddenConvMeetingBundle.id)).toBe(false);
+    expect(memberReplyDealList.bundles).toEqual([]);
+    expect(JSON.stringify(memberMeetingDealList)).not.toContain('SECRET_MEETING_HIDDEN_');
+    expect(JSON.stringify(memberMeetingDealList)).not.toContain('SECRET_BUILTIN_HIDDEN_');
+
+    const memberMaskList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealMeetingConvAcl.id,
+    });
+    expect(memberMaskList.bundles.map((b) => ({ id: b.id, conversationId: b.conversationId }))).toEqual([
+      { id: builtinHiddenConvNoReplyBundle.bundle.id, conversationId: null },
+    ]);
+
+    for (const restrictedId of [mcpHiddenConvMeetingBundle.id, builtinHiddenReplyMeetingBundle.bundle.id]) {
+      await expect(
+        o.exec(o.member, 'crm.dy_bundle.approve', { bundleId: restrictedId, applyItems: ['deal_note'] }),
+      ).rejects.toMatchObject({ status: 404, code: 'CONVERSATION_NOT_FOUND' });
+      await expect(o.exec(o.member, 'crm.dy_bundle.dismiss', { bundleId: restrictedId })).rejects.toMatchObject({
+        status: 404,
+        code: 'CONVERSATION_NOT_FOUND',
+      });
+    }
+
+    const memberMaskedApprove = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', {
+      bundleId: builtinHiddenConvNoReplyBundle.bundle.id,
+      applyItems: ['deal_note'],
+    });
+    expect(memberMaskedApprove.bundle.conversationId).toBeNull();
+    expect(memberMaskedApprove.bundle.status).toBe('applied');
+
+    const ownerMeetingDealList = await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', { dealId: deal.id });
+    const ownerReplyDealList = await o.query<DyBundleListOutput>(o.owner, 'crm.dy_bundle.list', {
+      dealId: dealMeetingReplyAcl.id,
+    });
+    expect(ownerMeetingDealList.bundles.some((b) => b.id === mcpHiddenConvMeetingBundle.id)).toBe(true);
+    expect(ownerReplyDealList.bundles.some((b) => b.id === builtinHiddenReplyMeetingBundle.bundle.id)).toBe(true);
+    const ownerApprovedMcpHidden = await o.exec<DyBundleApproveOutput>(o.owner, 'crm.dy_bundle.approve', {
+      bundleId: mcpHiddenConvMeetingBundle.id,
+      applyItems: ['reply_draft'],
+    });
+    expect(ownerApprovedMcpHidden.replyDraft?.conversationId).toBe(convHidden);
+    const ownerDismissedBuiltinHidden = await o.exec<{ bundle: { status: string; conversationId: string | null } }>(
+      o.owner,
+      'crm.dy_bundle.dismiss',
+      { bundleId: builtinHiddenReplyMeetingBundle.bundle.id },
+    );
+    expect(ownerDismissedBuiltinHidden.bundle.status).toBe('dismissed');
+    expect(ownerDismissedBuiltinHidden.bundle.conversationId).toBe(convHidden);
   });
 
   it('scrubs meeting_published bundles via meeting_copies_clear() on member delete and retention shred while blocking direct member forgery', async () => {

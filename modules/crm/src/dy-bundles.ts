@@ -72,6 +72,7 @@ interface BundleQueryRow {
   party_id: string;
   party_name: string;
   conversation_id: string | null;
+  conv_visible?: boolean;
   source_kind: DyBundleSourceKind;
   source_id: string;
   source_occurred_at: Date;
@@ -97,6 +98,10 @@ const isoOf = (d: Date | string): string => (d instanceof Date ? d : new Date(d)
 const dueIsoOf = (day: string | null): string | null =>
   day === null ? null : new Date(zonedInstant('Asia/Ho_Chi_Minh', day, 23 * 60 + 59)).toISOString();
 
+function meetingBundleNeedsConversationAcl(origin: DyBundleOrigin, items: DyBundleItems): boolean {
+  return origin === 'mcp' || items.replyDraft !== null;
+}
+
 function toBundleView(row: BundleQueryRow): DyBundleView {
   const parsedItems = zDyBundleItems.parse(row.items);
   return zDyBundleView.parse({
@@ -105,7 +110,7 @@ function toBundleView(row: BundleQueryRow): DyBundleView {
     dealTitle: row.deal_title,
     partyId: row.party_id,
     partyName: row.party_name,
-    conversationId: row.conversation_id,
+    conversationId: row.conv_visible === false ? null : row.conversation_id,
     sourceKind: row.source_kind,
     sourceId: row.source_id,
     sourceOccurredAt: isoOf(row.source_occurred_at),
@@ -126,6 +131,22 @@ function toBundleView(row: BundleQueryRow): DyBundleView {
   });
 }
 
+function resolveBundleRequiredConversationId(params: {
+  sourceKind: DyBundleSourceKind;
+  origin: DyBundleOrigin;
+  conversationId: string | null;
+  storedItems: DyBundleItems;
+  requested: ReadonlyArray<DyBundleItemKind>;
+  verifiedReplyConvId: string | null;
+}): string | null {
+  if (params.sourceKind === 'deal_inbound') return params.conversationId;
+  if (params.requested.includes('reply_draft')) return params.verifiedReplyConvId;
+  if (params.sourceKind === 'meeting_published' && meetingBundleNeedsConversationAcl(params.origin, params.storedItems)) {
+    return params.conversationId ?? params.storedItems.replyDraft?.conversationId ?? null;
+  }
+  return null;
+}
+
 async function fetchBundleViewById(ctx: CommandContext | Parameters<typeof dyBundleList.handler>[0], bundleId: string): Promise<DyBundleView | null> {
   const { rows } = await sql<BundleQueryRow>`
     SELECT b.id,
@@ -134,6 +155,13 @@ async function fetchBundleViewById(ctx: CommandContext | Parameters<typeof dyBun
            b.party_id,
            p.name AS party_name,
            b.conversation_id,
+           CASE
+             WHEN b.conversation_id IS NULL THEN true
+             ELSE EXISTS (
+               SELECT 1 FROM ludy_kernel.conversation c
+               WHERE c.org_id = b.org_id AND c.id = b.conversation_id
+             )
+           END AS conv_visible,
            b.source_kind,
            b.source_id,
            b.source_occurred_at,
@@ -1102,6 +1130,13 @@ export const dyBundleList = defineQuery({
                b.party_id,
                p.name AS party_name,
                b.conversation_id,
+               CASE
+                 WHEN b.conversation_id IS NULL THEN true
+                 ELSE EXISTS (
+                   SELECT 1 FROM ludy_kernel.conversation c
+                   WHERE c.org_id = b.org_id AND c.id = b.conversation_id
+                 )
+               END AS conv_visible,
                b.source_kind,
                b.source_id,
                b.source_occurred_at,
@@ -1127,7 +1162,17 @@ export const dyBundleList = defineQuery({
           ${input.dealId ? sql`AND b.deal_id = ${input.dealId}::uuid` : sql``}
           ${input.status ? sql`AND b.status = ${input.status}` : sql`AND b.status <> 'expired'`}
           AND (
-            b.source_kind <> 'deal_inbound'
+            (
+              b.source_kind <> 'deal_inbound'
+              AND (
+                b.origin <> 'mcp'
+                OR b.conversation_id IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c
+                  WHERE c.org_id = b.org_id AND c.id = b.conversation_id
+                )
+              )
+            )
             OR (
               b.conversation_id IS NOT NULL
               AND EXISTS (
@@ -1147,14 +1192,21 @@ export const dyBundleList = defineQuery({
 
       if (rows.length === 0) break;
 
-      const meetingChecks = rows
+      const aclFilteredRows = rows.filter((r: BundleQueryRow) => {
+        if (r.source_kind !== 'meeting_published' || r.conv_visible !== false) return true;
+        const parsed = zDyBundleItems.safeParse(r.items);
+        return parsed.success && !meetingBundleNeedsConversationAcl(r.origin, parsed.data);
+      });
+      const aclAllowedIds = new Set(aclFilteredRows.map((r: BundleQueryRow) => r.id));
+
+      const meetingChecks = aclFilteredRows
         .filter((r: BundleQueryRow) => r.source_kind === 'meeting_published')
         .map((r: BundleQueryRow) => ({ meetingId: r.source_id, dealId: r.deal_id, requireDealLink: r.origin !== 'mcp' }));
       const [{ visibleKeys, versionsByKey }, staleInboundIds] = await Promise.all([
         visibleMeetingPairs(ctx, meetingChecks),
         findStaleInboundBundleIds(
           ctx,
-          rows.filter(
+          aclFilteredRows.filter(
             (r: BundleQueryRow) =>
               r.source_kind === 'deal_inbound' && (r.status === 'pending' || !isScrubbedDyBundleItems(r.items)),
           ),
@@ -1162,6 +1214,7 @@ export const dyBundleList = defineQuery({
       ]);
 
       for (const row of rows) {
+        if (!aclAllowedIds.has(row.id)) continue;
         if (row.source_kind === 'meeting_published') {
           const pairKey = `${row.source_id}:${row.deal_id}`;
           if (!visibleKeys.has(pairKey)) continue;
@@ -1308,12 +1361,14 @@ export const dyBundleApprove = defineCommand({
       throw new DomainError('DEAL_PARTY_CHANGED', 409, 'Khách hàng của cơ hội đã thay đổi kể từ khi gợi ý được tạo');
     }
 
-    const lockedConvId =
-      preRow.source_kind === 'deal_inbound'
-        ? preRow.conversation_id
-        : preSelection.requested.includes('reply_draft')
-          ? preSelection.verifiedReplyConvId
-          : null;
+    const lockedConvId = resolveBundleRequiredConversationId({
+      sourceKind: preRow.source_kind,
+      origin: preRow.origin,
+      conversationId: preRow.conversation_id,
+      storedItems: preSelection.storedItems,
+      requested: preSelection.requested,
+      verifiedReplyConvId: preSelection.verifiedReplyConvId,
+    });
     const lockedConversation =
       lockedConvId !== null
         ? await lockDealConversation(ctx, lockedConvId, { forReply: true, lockKeyShare: true })
@@ -1389,8 +1444,14 @@ export const dyBundleApprove = defineCommand({
 
     const { storedItems, available, requested, effectiveNote, effectiveReply, effectiveTask, verifiedReplyConvId } =
       resolveBundleSelection(row, input);
-    const postLockConvId =
-      row.source_kind === 'deal_inbound' ? row.conversation_id : requested.includes('reply_draft') ? verifiedReplyConvId : null;
+    const postLockConvId = resolveBundleRequiredConversationId({
+      sourceKind: row.source_kind,
+      origin: row.origin,
+      conversationId: row.conversation_id,
+      storedItems,
+      requested,
+      verifiedReplyConvId,
+    });
     if (postLockConvId !== lockedConvId) {
       throw new DomainError('CONVERSATION_MISMATCH', 409, 'Hội thoại phản hồi đã thay đổi khi đang xử lý');
     }
@@ -1537,8 +1598,9 @@ export const dyBundleDismiss = defineCommand({
       context_message_ids: string[];
       origin: DyBundleOrigin;
       status: DyBundleStatus;
+      items: unknown;
     }>`
-      SELECT id, deal_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status
+      SELECT id, deal_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
     const preRow = preRes.rows[0];
@@ -1574,6 +1636,19 @@ export const dyBundleDismiss = defineCommand({
         changedVersionText: 'Tin nhắn khách hàng đã thay đổi; không thể trả về gợi ý cũ',
       });
     } else if (preRow.source_kind === 'meeting_published') {
+      const preItems = zDyBundleItems.parse(preRow.items);
+      const dismissConvId = preRow.conversation_id ?? preItems.replyDraft?.conversationId ?? null;
+      if (dismissConvId && meetingBundleNeedsConversationAcl(preRow.origin, preItems)) {
+        const visibleConv = await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', dismissConvId)
+          .executeTakeFirst();
+        if (!visibleConv) {
+          throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hoặc bạn không có quyền xem hội thoại này');
+        }
+      }
       const { visibleKeys, versionsByKey } = await visibleMeetingPairs(
         ctx,
         [{ meetingId: preRow.source_id, dealId: preRow.deal_id, requireDealLink: preRow.origin !== 'mcp' }],
