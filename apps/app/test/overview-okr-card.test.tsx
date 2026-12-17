@@ -312,6 +312,14 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     });
   }
 
+  function findDialogForm(container: FakeDomNode): FakeDomNode {
+    const dialog = container.querySelector('[data-testid="project-goal-checkin-dialog"]');
+    expect(dialog).not.toBeNull();
+    const form = dialog?.querySelector('form') ?? null;
+    expect(form).not.toBeNull();
+    return form!;
+  }
+
   it('prioritizes stale (>7d), off_track, at_risk, and active goals cleanly capped at 4 items', () => {
     const gAchieved = makeGoal({ id: '00000000-0000-4000-8000-000000000001', title: 'Achieved Goal', status: 'achieved', health: 'on_track', updatedAt: '2027-04-16T00:00:00.000Z' });
     const gDraft = makeGoal({ id: '00000000-0000-4000-8000-000000000002', title: 'Draft Goal', status: 'draft', health: 'on_track', updatedAt: '2027-04-16T00:00:00.000Z' });
@@ -544,10 +552,9 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
       goals: [updatedGoal],
     }));
 
-    const form = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
-    expect(form).not.toBeNull();
+    const form = findDialogForm(container);
     await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
 
@@ -593,9 +600,9 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')).not.toBeNull();
 
     // Start check-in mutation in Org A
-    const form = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    const form = findDialogForm(container);
     await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
 
     // Switch to Org B before Org A's check-in resolves
@@ -682,9 +689,9 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     });
     await flushMicrotasks();
 
-    const form = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    const form = findDialogForm(container);
     await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
 
@@ -725,15 +732,15 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')?.textContent).toContain('Goal A');
 
     // Submit Goal A check-in (remains in flight)
-    const formA = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    const formA = findDialogForm(container);
     await act(async () => {
-      formA?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      formA.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
 
     // User cancels Goal A dialog and opens Goal B dialog with a draft note
-    const cancelBtn = Array.from(container.querySelectorAll('[data-testid="project-goal-checkin-dialog"] button')).find(
-      (btn) => btn.textContent === 'Hủy',
-    ) ?? null;
+    const dialogA = container.querySelector('[data-testid="project-goal-checkin-dialog"]');
+    expect(dialogA).not.toBeNull();
+    const cancelBtn = (dialogA?.querySelectorAll('button') ?? []).find((btn) => btn.textContent === 'Hủy') ?? null;
     await click(cancelBtn);
     expect(container.querySelector('[data-testid="project-goal-checkin-dialog"]')).toBeNull();
 
@@ -752,6 +759,7 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
       'Ghi chú đang nhập cho B',
     );
     expect(container.querySelector(`[data-testid="overview-okr-stale-${goalA.id}"]`)).toBeNull();
+    expect(container.querySelector(`[data-testid="overview-okr-health-${goalA.id}"]`)?.textContent).toContain('Đúng tiến độ');
   });
 
   it('ignores unloaded/disabled goal list cache entries and patches filtered goal list queries on check-in', async () => {
@@ -801,9 +809,9 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     });
     await flushMicrotasks();
 
-    const form = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    const form = findDialogForm(container);
     await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flushMicrotasks();
 
