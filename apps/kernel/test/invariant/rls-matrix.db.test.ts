@@ -51,6 +51,8 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
+  // #9548 (Step 0): definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_crm.enrichment_connector_secret',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
@@ -158,6 +160,10 @@ const PENDING_TABLES = new Set<string>([
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
+  // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
+  'ludy_crm.enrichment_connector',
+  'ludy_crm.enrichment_connector_secret',
+  'ludy_crm.enrichment_external_proposal',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -276,6 +282,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
+  ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
+  ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
@@ -823,6 +831,7 @@ const NO_UPDATE = new Set<string>([
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
+  'ludy_crm.enrichment_connector',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
@@ -860,10 +869,12 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
+  'ludy_crm.enrichment_connector',
   'ludy_projects.project_meta_field',
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
+  ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1067,6 +1078,18 @@ const hrChatChannelRow = (o: { id: string; owner: string }) => ({
   kind: 'telegram',
   label: `RLS matrix HR chat ${tag()}`,
   saved_by: o.owner,
+});
+const crmEnrichmentConnectorRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  preset: 'generic_https_json',
+  name: `RLS BYO Connector ${tag()}`,
+  endpoint_url: 'https://api.example.com/enrich',
+  auth_mode: 'bearer',
+  masked_key_suffix: '1234',
+  enabled: 'true',
+  created_by: o.owner,
+  updated_by: o.owner,
 });
 const hrContractorEntityRow = (o: { id: string; owner: string }, entityId: string) => ({
   org_id: o.id,
@@ -2222,6 +2245,39 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #9548 (Step 0): org-scoped BYO external enrichment connector (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_connector': {
+    make: (o) => ({ row: crmEnrichmentConnectorRow(o) }),
+  },
+  // #9548 (Step 0): definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_connector_secret': {
+    make: (o) => {
+      const connector = crmEnrichmentConnectorRow(o);
+      return {
+        setup: [{ table: 'ludy_crm.enrichment_connector', values: connector }],
+        row: { org_id: o.id, id: randomUUID(), connector_id: connector.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #9548 (Step 0): human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_external_proposal': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        source: 'byo_connector',
+        source_label: 'BYO CRM connector',
+        field: 'website',
+        proposed_value: `https://rls-${tag()}.example.com`,
+        tainted: 'true',
+        actor_origin: 'user',
+        status: 'pending',
+        created_by: o.owner,
+      },
+    }),
     update: { set: 'updated_at = updated_at' },
   },
   // #1314: a booking page's event type, hosted by a member; slugs are unique per org.

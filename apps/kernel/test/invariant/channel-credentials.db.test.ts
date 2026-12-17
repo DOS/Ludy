@@ -47,7 +47,13 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
+  'ludy_crm.enrichment_connector_secret.envelope': {
+    issue: '#9548',
+    expires: '2027-06-30',
+    reason: 'Step 0 pre-registration for CredentialBroker-sealed CRM BYO enrichment connector keys (definer-only table; Step 1 graduates or pins tests)',
+  },
+};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
