@@ -26,7 +26,7 @@ import {
   type QuoteLinkCreated,
   type QuoteSent,
 } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, contentGeneration, sha256Hex } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
@@ -152,7 +152,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     const fileId = randomUUID();
     const fileSha256 = sha256Hex(`pdf-${fileId}`);
     const storageKey = `org/${params.orgId}/sign/${fileId}.pdf`;
-    const generation = `gen-${fileId}`;
+    const generation = contentGeneration(fileSha256);
     const envelopeId = randomUUID();
     const signerId = randomUUID();
     const tokenId = randomUUID();
@@ -361,8 +361,8 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
 
     // 7. Outbox contains finance.payment_collection.received; proposal is pending; ZERO auto-posted journals.
     const dbState = await admin(async (c) => {
-      const outbox = await c.query<{ topic: string; payload: Record<string, unknown> }>(
-        'SELECT topic, payload FROM ludy_kernel.outbox_pending WHERE org_id = $1 AND topic = $2',
+      const outbox = await c.query<{ type: string; payload: Record<string, unknown> }>(
+        'SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2',
         [orgA.orgId, PAYMENT_COLLECTION_RECEIVED_EVENT],
       );
       const proposals = await c.query<{ id: string; status: string; command: string }>(
@@ -626,7 +626,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
 
     const freeTextOutbox = await admin((c) =>
       c.query<{ payload: Record<string, unknown> }>(
-        `SELECT payload FROM ludy_kernel.outbox_pending WHERE org_id = $1 AND topic = $2 AND payload->>'eventId' = $3`,
+        `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 AND payload->>'eventId' = $3`,
         [orgA.orgId, PAYMENT_COLLECTION_RECEIVED_EVENT, freeTextOutcome.result.eventId],
       ),
     );
@@ -660,7 +660,7 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
 
     const unmatchedMemoOutbox = await admin((c) =>
       c.query<{ payload: Record<string, unknown> }>(
-        `SELECT payload FROM ludy_kernel.outbox_pending WHERE org_id = $1 AND topic = $2 AND payload->>'eventId' = $3`,
+        `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 AND payload->>'eventId' = $3`,
         [orgA.orgId, PAYMENT_COLLECTION_RECEIVED_EVENT, unmatchedMemoOutcome.result.eventId],
       ),
     );
