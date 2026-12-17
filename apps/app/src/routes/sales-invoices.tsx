@@ -1691,12 +1691,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
               <TableCell className="text-right">
                 <span className="flex flex-wrap items-center justify-end gap-1">
                   <InvoiceCollectionPanel
-                    referenceId={d.issuedNumber ?? d.id}
+                    referenceId={d.id}
                     referenceLabel={d.issuedNumber ?? d.id}
                     buyerName={d.buyerName}
                     amount={d.total}
                     canEdit={canWrite}
-                    preloadedIntents={intentsByRef.get(d.issuedNumber ?? d.id)}
+                    preloadedIntents={intentsByRef.get(d.id)}
                   />
                   {canWrite && d.state === 'draft' && (
                     <>

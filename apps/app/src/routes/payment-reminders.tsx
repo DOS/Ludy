@@ -459,11 +459,12 @@ export function DraftCard({
             <div className="mt-3 space-y-3">
               <InvoiceCollectionPanel
                 inline
-                referenceId={draft.invoices[0]?.id ?? draft.partyId}
-                referenceLabel={oneLine(draft.invoices[0]?.number ?? draft.name, 50)}
+                referenceKind={draft.invoices.length === 1 ? 'invoice' : 'manual'}
+                referenceId={draft.invoices.length === 1 ? draft.invoices[0]!.id : draft.partyId}
+                referenceLabel={oneLine(draft.invoices.length === 1 ? draft.invoices[0]!.number : draft.name, 50)}
                 partyId={draft.partyId}
                 buyerName={draft.name}
-                amount={draft.total}
+                amount={draft.invoices.length === 1 ? draft.invoices[0]!.amountDue : draft.total}
                 canEdit={!disabled}
                 onAppendReminderSnippet={(snippet) => {
                   const nextClosing = words.closing.trim() ? `${words.closing.trim()}\n${snippet}` : snippet;

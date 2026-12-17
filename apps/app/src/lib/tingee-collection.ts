@@ -75,7 +75,7 @@ function deterministicDigits(seed: string, length: number): string {
 }
 
 export interface GeneratedPaymentLinkPayload {
-  provider: PaymentCollectionProviderKey;
+  provider: 'sandbox';
   providerIntentId: string;
   paymentUrl: string;
   qrData: string;
@@ -85,27 +85,26 @@ export interface GeneratedPaymentLinkPayload {
 }
 
 /**
- * Builds deterministic payment link + VietQR + VA fields for offline sandbox mode
- * (or pre-populated Tingee collection intents). Payment URL always uses https:.
+ * Builds deterministic payment link + VietQR + VA fields strictly for the offline `sandbox` provider.
+ * Live `tingee` links and VA numbers must always be issued server-side by the Tingee Open API,
+ * never fabricated in the browser.
  */
-export function buildCollectionLinkPayload(params: {
-  provider: PaymentCollectionProviderKey;
+export function buildSandboxCollectionLinkPayload(params: {
   referenceId: string;
   amount: string;
   bankCode: string;
   now?: Date;
 }): GeneratedPaymentLinkPayload {
   const now = params.now ?? new Date();
-  const slug = deterministicHex(`${params.provider}:${params.referenceId}:${params.amount}:${params.bankCode}`);
+  const slug = deterministicHex(`sandbox:${params.referenceId}:${params.amount}:${params.bankCode}`);
   const vaDigits = deterministicDigits(`${params.bankCode}:${params.referenceId}:${params.amount}`, 10);
-  const virtualAccountNumber = params.provider === 'sandbox' ? `9999${vaDigits}` : `8899${vaDigits}`;
+  const virtualAccountNumber = `9999${vaDigits}`;
   const expiresAt = new Date(now.getTime() + 24 * 3_600_000).toISOString();
-  const host = params.provider === 'sandbox' ? 'sandbox.tingee.ludy.local' : 'pay.tingee.vn';
-  const paymentUrl = `https://${host}/pay/${slug}`;
+  const paymentUrl = `https://sandbox.tingee.ludy.local/pay/${slug}`;
   const qrData = `VIETQR|${params.bankCode}|${virtualAccountNumber}|${params.amount}|VND|${params.referenceId}`;
   return {
-    provider: params.provider,
-    providerIntentId: `${params.provider === 'sandbox' ? 'sbx' : 'tng'}_link_${slug}`,
+    provider: 'sandbox',
+    providerIntentId: `sbx_link_${slug}`,
     paymentUrl,
     qrData,
     virtualAccountNumber,
@@ -115,7 +114,7 @@ export function buildCollectionLinkPayload(params: {
 }
 
 export interface GeneratedVirtualAccountPayload {
-  provider: PaymentCollectionProviderKey;
+  provider: 'sandbox';
   providerVaId: string;
   accountNumber: string;
   accountName: string;
@@ -123,7 +122,7 @@ export interface GeneratedVirtualAccountPayload {
 }
 
 /**
- * Builds a deterministic Virtual Account (VA) number for a partner or invoice.
+ * Builds a deterministic Virtual Account (VA) number strictly for the offline `sandbox` provider.
  * Account name is sanitized to uppercase ASCII without diacritics for Vietnamese banking compatibility.
  */
 export function sanitizeBankAccountName(name: string): string {
@@ -138,20 +137,19 @@ export function sanitizeBankAccountName(name: string): string {
   return (ascii || 'LUDY COLLECTION').slice(0, 160);
 }
 
-export function buildVirtualAccountPayload(params: {
-  provider: PaymentCollectionProviderKey;
+export function buildSandboxVirtualAccountPayload(params: {
   scopeKind: VirtualAccountScopeKindKey;
   referenceId: string;
   accountName: string;
   bankCode: string;
 }): GeneratedVirtualAccountPayload {
-  const seed = `${params.provider}:${params.scopeKind}:${params.referenceId}:${params.bankCode}`;
+  const seed = `sandbox:${params.scopeKind}:${params.referenceId}:${params.bankCode}`;
   const hash = deterministicHex(seed);
   const digits = deterministicDigits(seed, 10);
   const prefix = params.scopeKind === 'partner' ? '8888' : '8899';
   return {
-    provider: params.provider,
-    providerVaId: `${params.provider === 'sandbox' ? 'sbx' : 'tng'}_va_${hash}`,
+    provider: 'sandbox',
+    providerVaId: `sbx_va_${hash}`,
     accountNumber: `${prefix}${digits}`,
     accountName: sanitizeBankAccountName(params.accountName),
     bankCode: params.bankCode,
@@ -194,15 +192,17 @@ export function deriveCollectionTrackingSummary(
     };
   }
 
+  const sorted = [...intents].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   let paidSum = money('0');
-  for (const intent of intents) {
+  for (const intent of sorted) {
     if (intent.status === 'paid') {
       paidSum = paidSum.plus(money(intent.amount));
     }
   }
 
-  const latestIntent = intents[0] ?? null;
-  const activeIntent = intents.find((i) => i.status === 'pending') ?? intents.find((i) => i.status === 'paid') ?? latestIntent;
+  const latestIntent = sorted[0] ?? null;
+  const activeIntent = sorted.find((i) => i.status === 'pending') ?? sorted.find((i) => i.status === 'paid') ?? latestIntent;
   const normalizedExpected = normalizeCollectionAmount(expectedInvoiceTotal);
 
   if (reconciled && paidSum.gt(0)) {

@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { PaymentCollectionIntentView, PaymentCollectionProviderKey } from '@ludy/kernel-contract';
+import type { PaymentCollectionIntentView, PaymentCollectionReferenceKindKey } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -21,9 +21,9 @@ import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import {
   TINGEE_BANK_CODES,
   bankDisplayName,
-  buildCollectionLinkPayload,
   buildReminderCollectionSnippet,
-  buildVirtualAccountPayload,
+  buildSandboxCollectionLinkPayload,
+  buildSandboxVirtualAccountPayload,
   collectionBadgeVariant,
   deriveCollectionTrackingSummary,
   findActiveVirtualAccount,
@@ -34,12 +34,12 @@ import {
 
 export interface InvoiceCollectionPanelProps {
   referenceId: string;
+  referenceKind?: PaymentCollectionReferenceKindKey | undefined;
   referenceLabel?: string | undefined;
   partyId?: string | null | undefined;
   buyerName?: string | null | undefined;
   amount: string;
   canEdit: boolean;
-  defaultProvider?: PaymentCollectionProviderKey | undefined;
   inline?: boolean | undefined;
   preloadedIntents?: readonly PaymentCollectionIntentView[] | undefined;
   onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
@@ -47,12 +47,12 @@ export interface InvoiceCollectionPanelProps {
 
 export function InvoiceCollectionPanel({
   referenceId,
+  referenceKind = 'invoice',
   referenceLabel,
   partyId,
   buyerName,
   amount,
   canEdit,
-  defaultProvider = 'sandbox',
   inline = false,
   preloadedIntents,
   onAppendReminderSnippet,
@@ -62,14 +62,12 @@ export function InvoiceCollectionPanel({
   const f = useFormat();
   const popoverId = useId();
   const bankSelectId = useId();
-  const providerSelectId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   const [opened, setOpened] = useState(inline);
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [bankCode, setBankCode] = useState<TingeeBankCode>('MB');
-  const [provider, setProvider] = useState<PaymentCollectionProviderKey>(defaultProvider);
   const [appended, setAppended] = useState(false);
 
   const normalizedAmount = normalizeCollectionAmount(amount);
@@ -133,15 +131,16 @@ export function InvoiceCollectionPanel({
 
   const handleCreateLink = () => {
     if (!normalizedAmount) return;
-    const generated = buildCollectionLinkPayload({
-      provider,
+    // Client-side deterministic generation is strictly restricted to the offline `sandbox` provider.
+    // Live `tingee` payment links must always be issued server-side by the Tingee Open API.
+    const generated = buildSandboxCollectionLinkPayload({
       referenceId,
       amount: normalizedAmount,
       bankCode,
     });
     createIntent.mutate({
       provider: generated.provider,
-      referenceKind: 'invoice',
+      referenceKind,
       referenceId,
       ...(partyId ? { partyId } : {}),
       amount: normalizedAmount,
@@ -157,8 +156,7 @@ export function InvoiceCollectionPanel({
   };
 
   const handleAssignVa = () => {
-    const generated = buildVirtualAccountPayload({
-      provider,
+    const generated = buildSandboxVirtualAccountPayload({
       scopeKind: 'invoice',
       referenceId,
       accountName: buyerName?.trim() || displayRef,
@@ -239,40 +237,23 @@ export function InvoiceCollectionPanel({
       </div>
 
       {canEdit && (
-        <div className="grid grid-cols-1 gap-2 @sm/collection:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor={bankSelectId} className="text-xs text-muted-foreground">
-              {t('invoice.bankLabel')}
-            </Label>
-            <NativeSelect
-              id={bankSelectId}
-              className="min-h-11"
-              value={bankCode}
-              onChange={(e) => setBankCode(e.target.value as TingeeBankCode)}
-              data-testid="invoice-collection-bank-select"
-            >
-              {TINGEE_BANK_CODES.map((b) => (
-                <NativeSelectOption key={b.code} value={b.code}>
-                  {b.code} - {b.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={providerSelectId} className="text-xs text-muted-foreground">
-              {t('invoice.providerLabel')}
-            </Label>
-            <NativeSelect
-              id={providerSelectId}
-              className="min-h-11"
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as PaymentCollectionProviderKey)}
-              data-testid="invoice-collection-provider-select"
-            >
-              <NativeSelectOption value="sandbox">{t('invoice.providerSandbox')}</NativeSelectOption>
-              <NativeSelectOption value="tingee">{t('invoice.providerTingee')}</NativeSelectOption>
-            </NativeSelect>
-          </div>
+        <div className="space-y-1">
+          <Label htmlFor={bankSelectId} className="text-xs text-muted-foreground">
+            {t('invoice.bankLabel')}
+          </Label>
+          <NativeSelect
+            id={bankSelectId}
+            className="min-h-11"
+            value={bankCode}
+            onChange={(e) => setBankCode(e.target.value as TingeeBankCode)}
+            data-testid="invoice-collection-bank-select"
+          >
+            {TINGEE_BANK_CODES.map((b) => (
+              <NativeSelectOption key={b.code} value={b.code}>
+                {b.code} - {b.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
         </div>
       )}
 
@@ -487,6 +468,9 @@ export function InvoiceCollectionPanel({
         ref={popoverRef}
         id={popoverId}
         popover="auto"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') closePopover();
+        }}
         className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg motion-reduce:transition-none ${fallbackOpen ? 'block' : ''}`}
         data-testid="invoice-collection-popover"
       >
@@ -500,7 +484,6 @@ export interface PartnerVirtualAccountCardProps {
   partyId: string;
   partyName: string;
   canEdit: boolean;
-  defaultProvider?: PaymentCollectionProviderKey | undefined;
   onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
 }
 
@@ -508,7 +491,6 @@ export function PartnerVirtualAccountCard({
   partyId,
   partyName,
   canEdit,
-  defaultProvider = 'sandbox',
   onAppendReminderSnippet,
 }: PartnerVirtualAccountCardProps) {
   const t = useTranslations('tingeeCollection');
@@ -549,8 +531,7 @@ export function PartnerVirtualAccountCard({
   );
 
   const handleAssign = () => {
-    const generated = buildVirtualAccountPayload({
-      provider: defaultProvider,
+    const generated = buildSandboxVirtualAccountPayload({
       scopeKind: 'partner',
       referenceId: partyId,
       accountName: accountName.trim() || partyName,

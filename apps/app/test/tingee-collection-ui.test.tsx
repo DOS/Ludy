@@ -12,9 +12,9 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
-  buildCollectionLinkPayload,
   buildReminderCollectionSnippet,
-  buildVirtualAccountPayload,
+  buildSandboxCollectionLinkPayload,
+  buildSandboxVirtualAccountPayload,
   collectionWebhookUrl,
   deriveCollectionTrackingSummary,
   findActiveVirtualAccount,
@@ -166,34 +166,33 @@ describe('tingee-collection pure helpers (#9533)', () => {
     expect(normalizeCollectionAmount('')).toBeNull();
   });
 
-  it('builds deterministic https payment link, VietQR, and sanitized VA payloads', () => {
-    const a = buildCollectionLinkPayload({
-      provider: 'sandbox',
+  it('builds deterministic sandbox https payment link, VietQR, and sanitized VA payloads', () => {
+    const a = buildSandboxCollectionLinkPayload({
       referenceId: 'INV-001',
       amount: '2500000',
       bankCode: 'MB',
       now: new Date('2026-12-17T00:00:00.000Z'),
     });
-    const b = buildCollectionLinkPayload({
-      provider: 'sandbox',
+    const b = buildSandboxCollectionLinkPayload({
       referenceId: 'INV-001',
       amount: '2500000',
       bankCode: 'MB',
       now: new Date('2026-12-17T00:00:00.000Z'),
     });
     expect(a).toEqual(b);
-    expect(a.paymentUrl.startsWith('https://')).toBe(true);
+    expect(a.provider).toBe('sandbox');
+    expect(a.paymentUrl.startsWith('https://sandbox.tingee.ludy.local/')).toBe(true);
     expect(a.qrData).toContain('VIETQR|MB|');
     expect(a.virtualAccountNumber.startsWith('9999')).toBe(true);
 
     expect(sanitizeBankAccountName('Công ty TNHH Điện tử Ánh Dương')).toBe('CONG TY TNHH DIEN TU ANH DUONG');
-    const va = buildVirtualAccountPayload({
-      provider: 'sandbox',
+    const va = buildSandboxVirtualAccountPayload({
       scopeKind: 'partner',
       referenceId: PARTY_ID,
       accountName: 'Công ty An Khang',
       bankCode: 'VCB',
     });
+    expect(va.provider).toBe('sandbox');
     expect(va.accountNumber.startsWith('8888')).toBe(true);
     expect(va.accountName).toBe('CONG TY AN KHANG');
   });
