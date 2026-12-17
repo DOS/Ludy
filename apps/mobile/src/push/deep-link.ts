@@ -4,10 +4,24 @@
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]?$/i;
 
+export type HrDeepLinkTab = 'attendance' | 'requests' | 'payslips' | 'team';
+export type HrAttendanceSection = 'checkin' | 'corrections' | 'timesheet';
+
+export interface HrDeepLinkRoute {
+  kind: 'hr';
+  orgSlug: string;
+  tab: HrDeepLinkTab;
+  attendanceSection?: HrAttendanceSection;
+  timesheetPeriodId?: string;
+  runId?: string;
+  employeeId?: string;
+}
+
 export type NativePushRoute =
   | { kind: 'approval'; orgSlug: string; proposalId: string }
   | { kind: 'conversation'; orgSlug: string; conversationId: string }
   | { kind: 'meeting'; orgSlug: string; meetingId: string }
+  | HrDeepLinkRoute
   | { kind: 'inbox'; orgSlug: string };
 
 function validUuid(value: unknown): string | null {
@@ -20,8 +34,17 @@ function validSlug(value: unknown): string | null {
   return SLUG_RE.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function hasTraversalSegment(rawPath: string): boolean {
   const pathOnly = rawPath.split(/[?#]/, 1)[0] ?? '';
+  if (pathOnly.includes('//')) return true;
   for (const segment of pathOnly.split('/')) {
     if (!segment) continue;
     let decoded: string;
@@ -30,20 +53,104 @@ function hasTraversalSegment(rawPath: string): boolean {
     } catch {
       return true;
     }
-    if (segment === '.' || segment === '..' || decoded === '.' || decoded === '..') return true;
+    if (
+      segment === '.' ||
+      segment === '..' ||
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
+function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URLSearchParams): HrDeepLinkRoute | null {
+  if (rest.length !== 2) return null;
+  const section = rest[1];
+  if (section === 'my') {
+    const hasTimesheetPeriodId = searchParams.has('timesheetPeriodId');
+    const timesheetPeriodId = hasTimesheetPeriodId ? validUuid(searchParams.get('timesheetPeriodId')) : null;
+    if (hasTimesheetPeriodId && !timesheetPeriodId) return null;
+
+    const hasRunId = searchParams.has('runId');
+    const runId = hasRunId ? validUuid(searchParams.get('runId')) : null;
+    if (hasRunId && !runId) return null;
+
+    const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
+    if (rawTab === 'corrections') {
+      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'corrections' };
+    }
+    if (rawTab === 'timesheet' || (rawTab === '' && timesheetPeriodId)) {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'attendance',
+        attendanceSection: 'timesheet',
+        ...(timesheetPeriodId ? { timesheetPeriodId } : {}),
+      };
+    }
+    if (rawTab === 'payslips' || (rawTab === '' && runId)) {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'payslips',
+        ...(runId ? { runId } : {}),
+      };
+    }
+    if (rawTab === '' || rawTab === 'checkin' || rawTab === 'shifts') {
+      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };
+    }
+    return null;
+  }
+
+  if (section === 'attendance') {
+    const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
+    if (rawTab === 'approvals') {
+      return { kind: 'hr', orgSlug, tab: 'team' };
+    }
+    if (rawTab === 'corrections') {
+      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'corrections' };
+    }
+    if (rawTab === 'timesheet') {
+      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'timesheet' };
+    }
+    if (rawTab === '' || rawTab === 'checkin' || rawTab === 'shifts') {
+      return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };
+    }
+    return null;
+  }
+
+  if (section === 'payroll') {
+    const hasRunId = searchParams.has('runId');
+    const runId = hasRunId ? validUuid(searchParams.get('runId')) : null;
+    if (hasRunId && !runId) return null;
+    return { kind: 'hr', orgSlug, tab: 'payslips', ...(runId ? { runId } : {}) };
+  }
+
+  if (section === 'employees') {
+    const hasEmployeeId = searchParams.has('employeeId');
+    const employeeId = hasEmployeeId ? validUuid(searchParams.get('employeeId')) : null;
+    if (hasEmployeeId && !employeeId) return null;
+    return {
+      kind: 'hr',
+      orgSlug,
+      tab: 'team',
+      ...(employeeId ? { employeeId } : {}),
+    };
+  }
+
+  return null;
+}
+
 function routeFromPath(rawPath: unknown): NativePushRoute | null {
-  if (typeof rawPath !== 'string') return null;
+  if (typeof rawPath !== 'string' || hasControlChar(rawPath)) return null;
   const trimmed = rawPath.trim();
   if (
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
-    trimmed.includes('\t') ||
-    trimmed.includes('\r') ||
-    trimmed.includes('\n') ||
     trimmed.includes('\\') ||
     hasTraversalSegment(trimmed)
   ) {
@@ -82,6 +189,9 @@ function routeFromPath(rawPath: unknown): NativePushRoute | null {
       return meetingId ? { kind: 'meeting', orgSlug, meetingId } : null;
     }
     return null;
+  }
+  if (rest[0] === 'hr') {
+    return routeHrPath(orgSlug, rest, parsed.searchParams);
   }
   return null;
 }

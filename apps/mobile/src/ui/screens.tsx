@@ -30,6 +30,7 @@ import { MeetingsListScreen } from '../screens/meetings/MeetingsListScreen.tsx';
 import { Banner, Body, LinkButton, PrimaryButton, Screen, SecondaryButton, Title } from './parts.tsx';
 import { styles, usePalette } from './theme.ts';
 import type { SessionState } from '../auth/session.ts';
+import type { HrDeepLinkRoute } from '../push/deep-link.ts';
 
 const ERROR_KEYS: Partial<Record<string, MessageKey>> = {
   'unsupported-server': 'signIn.error.unsupported-server',
@@ -134,11 +135,21 @@ export const SESSION_CHECK_MS = 5 * 60_000;
 
 type HomeTab = 'approvals' | 'conversations' | 'capture' | 'contacts' | 'meetings' | 'hr';
 
+function matchesActiveHrOrg(
+  route: HrDeepLinkRoute | null | undefined,
+  activeSlug: string | null | undefined,
+): route is HrDeepLinkRoute {
+  return Boolean(
+    route && activeSlug && route.orgSlug.trim().toLowerCase() === activeSlug.trim().toLowerCase(),
+  );
+}
+
 export function HomeScreen(props: {
   state: Extract<SessionState, { status: 'active' }>;
   initialTab?: HomeTab;
   initialConversationId?: string | null;
   initialMeetingId?: string | null;
+  initialHrRoute?: HrDeepLinkRoute | null;
 }) {
   const { serverUrl, orgSlug } = props.state;
   const isReadOnly = Boolean(props.state.readOnly);
@@ -154,6 +165,7 @@ export function HomeScreen(props: {
   const [activeTab, setActiveTab] = useState<HomeTab>(() => {
     if (props.initialMeetingId) return 'meetings';
     if (props.initialConversationId) return 'conversations';
+    if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) return 'hr';
     if (!props.initialTab) {
       const activeRec = activeRecordingStore.get();
       if (activeRec && activeRec.serverUrl === serverUrl && activeRec.orgSlug === orgSlug) {
@@ -170,7 +182,11 @@ export function HomeScreen(props: {
   const [pendingMeetingId, setPendingMeetingId] = useState<string | null>(
     props.initialMeetingId ?? null,
   );
+  const [pendingHrRoute, setPendingHrRoute] = useState<HrDeepLinkRoute | null>(() =>
+    matchesActiveHrOrg(props.initialHrRoute, orgSlug) ? props.initialHrRoute : null,
+  );
   const handleInitialMeetingConsumed = useCallback(() => setPendingMeetingId(null), []);
+  const handleInitialHrRouteConsumed = useCallback(() => setPendingHrRoute(null), []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
@@ -194,6 +210,16 @@ export function HomeScreen(props: {
       setPendingMeetingId(props.initialMeetingId);
     }
   }, [props.initialMeetingId]);
+
+  useEffect(() => {
+    if (matchesActiveHrOrg(props.initialHrRoute, orgSlug)) {
+      setAccountOpen(false);
+      setActiveTab('hr');
+      setPendingHrRoute(props.initialHrRoute);
+    } else if (props.initialHrRoute) {
+      setPendingHrRoute(null);
+    }
+  }, [props.initialHrRoute, orgSlug]);
 
   const me = useQuery({
     queryKey: ['me', serverUrl],
@@ -784,9 +810,11 @@ export function HomeScreen(props: {
           <HrWorkspaceScreen
             key={`hr:${serverUrl}:${activeWorkspace.orgSlug}:${activeWorkspace.userId ?? ''}`}
             canSwitchOrg={activeWorkspace.canSwitchOrg}
+            initialHrRoute={matchesActiveHrOrg(pendingHrRoute, activeWorkspace.orgSlug) ? pendingHrRoute : null}
             isActiveTab={!accountOpen && activeTab === 'hr'}
             isReadOnly={isReadOnly}
             locale={locale}
+            onInitialHrRouteConsumed={handleInitialHrRouteConsumed}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgName={activeWorkspace.orgName}
             orgSlug={activeWorkspace.orgSlug}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The words of the app, Vietnamese first and English (issues #4880, #4881). Both languages have the same keys (checked in test).
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
+import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
@@ -1116,6 +1117,7 @@ const vi = {
   'meetings.detail.settings.delete.confirmAction': 'Xóa vĩnh viễn',
   'meetings.detail.settings.delete.cancel': 'Hủy',
   ...HR_MESSAGES_VI,
+  ...HR_ATTENDANCE_EXT_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_TEAM_MESSAGES.vi,
@@ -2229,6 +2231,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.settings.delete.confirmAction': 'Delete permanently',
   'meetings.detail.settings.delete.cancel': 'Cancel',
   ...HR_MESSAGES_EN,
+  ...HR_ATTENDANCE_EXT_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_TEAM_MESSAGES.en,
