@@ -762,7 +762,9 @@ export const exportSnapshot = defineQuery({
         table === 'projects.roadmap_signal'
           ? sql`WITH visible_meetings AS MATERIALIZED (SELECT m.org_id, m.id FROM ludy_kernel.meeting_export_rows() m)`
           : table === 'crm.dy_action_bundle'
-            ? sql`WITH live_meeting_versions AS MATERIALIZED (SELECT u.meeting_id, u.live_version FROM pg_catalog.unnest(${sql.val(liveMeetingIds)}::uuid[], ${sql.val(liveMeetingVersions)}::text[]) AS u(meeting_id, live_version))`
+            ? liveMeetingIds.length > 0
+              ? sql`WITH live_meeting_versions AS MATERIALIZED (SELECT u.meeting_id, u.live_version FROM ROWS FROM (pg_catalog.unnest(${sql.val(liveMeetingIds)}::uuid[]), pg_catalog.unnest(${sql.val(liveMeetingVersions)}::text[])) AS u(meeting_id, live_version))`
+              : sql`WITH live_meeting_versions AS MATERIALIZED (SELECT NULL::uuid AS meeting_id, NULL::text AS live_version WHERE FALSE)`
             : sql``;
       const joinClause =
         table === 'projects.roadmap_signal'
