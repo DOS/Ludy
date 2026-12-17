@@ -24,7 +24,6 @@ export type HrSelfProfileChangesState = Awaited<
 >;
 export type HrProfileChangeView = HrSelfProfileChangesState['requests'][number];
 export type HrProfileChangeKind = HrProfileChangeView['requestKind'];
-export type HrProfileChangeStatus = HrProfileChangeView['status'];
 export type HrSelfProfileChangeSubmitInput = Parameters<
   LudyClient['hr']['self']['profileChanges']['submit']
 >[0];
@@ -65,10 +64,8 @@ export type HrEmploymentLetterActionResult = Awaited<
 export type HrSelfDependentsState = Awaited<
   ReturnType<LudyClient['hr']['self']['dependents']['get']>
 >;
-export type HrDependentView = HrSelfDependentsState['dependents'][number];
 export type HrDependentRequestView = HrSelfDependentsState['requests'][number];
 export type HrDependentRelation = HrDependentRequestView['relationship'];
-export type HrDependentRequestStatus = HrDependentRequestView['status'];
 export type HrSelfDependentRequestSubmitInput = Parameters<
   LudyClient['hr']['self']['dependents']['submit']
 >[0];
@@ -124,7 +121,6 @@ export type HrEmployeeDocumentChecklistItem =
   HrSelfEmployeeDocumentListResult['checklist'][number];
 export type HrSelfEmployeeDocumentView = HrSelfEmployeeDocumentListResult['items'][number];
 export type HrEmployeeDocumentKind = HrSelfEmployeeDocumentView['documentKind'];
-export type HrEmployeeDocumentStatus = HrSelfEmployeeDocumentView['status'];
 export type HrEmployeeDocumentExpiryState = HrSelfEmployeeDocumentView['expiryState'];
 export type HrEmployeeDocumentChecklistState = HrEmployeeDocumentChecklistItem['state'];
 export type HrEmployeeDocumentFilterStatus = NonNullable<
@@ -143,11 +139,9 @@ export type HrSelfRecognitionDisciplineResult = Awaited<
 >;
 export type HrSelfRecognitionRecordView =
   HrSelfRecognitionDisciplineResult['myRecords'][number];
-export type HrSelfKudosFeedItem = HrSelfRecognitionDisciplineResult['kudosFeed'][number];
 export type HrSelfKudosPeerOption = HrSelfRecognitionDisciplineResult['peerOptions'][number];
 export type HrRecognitionDisciplineKind = HrSelfRecognitionRecordView['entryKind'];
 export type HrDisciplineForm = NonNullable<HrSelfRecognitionRecordView['disciplineForm']>;
-export type HrRecognitionDisciplineStatus = HrSelfRecognitionRecordView['status'];
 export type HrSelfKudosSubmitInput = Parameters<
   LudyClient['hr']['self']['recognitionDiscipline']['submitKudos']
 >[0];
@@ -159,7 +153,6 @@ export type HrRecognitionDisciplineWriteResult = Awaited<
 export type HrSelfPulseSurveyListResult = Awaited<
   ReturnType<LudyClient['hr']['self']['pulse']['list']>
 >;
-export type HrSelfPulseSurveyView = HrSelfPulseSurveyListResult[number];
 export type HrSelfPulseSubmitInput = Parameters<
   LudyClient['hr']['self']['pulse']['submit']
 >[0];
@@ -176,7 +169,6 @@ export type HrOkrTreeResult = Awaited<ReturnType<LudyClient['hr']['okr']['tree']
 export type HrOkrObjectiveView = HrOkrTreeResult['objectives'][number];
 export type HrOkrKeyResultView = HrOkrObjectiveView['keyResults'][number];
 export type HrOkrScope = HrOkrObjectiveView['scope'];
-export type HrOkrStatus = HrOkrObjectiveView['status'];
 export type HrOkrMetricType = HrOkrKeyResultView['metricType'];
 export type HrOkrKeyResultCheckinInput = Parameters<
   LudyClient['hr']['okr']['kr']['checkin']
