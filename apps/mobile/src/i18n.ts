@@ -1919,7 +1919,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.speaker.suggestionsLoading': 'Loading speaker name suggestions...',
   'meetings.detail.speaker.vySuggestionsLabel': 'Vy suggestions',
   'meetings.detail.speaker.quickPicksLabel': 'Attendees and linked contacts',
-  'meetings.detail.speaker.existingSpeakersLabel': 'Merge into an existing speaker',
+  'meetings.detail.speaker.existingSpeakersLabel': 'Merge with an existing speaker',
   'meetings.detail.speaker.vyTag': 'Vy suggestion',
   'meetings.detail.speaker.attendeeTag': 'Attendee',
   'meetings.detail.speaker.contactTag': 'Contact',
