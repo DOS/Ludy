@@ -885,25 +885,24 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     );
     try {
       const g = await grant(orgId, users.owner);
-      await inWrite(g, ENGAGE, async (attempt) => {
+      await inWrite(g, ENGAGE, async (attempt, c) => {
+        const makeValidFinding = (title: string) => ({
+          id: randomUUID(),
+          category: 'funding',
+          title,
+          summary: 'Public press release on funding round',
+          sourceUrl: 'https://tech.example.com/series-a',
+          sourceName: 'Tech Press',
+          publishedOn: '2026-11-15',
+          attachedAt: '2026-12-17T00:00:00.000Z',
+          actorOrigin: 'mcp',
+          grantId: g,
+          tainted: true,
+        });
+        const firstNew = makeValidFinding('Series A announced');
         const validAppend = {
           ...initialPublic,
-          mcpResearch: [
-            ...initialPublic.mcpResearch,
-            {
-              id: randomUUID(),
-              category: 'funding',
-              title: 'Series A announced',
-              summary: 'Public press release on funding round',
-              sourceUrl: 'https://tech.example.com/series-a',
-              sourceName: 'Tech Press',
-              publishedOn: '2026-11-15',
-              attachedAt: '2026-12-17T00:00:00.000Z',
-              actorOrigin: 'mcp',
-              grantId: g,
-              tainted: true,
-            },
-          ],
+          mcpResearch: [...initialPublic.mcpResearch, firstNew],
         };
         expect(
           await attempt(
@@ -911,6 +910,16 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
             [orgId, dossierId, JSON.stringify(validAppend)],
           ),
         ).toBeNull();
+        const storedAfterAppend = (
+          await c.query<{ public_verified: unknown }>(`SELECT public_verified FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId])
+        ).rows[0]?.public_verified;
+        expect(storedAfterAppend).toEqual(validAppend);
+
+        const nextValid = makeValidFinding('Series B announced');
+        const validSecondAppend = {
+          ...validAppend,
+          mcpResearch: [...validAppend.mcpResearch, nextValid],
+        };
 
         refused(
           'company_dossier insert under mcp_engage_write',
@@ -919,45 +928,81 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
             [orgId, randomUUID(), s.party, users.owner],
           ),
         );
+        refused('company_dossier default values', await attempt(`INSERT INTO ludy_crm.company_dossier DEFAULT VALUES`));
+        await kept('company_dossier delete under mcp_engage_write', c, attempt, 'ludy_crm.company_dossier', dossierId);
         refused(
-          'company_dossier delete under mcp_engage_write',
-          await attempt(`DELETE FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId]),
-        );
-        refused(
-          'company_dossier alter deck_claims',
-          await attempt(`UPDATE ludy_crm.company_dossier SET deck_claims = '{"claims":[{"quote":"forged"}]}'::jsonb WHERE org_id = $1 AND id = $2`, [orgId, dossierId]),
-        );
-        refused(
-          'company_dossier alter status',
-          await attempt(`UPDATE ludy_crm.company_dossier SET status = 'failed' WHERE org_id = $1 AND id = $2`, [orgId, dossierId]),
-        );
-        refused(
-          'company_dossier alter mst inside public_verified',
+          'company_dossier alter deck_claims alongside valid append',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
-            [orgId, dossierId, JSON.stringify({ ...validAppend, mst: { status: 'forged' } })],
+            `UPDATE ludy_crm.company_dossier SET deck_claims = '{"claims":[{"quote":"forged"}]}'::jsonb, public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify(validSecondAppend)],
+          ),
+        );
+        refused(
+          'company_dossier alter unverified_and_questions alongside valid append',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET unverified_and_questions = '{"gaps":[{"forged":true}]}'::jsonb, public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify(validSecondAppend)],
+          ),
+        );
+        refused(
+          'company_dossier alter status alongside valid append',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET status = 'failed', public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify(validSecondAppend)],
+          ),
+        );
+        refused(
+          'company_dossier alter mst inside public_verified alongside valid append',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify({ ...validSecondAppend, mst: { status: 'forged' } })],
+          ),
+        );
+        refused(
+          'company_dossier alter website inside public_verified alongside valid append',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify({ ...validSecondAppend, website: { status: 'forged', url: 'https://evil.example.com' } })],
+          ),
+        );
+        refused(
+          'company_dossier inject extra top-level key inside public_verified alongside valid append',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify({ ...validSecondAppend, byo: { forged: true } })],
           ),
         );
         refused(
           'company_dossier erase prior mcpResearch entry',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
-            [orgId, dossierId, JSON.stringify({ ...initialPublic, mcpResearch: [validAppend.mcpResearch[1]] })],
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify({ ...initialPublic, mcpResearch: [firstNew, nextValid] })],
           ),
         );
         refused(
-          'company_dossier forge tainted = false',
+          'company_dossier mutate prior mcpResearch entry in place alongside valid append',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
             [
               orgId,
               dossierId,
               JSON.stringify({
                 ...validAppend,
-                mcpResearch: [
-                  ...validAppend.mcpResearch,
-                  { ...validAppend.mcpResearch[1], id: randomUUID(), tainted: false },
-                ],
+                mcpResearch: [{ ...initialPublic.mcpResearch[0], title: 'Tampered finding' }, firstNew, nextValid],
+              }),
+            ],
+          ),
+        );
+        refused(
+          'company_dossier forge tainted = false',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, tainted: false }],
               }),
             ],
           ),
@@ -965,16 +1010,13 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         refused(
           'company_dossier forge actorOrigin = user',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
             [
               orgId,
               dossierId,
               JSON.stringify({
                 ...validAppend,
-                mcpResearch: [
-                  ...validAppend.mcpResearch,
-                  { ...validAppend.mcpResearch[1], id: randomUUID(), actorOrigin: 'user' },
-                ],
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, actorOrigin: 'user' }],
               }),
             ],
           ),
@@ -982,16 +1024,13 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         refused(
           'company_dossier forge another grantId',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
             [
               orgId,
               dossierId,
               JSON.stringify({
                 ...validAppend,
-                mcpResearch: [
-                  ...validAppend.mcpResearch,
-                  { ...validAppend.mcpResearch[1], id: randomUUID(), grantId: randomUUID() },
-                ],
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, grantId: randomUUID() }],
               }),
             ],
           ),
@@ -999,20 +1038,21 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         refused(
           'company_dossier non-https sourceUrl',
           await attempt(
-            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb WHERE org_id = $1 AND id = $2`,
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
             [
               orgId,
               dossierId,
               JSON.stringify({
                 ...validAppend,
-                mcpResearch: [
-                  ...validAppend.mcpResearch,
-                  { ...validAppend.mcpResearch[1], id: randomUUID(), sourceUrl: 'http://insecure.example.com' },
-                ],
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, sourceUrl: 'http://insecure.example.com' }],
               }),
             ],
           ),
         );
+        const storedAfterRefusals = (
+          await c.query<{ public_verified: unknown }>(`SELECT public_verified FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId])
+        ).rows[0]?.public_verified;
+        expect(storedAfterRefusals).toEqual(validAppend);
       });
     } finally {
       await q(`DELETE FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId]);
