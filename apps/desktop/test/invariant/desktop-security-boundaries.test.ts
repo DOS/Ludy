@@ -58,8 +58,13 @@ describe('desktop security boundaries invariants', () => {
     if (mainSrc.includes('isAllowedDesktopNavigationOrigin')) {
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
       expect(mainSrc).toContain("contents.on('will-redirect', (event, url) => {\n      if (!isAllowedDesktopNavigationOrigin(contents, url)) event.preventDefault();\n    });");
-      expect(mainSrc).toContain('if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin))');
-      expect(mainSrc).toContain('return false;');
+      const guardMatch = mainSrc.match(/function isAllowedDesktopNavigationOrigin\([^)]*\)\s*:\s*boolean\s*\{[\s\S]*?\n\s*\}/);
+      expect(guardMatch, 'isAllowedDesktopNavigationOrigin must be defined').not.toBeNull();
+      const guardBody = guardMatch![0];
+      expect(guardBody).toContain('isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)');
+      expect(guardBody).toContain('getWorkspaceWindow()');
+      expect(guardBody).toMatch(/return\s+false\s*;/);
+      expect(guardBody).not.toMatch(/return\s+true\s*;/);
     } else {
       expect(mainSrc).toContain("contents.on('will-navigate', (event, url) => {\n      if (!isExpectedUiOrigin(url, CAPTURE_UI_SPECS.origin)) event.preventDefault();\n    });");
     }
