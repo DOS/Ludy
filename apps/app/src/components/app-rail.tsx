@@ -105,7 +105,7 @@ export function AppRail({
               >
                 <NavIcon name="appAi" className={cn("size-6 shrink-0 transition-colors motion-reduce:transition-none", vyOpen ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
                 {!collapsed && (
-                  <span className="font-medium max-md:hidden truncate">{gmName}</span>
+                  <span aria-hidden="true" className="font-medium max-md:hidden truncate">{gmName}</span>
                 )}
               </button>}
             />
@@ -134,7 +134,7 @@ export function AppRail({
                 >
                   <NavIcon name={menuIcon(item.label)} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", isSelected ? "text-primary" : "group-hover:text-foreground")} />
                   {!collapsed && (
-                    <span className="font-medium max-md:hidden truncate">{t(item.label)}</span>
+                    <span aria-hidden="true" className="font-medium max-md:hidden truncate">{t(item.label)}</span>
                   )}
                 </Link>}
               />
@@ -169,7 +169,7 @@ export function AppRail({
                 >
                   <NavIcon name={APP_ICON[a.id]} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", selected ? "text-primary" : "group-hover:text-foreground")} />
                   {!collapsed && (
-                    <span className="font-medium max-md:hidden truncate">{appSwitcherLabel(a.id)}</span>
+                    <span aria-hidden="true" className="font-medium max-md:hidden truncate">{appSwitcherLabel(a.id)}</span>
                   )}
                   {(showDot || badgeCount) && (
                     <span 

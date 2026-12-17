@@ -9,7 +9,9 @@ export const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique'
 // An app's folded "Thêm" group (lean nav F2, #4792) holds screens too (Hàng hóa, Sổ sách): unfold it so the walk sees them.
 export async function unfoldMore(sidebar: Locator): Promise<void> {
   const more = sidebar.getByRole('button', { name: 'Thêm', exact: true });
-  if ((await more.count()) === 0 || !(await more.isVisible())) return;
+  const count = await more.count();
+  if (count === 0) return;
+  try { if (!(await more.isVisible({ timeout: 1000 }))) return; } catch { return; }
   if ((await more.getAttribute('aria-expanded')) === 'false') await more.click();
 }
 

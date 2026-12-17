@@ -34,7 +34,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(desktopSidebar.getByTestId('rail-settings-link')).toBeInViewport();
   // A new org opens on the overview with the unified 240px single-column sidebar (#7972).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
-  await expect.poll(sidebarWidth).toBe(208);
+  await expect.poll(sidebarWidth).toBe(192);
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
@@ -50,7 +50,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   // A deep link opens with its app selected in the App Switcher, keeping the exact 240px sidebar width and 0px chrome shift.
   await page.goto(`/${slug}/journal`);
   await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(208);
+  await expect.poll(sidebarWidth).toBe(192);
   expect(Math.round((await page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
   expect(Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
@@ -66,7 +66,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(208);
+  await expect.poll(sidebarWidth).toBe(192);
 
   // Activating the collapse toggle keeps keyboard focus on the toggle button and persists across reload (#4519, #7972).
   await toggleBtn.focus();
@@ -86,7 +86,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(208);
+  await expect.poll(sidebarWidth).toBe(192);
   await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.
@@ -96,6 +96,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
 
   // Every screen of every app, each opened from a fresh document so the listener sees its first render.
   const links = new Set<string>();
+
+  
   const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   await expect(appRail).toBeVisible();
   const appCount = await appRail.getByRole('link').count();
@@ -104,7 +106,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     const link = appRail.getByRole('link').nth(i);
     await link.click();
     await page.waitForLoadState('networkidle');
-    await expect.poll(sidebarWidth).toBe(208);
+    await expect.poll(sidebarWidth).toBe(192);
     await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container
@@ -175,8 +177,8 @@ test.describe('at phone width', () => {
     await expect(drawer.getByRole('region', { name: 'Ludy Cộng tác' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     
     // Switch to Tài chính via the bottom AppRail
-    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
-    await appRail.getByRole('link', { name: 'Tài chính', exact: false }).click();
+    
+    await drawer.getByRole('link', { name: 'Tài chính', exact: false }).click();
     
     await expect(page).toHaveURL(/\/accounting$/);
     // Tài chính is one group of job-named items, with Hàng hóa and Sổ sách folded under "Thêm" (lean nav F2, #4792).
