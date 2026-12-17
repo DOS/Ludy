@@ -6,7 +6,7 @@
 //   - Inline editing captures bounded, non-PII style hints on approve.
 //   - ZERO "Hoi Dy" buttons or separate coworker chat drawers (Vy remains the sole conversational interface).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
@@ -19,12 +19,13 @@ import type {
   DyReplyDraftItem,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { RepStyleSetting } from './rep-style-setting.tsx';
 import { ErrorText, Field } from './ui.tsx';
@@ -185,7 +186,7 @@ export function DyActionBundleCard({
         />
       </div>
 
-      <ul className="space-y-2.5" aria-label={t('itemsListLabel')}>
+      <ul id={editRegionId} className="space-y-2.5" aria-label={t('itemsListLabel')}>
         {bundle.items.dealNote && (
           <li
             className="rounded-lg border border-border/80 bg-card/80 p-2.5"
@@ -415,7 +416,7 @@ export function DyActionBundleCard({
       </ul>
 
       {canEdit ? (
-        <div id={editRegionId} className="flex flex-wrap items-center gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <Button
             type="button"
             size="sm"
@@ -487,7 +488,6 @@ export function DyActionBundleSection({
   const t = useTranslations('deals.dyBundle');
   const coworkers = useCoworkerNames();
   const { slug } = useParams({ strict: false }) as { slug?: string };
-  const navigate = useNavigate();
   const crmInstalled = installedModules().includes('crm');
 
   const queryInput = useMemo(
@@ -500,10 +500,11 @@ export function DyActionBundleSection({
     }),
     [dealId, conversationId, partyId, compact],
   );
-  const queryKey = orpc.crm.dyBundles.list.queryKey({ input: queryInput });
+  const listOptions = orpc.crm.dyBundles.list.queryOptions({ input: queryInput });
+  const queryKey = listOptions.queryKey;
 
   const list = useQuery({
-    ...orpc.crm.dyBundles.list.queryOptions({ input: queryInput }),
+    ...listOptions,
     enabled: crmInstalled && Boolean(dealId || conversationId || partyId),
     staleTime: 15_000,
   });
@@ -514,7 +515,7 @@ export function DyActionBundleSection({
     message: string;
     handoffConversationId?: string | null;
   } | null>(null);
-  const [cardError, setCardError] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<{ bundleId: string; message: string } | null>(null);
 
   const invalidateAfterDecision = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.dyBundles.list.key() });
@@ -531,21 +532,17 @@ export function DyActionBundleSection({
         setStatusBanner(null);
         setBusyApproveId(variables.bundleId);
         await queryClient.cancelQueries({ queryKey });
+      },
+      onError: (err, variables) => {
+        setCardError({ bundleId: variables.bundleId, message: errorMessage(err) });
+      },
+      onSuccess: (result: DyBundleApproveOutput, variables) => {
         const previous = queryClient.getQueryData<DyBundleListOutput>(queryKey);
         if (previous) {
           queryClient.setQueryData<DyBundleListOutput>(queryKey, {
             bundles: previous.bundles.filter((b) => b.id !== variables.bundleId),
           });
         }
-        return { previous };
-      },
-      onError: (err, _variables, context) => {
-        if (context?.previous) {
-          queryClient.setQueryData(queryKey, context.previous);
-        }
-        setCardError(errorMessage(err));
-      },
-      onSuccess: (result: DyBundleApproveOutput) => {
         if (result.replyDraft) {
           if (onReplyDraftReady) {
             onReplyDraftReady(result.replyDraft);
@@ -585,11 +582,11 @@ export function DyActionBundleSection({
         }
         return { previous };
       },
-      onError: (err, _variables, context) => {
+      onError: (err, variables, context) => {
         if (context?.previous) {
           queryClient.setQueryData(queryKey, context.previous);
         }
-        setCardError(errorMessage(err));
+        setCardError({ bundleId: variables.bundleId, message: errorMessage(err) });
       },
       onSuccess: () => {
         setStatusBanner({ message: t('dismissedStatus') });
@@ -620,25 +617,20 @@ export function DyActionBundleSection({
         >
           <span>{statusBanner.message}</span>
           {statusBanner.handoffConversationId && slug && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="max-md:min-h-11"
-              onClick={() =>
-                void navigate({
-                  to: '/$slug/social/inbox',
-                  params: { slug },
-                  search: { c: statusBanner.handoffConversationId! },
-                })
-              }
+            <Link
+              to="/$slug/social/inbox"
+              params={{ slug }}
+              search={{ c: statusBanner.handoffConversationId }}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
               data-testid="dy-bundle-open-inbox"
             >
               {t('openInboxToSend')}
-            </Button>
+            </Link>
           )}
         </div>
       )}
+
+      {bundles.length === 0 && cardError && <ErrorText>{cardError.message}</ErrorText>}
 
       {bundles.map((bundle) => (
         <DyActionBundleCard
@@ -648,7 +640,7 @@ export function DyActionBundleSection({
           compact={compact}
           isApproving={busyApproveId === bundle.id}
           isDismissing={busyDismissId === bundle.id}
-          errorText={cardError}
+          errorText={cardError?.bundleId === bundle.id ? cardError.message : null}
           onApprove={(input) => approve.mutate(input)}
           onDismiss={(bundleId) => dismiss.mutate({ bundleId })}
         />

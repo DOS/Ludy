@@ -148,6 +148,10 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
       [orgA, memberA1, memberA2],
     );
+    await rows(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)`,
+      [orgA, memberA1, ownerA],
+    );
     await rows(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
 
     const stages = await rt.execute<PipelineStage[]>('crm.pipeline.setup', {}, { actor: asUser(ownerA), orgId: orgA });
@@ -165,17 +169,28 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
        VALUES ($1, $2, 'email', 'sales@org-a.test', 'Sales Email', 'active', $3)`,
       [orgA, chanId, ownerA],
     );
+    await rows(
+      `INSERT INTO ludy_kernel.channel_access (org_id, channel_connection_id, user_id, created_by)
+       VALUES ($1, $2, $3, $4)`,
+      [orgA, chanId, memberA1, ownerA],
+    );
+    const identId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', 'khach@example.com', 'Khach Test', $3)`,
+      [orgA, identId, partyA],
+    );
     convA = randomUUID();
     await rows(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, sender_unverified, status, last_seq)
-       VALUES ($1, $2, $3, 'email', 'thread-1', $4, false, 'new', 1)`,
-      [orgA, convA, chanId, partyA],
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'email', 'thread-1', $4, $5, false, 'pending', 1, now(), now())`,
+      [orgA, convA, chanId, identId, partyA],
     );
     msgA = randomUUID();
     await rows(
-      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, seq, direction, sender_verified, body, occurred_at)
-       VALUES ($1, $2, $3, 1, 'in', true, 'Chao shop, cho minh xin bao gia chi tiet nhe.', now() - interval '5 minutes')`,
-      [orgA, msgA, convA],
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, sender_verified, tainted)
+       VALUES ($1, $2, $3, $4, 'email', 1, 'in', now() - interval '5 minutes', now() - interval '5 minutes', 'contact', 'Chao shop, cho minh xin bao gia chi tiet nhe.', true, true)`,
+      [orgA, msgA, convA, chanId],
     );
     dealA = randomUUID();
     await rows(
@@ -412,11 +427,21 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
   it('covers rep_style_profile.default_sign_off in PDPL personal_data.find/erase (with shortNumber guard) and org_purge', async () => {
     await rt.execute<RepStyleProfile>(
       'crm.rep_style.set',
-      { salutation: 'auto', lengthPref: 'balanced', defaultSignOff: 'Minh Sales - 0987654321' },
+      { salutation: 'auto', lengthPref: 'balanced', defaultSignOff: 'Minh Sales - 0987654321 - ext 123456' },
       { actor: asUser(memberA2), orgId: orgA },
     );
 
-    const found = await rt.query<{ matches: Array<{ column: string }> }>(
+    // Short-number guard: erasing a short number (< 7 digits) must NOT wipe free-text default_sign_off.
+    const shortErase = await rt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: '123456' },
+      { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(shortErase.erased.some((e) => e.column === 'ludy_crm.rep_style_profile.default_sign_off')).toBe(false);
+    const afterShort = await rt.query<RepStyleProfile>('crm.rep_style.get', {}, { actor: asUser(memberA2), orgId: orgA });
+    expect(afterShort.defaultSignOff).toBe('Minh Sales - 0987654321 - ext 123456');
+
+    const found = await rt.execute<{ matches: Array<{ column: string }> }>(
       'kernel.personal_data.find',
       { value: '0987654321' },
       { actor: asUser(ownerA), orgId: orgA },
@@ -440,10 +465,31 @@ suite('per-rep writing style memory, MCP style read, and bundle decision feedbac
       { salutation: 'ban', lengthPref: 'detailed', defaultSignOff: 'Team B' },
       { actor: asUser(ownerB), orgId: purgeOrg },
     );
-    await rows(
-      `UPDATE ludy_kernel.tenant SET status = 'closing', offboarding_requested_at = now() - interval '35 days' WHERE org_id = $1`,
-      [purgeOrg],
-    );
+    const dayMs = 86_400_000;
+    const cAdmin = new pg.Client({ connectionString: adminUrl });
+    await cAdmin.connect();
+    try {
+      await cAdmin.query('BEGIN');
+      await cAdmin.query('SET LOCAL session_replication_role = replica');
+      await cAdmin.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [purgeOrg]);
+      await cAdmin.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          purgeOrg,
+          new Date(Date.now() - 36 * dayMs),
+          ownerB,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await cAdmin.query('COMMIT');
+    } finally {
+      await cAdmin.end();
+    }
     const wc = new pg.Client({ connectionString: appUrl.replace('ludy_app:test-app-pw', 'ludy_worker:test-worker-pw') });
     await wc.connect();
     try {

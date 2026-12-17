@@ -97,9 +97,9 @@ const OPPOSITE_HINT: Readonly<Partial<Record<RepStyleHint, RepStyleHint>>> = {
   prefer_formal_closing: 'prefer_warm_closing',
 };
 
-const SALUTATION_ANH_CHI_RE = /(?:^|[\s,(])(?:anh\/chị|anh chị|anh\b|chị\b)/iu;
-const SALUTATION_BAN_RE = /(?:^|[\s,(])bạn\b/iu;
-const GREETING_START_RE = /^(?:xin\s+chào|chào|kính\s+gửi|kính\s+chào|em\s+chào|mình\s+chào)\b/iu;
+const SALUTATION_ANH_CHI_RE = /(?:^|[\s,(])(?:anh\/chị|anh chị|anh|chị)(?=$|[\s,.:;!?)/])/iu;
+const SALUTATION_BAN_RE = /(?:^|[\s,(])bạn(?=$|[\s,.:;!?)/])/iu;
+const GREETING_START_RE = /^(?:xin\s+chào|chào|kính\s+gửi|kính\s+chào|em\s+chào|mình\s+chào)(?=$|[\s,.:;!?)/])/iu;
 const BULLET_LINE_RE = /^\s*(?:[-•*]|\d+[.)])\s+\S/u;
 const FORMAL_CLOSING_RE = /(?:trân\s+trọng|kính\s+chào|kính\s+thư)/iu;
 const WARM_CLOSING_RE = /(?:thân\s+mến|chúc\s+anh|chúc\s+chị|chúc\s+bạn|cảm\s+ơn.*nhé|nhé[.!]?$)/iu;

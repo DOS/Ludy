@@ -22,7 +22,7 @@ import { ErrorText, Field } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 
-const repStyleKey = () => orpc.crm.repStyle.get.queryKey({ input: {} });
+const repStyleOptions = () => orpc.crm.repStyle.get.queryOptions({ input: {} });
 
 export interface RepStyleSettingProps {
   /** Compact mode when embedded inside a collapsible DisclosureCard on Deal Sheet or Inbox. */
@@ -33,7 +33,7 @@ export function RepStyleSetting({ compact = false }: RepStyleSettingProps) {
   const t = useTranslations('deals.repStyle');
   const coworkers = useCoworkerNames();
   const headingId = useId();
-  const current = useQuery(orpc.crm.repStyle.get.queryOptions({ input: {} }));
+  const current = useQuery(repStyleOptions());
   const [salutation, setSalutation] = useState<RepStyleSalutation>('auto');
   const [lengthPref, setLengthPref] = useState<RepStyleLengthPref>('balanced');
   const [defaultSignOff, setDefaultSignOff] = useState('');
@@ -50,14 +50,14 @@ export function RepStyleSetting({ compact = false }: RepStyleSettingProps) {
   const save = useMutation(
     orpc.crm.repStyle.set.mutationOptions({
       onSuccess: (data: RepStyleProfile) => {
-        queryClient.setQueryData(repStyleKey(), data);
+        queryClient.setQueryData(repStyleOptions().queryKey, data);
         setSaved(true);
       },
     }),
   );
 
   const signOffTrimmed = defaultSignOff.trim();
-  const signOffTooLong = Array.from(signOffTrimmed).length > REP_STYLE_SIGN_OFF_MAX;
+  const signOffTooLong = signOffTrimmed.length > REP_STYLE_SIGN_OFF_MAX;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -71,6 +71,7 @@ export function RepStyleSetting({ compact = false }: RepStyleSettingProps) {
   };
 
   const clearHints = () => {
+    if (signOffTooLong) return;
     setSaved(false);
     save.mutate({
       salutation,

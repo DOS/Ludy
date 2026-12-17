@@ -107,6 +107,8 @@ export async function recordRepStyleEditDelta(
   const derived = deriveRepStyleHintsFromEdit(originalBody, editedBody);
   if (derived.length === 0) return [];
 
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_style:${ctx.orgId}:${userId}`}, 0))`.execute(ctx.trx);
+
   const { rows } = await sql<{ style_hints: string[] }>`
     SELECT style_hints
       FROM ludy_crm.rep_style_profile
@@ -160,16 +162,21 @@ export const repStyleSet = defineCommand({
     if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên thực tế mới cập nhật cài đặt văn phong cá nhân');
     }
-    const signOff = sanitizeSignOff(input.defaultSignOff);
     const clearHints = input.clearHints === true;
 
-    const { rows: existingRows } = await sql<{ style_hints: string[] }>`
-      SELECT style_hints
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_style:${ctx.orgId}:${ctx.actor.userId}`}, 0))`.execute(ctx.trx);
+
+    const { rows: existingRows } = await sql<{ default_sign_off: string | null; style_hints: string[] }>`
+      SELECT default_sign_off, style_hints
         FROM ludy_crm.rep_style_profile
        WHERE org_id = ${ctx.orgId}::uuid
          AND user_id = ${ctx.actor.userId}::uuid
        FOR UPDATE`.execute(ctx.trx);
 
+    const signOff =
+      input.defaultSignOff === undefined
+        ? sanitizeSignOff(existingRows[0]?.default_sign_off)
+        : sanitizeSignOff(input.defaultSignOff);
     const nextHints = clearHints ? [] : sanitizeHints(existingRows[0]?.style_hints);
 
     const { rows } = await sql<RepStyleRow>`

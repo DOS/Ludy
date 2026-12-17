@@ -33,11 +33,31 @@ vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ aiEnabled: true, modules: ['crm', 'meetings'] }),
 }));
 
-vi.mock('@tanstack/react-router', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useParams: () => ({ slug: 'demo-org' }),
-  useNavigate: () => vi.fn(),
-}));
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement: h } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    useParams: () => ({ slug: 'demo-org' }),
+    Link: ({ children, to, ...rest }: { children?: ReactNode; to?: string; [k: string]: unknown }) =>
+      h('a', { href: to ?? '#', ...rest }, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/info-popover', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    InfoPopover: ({ label, title, children }: { label: string; title?: string; children?: ReactNode }) =>
+      h('div', { 'data-slot': 'info-popover', 'aria-label': label }, title ? h('span', null, title) : null, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({ checked, onCheckedChange, ...rest }: { checked?: boolean; onCheckedChange?: (v: boolean) => void; [k: string]: unknown }) =>
+      h('button', { type: 'button', role: 'checkbox', 'aria-checked': Boolean(checked), onClick: () => onCheckedChange?.(!checked), ...rest }),
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -322,5 +342,12 @@ describe('DyActionBundleCard & RepStyleSetting (#9314)', () => {
     expect(merged).toContain('prefer_shorter_replies');
     expect(merged).not.toContain('prefer_detailed_replies');
     expect(merged.length).toBeLessThanOrEqual(5);
+
+    // Unicode Vietnamese word-boundary check: standalone "chị" must trigger prefer_salutation_anh_chi.
+    const chiHints = deriveRepStyleHintsFromEdit(
+      'Chào bạn, bên mình gửi báo giá mới nhất nhé.',
+      'Chào chị, bên mình gửi báo giá mới nhất nhé.',
+    );
+    expect(chiHints).toContain('prefer_salutation_anh_chi');
   });
 });
