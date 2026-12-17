@@ -27,7 +27,9 @@ import {
   buildActionItemEditPayload,
   buildMinutesShareUrl,
   buildRecordPrefillFromAgendaEvent,
+  buildRedactionPayload,
   buildSaveSummaryPayload,
+  buildTranscriptCorrectPayload,
   buildTranscriptSearchInput,
   cleanMeetingTitleText,
   cleanSpeakerDisplayName,
@@ -43,6 +45,13 @@ import {
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
   OPEN_ACTIONS_OFFSET_MAX,
+  REDACTION_CANDIDATES_MAX,
+  REDACTION_KINDS,
+  REDACTION_MARK_BY_KIND,
+  REDACTION_SELECTIONS_MAX,
+  REDACTION_SURFACES,
+  REDACTION_TASK_LINKS_MAX,
+  redactionCandidateKey,
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
   RESULT_SUMMARY_MAX,
@@ -50,6 +59,7 @@ import {
   SECTIONS_MAX,
   SUMMARY_TEMPLATE_SECTIONS,
   TRANSCRIPT_SPEAKER_MAX,
+  TRANSCRIPT_TEXT_MAX,
   validateMeetingAskQuestion,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
@@ -123,6 +133,12 @@ interface ContractExports {
   NOTES_BODY_MAX: number;
   OPEN_ACTIONS_OFFSET_MAX: number;
   plainSpeakerName: (text: string) => string;
+  REDACTION_CANDIDATES_MAX: number;
+  REDACTION_KINDS: readonly string[];
+  REDACTION_MARK_BY_KIND: Record<string, string>;
+  REDACTION_SELECTIONS_MAX: number;
+  REDACTION_SURFACES: readonly string[];
+  REDACTION_TASK_LINKS_MAX: number;
   RESULT_DECISION_MAX: number;
   RESULT_DECISIONS_MAX: number;
   RESULT_SUMMARY_MAX: number;
@@ -130,6 +146,7 @@ interface ContractExports {
   SECTIONS_MAX: number;
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
   TRANSCRIPT_SPEAKER_MAX: number;
+  TRANSCRIPT_TEXT_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
@@ -167,6 +184,11 @@ interface ContractExports {
   zSummaryCopy: ContractSchema;
   zSummaryRef: ContractSchema;
   zSummaryStatus: ContractSchema;
+  zTranscriptCorrect: ContractSchema;
+  zTranscriptCorrected: ContractSchema;
+  zTranscriptRedact: ContractSchema;
+  zTranscriptRedactCandidates: ContractSchema;
+  zTranscriptRedacted: ContractSchema;
 }
 
 interface RecorderExports {
@@ -1030,6 +1052,89 @@ describe('mobile meetings.create request body matches contract schema', () => {
             markedBy: null,
           },
         ],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps draft transcript correction and PII redaction constants and payloads synced with @ludy/kernel-contract (Slice 3p)', async () => {
+    const contract = await loadContract();
+    const SEGMENT_ID = '00000000-0000-4000-8000-000000000f01';
+
+    expect(TRANSCRIPT_TEXT_MAX).toBe(contract.TRANSCRIPT_TEXT_MAX);
+    expect(TRANSCRIPT_SPEAKER_MAX).toBe(contract.TRANSCRIPT_SPEAKER_MAX);
+    expect([...REDACTION_KINDS]).toEqual([...contract.REDACTION_KINDS]);
+    expect(REDACTION_MARK_BY_KIND).toEqual(contract.REDACTION_MARK_BY_KIND);
+    expect([...REDACTION_SURFACES].sort()).toEqual([...contract.REDACTION_SURFACES].sort());
+    expect(REDACTION_CANDIDATES_MAX).toBe(contract.REDACTION_CANDIDATES_MAX);
+    expect(REDACTION_SELECTIONS_MAX).toBe(contract.REDACTION_SELECTIONS_MAX);
+    expect(REDACTION_TASK_LINKS_MAX).toBe(contract.REDACTION_TASK_LINKS_MAX);
+
+    const correctedPayload = buildTranscriptCorrectPayload({
+      segmentId: SEGMENT_ID,
+      originalText: 'Cũ',
+      originalSpeakerLabel: 'Người nói 1',
+      rawText: 'Mới',
+      rawSpeakerLabel: 'Anh Nam',
+    });
+    expect(correctedPayload.ok).toBe(true);
+    if (correctedPayload.ok) {
+      expect(contract.zTranscriptCorrect.safeParse(correctedPayload.payload).success).toBe(true);
+    }
+    expect(
+      contract.zTranscriptCorrected.safeParse({ segmentId: SEGMENT_ID, corrected: true }).success,
+    ).toBe(true);
+
+    const candidate = {
+      surface: 'transcript_segment.text' as const,
+      targetId: SEGMENT_ID,
+      decisionIndex: null,
+      kind: 'phone' as const,
+      startPos: 1,
+      endPos: 11,
+      matchText: '0901234567',
+      mark: REDACTION_MARK_BY_KIND.phone,
+      version: '2026-12-17T10:00:00.000000Z',
+      startSeconds: 12,
+    };
+    expect(
+      contract.zTranscriptRedactCandidates.safeParse({
+        meetingId: MEETING_ID,
+        titleEditable: true,
+        candidates: [candidate],
+        truncated: false,
+      }).success,
+    ).toBe(true);
+
+    const redactPayload = buildRedactionPayload({
+      meetingId: MEETING_ID,
+      confirmed: true,
+      candidates: [candidate],
+      selectedKeys: new Set([redactionCandidateKey(candidate)]),
+    });
+    expect(redactPayload.ok).toBe(true);
+    if (redactPayload.ok) {
+      expect(contract.zTranscriptRedact.safeParse(redactPayload.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zTranscriptRedacted.safeParse({
+        meetingId: MEETING_ID,
+        redactedCount: 1,
+        countsByKind: {
+          email: 0,
+          phone: 1,
+          national_id: 0,
+          tax_code: 0,
+          bank_account: 0,
+        },
+        droppedVyResults: 0,
+        cancelledVyRuns: 0,
+        droppedTranslations: 0,
+        droppedQueuedMails: 0,
+        droppedOwnNotes: 0,
+        tasksKeepTitle: 0,
+        taskIds: [],
+        tasksOpenable: 0,
       }).success,
     ).toBe(true);
   });

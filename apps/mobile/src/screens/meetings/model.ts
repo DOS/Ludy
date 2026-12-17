@@ -47,6 +47,16 @@ export type MeetingSearchResult = Awaited<ReturnType<LudyClient['meetings']['sea
 export type MeetingSearchHit = MeetingSearchResult['hits'][number];
 export type MeetingTranscript = Awaited<ReturnType<LudyClient['meetings']['transcript']['get']>>;
 export type MeetingTranscriptSegment = MeetingTranscript['segments'][number];
+export type MeetingTranscriptCorrectInput = Parameters<LudyClient['meetings']['transcript']['correct']>[0];
+export type MeetingTranscriptCorrected = Awaited<ReturnType<LudyClient['meetings']['transcript']['correct']>>;
+export type MeetingRedactionCandidates = Awaited<ReturnType<LudyClient['meetings']['transcript']['redactCandidates']>>;
+export type MeetingRedactionCandidate = MeetingRedactionCandidates['candidates'][number];
+export type MeetingRedactionSurface = MeetingRedactionCandidate['surface'];
+export type MeetingRedactionKind = MeetingRedactionCandidate['kind'];
+export type MeetingRedactionInput = Parameters<LudyClient['meetings']['transcript']['redact']>[0];
+export type MeetingRedactionSelection = MeetingRedactionInput['items'][number];
+export type MeetingTranscriptRedacted = Awaited<ReturnType<LudyClient['meetings']['transcript']['redact']>>;
+export type MeetingRedactionCountsByKind = MeetingTranscriptRedacted['countsByKind'];
 export type MinutesLinkItems = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['list']>>;
 export type MinutesLinkItem = MinutesLinkItems['items'][number];
 export type MinutesLinkCreated = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['create']>>;
@@ -169,6 +179,46 @@ export const SECTIONS_MAX = 8;
 export const ASK_QUESTION_MIN = 6;
 export const ASK_QUESTION_MAX = 300;
 export const TRANSCRIPT_SPEAKER_MAX = 80;
+export const TRANSCRIPT_TEXT_MAX = 4000;
+export const REDACTION_KINDS = ['email', 'phone', 'national_id', 'tax_code', 'bank_account'] as const;
+export const REDACTION_MARK_BY_KIND: Readonly<Record<MeetingRedactionKind, string>> = Object.freeze({
+  email: '[đã ẩn: email]',
+  phone: '[đã ẩn: số điện thoại]',
+  national_id: '[đã ẩn: CCCD]',
+  tax_code: '[đã ẩn: mã số thuế]',
+  bank_account: '[đã ẩn: số tài khoản]',
+});
+export const REDACTION_SURFACES = [
+  'transcript_segment.text',
+  'transcript_segment.speaker_label',
+  'meeting_result.summary',
+  'meeting_result.decision',
+  'action_item.title',
+  'action_item.who_drafted',
+  'action_item.when_drafted',
+  'meeting_chapter.title',
+  'meeting.title',
+  'meeting.place',
+  'meeting_note.body',
+  'meeting_label.label',
+] as const;
+export const REDACTION_SURFACE_ORDER: readonly MeetingRedactionSurface[] = [
+  'meeting.title',
+  'transcript_segment.text',
+  'transcript_segment.speaker_label',
+  'meeting_result.summary',
+  'meeting_result.decision',
+  'action_item.title',
+  'action_item.who_drafted',
+  'action_item.when_drafted',
+  'meeting_chapter.title',
+  'meeting.place',
+  'meeting_note.body',
+  'meeting_label.label',
+];
+export const REDACTION_CANDIDATES_MAX = 2000;
+export const REDACTION_SELECTIONS_MAX = 500;
+export const REDACTION_TASK_LINKS_MAX = 20;
 export const SPEAKER_QUICK_PICKS_MAX = 30;
 export const TEMPLATES_ACTIVE_MAX = 50;
 export const NOTES_BODY_MAX = 6000;
@@ -1433,6 +1483,12 @@ export type MeetingFailureReasonKey =
   | 'highlight-limit'
   | 'highlight-not-anchored'
   | 'highlight-not-found'
+  | 'transcript-segment-not-found'
+  | 'redaction-stale'
+  | 'redaction-span-mismatch'
+  | 'redaction-duplicate-selection'
+  | 'redaction-published-immutable'
+  | 'redaction-too-long'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1523,6 +1579,12 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.highlights.error.limit'
   | 'meetings.detail.highlights.error.notAnchored'
   | 'meetings.detail.highlights.error.notFound'
+  | 'meetings.detail.transcriptEdit.error.segmentNotFound'
+  | 'meetings.detail.redaction.error.stale'
+  | 'meetings.detail.redaction.error.spanMismatch'
+  | 'meetings.detail.redaction.error.duplicateSelection'
+  | 'meetings.detail.redaction.error.publishedImmutable'
+  | 'meetings.detail.redaction.error.tooLong'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1683,6 +1745,18 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.highlights.error.notAnchored';
     case 'highlight-not-found':
       return 'meetings.detail.highlights.error.notFound';
+    case 'transcript-segment-not-found':
+      return 'meetings.detail.transcriptEdit.error.segmentNotFound';
+    case 'redaction-stale':
+      return 'meetings.detail.redaction.error.stale';
+    case 'redaction-span-mismatch':
+      return 'meetings.detail.redaction.error.spanMismatch';
+    case 'redaction-duplicate-selection':
+      return 'meetings.detail.redaction.error.duplicateSelection';
+    case 'redaction-published-immutable':
+      return 'meetings.detail.redaction.error.publishedImmutable';
+    case 'redaction-too-long':
+      return 'meetings.detail.redaction.error.tooLong';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1802,6 +1876,7 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'chapters-status',
   'highlights',
   'context-history',
+  'redact-candidates',
 ]);
 
 /**
@@ -5260,6 +5335,852 @@ export function appendNoteLineToBody(
     return { status: 'too-long' };
   }
   return { status: 'appended', body: next };
+}
+
+// --- Slice 3p: Draft transcript line correction & pre-publish PII redaction review (#9695, Refs #4889) ---
+
+const REDACTION_KIND_SET: ReadonlySet<string> = new Set(REDACTION_KINDS);
+const REDACTION_SURFACE_SET: ReadonlySet<string> = new Set(REDACTION_SURFACES);
+const REDACTION_RELOADABLE_REASONS: ReadonlySet<MeetingFailureReasonKey> = new Set([
+  'redaction-stale',
+  'redaction-span-mismatch',
+  'redaction-duplicate-selection',
+  'redaction-published-immutable',
+]);
+
+/**
+ * Strictly gates inline draft transcript line correction: recorder-only, non-viewer, online,
+ * non-revoked, and strictly draft stage on both the transcript and the target segment.
+ */
+export function canCorrectDraftTranscriptSegment(input: {
+  role: OrgRole;
+  isRecorder: boolean;
+  transcriptStage?: string | null;
+  segmentStage?: string | null;
+  isReadOnly: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return (
+    input.role !== 'viewer' &&
+    input.isRecorder &&
+    !input.isReadOnly &&
+    input.accessRevoked !== true &&
+    input.transcriptStage === 'draft' &&
+    input.segmentStage === 'draft'
+  );
+}
+
+export type TranscriptCorrectValidationError =
+  | 'invalid-segment'
+  | 'text-empty'
+  | 'text-too-long'
+  | 'speaker-empty'
+  | 'speaker-too-long'
+  | 'unchanged';
+
+export type TranscriptCorrectPayloadResult =
+  | { ok: true; payload: MeetingTranscriptCorrectInput }
+  | { ok: false; reason: TranscriptCorrectValidationError };
+
+/**
+ * Validates and builds the minimal `meetings.transcript.correct` payload, sending only changed fields
+ * and enforcing `TRANSCRIPT_TEXT_MAX` (4000) and `TRANSCRIPT_SPEAKER_MAX` (80) bounds.
+ */
+export function buildTranscriptCorrectPayload(input: {
+  segmentId: string;
+  originalText: string;
+  originalSpeakerLabel: string;
+  rawText: string;
+  rawSpeakerLabel: string;
+}): TranscriptCorrectPayloadResult {
+  if (!isValidUuid(input.segmentId)) {
+    return { ok: false, reason: 'invalid-segment' };
+  }
+  const nextText = input.rawText.trim();
+  const nextSpeaker = input.rawSpeakerLabel.trim();
+  if (nextText.length === 0) {
+    return { ok: false, reason: 'text-empty' };
+  }
+  if (nextText.length > TRANSCRIPT_TEXT_MAX) {
+    return { ok: false, reason: 'text-too-long' };
+  }
+  if (nextSpeaker.length === 0) {
+    return { ok: false, reason: 'speaker-empty' };
+  }
+  if (nextSpeaker.length > TRANSCRIPT_SPEAKER_MAX) {
+    return { ok: false, reason: 'speaker-too-long' };
+  }
+  const origText = input.originalText.trim();
+  const origSpeaker = input.originalSpeakerLabel.trim();
+  const textChanged = nextText !== origText;
+  const speakerChanged = nextSpeaker !== origSpeaker;
+  if (!textChanged && !speakerChanged) {
+    return { ok: false, reason: 'unchanged' };
+  }
+  const payload: MeetingTranscriptCorrectInput = {
+    segmentId: input.segmentId,
+    ...(textChanged ? { text: nextText } : {}),
+    ...(speakerChanged ? { speakerLabel: nextSpeaker } : {}),
+  };
+  return { ok: true, payload };
+}
+
+/**
+ * Strictly gates pre-publish PII redaction review: recorder-only, non-viewer, online, non-revoked,
+ * live meeting detail loaded, and not an already-published meeting without draft surfaces.
+ */
+export function canReviewMeetingRedaction(input: {
+  role: OrgRole;
+  isRecorder: boolean;
+  isReadOnly: boolean;
+  accessRevoked?: boolean;
+  hasLiveDetail?: boolean;
+  hasAnyPublished: boolean;
+  hasAnyDraftSurface: boolean;
+}): boolean {
+  if (input.role === 'viewer' || !input.isRecorder || input.isReadOnly || input.accessRevoked === true) {
+    return false;
+  }
+  if (input.hasLiveDetail === false) {
+    return false;
+  }
+  return !input.hasAnyPublished || input.hasAnyDraftSurface;
+}
+
+export function isRedactionReloadableReason(reason: MeetingFailureReasonKey | null | undefined): boolean {
+  return Boolean(reason && REDACTION_RELOADABLE_REASONS.has(reason));
+}
+
+export function redactionCandidateKey(
+  candidate: Pick<MeetingRedactionCandidate, 'surface' | 'targetId' | 'decisionIndex' | 'startPos'>,
+): string {
+  return `${candidate.surface}:${candidate.targetId}:${candidate.decisionIndex ?? ''}:${candidate.startPos}`;
+}
+
+export function redactionCandidateToken(
+  candidate: Pick<MeetingRedactionCandidate, 'surface' | 'targetId' | 'decisionIndex' | 'startPos' | 'version'>,
+): string {
+  return `${redactionCandidateKey(candidate)}@${candidate.version}`;
+}
+
+export function defaultRedactionSelectedKeys(
+  candidates: readonly MeetingRedactionCandidate[],
+): Set<string> {
+  const selected = new Set<string>();
+  for (const candidate of candidates) {
+    if (selected.size >= REDACTION_SELECTIONS_MAX) break;
+    selected.add(redactionCandidateKey(candidate));
+  }
+  return selected;
+}
+
+export function syncRedactionSelectedKeys(
+  candidates: readonly MeetingRedactionCandidate[],
+  previousSelected: ReadonlySet<string>,
+  previousTokens: ReadonlyMap<string, string>,
+): { selected: Set<string>; tokens: Map<string, string> } {
+  const selected = new Set<string>();
+  const tokens = new Map<string, string>();
+  const pendingNewKeys: string[] = [];
+
+  for (const candidate of candidates) {
+    const key = redactionCandidateKey(candidate);
+    const token = redactionCandidateToken(candidate);
+    tokens.set(key, token);
+    if (previousTokens.get(key) === token) {
+      if (previousSelected.has(key) && selected.size < REDACTION_SELECTIONS_MAX) {
+        selected.add(key);
+      }
+    } else {
+      pendingNewKeys.push(key);
+    }
+  }
+
+  for (const key of pendingNewKeys) {
+    if (selected.size >= REDACTION_SELECTIONS_MAX) break;
+    selected.add(key);
+  }
+
+  return { selected, tokens };
+}
+
+export function toggleRedactionCandidateKey(
+  selected: ReadonlySet<string>,
+  key: string,
+  checked: boolean,
+): Set<string> {
+  const next = new Set(selected);
+  if (checked) {
+    if (next.size < REDACTION_SELECTIONS_MAX) {
+      next.add(key);
+    }
+  } else {
+    next.delete(key);
+  }
+  return next;
+}
+
+export function toggleRedactionSurfaceGroup(
+  candidates: readonly MeetingRedactionCandidate[],
+  selected: ReadonlySet<string>,
+  surface: MeetingRedactionSurface,
+  selectGroup: boolean,
+): Set<string> {
+  const next = new Set(selected);
+  for (const candidate of candidates) {
+    if (candidate.surface !== surface) continue;
+    const key = redactionCandidateKey(candidate);
+    if (selectGroup) {
+      if (next.size >= REDACTION_SELECTIONS_MAX) break;
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+  }
+  return next;
+}
+
+export interface RedactionCandidateGroup {
+  surface: MeetingRedactionSurface;
+  items: MeetingRedactionCandidate[];
+}
+
+export function groupRedactionCandidatesBySurface(
+  candidates: readonly MeetingRedactionCandidate[],
+): RedactionCandidateGroup[] {
+  const bySurface = new Map<MeetingRedactionSurface, MeetingRedactionCandidate[]>();
+  for (const candidate of candidates) {
+    const list = bySurface.get(candidate.surface);
+    if (list) list.push(candidate);
+    else bySurface.set(candidate.surface, [candidate]);
+  }
+  const groups: RedactionCandidateGroup[] = [];
+  for (const surface of REDACTION_SURFACE_ORDER) {
+    const items = bySurface.get(surface);
+    if (items && items.length > 0) {
+      groups.push({ surface, items });
+    }
+  }
+  return groups;
+}
+
+export type RedactionBuildError = 'invalid-meeting' | 'not-confirmed' | 'empty-selection';
+
+export type RedactionPayloadResult =
+  | { ok: true; payload: MeetingRedactionInput }
+  | { ok: false; reason: RedactionBuildError };
+
+/**
+ * Builds a strict, deduplicated `meetings.transcript.redact` payload requiring `confirmed: true`
+ * and enforcing `1..REDACTION_SELECTIONS_MAX` valid selections.
+ */
+export function buildRedactionPayload(input: {
+  meetingId: string;
+  confirmed: boolean;
+  candidates: readonly MeetingRedactionCandidate[];
+  selectedKeys: ReadonlySet<string>;
+}): RedactionPayloadResult {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-meeting' };
+  }
+  if (input.confirmed !== true) {
+    return { ok: false, reason: 'not-confirmed' };
+  }
+  const seen = new Set<string>();
+  const items: MeetingRedactionSelection[] = [];
+  for (const candidate of input.candidates) {
+    if (items.length >= REDACTION_SELECTIONS_MAX) break;
+    const key = redactionCandidateKey(candidate);
+    if (!input.selectedKeys.has(key) || seen.has(key)) continue;
+    if (!isValidUuid(candidate.targetId)) continue;
+    const decisionIndex = candidate.surface === 'meeting_result.decision' ? candidate.decisionIndex : null;
+    if (candidate.surface === 'meeting_result.decision' && decisionIndex === null) continue;
+    const version = candidate.version.trim();
+    if (version.length === 0 || version.length > 64) continue;
+    seen.add(key);
+    items.push({
+      surface: candidate.surface,
+      targetId: candidate.targetId,
+      decisionIndex,
+      kind: candidate.kind,
+      startPos: candidate.startPos,
+      version,
+    });
+  }
+  if (items.length === 0) {
+    return { ok: false, reason: 'empty-selection' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      confirmed: true,
+      items,
+    },
+  };
+}
+
+export interface MeetingRedactionSurfaceSources {
+  meetingTitle?: string | undefined;
+  place?: string | null | undefined;
+  segments?: readonly MeetingTranscriptSegment[] | undefined;
+  draftResult?: MeetingResults['draft'] | undefined;
+  items?: readonly MeetingActionItem[] | undefined;
+  draftChapters?: readonly MeetingChapter[] | undefined;
+}
+
+export interface MeetingRedactionExcerpt {
+  before: string;
+  match: string;
+  after: string;
+}
+
+export function resolveRedactionCandidateSource(
+  candidate: MeetingRedactionCandidate,
+  sources: MeetingRedactionSurfaceSources,
+): { text?: string; speaker?: string } {
+  switch (candidate.surface) {
+    case 'meeting.title':
+      return sources.meetingTitle !== undefined ? { text: sources.meetingTitle } : {};
+    case 'meeting.place':
+      return sources.place ? { text: sources.place } : {};
+    case 'meeting_note.body':
+    case 'meeting_label.label':
+      return {};
+    case 'transcript_segment.text': {
+      const seg = sources.segments?.find((s) => s.id === candidate.targetId);
+      return seg ? { text: seg.text, speaker: seg.speakerLabel } : {};
+    }
+    case 'transcript_segment.speaker_label': {
+      const seg = sources.segments?.find((s) => s.id === candidate.targetId);
+      return seg ? { text: seg.speakerLabel } : {};
+    }
+    case 'meeting_result.summary':
+      return sources.draftResult && sources.draftResult.id === candidate.targetId
+        ? { text: sources.draftResult.summary }
+        : {};
+    case 'meeting_result.decision': {
+      if (
+        !sources.draftResult ||
+        sources.draftResult.id !== candidate.targetId ||
+        candidate.decisionIndex === null
+      ) {
+        return {};
+      }
+      const decision = sources.draftResult.decisions[candidate.decisionIndex];
+      return decision !== undefined ? { text: decision } : {};
+    }
+    case 'action_item.title': {
+      const item = sources.items?.find((i) => i.id === candidate.targetId);
+      if (!item) return {};
+      return item.who ? { text: item.title, speaker: item.who } : { text: item.title };
+    }
+    case 'action_item.who_drafted': {
+      const item = sources.items?.find((i) => i.id === candidate.targetId);
+      return item ? { text: item.who } : {};
+    }
+    case 'action_item.when_drafted': {
+      const item = sources.items?.find((i) => i.id === candidate.targetId);
+      if (!item) return {};
+      return item.who ? { text: item.when, speaker: item.who } : { text: item.when };
+    }
+    case 'meeting_chapter.title': {
+      const chap = sources.draftChapters?.find((c) => c.id === candidate.targetId);
+      return chap ? { text: chap.title } : {};
+    }
+  }
+}
+
+export interface PreparedRedactionCandidate {
+  key: string;
+  candidate: MeetingRedactionCandidate;
+  speaker: string | undefined;
+  timeText: string | null;
+  excerpt: MeetingRedactionExcerpt;
+}
+
+export interface PreparedRedactionGroup {
+  surface: MeetingRedactionSurface;
+  items: PreparedRedactionCandidate[];
+}
+
+function buildExcerptFromChars(
+  sourceText: string | undefined,
+  startPos: number,
+  endPos: number,
+  matchText: string,
+  radius: number,
+  chars: readonly string[] | undefined,
+): MeetingRedactionExcerpt {
+  if (!sourceText || !chars) return { before: '', match: matchText, after: '' };
+  const startIdx = startPos - 1;
+  const endIdx = endPos - 1;
+  if (
+    startIdx >= 0 &&
+    endIdx <= chars.length &&
+    startIdx < endIdx &&
+    chars.slice(startIdx, endIdx).join('') === matchText
+  ) {
+    const beforeStart = Math.max(0, startIdx - radius);
+    const afterEnd = Math.min(chars.length, endIdx + radius);
+    const before = `${beforeStart > 0 ? '...' : ''}${chars.slice(beforeStart, startIdx).join('')}`;
+    const after = `${chars.slice(endIdx, afterEnd).join('')}${afterEnd < chars.length ? '...' : ''}`;
+    return { before, match: matchText, after };
+  }
+  return { before: '', match: matchText, after: '' };
+}
+
+/**
+ * Builds a bounded context excerpt around a 1-based Unicode code point span returned by `ludy_kernel.text_detect`.
+ */
+export function buildRedactionCandidateExcerpt(
+  sourceText: string | undefined,
+  startPos: number,
+  endPos: number,
+  matchText: string,
+  radius = 32,
+): MeetingRedactionExcerpt {
+  return buildExcerptFromChars(
+    sourceText,
+    startPos,
+    endPos,
+    matchText,
+    radius,
+    sourceText ? Array.from(sourceText) : undefined,
+  );
+}
+
+/**
+ * Pre-indexes draft surface sources into O(1) lookup Maps and caches Unicode code-point arrays once
+ * so candidate grouping and excerpt rendering stay O(N + M) rather than O(N * M) on checkbox toggles.
+ */
+export function buildPreparedRedactionGroups(
+  candidates: readonly MeetingRedactionCandidate[],
+  sources: MeetingRedactionSurfaceSources,
+  radius = 32,
+): PreparedRedactionGroup[] {
+  const segmentsById = new Map((sources.segments ?? []).map((s) => [s.id, s]));
+  const itemsById = new Map((sources.items ?? []).map((i) => [i.id, i]));
+  const chaptersById = new Map((sources.draftChapters ?? []).map((c) => [c.id, c]));
+  const charsCache = new Map<string, readonly string[]>();
+  const bySurface = new Map<MeetingRedactionSurface, PreparedRedactionCandidate[]>();
+
+  const resolveIndexed = (
+    candidate: MeetingRedactionCandidate,
+  ): { text?: string; speaker?: string } => {
+    switch (candidate.surface) {
+      case 'meeting.title':
+        return sources.meetingTitle !== undefined ? { text: sources.meetingTitle } : {};
+      case 'meeting.place':
+        return sources.place ? { text: sources.place } : {};
+      case 'meeting_note.body':
+      case 'meeting_label.label':
+        return {};
+      case 'transcript_segment.text': {
+        const seg = segmentsById.get(candidate.targetId);
+        return seg ? { text: seg.text, speaker: seg.speakerLabel } : {};
+      }
+      case 'transcript_segment.speaker_label': {
+        const seg = segmentsById.get(candidate.targetId);
+        return seg ? { text: seg.speakerLabel } : {};
+      }
+      case 'meeting_result.summary':
+        return sources.draftResult && sources.draftResult.id === candidate.targetId
+          ? { text: sources.draftResult.summary }
+          : {};
+      case 'meeting_result.decision': {
+        if (
+          !sources.draftResult ||
+          sources.draftResult.id !== candidate.targetId ||
+          candidate.decisionIndex === null
+        ) {
+          return {};
+        }
+        const decision = sources.draftResult.decisions[candidate.decisionIndex];
+        return decision !== undefined ? { text: decision } : {};
+      }
+      case 'action_item.title': {
+        const item = itemsById.get(candidate.targetId);
+        if (!item) return {};
+        return item.who ? { text: item.title, speaker: item.who } : { text: item.title };
+      }
+      case 'action_item.who_drafted': {
+        const item = itemsById.get(candidate.targetId);
+        return item ? { text: item.who } : {};
+      }
+      case 'action_item.when_drafted': {
+        const item = itemsById.get(candidate.targetId);
+        if (!item) return {};
+        return item.who ? { text: item.when, speaker: item.who } : { text: item.when };
+      }
+      case 'meeting_chapter.title': {
+        const chap = chaptersById.get(candidate.targetId);
+        return chap ? { text: chap.title } : {};
+      }
+    }
+  };
+
+  for (const candidate of candidates) {
+    const key = redactionCandidateKey(candidate);
+    const source = resolveIndexed(candidate);
+    let chars: readonly string[] | undefined;
+    if (source.text) {
+      chars = charsCache.get(source.text);
+      if (!chars) {
+        chars = Array.from(source.text);
+        charsCache.set(source.text, chars);
+      }
+    }
+    const entry: PreparedRedactionCandidate = {
+      key,
+      candidate,
+      speaker: source.speaker,
+      timeText:
+        candidate.startSeconds !== null ? formatTranscriptClock(candidate.startSeconds) : null,
+      excerpt: buildExcerptFromChars(
+        source.text,
+        candidate.startPos,
+        candidate.endPos,
+        candidate.matchText,
+        radius,
+        chars,
+      ),
+    };
+    const list = bySurface.get(candidate.surface);
+    if (list) list.push(entry);
+    else bySurface.set(candidate.surface, [entry]);
+  }
+
+  const groups: PreparedRedactionGroup[] = [];
+  for (const surface of REDACTION_SURFACE_ORDER) {
+    const items = bySurface.get(surface);
+    if (items && items.length > 0) {
+      groups.push({ surface, items });
+    }
+  }
+  return groups;
+}
+
+export function redactionKindLabelKey(
+  kind: MeetingRedactionKind,
+):
+  | 'meetings.detail.redaction.kinds.email'
+  | 'meetings.detail.redaction.kinds.phone'
+  | 'meetings.detail.redaction.kinds.national_id'
+  | 'meetings.detail.redaction.kinds.tax_code'
+  | 'meetings.detail.redaction.kinds.bank_account' {
+  switch (kind) {
+    case 'email':
+      return 'meetings.detail.redaction.kinds.email';
+    case 'phone':
+      return 'meetings.detail.redaction.kinds.phone';
+    case 'national_id':
+      return 'meetings.detail.redaction.kinds.national_id';
+    case 'tax_code':
+      return 'meetings.detail.redaction.kinds.tax_code';
+    case 'bank_account':
+      return 'meetings.detail.redaction.kinds.bank_account';
+  }
+}
+
+export function redactionSurfaceLabelKey(
+  surface: MeetingRedactionSurface,
+):
+  | 'meetings.detail.redaction.surfaces.meetingTitle'
+  | 'meetings.detail.redaction.surfaces.transcriptText'
+  | 'meetings.detail.redaction.surfaces.transcriptSpeaker'
+  | 'meetings.detail.redaction.surfaces.resultSummary'
+  | 'meetings.detail.redaction.surfaces.resultDecision'
+  | 'meetings.detail.redaction.surfaces.actionTitle'
+  | 'meetings.detail.redaction.surfaces.actionWho'
+  | 'meetings.detail.redaction.surfaces.actionWhen'
+  | 'meetings.detail.redaction.surfaces.chapterTitle'
+  | 'meetings.detail.redaction.surfaces.meetingPlace'
+  | 'meetings.detail.redaction.surfaces.roughNotes'
+  | 'meetings.detail.redaction.surfaces.meetingLabel' {
+  switch (surface) {
+    case 'meeting.title':
+      return 'meetings.detail.redaction.surfaces.meetingTitle';
+    case 'transcript_segment.text':
+      return 'meetings.detail.redaction.surfaces.transcriptText';
+    case 'transcript_segment.speaker_label':
+      return 'meetings.detail.redaction.surfaces.transcriptSpeaker';
+    case 'meeting_result.summary':
+      return 'meetings.detail.redaction.surfaces.resultSummary';
+    case 'meeting_result.decision':
+      return 'meetings.detail.redaction.surfaces.resultDecision';
+    case 'action_item.title':
+      return 'meetings.detail.redaction.surfaces.actionTitle';
+    case 'action_item.who_drafted':
+      return 'meetings.detail.redaction.surfaces.actionWho';
+    case 'action_item.when_drafted':
+      return 'meetings.detail.redaction.surfaces.actionWhen';
+    case 'meeting_chapter.title':
+      return 'meetings.detail.redaction.surfaces.chapterTitle';
+    case 'meeting.place':
+      return 'meetings.detail.redaction.surfaces.meetingPlace';
+    case 'meeting_note.body':
+      return 'meetings.detail.redaction.surfaces.roughNotes';
+    case 'meeting_label.label':
+      return 'meetings.detail.redaction.surfaces.meetingLabel';
+  }
+}
+
+function asNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+export function sanitizeRedactionCandidatesResponse(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingRedactionCandidates {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId = typeof obj.meetingId === 'string' && obj.meetingId.length > 0 ? obj.meetingId : fallbackMeetingId;
+  const titleEditable = obj.titleEditable !== false;
+  const truncated = obj.truncated === true;
+  const rawList = Array.isArray(obj.candidates) ? obj.candidates : [];
+  const candidates: MeetingRedactionCandidate[] = [];
+
+  for (const item of rawList) {
+    if (candidates.length >= REDACTION_CANDIDATES_MAX) break;
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    if (typeof c.surface !== 'string' || !REDACTION_SURFACE_SET.has(c.surface)) continue;
+    if (typeof c.kind !== 'string' || !REDACTION_KIND_SET.has(c.kind)) continue;
+    if (typeof c.targetId !== 'string' || !isValidUuid(c.targetId)) continue;
+    const startPos =
+      typeof c.startPos === 'number' &&
+      Number.isInteger(c.startPos) &&
+      c.startPos >= 1 &&
+      c.startPos <= 1_000_000
+        ? c.startPos
+        : null;
+    const endPos =
+      typeof c.endPos === 'number' && Number.isInteger(c.endPos) && c.endPos >= 2
+        ? c.endPos
+        : null;
+    if (startPos === null || endPos === null || endPos <= startPos) continue;
+    if (typeof c.matchText !== 'string' || c.matchText.length === 0) continue;
+    if (typeof c.version !== 'string' || c.version.trim().length === 0) continue;
+    const surface = c.surface as MeetingRedactionSurface;
+    const kind = c.kind as MeetingRedactionKind;
+    const decisionIndex =
+      typeof c.decisionIndex === 'number' &&
+      Number.isInteger(c.decisionIndex) &&
+      c.decisionIndex >= 0 &&
+      c.decisionIndex < RESULT_DECISIONS_MAX
+        ? c.decisionIndex
+        : null;
+    if (surface === 'meeting_result.decision' && decisionIndex === null) continue;
+    const mark = typeof c.mark === 'string' && c.mark.length > 0 ? c.mark : REDACTION_MARK_BY_KIND[kind];
+    const startSeconds =
+      typeof c.startSeconds === 'number' && Number.isFinite(c.startSeconds) && c.startSeconds >= 0
+        ? c.startSeconds
+        : null;
+    candidates.push({
+      surface,
+      targetId: c.targetId,
+      decisionIndex: surface === 'meeting_result.decision' ? decisionIndex : null,
+      kind,
+      startPos,
+      endPos,
+      matchText: c.matchText,
+      mark,
+      version: c.version,
+      startSeconds,
+    });
+  }
+
+  return { meetingId, titleEditable, candidates, truncated };
+}
+
+export function sanitizeRedactedResult(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingTranscriptRedacted {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const counts = obj.countsByKind && typeof obj.countsByKind === 'object' ? (obj.countsByKind as Record<string, unknown>) : {};
+  const taskIds = Array.isArray(obj.taskIds)
+    ? obj.taskIds
+        .filter((id): id is string => typeof id === 'string' && isValidUuid(id))
+        .slice(0, REDACTION_TASK_LINKS_MAX)
+    : [];
+  return {
+    meetingId: typeof obj.meetingId === 'string' && obj.meetingId.length > 0 ? obj.meetingId : fallbackMeetingId,
+    redactedCount: asNonNegativeInt(obj.redactedCount),
+    countsByKind: {
+      email: asNonNegativeInt(counts.email),
+      phone: asNonNegativeInt(counts.phone),
+      national_id: asNonNegativeInt(counts.national_id),
+      tax_code: asNonNegativeInt(counts.tax_code),
+      bank_account: asNonNegativeInt(counts.bank_account),
+    },
+    droppedVyResults: asNonNegativeInt(obj.droppedVyResults),
+    cancelledVyRuns: asNonNegativeInt(obj.cancelledVyRuns),
+    droppedTranslations: asNonNegativeInt(obj.droppedTranslations),
+    droppedQueuedMails: asNonNegativeInt(obj.droppedQueuedMails),
+    droppedOwnNotes: asNonNegativeInt(obj.droppedOwnNotes),
+    tasksKeepTitle: asNonNegativeInt(obj.tasksKeepTitle),
+    taskIds,
+    tasksOpenable: asNonNegativeInt(obj.tasksOpenable),
+  };
+}
+
+/**
+ * Refreshes transcript and detail caches after a draft line correction and drops any cached
+ * `redact-candidates` entry without triggering an unrequested audited background refetch.
+ */
+export async function invalidateMeetingQueriesAfterTranscriptCorrect(
+  qc: Pick<QueryClient, 'invalidateQueries' | 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string; userId: string | null; meetingId: string },
+): Promise<void> {
+  const userKey = scope.userId ?? '';
+  qc.removeQueries({
+    queryKey: ['meetings', 'redact-candidates', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  await Promise.all([
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-suggestions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript-search', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+  ]);
+}
+
+/**
+ * Invalidates every React Query cache affected by irreversible draft PII redaction and removes
+ * cached `redact-candidates` (containing raw matched PII) without firing an audited background refetch.
+ * When `removeCachedMeetingData` is true (for example if the device flipped offline right as redaction
+ * completed), also removes cached readable meeting queries so pre-redaction PII cannot stay rendered offline.
+ */
+export async function invalidateMeetingQueriesAfterRedaction(
+  qc: Pick<QueryClient, 'invalidateQueries' | 'removeQueries'>,
+  scope: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    removeCachedMeetingData?: boolean;
+  },
+): Promise<void> {
+  const userKey = scope.userId ?? '';
+  qc.removeQueries({
+    queryKey: ['meetings', 'redact-candidates', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+  });
+  if (scope.removeCachedMeetingData) {
+    qc.removeQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'transcript', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'chapters', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'notes', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'labels', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'highlights', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'speaker-suggestions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'transcript-search', scope.serverUrl, scope.orgSlug],
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'list', scope.serverUrl, scope.orgSlug],
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'open-actions', scope.serverUrl, scope.orgSlug],
+    });
+    return;
+  }
+  await Promise.all([
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'summary-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'chapters', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'chapters-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'notes', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'labels', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-suggestions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'ask-status', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'open-actions', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'list', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'search', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'transcript-search', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'prep', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'decisions', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'context-history', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'highlights', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+      exact: true,
+    }),
+  ]);
 }
 
 export { isLikelyNetworkError };
