@@ -3,12 +3,13 @@
 // All state mutations run through Runtime.execute(). Verified inbound webhooks update intent tracking
 // and create a pending receipt-voucher proposal; human approval is required to post journal entries.
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { eligibleApprovers } from '@ludy/kernel';
 import {
   VOUCHER_COMMAND,
   zAssignVirtualAccountInput,
   zCancelPaymentCollectionIntentInput,
+  zCashVoucherRequest,
   zCloseVirtualAccountInput,
   zCreatePaymentCollectionIntentInput,
   zListPaymentCollectionIntentsInput,
@@ -273,6 +274,15 @@ const closeVa = defineCommand({
   },
 });
 
+const prepareReceipt = defineCommand({
+  name: 'finance.payment_collection.prepare_receipt',
+  input: zCashVoucherRequest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: (ctx, input) => buildVoucherProposal(ctx, input, [], { plainVoucher: true }),
+});
+
 const recordWebhookPayment = defineCommand({
   name: 'finance.payment_collection.record_webhook_payment',
   input: zRecordWebhookPaymentInput,
@@ -373,29 +383,35 @@ const recordWebhookPayment = defineCommand({
         })
         .orderBy('created_at', 'asc')
         .limit(10)
+        .forUpdate()
         .execute();
 
       const liveCandidates = candidates.filter((c) => c.expires_at === null || c.expires_at.getTime() >= paidAt.getTime());
       const exact = liveCandidates.find((c) => money(c.amount).eq(paidAmount));
       if (exact) {
-        matchedIntentId = exact.id;
-        matchedPartyId = matchedPartyId ?? exact.party_id;
-        await ctx.trx
+        const updated = await ctx.trx
           .updateTable('ludy_finance.payment_collection_intent')
           .set({ status: 'paid', paid_at: paidAt, updated_at: new Date() })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', exact.id)
-          .execute();
+          .where('status', '=', 'pending')
+          .returning('id')
+          .executeTakeFirst();
+        if (updated) {
+          matchedIntentId = exact.id;
+          matchedPartyId = matchedPartyId ?? exact.party_id;
+        }
       }
     }
 
     const matched = matchedIntentId !== null || matchedVaId !== null;
     const processingStatus = matched ? 'matched' : 'unmatched';
 
-    // Build a real, approvable finance.voucher.record proposal via buildVoucherProposal + eligibleApprovers.
-    // Human approval is required to post any journal entry (zero automatic ledger posting).
+    // File a real, approvable finance.voucher.record proposal via kernel.proposal.request_system inside a SAVEPOINT
+    // so a period lock or account setup error never rolls back the logged payment event or intent update.
+    // Human approval is always required to post any journal entry (zero automatic ledger posting).
     const vnDate = new Date(paidAt.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
-    const amountRounded = paidAmount.toDecimalPlaces(2).toString();
+    const amountNormalized = paidAmount.toDecimalPlaces(2).toString();
     const description = `Thu tien ${input.provider} ${matchedReferenceId ?? input.externalTxId}`.slice(0, 300);
     const voucherRequest = {
       type: 'bank_credit' as const,
@@ -405,31 +421,28 @@ const recordWebhookPayment = defineCommand({
       description,
       lines: [
         {
-          account: matchedPartyId ? '131' : '5111',
-          amount: amountRounded,
+          account: matchedPartyId ? '131' : '3388',
+          amount: amountNormalized,
           description,
         },
       ],
     };
-    const draft = await buildVoucherProposal(ctx, voucherRequest, [], { plainVoucher: true });
-    const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VOUCHER_COMMAND);
-    const legalEntityId = typeof draft.payload.legalEntityId === 'string' ? draft.payload.legalEntityId : undefined;
 
-    const proposal = await ctx.trx
-      .insertInto('ludy_kernel.proposal')
-      .values({
-        org_id: ctx.orgId,
-        kind: draft.kind,
-        command: draft.command,
-        title: draft.title,
-        payload: JSON.stringify(draft.payload),
-        eligible_approvers: approvers,
-        authors: JSON.stringify([{ type: 'system' }]),
-        request_input: JSON.stringify(voucherRequest),
-        ...(legalEntityId ? { legal_entity_id: legalEntityId } : {}),
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
+    let proposalId: string | null = null;
+    let proposalSkippedReason: string | null = null;
+    await sql`SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
+    try {
+      const created = (await ctx.run('kernel.proposal.request_system', {
+        command: VOUCHER_COMMAND,
+        input: voucherRequest,
+      })) as { proposalId: string };
+      proposalId = created.proposalId;
+      await sql`RELEASE SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
+    } catch (error) {
+      await sql`ROLLBACK TO SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
+      await sql`RELEASE SAVEPOINT payment_collection_proposal`.execute(ctx.trx);
+      proposalSkippedReason = error instanceof DomainError ? error.code : 'PROPOSAL_FAILED';
+    }
 
     await ctx.trx
       .updateTable('ludy_finance.payment_collection_webhook_event')
@@ -437,7 +450,7 @@ const recordWebhookPayment = defineCommand({
         intent_id: matchedIntentId,
         va_assignment_id: matchedVaId,
         processing_status: processingStatus,
-        proposal_id: proposal.id,
+        proposal_id: proposalId,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', inserted.id)
@@ -449,11 +462,10 @@ const recordWebhookPayment = defineCommand({
       external_tx_id: input.externalTxId,
       intent_id: matchedIntentId,
       va_assignment_id: matchedVaId,
-      proposal_id: proposal.id,
+      proposal_id: proposalId,
       processing_status: processingStatus,
+      ...(proposalSkippedReason ? { proposal_skipped_reason: proposalSkippedReason } : {}),
     });
-    await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'De xuat phieu thu tu webhook thanh toan');
-    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: draft.kind });
 
     return {
       eventId: inserted.id,
@@ -461,7 +473,7 @@ const recordWebhookPayment = defineCommand({
       matched,
       intentId: matchedIntentId,
       vaAssignmentId: matchedVaId,
-      proposalId: proposal.id,
+      proposalId,
       processingStatus,
     };
   },
@@ -504,6 +516,7 @@ export const paymentCollectionCommands: FinanceCommandList = [
   cancelIntent,
   assignVa,
   closeVa,
+  prepareReceipt,
   recordWebhookPayment,
 ];
 

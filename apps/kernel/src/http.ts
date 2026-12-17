@@ -1932,7 +1932,7 @@ export function createHttpApp(deps: HttpDeps) {
       >
     | undefined =
     deps.paymentCollectionHooks ??
-    (process.env.LUDY_PAYMENT_COLLECTION_SANDBOX === '1'
+    (process.env.LUDY_PAYMENT_COLLECTION_SANDBOX === '1' && process.env.NODE_ENV !== 'production'
       ? {
           sandbox: {
             provider: sandboxPaymentCollection(),
