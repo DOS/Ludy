@@ -42,7 +42,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const [sandboxProbeMessage, setSandboxProbeMessage] = useState<string | null>(null);
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
   const [rotatedHookUrl, setRotatedHookUrl] = useState<string | null>(null);
-  const [pendingConnect, setPendingConnect] = useState<{ clientId: string; secretToken: string; displayName?: string } | null>(null);
+  const [pendingConnect, setPendingConnect] = useState<{ clientId: string; secretToken: string; displayName?: string | undefined } | null>(null);
   const [pendingRotateConnectionId, setPendingRotateConnectionId] = useState<string | null>(null);
 
   const headingId = useId();
@@ -92,10 +92,10 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
         await queryClient.invalidateQueries({ queryKey: orpc.bankFeeds.connections.key() });
       },
       onError: (err, vars) => {
+        setSecretToken('');
         if (isStepUpError(err)) {
           setPendingConnect(vars);
         } else {
-          setSecretToken('');
           setPendingConnect(null);
         }
       },
@@ -104,7 +104,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   });
 
   const rotateHook = useMutation({
-    ...orpc.bankFeeds.rotateHook.mutationOptions({
+    ...orpc.bankFeeds.hookSet.mutationOptions({
       onSuccess: async (data) => {
         setRotateConfirmOpen(false);
         setPendingRotateConnectionId(null);
@@ -125,7 +125,7 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const paidIntentCount = (intents.data ?? []).filter((i) => i.status === 'paid').length;
   const activeVaCount = (vas.data ?? []).filter((v) => v.status === 'active').length;
 
-  const orgId = org.data?.id ?? '';
+  const orgId = org.data?.orgId ?? '';
   const webhookEndpoint = orgId ? collectionWebhookUrl(serverOrigin(), mode, orgId) : '';
 
   const runSandboxProbe = async () => {
@@ -356,11 +356,14 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
         <div className="mt-4 space-y-2 border-t border-border pt-3" data-testid="tingee-webhook-section">
           <p className="text-xs font-medium text-foreground">{t('webhookTitle')}</p>
           <p className="text-xs text-subtle-foreground">{t('webhookHint')}</p>
-          <CopyField label={t('webhookCopyLabel')} value={rotatedHookUrl ?? webhookEndpoint} />
+          <CopyField label={t('webhookCopyLabel')} value={webhookEndpoint} />
           {rotatedHookUrl && (
-            <p className="text-xs text-positive" role="status" data-testid="tingee-webhook-rotated">
-              {t('webhookRotatedNotice')}
-            </p>
+            <div className="space-y-1.5 pt-1" data-testid="tingee-webhook-rotated">
+              <p className="text-xs text-positive" role="status">
+                {t('webhookRotatedNotice')}
+              </p>
+              <CopyField value={rotatedHookUrl} />
+            </div>
           )}
           {canManage && tingeeConnection && (
             <div className="pt-1">

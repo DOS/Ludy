@@ -459,8 +459,8 @@ export function DraftCard({
             <div className="mt-3 space-y-3">
               <InvoiceCollectionPanel
                 inline
-                referenceId={draft.invoices[0]?.number ?? draft.partyId}
-                referenceLabel={draft.invoices[0]?.number ?? draft.name}
+                referenceId={draft.invoices[0]?.id ?? draft.partyId}
+                referenceLabel={oneLine(draft.invoices[0]?.number ?? draft.name, 50)}
                 partyId={draft.partyId}
                 buyerName={draft.name}
                 amount={draft.total}

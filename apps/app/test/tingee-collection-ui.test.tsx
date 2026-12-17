@@ -56,7 +56,7 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: [...path, opts.input ?? null],
             queryFn: async () => {
               const joined = path.join('.');
-              if (joined === 'org.get') return { id: ORG_ID, role: 'owner', name: 'Công ty Mẫu' };
+              if (joined === 'org.get') return { orgId: ORG_ID, role: 'owner', name: 'Công ty Mẫu' };
               if (joined === 'paymentCollection.listIntents') return [...state.intents];
               if (joined === 'paymentCollection.listVas') return [...state.vas];
               if (joined === 'bankFeeds.connections') return [...state.connections];
@@ -71,7 +71,7 @@ vi.mock('../src/lib/api.ts', async () => {
               state.mutations.push({ path: joined, input });
               if (joined === 'bankFeeds.testTingee') return state.probeResult;
               if (joined === 'bankFeeds.connectTingee' && state.connectError) throw state.connectError;
-              if (joined === 'bankFeeds.rotateHook') return { key: 'rotated-hook-key-123456', created: false };
+              if (joined === 'bankFeeds.hookSet') return { key: 'rotated-hook-key-123456', created: false };
               return { ok: true };
             },
             ...opts,
@@ -251,7 +251,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
   });
 
   it('renders TingeeCollectionCard in VI and EN with collection-only guidance, 44px targets, and zero chatbot buttons', () => {
-    state.qc.setQueryData(['org', 'get', null], { id: ORG_ID, role: 'owner', name: 'Công ty Mẫu' });
+    state.qc.setQueryData(['org', 'get', null], { orgId: ORG_ID, role: 'owner', name: 'Công ty Mẫu' });
     state.qc.setQueryData(['paymentCollection', 'listIntents', { limit: 100 }], [sampleIntent({ status: 'pending' }), sampleIntent({ id: 'i2', status: 'paid' })]);
     state.qc.setQueryData(['paymentCollection', 'listVas', { status: 'active', limit: 100 }], [sampleVa()]);
     state.qc.setQueryData(['bankFeeds', 'connections', null], []);
@@ -296,6 +296,7 @@ describe('TingeeCollectionCard, InvoiceCollectionPanel, and PartnerVirtualAccoun
               buyerName="Công ty An Khang"
               amount="1500000"
               canEdit
+              preloadedIntents={[sampleIntent()]}
               onAppendReminderSnippet={(snippet) => appendedSnippets.push(snippet)}
             />
           </I18nProvider>

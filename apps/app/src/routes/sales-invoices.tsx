@@ -1370,6 +1370,16 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
+  const collectionIntents = useQuery(orpc.paymentCollection.listIntents.queryOptions({ input: { limit: 100 } }));
+  const intentsByRef = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof collectionIntents.data>>();
+    for (const intent of collectionIntents.data ?? []) {
+      const bucket = map.get(intent.referenceId);
+      if (bucket) bucket.push(intent);
+      else map.set(intent.referenceId, [intent]);
+    }
+    return map;
+  }, [collectionIntents.data]);
   // An invoice on its way (being sent, waiting for the tax authority, or issued with its original still to store and no error yet)
   // is looked at again with stepped backoff until it settles. Keyset-paginated via listPage (#8507).
   const pollAttemptsRef = useRef(0);
@@ -1686,6 +1696,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     buyerName={d.buyerName}
                     amount={d.total}
                     canEdit={canWrite}
+                    preloadedIntents={intentsByRef.get(d.issuedNumber ?? d.id)}
                   />
                   {canWrite && d.state === 'draft' && (
                     <>

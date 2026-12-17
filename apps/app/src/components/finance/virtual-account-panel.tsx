@@ -6,7 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type { PaymentCollectionProviderKey } from '@ludy/kernel-contract';
+import type { PaymentCollectionIntentView, PaymentCollectionProviderKey } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -41,6 +41,7 @@ export interface InvoiceCollectionPanelProps {
   canEdit: boolean;
   defaultProvider?: PaymentCollectionProviderKey | undefined;
   inline?: boolean | undefined;
+  preloadedIntents?: readonly PaymentCollectionIntentView[] | undefined;
   onAppendReminderSnippet?: ((snippet: string) => void) | undefined;
 }
 
@@ -53,6 +54,7 @@ export function InvoiceCollectionPanel({
   canEdit,
   defaultProvider = 'sandbox',
   inline = false,
+  preloadedIntents,
   onAppendReminderSnippet,
 }: InvoiceCollectionPanelProps) {
   const t = useTranslations('tingeeCollection');
@@ -64,6 +66,7 @@ export function InvoiceCollectionPanel({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
+  const [opened, setOpened] = useState(inline);
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [bankCode, setBankCode] = useState<TingeeBankCode>('MB');
   const [provider, setProvider] = useState<PaymentCollectionProviderKey>(defaultProvider);
@@ -71,21 +74,25 @@ export function InvoiceCollectionPanel({
 
   const normalizedAmount = normalizeCollectionAmount(amount);
   const displayRef = referenceLabel?.trim() || referenceId;
+  const queryEnabled = inline || opened;
 
-  const intents = useQuery(
-    orpc.paymentCollection.listIntents.queryOptions({
+  const intents = useQuery({
+    ...orpc.paymentCollection.listIntents.queryOptions({
       input: { referenceId, limit: 20 },
     }),
-  );
-  const vas = useQuery(
-    orpc.paymentCollection.listVas.queryOptions({
+    enabled: queryEnabled,
+  });
+  const vas = useQuery({
+    ...orpc.paymentCollection.listVas.queryOptions({
       input: { referenceId, limit: 10 },
     }),
-  );
+    enabled: queryEnabled,
+  });
 
+  const effectiveIntents = intents.data ?? preloadedIntents ?? [];
   const summary = useMemo(
-    () => deriveCollectionTrackingSummary(intents.data ?? [], amount),
-    [intents.data, amount],
+    () => deriveCollectionTrackingSummary(effectiveIntents, amount),
+    [effectiveIntents, amount],
   );
   const activeInvoiceVa = useMemo(
     () => findActiveVirtualAccount(vas.data ?? [], 'invoice', referenceId),
@@ -172,6 +179,7 @@ export function InvoiceCollectionPanel({
   };
 
   const togglePopover = () => {
+    setOpened(true);
     const el = popoverRef.current as (HTMLDivElement & { togglePopover?: () => void }) | null;
     if (el && typeof el.togglePopover === 'function') {
       el.togglePopover();
@@ -201,7 +209,7 @@ export function InvoiceCollectionPanel({
   const panelBody = (
     <div
       className="@container/collection space-y-3 text-left"
-      data-testid={`invoice-collection-body-${referenceId}`}
+      data-testid="invoice-collection-body"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
