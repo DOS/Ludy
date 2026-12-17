@@ -48,6 +48,14 @@ export const dyBundleMeetingSourceQuery = defineQuery({
       publishedAt = now.toISOString();
     }
 
+    const roRes = await sql<{ ro: string | null }>`
+      SELECT pg_catalog.current_setting('transaction_read_only', true) AS ro`.execute(ctx.trx);
+    if (roRes.rows[0]?.ro !== 'on') {
+      // Hold SHARED meeting lock before dy_bundle_meeting_source (m -> r) so writable callers (stage / invalidate_republished)
+      // serialize strictly with publish / redact / delete / shred in canonical lock order.
+      await lockDyBundleMeeting(ctx.trx, ctx.orgId, meetingId, 'read');
+    }
+
     const { rows } = await sql<{
       minutes: {
         meetingId: string;

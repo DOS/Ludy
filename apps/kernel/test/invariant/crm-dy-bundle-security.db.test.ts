@@ -1873,11 +1873,28 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { actor: o.engageActor, orgId: o.orgId },
     );
     await o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: appliedPostEdit.id, applyItems: ['deal_note'] });
+    const pendingHideDismiss = await rt.execute<{ id: string }>(
+      'crm.mcp.dy_bundle_stage',
+      {
+        dealId: dealEdit.id,
+        conversationId: m1.conversation_id,
+        sourceKind: 'deal_inbound',
+        sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPostEditToken,
+        idempotencyKey: 'inv-hide-dismiss-m1',
+        dealNote: { summary: 'POST_EDIT_HIDE_DISMISS_M1 mật', nextStep: null, dueOn: null },
+      },
+      { actor: o.engageActor, orgId: o.orgId },
+    );
     await rows(`UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND id = $2`, [
       o.orgId,
       m1.id,
     ]);
     expect(await convSnapToken(o.orgId, o.engageActor, m1.conversation_id)).not.toBe(m1ConvPostEditToken);
+    await expect(o.exec(o.member, 'crm.dy_bundle.dismiss', { bundleId: pendingHideDismiss.id })).rejects.toMatchObject({
+      status: 404,
+      code: 'MESSAGE_NOT_FOUND',
+    });
     const postHideApplied = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
       dealId: dealEdit.id,
       status: 'applied',
@@ -2255,6 +2272,11 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'partially_applied' })).bundles).toEqual([]);
     expect((await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPubExtra.id, status: 'expired' })).bundles).toEqual([]);
+    // Revalidate current minutesVersion in crm.dy_bundle.dismiss before returning bundle items: stale V1 bundle rejects cleanly.
+    await expect(o.exec(o.member, 'crm.dy_bundle.dismiss', { bundleId: npPending.id })).rejects.toMatchObject({
+      status: 409,
+      code: 'CONTENT_CHANGED',
+    });
     const npV2SnapToken = await meetingSnapToken(o.orgId, o.engageActor, dealPubExtra.id, mRepubNp);
     const npCurrentV2 = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
@@ -2371,6 +2393,23 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     } finally {
       await o.exec(o.owner, 'kernel.org.set_app', { module: 'crm', enabled: true });
     }
+
+    // A stale invalidate_republished invocation carrying a superseded currentVersion re-reads live minutesVersion under lock,
+    // scrubbing stale V1 rows cleanly while preserving npCurrentV2 whose source_version matches the current live version.
+    const staleInvRes = await worker.execute<{ invalidated: number }>(
+      'crm.dy_bundle.invalidate_republished',
+      { meetingId: mRepubNp, currentVersion: 'stale-v1-version-from-prior-eval' },
+      { actor: { type: 'system', component: 'crm.dy_bundle.eval' }, orgId: o.orgId },
+    );
+    expect(staleInvRes.invalidated).toBe(5);
+    const v2RowAfterStale = (
+      await rows<{ status: string; items: unknown }>(
+        `SELECT status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+        [o.orgId, npCurrentV2.id],
+      )
+    )[0]!;
+    expect(v2RowAfterStale.status).toBe('pending');
+    expect(JSON.stringify(v2RowAfterStale.items)).toContain('v2-valid-find@khach.test');
 
     const pubEventsNp = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.outbox_event

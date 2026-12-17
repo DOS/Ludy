@@ -500,10 +500,8 @@ async function verifyInboundBundleMessages(
       throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Tin nhắn nguồn hoặc ngữ cảnh đã bị xóa hoặc không còn hợp lệ');
     }
   }
-  if (opts.expectedVersion !== null && srcMsgs.length > 0) {
-    if (computeInboundSourceVersion(srcMsgs) !== opts.expectedVersion) {
-      throw new DomainError('CONTENT_CHANGED', 409, opts.changedVersionText);
-    }
+  if (opts.expectedVersion !== null && computeInboundSourceVersion(srcMsgs) !== opts.expectedVersion) {
+    throw new DomainError('CONTENT_CHANGED', 409, opts.changedVersionText);
   }
   if (opts.checkNewerSeq && srcMsgs.length > 0) {
     const maxCoveredSeq = srcMsgs.reduce((max, r) => (r.seq > max ? r.seq : max), 0);
@@ -1527,36 +1525,102 @@ export const dyBundleDismiss = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên thực tế mới bỏ qua gói hành động');
     }
 
-    const rowRes = await sql<{ id: string; deal_id: string; conversation_id: string | null; source_kind: DyBundleSourceKind; source_id: string; origin: DyBundleOrigin; status: DyBundleStatus }>`
-      SELECT id, deal_id, conversation_id, source_kind, source_id, origin, status
+    // Unlocked pre-read before acquiring canonical source locks -> dy_action_bundle FOR UPDATE.
+    const preRes = await sql<{
+      id: string;
+      deal_id: string;
+      conversation_id: string | null;
+      source_kind: DyBundleSourceKind;
+      source_id: string;
+      source_occurred_at: Date;
+      source_version: string | null;
+      context_message_ids: string[];
+      origin: DyBundleOrigin;
+      status: DyBundleStatus;
+    }>`
+      SELECT id, deal_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status
       FROM ludy_crm.dy_action_bundle
-      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
-      FOR UPDATE`.execute(ctx.trx);
-    const row = rowRes.rows[0];
-    if (!row) throw new DomainError('BUNDLE_NOT_FOUND', 404, 'Không tìm thấy gói hành động này');
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
+    const preRow = preRes.rows[0];
+    if (!preRow) throw new DomainError('BUNDLE_NOT_FOUND', 404, 'Không tìm thấy gói hành động này');
 
-    if (row.source_kind === 'deal_inbound') {
-      if (!row.conversation_id) {
+    let meetingLiveVersion: string | null = null;
+    if (preRow.source_kind === 'deal_inbound') {
+      if (!preRow.conversation_id) {
         throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại gốc của gói hành động này');
       }
       const visibleConv = await ctx.trx
         .selectFrom('ludy_kernel.conversation')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.conversation_id)
+        .where('id', '=', preRow.conversation_id)
         .executeTakeFirst();
       if (!visibleConv) {
         throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hoặc bạn không có quyền xem hội thoại này');
       }
-    } else if (row.source_kind === 'meeting_published') {
-      const { visibleKeys } = await visibleMeetingPairs(ctx, [
-        { meetingId: row.source_id, dealId: row.deal_id, requireDealLink: row.origin !== 'mcp' },
-      ]);
-      if (!visibleKeys.has(`${row.source_id}:${row.deal_id}`)) {
+      if (preRow.status !== 'pending') {
+        throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+      }
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, preRow.conversation_id)}, 0))`.execute(ctx.trx);
+      await verifyInboundBundleMessages(ctx, {
+        conversationId: preRow.conversation_id,
+        sourceId: preRow.source_id,
+        contextIds: [...new Set(preRow.context_message_ids ?? [])],
+        origin: preRow.origin,
+        expectedVersion: preRow.source_version,
+        sourceOccurredAt: isoOf(preRow.source_occurred_at),
+        checkNewerSeq: false,
+        newerMessageText: 'Khách hàng vừa gửi tin nhắn mới; vui lòng dùng gợi ý mới thay cho gợi ý cũ',
+        changedVersionText: 'Tin nhắn khách hàng đã thay đổi; không thể trả về gợi ý cũ',
+      });
+    } else if (preRow.source_kind === 'meeting_published') {
+      const { visibleKeys, versionsByKey } = await visibleMeetingPairs(
+        ctx,
+        [{ meetingId: preRow.source_id, dealId: preRow.deal_id, requireDealLink: preRow.origin !== 'mcp' }],
+        { lockShare: true },
+      );
+      const pairKey = `${preRow.source_id}:${preRow.deal_id}`;
+      if (!visibleKeys.has(pairKey)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp hoặc bạn không có quyền xem cuộc họp này');
       }
+      if (preRow.status !== 'pending') {
+        throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+      }
+      meetingLiveVersion = versionsByKey.get(pairKey) ?? null;
+      if (preRow.source_version !== null && meetingLiveVersion !== preRow.source_version) {
+        throw new DomainError('CONTENT_CHANGED', 409, 'Biên bản cuộc họp đã được công bố lại hoặc thay đổi; vui lòng dùng gợi ý mới');
+      }
+    } else if (preRow.status !== 'pending') {
+      throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
     }
 
+    const rowRes = await sql<{
+      id: string;
+      deal_id: string;
+      conversation_id: string | null;
+      source_kind: DyBundleSourceKind;
+      source_id: string;
+      source_version: string | null;
+      status: DyBundleStatus;
+    }>`
+      SELECT id, deal_id, conversation_id, source_kind, source_id, source_version, status
+      FROM ludy_crm.dy_action_bundle
+      WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
+      FOR UPDATE`.execute(ctx.trx);
+    const row = rowRes.rows[0];
+    if (!row) throw new DomainError('BUNDLE_NOT_FOUND', 404, 'Không tìm thấy gói hành động này');
+    if (
+      row.deal_id !== preRow.deal_id ||
+      row.conversation_id !== preRow.conversation_id ||
+      row.source_kind !== preRow.source_kind ||
+      row.source_id !== preRow.source_id ||
+      row.source_version !== preRow.source_version
+    ) {
+      throw new DomainError('CONTENT_CHANGED', 409, 'Nguồn của gợi ý hành động đã thay đổi; vui lòng tải lại');
+    }
+    if (row.source_kind === 'meeting_published' && row.source_version !== null && meetingLiveVersion !== row.source_version) {
+      throw new DomainError('CONTENT_CHANGED', 409, 'Biên bản cuộc họp đã được công bố lại hoặc thay đổi; vui lòng dùng gợi ý mới');
+    }
     if (row.status !== 'pending') {
       throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
     }
@@ -1590,13 +1654,25 @@ export const dyBundleInvalidateRepublished = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thu hồi gói hành động cũ của cuộc họp');
     }
+    if (!ctx.installed('meetings') || (ctx.appEnabled && !(await ctx.appEnabled('meetings')))) {
+      return { invalidated: 0 };
+    }
+    // Re-read & SHARED-lock current published meeting version in the same transaction before selecting rows
+    // so a stale eval worker carrying an older currentVersion never scrubs newly-staged valid V+1 MCP bundles.
+    const freshRes = await ctx.query<DyBundleMeetingSource | null>('meetings.dy_bundle.source', {
+      meetingId: input.meetingId,
+    });
+    const fresh = freshRes.status === 'ok' ? freshRes.value : null;
+    if (!fresh) return { invalidated: 0 };
+    const liveVersion = fresh.minutesVersion;
+
     const { rows: targetRows } = await sql<{ id: string }>`
       SELECT id
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid
         AND source_kind = 'meeting_published'
         AND source_id = ${input.meetingId}::uuid
-        AND source_version IS DISTINCT FROM ${input.currentVersion}
+        AND source_version IS DISTINCT FROM ${liveVersion}
         AND (status = 'pending' OR items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb)
       ORDER BY id
       FOR UPDATE`.execute(ctx.trx);
@@ -1610,7 +1686,7 @@ export const dyBundleInvalidateRepublished = defineCommand({
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ANY(${targetIds}::uuid[])`.execute(ctx.trx);
-    ctx.audit({ meetingId: input.meetingId, invalidated: targetIds.length });
+    ctx.audit({ meetingId: input.meetingId, currentVersion: liveVersion, invalidated: targetIds.length });
     return { invalidated: targetIds.length };
   },
 });
