@@ -160,6 +160,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
   'ludy_finance.owner_tax_confirmation': FinanceOwnerTaxConfirmationTable;
+  'ludy_finance.payment_collection_intent': FinancePaymentCollectionIntentTable;
+  'ludy_finance.payment_collection_webhook_event': FinancePaymentCollectionWebhookEventTable;
   'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_carry_forward': FinancePeriodCarryForwardTable;
@@ -192,6 +194,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.tax_risk_explanation': FinanceTaxRiskExplanationTable;
   'ludy_finance.vat_return_filed': FinanceVatReturnFiledTable;
   'ludy_finance.vendor_account_rule': FinanceVendorAccountRuleTable;
+  'ludy_finance.virtual_account_assignment': FinanceVirtualAccountAssignmentTable;
 }
 
 export interface LudyHrSchema {
@@ -2994,6 +2997,51 @@ export interface FinanceOwnerTaxConfirmationTable {
   risk_level: ColumnType<string, string, NotGranted>;
 }
 
+/** ludy_finance.payment_collection_intent */
+export interface FinancePaymentCollectionIntentTable {
+  org_id: string;
+  id: string;
+  provider: string;
+  reference_kind: string;
+  reference_id: string;
+  party_id: string | null;
+  amount: string;
+  currency: Generated<string>;
+  status: Generated<string>;
+  provider_intent_id: string | null;
+  payment_url: string | null;
+  qr_data: string | null;
+  virtual_account_number: string | null;
+  bank_code: string | null;
+  description: Generated<string>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  paid_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  cancelled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.payment_collection_webhook_event */
+export interface FinancePaymentCollectionWebhookEventTable {
+  org_id: string;
+  id: string;
+  provider: string;
+  external_tx_id: string;
+  intent_id: string | null;
+  va_assignment_id: string | null;
+  reference_id: string | null;
+  account_number: string | null;
+  amount: string;
+  currency: Generated<string>;
+  paid_at: ColumnType<Date, Date | string, Date | string>;
+  signature_sha512: string;
+  raw_payload: ColumnType<unknown, string | undefined, string>;
+  processing_status: Generated<string>;
+  proposal_id: string | null;
+  received_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.payment_reminder_log */
 export interface FinancePaymentReminderLogTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -3545,6 +3593,27 @@ export interface FinanceVendorAccountRuleTable {
   party_id: string;
   debit_account: string;
   confirmed_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.virtual_account_assignment */
+export interface FinanceVirtualAccountAssignmentTable {
+  org_id: string;
+  id: string;
+  provider: string;
+  scope_kind: string;
+  reference_id: string;
+  party_id: string | null;
+  account_number: string;
+  account_name: string;
+  bank_code: string;
+  provider_va_id: string | null;
+  expected_amount: string | null;
+  currency: Generated<string>;
+  status: Generated<string>;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

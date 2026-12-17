@@ -37349,6 +37349,16 @@ export const vi = {
         zalo_settle: 'Cập nhật kết quả gửi nhắc thu nợ qua Zalo OA',
         zalo_target: 'Tra cứu tài khoản Zalo OA nhận nhắc thu nợ của khách hàng',
       },
+      payment_collection: {
+        assign_va: 'Cấp tài khoản ảo thu tiền',
+        cancel_intent: 'Hủy yêu cầu thu tiền',
+        close_va: 'Đóng tài khoản ảo thu tiền',
+        create_intent: 'Tạo yêu cầu thu tiền',
+        list_intents: 'Xem danh sách yêu cầu thu tiền',
+        list_vas: 'Xem danh sách tài khoản ảo thu tiền',
+        prepare_receipt: 'Chuẩn bị đề xuất phiếu thu từ webhook thanh toán',
+        record_webhook_payment: 'Ghi nhận thanh toán từ webhook thu tiền',
+      },
       payment_reminders: {
         list: 'Xem khách hàng có hóa đơn quá hạn thanh toán',
       },

@@ -181,9 +181,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intents and idempotent webhook event log (org_id, apply_tenant_rls). Land before their tables.
-  'ludy_finance.payment_collection_intent',
-  'ludy_finance.payment_collection_webhook_event',
+  // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
@@ -201,8 +199,6 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
   'ludy_finance.stock_period_layer',
-  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): per-partner and per-invoice Virtual Account (VA) assignments (org_id, apply_tenant_rls). Lands before its table.
-  'ludy_finance.virtual_account_assignment',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
