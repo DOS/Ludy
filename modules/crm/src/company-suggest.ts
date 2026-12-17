@@ -18,11 +18,12 @@ import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 // Domains that belong to everyone: an address there says nothing about a company.
-const FREE_MAIL = new Set([
+export const FREE_MAIL_DOMAINS: readonly string[] = [
   'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.com.vn', 'ymail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com',
   'proton.me', 'protonmail.com', 'pm.me', 'zoho.com', 'gmx.com', 'mail.com', 'mail.ru', 'yandex.com', 'qq.com', '163.com', 'naver.com', 'vnn.vn', 'fastmail.com',
   'outlook.com.vn', 'hotmail.co.uk', 'yahoo.co.uk', 'yahoo.co.jp', 'live.com.vn', 'icloud.com.vn',
-]);
+];
+const FREE_MAIL = new Set(FREE_MAIL_DOMAINS);
 // Public suffixes of two labels that Vietnamese businesses write from: the word at the heart of "acme.com.vn" is "acme", not "com".
 const TWO_LABEL_SUFFIX = new Set(['com.vn', 'net.vn', 'org.vn', 'edu.vn', 'gov.vn', 'info.vn', 'biz.vn', 'ac.vn', 'co.uk', 'com.au', 'co.jp', 'com.sg', 'co.kr', 'com.cn', 'com.hk', 'co.th', 'com.my', 'co.id']);
 // A label that names the kind of the suffix, not a business: "com" of acme.com.cn would find every company with "com" in its name.

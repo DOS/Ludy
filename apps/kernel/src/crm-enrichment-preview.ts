@@ -59,13 +59,16 @@ export interface RunEnrichmentPreviewInput {
   input: CrmEnrichmentPreviewInput;
 }
 
-async function performBoundedMstBatchLookup(params: {
+export async function performBoundedMstBatchLookup(params: {
   runtime: Runtime;
   adapter: PartyTaxLookupOptions | undefined;
   defaultLimiter: TaxLookupLimiter;
   orgId: string;
-  actor: UserActor;
+  actor: UserActor | { type: 'system'; component: string };
   taxCodes: readonly string[];
+  limiterActorKey?: string;
+  skipMemberLimit?: boolean;
+  maxLookups?: number;
 }): Promise<{
   fetchedByCode: Map<string, TaxLookupResult & { household: boolean }>;
   stopReason: 'rate_limit' | 'unavailable' | 'disabled' | null;
@@ -74,6 +77,8 @@ async function performBoundedMstBatchLookup(params: {
   const { runtime, adapter, defaultLimiter, orgId, actor, taxCodes } = params;
   const provider = adapter?.provider ?? offTaxLookupProvider;
   const limiter = adapter?.limiter ?? defaultLimiter;
+  const actorKey = params.limiterActorKey ?? (actor.type === 'user' ? actor.userId : 'system');
+  const maxLookups = Math.min(Math.max(1, params.maxLookups ?? LIVE_MST_LOOKUP_CAP), 100);
   const uniqueCodes: string[] = [];
   const seen = new Set<string>();
   for (const code of taxCodes) {
@@ -97,12 +102,16 @@ async function performBoundedMstBatchLookup(params: {
   let stopReason: 'rate_limit' | 'unavailable' | 'disabled' | null = null;
   let quotaWarning = false;
 
-  for (const code of uniqueCodes.slice(0, LIVE_MST_LOOKUP_CAP)) {
+  for (const code of uniqueCodes.slice(0, maxLookups)) {
     if (limiter.isBackedOff().backedOff) {
       stopReason = 'unavailable';
       break;
     }
-    const acquired = limiter.tryAcquire(orgId, actor.userId);
+    const acquired = limiter.tryAcquire(
+      orgId,
+      actorKey,
+      params.skipMemberLimit ? { skipMemberLimit: true } : undefined,
+    );
     if (!acquired.ok) {
       stopReason = acquired.scope === 'backoff' ? 'unavailable' : 'rate_limit';
       break;
@@ -151,16 +160,30 @@ async function performBoundedMstBatchLookup(params: {
   // Persist non-household cache entries and metadata-only audit counts in a short write tx.
   // Never caches individual household (HKD) businesses.
   if (missesForWrite.length > 0) {
-    await runtime.execute(
-      'kernel.party.tax_lookup_batch',
-      {
-        provider: provider.id,
-        hits: [],
-        misses: missesForWrite,
-        ...(quotaWarning ? { quotaWarning: true } : {}),
-      },
-      { actor, orgId },
-    );
+    try {
+      await runtime.execute(
+        'kernel.party.tax_lookup_batch',
+        {
+          provider: provider.id,
+          hits: [],
+          misses: missesForWrite,
+          ...(quotaWarning ? { quotaWarning: true } : {}),
+        },
+        { actor, orgId },
+      );
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === 'TAX_LOOKUP_DISABLED' || error.code === 'TAX_LOOKUP_ORG_DISABLED')) {
+        stopReason = 'disabled';
+        fetchedByCode.clear();
+        return {
+          fetchedByCode,
+          stopReason,
+          persistedCount: 0,
+        };
+      } else {
+        throw error;
+      }
+    }
   }
 
   return {
