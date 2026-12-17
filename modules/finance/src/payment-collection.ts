@@ -3,6 +3,7 @@
 // All state mutations run through Runtime.execute(). Verified inbound webhooks update intent tracking
 // and create a pending receipt-voucher proposal; human approval is required to post journal entries.
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   VOUCHER_COMMAND,
@@ -22,6 +23,7 @@ import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { buildVoucherProposal } from './cash-voucher.ts';
 import type { FinanceCommandList, FinanceQueryList } from './intake.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -36,8 +38,19 @@ const RECOVERABLE_PROPOSAL_REFUSALS = new Set([
   'UNBALANCED',
 ]);
 
+function assertCollectionProviderAllowed(actorType: string, provider: 'tingee' | 'sandbox'): void {
+  if (actorType !== 'system' && provider === 'tingee') {
+    throw new DomainError(
+      'PAYMENT_COLLECTION_PROVIDER_FORBIDDEN',
+      403,
+      'Liên kết thanh toán và tài khoản ảo Tingee chỉ được tạo tự động từ hệ thống, không cho phép tự nhập từ trình duyệt',
+    );
+  }
+}
+
 function buildCollectionVoucherRequest(params: {
   provider: string;
+  legalEntityId: string;
   referenceId: string | null;
   externalTxId: string;
   paidAt: Date;
@@ -48,6 +61,7 @@ function buildCollectionVoucherRequest(params: {
   const description = `Thu tien ${params.provider} ${params.referenceId ?? params.externalTxId}`.slice(0, 300);
   return {
     type: 'bank_credit' as const,
+    legalEntityId: params.legalEntityId,
     date: vnDate,
     cashAccount: '1121',
     ...(params.partyId ? { partyId: params.partyId } : {}),
@@ -64,13 +78,15 @@ function buildCollectionVoucherRequest(params: {
 
 function toIntentView(row: {
   id: string;
+  legal_entity_id: string;
   provider: 'tingee' | 'sandbox';
   reference_kind: 'invoice' | 'quote' | 'deposit' | 'manual';
   reference_id: string;
   party_id: string | null;
   amount: string;
+  paid_amount: string;
   currency: 'VND';
-  status: 'pending' | 'paid' | 'cancelled' | 'expired';
+  status: 'pending' | 'partial' | 'paid' | 'cancelled' | 'expired';
   provider_intent_id: string | null;
   payment_url: string | null;
   qr_data: string | null;
@@ -84,11 +100,13 @@ function toIntentView(row: {
 }): PaymentCollectionIntentView {
   return {
     id: row.id,
+    legalEntityId: row.legal_entity_id,
     provider: row.provider,
     referenceKind: row.reference_kind,
     referenceId: row.reference_id,
     partyId: row.party_id,
     amount: money(row.amount).toFixed(4),
+    paidAmount: money(row.paid_amount).toFixed(4),
     currency: row.currency,
     status: row.status,
     providerIntentId: row.provider_intent_id,
@@ -106,6 +124,7 @@ function toIntentView(row: {
 
 function toVaView(row: {
   id: string;
+  legal_entity_id: string;
   provider: 'tingee' | 'sandbox';
   scope_kind: 'partner' | 'invoice';
   reference_id: string;
@@ -122,6 +141,7 @@ function toVaView(row: {
 }): VirtualAccountAssignmentView {
   return {
     id: row.id,
+    legalEntityId: row.legal_entity_id,
     provider: row.provider,
     scopeKind: row.scope_kind,
     referenceId: row.reference_id,
@@ -145,6 +165,8 @@ const createIntent = defineCommand({
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentCollectionIntentView> => {
+    assertCollectionProviderAllowed(ctx.actor.type, input.provider);
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const normalizedAmount = money(input.amount);
     if (!normalizedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien thu phai lon hon 0');
@@ -160,6 +182,26 @@ const createIntent = defineCommand({
         throw new DomainError('PARTY_NOT_FOUND', 404, 'Khong tim thay doi tac');
       }
     }
+
+    // Serialize intent creation per (org, legal entity, reference) so concurrent callers cannot
+    // race to create duplicate active full-amount intents for the same referenceId.
+    const lockKey = `finance.payment_collection.intent:${ctx.orgId}:${legalEntityId}:${input.referenceId}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+
+    const now = new Date();
+    const existingActive = await ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent')
+      .select(['id', 'amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('reference_id', '=', input.referenceId)
+      .where('status', 'in', ['pending', 'partial'])
+      .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>', now)]))
+      .execute();
+    if (existingActive.some((row) => money(row.amount).eq(normalizedAmount))) {
+      throw new DomainError('CONFLICT', 409, 'Đã có yêu cầu thu tiền đang chờ thanh toán với cùng mã chứng từ và số tiền này');
+    }
+
     const id = randomUUID();
     const createdBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const row = await ctx.trx
@@ -167,11 +209,13 @@ const createIntent = defineCommand({
       .values({
         org_id: ctx.orgId,
         id,
+        legal_entity_id: legalEntityId,
         provider: input.provider,
         reference_kind: input.referenceKind,
         reference_id: input.referenceId,
         party_id: input.partyId ?? null,
         amount: normalizedAmount.toFixed(4),
+        paid_amount: '0.0000',
         currency: input.currency,
         status: 'pending',
         provider_intent_id: input.providerIntentId ?? null,
@@ -190,6 +234,7 @@ const createIntent = defineCommand({
 
     ctx.audit({
       intent_id: row.id,
+      legal_entity_id: row.legal_entity_id,
       provider: row.provider,
       reference_kind: row.reference_kind,
       reference_id: row.reference_id,
@@ -207,13 +252,16 @@ const cancelIntent = defineCommand({
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input): Promise<PaymentCollectionIntentView> => {
-    const existing = await ctx.trx
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
+    let existingQuery = ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.intentId)
-      .forUpdate()
-      .executeTakeFirst();
+      .where('id', '=', input.intentId);
+    if (legalEntityId) {
+      existingQuery = existingQuery.where('legal_entity_id', '=', legalEntityId);
+    }
+    const existing = await existingQuery.forUpdate().executeTakeFirst();
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Khong tim thay yeu cau thu tien');
     }
@@ -229,6 +277,7 @@ const cancelIntent = defineCommand({
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
       .where('id', '=', input.intentId)
       .where('status', '=', 'pending')
       .returningAll()
@@ -237,7 +286,7 @@ const cancelIntent = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Chi co the huy yeu cau thu tien dang cho thanh toan');
     }
 
-    ctx.audit({ intent_id: updated.id, status: updated.status });
+    ctx.audit({ intent_id: updated.id, legal_entity_id: updated.legal_entity_id, status: updated.status });
     return toIntentView(updated);
   },
 });
@@ -249,6 +298,8 @@ const assignVa = defineCommand({
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView> => {
+    assertCollectionProviderAllowed(ctx.actor.type, input.provider);
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const expectedAmount = input.expectedAmount !== undefined ? money(input.expectedAmount) : null;
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien du kien phai lon hon 0');
@@ -284,6 +335,7 @@ const assignVa = defineCommand({
         .values({
           org_id: ctx.orgId,
           id,
+          legal_entity_id: legalEntityId,
           provider: input.provider,
           scope_kind: input.scopeKind,
           reference_id: input.referenceId,
@@ -309,6 +361,7 @@ const assignVa = defineCommand({
 
     ctx.audit({
       va_assignment_id: row.id,
+      legal_entity_id: row.legal_entity_id,
       provider: row.provider,
       scope_kind: row.scope_kind,
       reference_id: row.reference_id,
@@ -324,13 +377,16 @@ const closeVa = defineCommand({
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView> => {
-    const existing = await ctx.trx
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
+    let existingQuery = ctx.trx
       .selectFrom('ludy_finance.virtual_account_assignment')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.vaAssignmentId)
-      .forUpdate()
-      .executeTakeFirst();
+      .where('id', '=', input.vaAssignmentId);
+    if (legalEntityId) {
+      existingQuery = existingQuery.where('legal_entity_id', '=', legalEntityId);
+    }
+    const existing = await existingQuery.forUpdate().executeTakeFirst();
     if (!existing) {
       throw new DomainError('NOT_FOUND', 404, 'Khong tim thay tai khoan ao');
     }
@@ -346,6 +402,7 @@ const closeVa = defineCommand({
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
       .where('id', '=', input.vaAssignmentId)
       .where('status', '=', 'active')
       .returningAll()
@@ -354,7 +411,7 @@ const closeVa = defineCommand({
       return toVaView(existing);
     }
 
-    ctx.audit({ va_assignment_id: updated.id, status: updated.status });
+    ctx.audit({ va_assignment_id: updated.id, legal_entity_id: updated.legal_entity_id, status: updated.status });
     return toVaView(updated);
   },
 });
@@ -406,13 +463,23 @@ const recordWebhookPayment = defineCommand({
         proposal_id: null,
       })
       .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_tx_id']).doNothing())
-      .returning('id')
+      .returning(['id', 'legal_entity_id'])
       .executeTakeFirst();
 
     if (!inserted) {
       const existing = await ctx.trx
         .selectFrom('ludy_finance.payment_collection_webhook_event')
-        .select(['id', 'intent_id', 'va_assignment_id', 'proposal_id', 'processing_status', 'reference_id'])
+        .select([
+          'id',
+          'legal_entity_id',
+          'intent_id',
+          'va_assignment_id',
+          'proposal_id',
+          'processing_status',
+          'reference_id',
+          'paid_at',
+          'amount',
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('external_tx_id', '=', input.externalTxId)
@@ -443,10 +510,11 @@ const recordWebhookPayment = defineCommand({
         }
         const voucherRequest = buildCollectionVoucherRequest({
           provider: input.provider,
+          legalEntityId: existing.legal_entity_id,
           referenceId: existing.reference_id,
           externalTxId: input.externalTxId,
-          paidAt,
-          amount: paidAmount.toString(),
+          paidAt: existing.paid_at,
+          amount: money(existing.amount).toString(),
           partyId: retryPartyId,
         });
         const retryAttempt = await ctx.tryRun<{ proposalId: string }>(
@@ -477,15 +545,18 @@ const recordWebhookPayment = defineCommand({
       };
     }
 
-    // Deterministic matching: VA by (org_id, provider, account_number) first, then pending non-expired intent
-    // scoped strictly by the same provider and exact amount match.
+    // Deterministic matching: VA by (org_id, provider, account_number) first, then live non-expired
+    // pending/partial intents scoped by the same provider (and matched VA legal entity when present).
     let matchedVaId: string | null = null;
+    let matchedVaScopeKind: 'partner' | 'invoice' | null = null;
+    let matchedVaReferenceId: string | null = null;
     let matchedPartyId: string | null = null;
+    let matchedLegalEntityId: string | null = null;
     let matchedReferenceId: string | null = input.referenceId ?? null;
     if (input.accountNumber) {
       const va = await ctx.trx
         .selectFrom('ludy_finance.virtual_account_assignment')
-        .select(['id', 'reference_id', 'party_id'])
+        .select(['id', 'legal_entity_id', 'scope_kind', 'reference_id', 'party_id'])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
         .where('account_number', '=', input.accountNumber)
@@ -493,51 +564,83 @@ const recordWebhookPayment = defineCommand({
         .executeTakeFirst();
       if (va) {
         matchedVaId = va.id;
+        matchedVaScopeKind = va.scope_kind;
+        matchedVaReferenceId = va.reference_id;
+        matchedLegalEntityId = va.legal_entity_id;
         matchedPartyId = va.party_id;
-        matchedReferenceId = matchedReferenceId ?? va.reference_id;
+        matchedReferenceId = va.scope_kind === 'invoice' ? va.reference_id : (matchedReferenceId ?? va.reference_id);
       }
     }
 
     let matchedIntentId: string | null = null;
     if (matchedReferenceId || input.accountNumber) {
-      const candidates = await ctx.trx
+      let candidateQuery = ctx.trx
         .selectFrom('ludy_finance.payment_collection_intent')
-        .select(['id', 'amount', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
+        .select(['id', 'legal_entity_id', 'amount', 'paid_amount', 'status', 'reference_id', 'virtual_account_number', 'party_id', 'expires_at'])
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', input.provider)
-        .where('status', '=', 'pending')
+        .where('status', 'in', ['pending', 'partial'])
+        .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>=', paidAt)]))
         .where((eb) => {
+          // When a VA matched, never let payer-controlled input.referenceId cross-match another customer's intent:
+          // invoice-scoped VAs match by their trusted va.reference_id or virtual_account_number;
+          // partner-scoped VAs match strictly by virtual_account_number.
           if (matchedVaId && input.accountNumber) {
+            if (matchedVaScopeKind === 'invoice' && matchedVaReferenceId) {
+              return eb.or([
+                eb('virtual_account_number', '=', input.accountNumber),
+                eb('reference_id', '=', matchedVaReferenceId),
+              ]);
+            }
             return eb('virtual_account_number', '=', input.accountNumber);
           }
           const clauses = [];
           if (matchedReferenceId) clauses.push(eb('reference_id', '=', matchedReferenceId));
           if (input.accountNumber) clauses.push(eb('virtual_account_number', '=', input.accountNumber));
           return eb.or(clauses);
-        })
+        });
+      if (matchedLegalEntityId) {
+        candidateQuery = candidateQuery.where('legal_entity_id', '=', matchedLegalEntityId);
+      }
+      const liveCandidates = await candidateQuery
         .orderBy('created_at', 'asc')
-        .limit(10)
+        .limit(50)
         .forUpdate()
         .execute();
 
-      const liveCandidates = candidates.filter((c) => c.expires_at === null || c.expires_at.getTime() >= paidAt.getTime());
-      const exact = liveCandidates.find((c) => money(c.amount).eq(paidAmount));
-      if (exact) {
+      const exact = liveCandidates.find((c) => money(c.amount).minus(money(c.paid_amount)).eq(paidAmount));
+      const partialTarget =
+        exact ??
+        liveCandidates.find((c) => c.status === 'partial' && paidAmount.lt(money(c.amount).minus(money(c.paid_amount)))) ??
+        liveCandidates.find((c) => paidAmount.lt(money(c.amount).minus(money(c.paid_amount))));
+
+      if (partialTarget) {
+        const nextPaidAmount = money(partialTarget.paid_amount).plus(paidAmount);
+        const isFullyPaid = nextPaidAmount.gte(money(partialTarget.amount));
+        const nextStatus = isFullyPaid ? 'paid' : 'partial';
         const updated = await ctx.trx
           .updateTable('ludy_finance.payment_collection_intent')
-          .set({ status: 'paid', paid_at: paidAt, updated_at: new Date() })
+          .set({
+            status: nextStatus,
+            paid_amount: nextPaidAmount.toFixed(4),
+            ...(isFullyPaid ? { paid_at: paidAt } : {}),
+            updated_at: new Date(),
+          })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', exact.id)
-          .where('status', '=', 'pending')
+          .where('id', '=', partialTarget.id)
+          .where('status', 'in', ['pending', 'partial'])
           .returning('id')
           .executeTakeFirst();
         if (updated) {
-          matchedIntentId = exact.id;
-          matchedPartyId = matchedPartyId ?? exact.party_id;
+          matchedIntentId = partialTarget.id;
+          matchedLegalEntityId = matchedLegalEntityId ?? partialTarget.legal_entity_id;
+          matchedPartyId = matchedPartyId ?? partialTarget.party_id;
+          matchedReferenceId = matchedReferenceId ?? partialTarget.reference_id;
         }
       }
     }
 
+    const resolvedLegalEntityId = matchedLegalEntityId ?? inserted.legal_entity_id;
     const matched = matchedIntentId !== null || matchedVaId !== null;
 
     // File a real, approvable finance.voucher.record proposal via ctx.tryRun('kernel.proposal.request_system', ...).
@@ -546,6 +649,7 @@ const recordWebhookPayment = defineCommand({
     // Human approval is always required to post any journal entry (zero automatic ledger posting).
     const voucherRequest = buildCollectionVoucherRequest({
       provider: input.provider,
+      legalEntityId: resolvedLegalEntityId,
       referenceId: matchedReferenceId,
       externalTxId: input.externalTxId,
       paidAt,
@@ -567,6 +671,8 @@ const recordWebhookPayment = defineCommand({
     await ctx.trx
       .updateTable('ludy_finance.payment_collection_webhook_event')
       .set({
+        legal_entity_id: resolvedLegalEntityId,
+        reference_id: matchedReferenceId,
         intent_id: matchedIntentId,
         va_assignment_id: matchedVaId,
         processing_status: processingStatus,
@@ -578,6 +684,7 @@ const recordWebhookPayment = defineCommand({
 
     ctx.audit({
       webhook_event_id: inserted.id,
+      legal_entity_id: resolvedLegalEntityId,
       provider: input.provider,
       external_tx_id: input.externalTxId,
       intent_id: matchedIntentId,
@@ -604,10 +711,12 @@ const listIntents = defineQuery({
   input: zListPaymentCollectionIntentsInput,
   access: ALL,
   handler: async (ctx, input): Promise<PaymentCollectionIntentView[]> => {
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
     let q = ctx.trx
       .selectFrom('ludy_finance.payment_collection_intent')
       .selectAll()
       .where('org_id', '=', ctx.orgId);
+    if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
@@ -620,10 +729,12 @@ const listVas = defineQuery({
   input: zListVirtualAccountsInput,
   access: ALL,
   handler: async (ctx, input): Promise<VirtualAccountAssignmentView[]> => {
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : null;
     let q = ctx.trx
       .selectFrom('ludy_finance.virtual_account_assignment')
       .selectAll()
       .where('org_id', '=', ctx.orgId);
+    if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
     if (input.status) q = q.where('status', '=', input.status);
     if (input.referenceId) q = q.where('reference_id', '=', input.referenceId);
     const rows = await q.orderBy('created_at', 'desc').limit(input.limit).execute();
