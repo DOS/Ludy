@@ -52,7 +52,8 @@ export const en = {
       system: 'Match the system',
       light: 'Light',
       dark: 'Dark',
-    },
+
+  },
     orgLeft: 'The owner of {org} revoked this session in that organization, so you have left it. Your other organizations still work.',
     peek: {
       previous: 'Previous (K)',
@@ -22926,7 +22927,7 @@ export const en = {
       account: 'Account',
       debit: 'Debit',
       credit: 'Credit',
-      reversedMark: 'REVERSED',
+      reversedMark: 'Reversed',
       reversedOn: 'The entry of this voucher was reversed on {date}',
       signHint: '(Signature and full name)',
       signatures: {
@@ -24441,8 +24442,9 @@ export const en = {
       finance: {
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
         journal: { reverse: 'Reversed a journal entry' },
-        journal_voucher: { record: 'Posted an accounting voucher' },
-        voucher: { record: 'Posted a receipt or payment voucher' },
+        journal_voucher: {
+        record: 'Posted an accounting voucher' },
+        voucher: { print_payload: 'Load voucher print payload', record: 'Posted a receipt or payment voucher' },
         period: { lock: 'Locked an accounting period', unlock: 'Unlocked an accounting period' },
         payment_reminder: { send: 'Sent a payment reminder', zalo_settle: 'Updated Zalo OA payment reminder delivery status' },
         einvoice: {
@@ -37034,7 +37036,7 @@ export const en = {
         reverse: 'Reverse a journal entry',
       },
       journal_voucher: {
-        prepare: 'Prepare a general journal voucher proposal',
+                prepare: 'Prepare a general journal voucher proposal',
         record: 'Post a general journal voucher',
       },
       ledger: {
@@ -37231,6 +37233,7 @@ export const en = {
         page: 'List vendors a page at a time',
       },
       voucher: {
+        print_payload: 'Load voucher print payload',
         prepare: 'Prepare a cash or bank voucher proposal',
         record: 'Post a cash or bank voucher',
         get: 'Read one cash or bank voucher for its print view',
@@ -47520,6 +47523,26 @@ export const en = {
     },
     retry: 'Retry',
     loading: 'Loading analytics...',
+  },
+  voucherPrint: {
+    retry: 'Retry',
+    reversed: 'Reversed',
+    voided: 'Voided',
+    draft: 'Draft',
+    company: 'Company',
+    taxCode: 'Tax Code',
+    address: 'Address',
+    voucherNo: 'Voucher No.',
+    date: 'Date',
+    party: 'Party',
+    reason: 'Reason',
+    amount: 'Amount',
+    inWords: 'In words',
+    debit: 'Debit',
+    credit: 'Credit',
+    currency: 'Currency',
+    memo: 'Memo',
+    sign: 'Sign & name',
   },
   adInvoicePosting: {
     unbookedTitle: 'Unbooked ad invoices',

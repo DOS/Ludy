@@ -2,6 +2,26 @@
 // ICU message syntax (use-intl). Keep keys grouped by screen. Declared `as const`, so use-intl checks the argument
 // names and types of every t() call against these messages (see ../catalog.ts).
 export const vi = {
+  voucherPrint: {
+    retry: 'Thử lại',
+    reversed: 'Đã ghi đảo',
+    voided: 'Đã hủy',
+    draft: 'Bản nháp',
+    company: 'Đơn vị',
+    taxCode: 'Mã số thuế',
+    address: 'Địa chỉ',
+    voucherNo: 'Số chứng từ',
+    date: 'Ngày lập',
+    party: 'Đối tượng',
+    reason: 'Lý do',
+    amount: 'Số tiền',
+    inWords: 'Bằng chữ',
+    debit: 'Nợ',
+    credit: 'Có',
+    currency: 'Loại tiền',
+    memo: 'Diễn giải',
+    sign: 'Ký, họ tên',
+  },
   common: {
     toasts: 'Thông báo kết quả',
     undo: 'Hoàn tác',
@@ -50,7 +70,8 @@ export const vi = {
       system: 'Theo hệ thống',
       light: 'Sáng',
       dark: 'Tối',
-    },
+
+  },
     orgLeft: 'Chủ sở hữu tổ chức {org} đã thu hồi phiên đăng nhập này trong tổ chức đó, nên bạn đã rời khỏi tổ chức. Các tổ chức khác của bạn vẫn dùng bình thường.',
     peek: {
       previous: 'Trước (K)',
@@ -24441,8 +24462,9 @@ export const vi = {
       finance: {
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
         journal: { reverse: 'Đã đảo một bút toán' },
-        journal_voucher: { record: 'Đã ghi sổ một phiếu kế toán' },
-        voucher: { record: 'Đã ghi sổ một phiếu thu hoặc chi' },
+        journal_voucher: {
+        record: 'Đã ghi sổ một phiếu kế toán' },
+        voucher: { print_payload: 'Tải dữ liệu in chứng từ', record: 'Đã ghi sổ một phiếu thu hoặc chi' },
         period: { lock: 'Đã khóa sổ một kỳ kế toán', unlock: 'Đã mở khóa một kỳ kế toán' },
         payment_reminder: { send: 'Đã gửi thư nhắc thu nợ', zalo_settle: 'Đã cập nhật trạng thái gửi nhắc thu nợ qua Zalo OA' },
         einvoice: {
@@ -37038,7 +37060,7 @@ export const vi = {
         reverse: 'Đảo bút toán',
       },
       journal_voucher: {
-        prepare: 'Chuẩn bị đề xuất phiếu kế toán',
+                prepare: 'Chuẩn bị đề xuất phiếu kế toán',
         record: 'Ghi sổ phiếu kế toán',
       },
       ledger: {
@@ -37235,6 +37257,7 @@ export const vi = {
         page: 'Xem danh sách nhà cung cấp theo trang',
       },
       voucher: {
+        print_payload: 'Tải dữ liệu in chứng từ',
         prepare: 'Chuẩn bị đề xuất phiếu thu, phiếu chi',
         record: 'Ghi sổ phiếu thu, phiếu chi',
         get: 'Xem một phiếu thu, phiếu chi để in',

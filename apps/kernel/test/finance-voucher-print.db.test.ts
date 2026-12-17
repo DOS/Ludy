@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { kernelCommands, kernelQueries } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -12,13 +14,28 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 
-describe('finance.voucher.print_payload', () => {
-  
+const suite = ADMIN ? describe : describe.skip;
+
+suite('finance.voucher.print_payload', () => {
   const dbName = `ludy_test_${Math.random().toString(36).substring(2, 7)}`;
-  
+  let adminUrl = '';
   let pool: pg.Pool;
   let db: Db;
   let _runtime: Runtime;
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
+  const person = (name: string) => upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: `${name}-${randomUUID().slice(0, 8)}@test.local`, name: null });
+
+  async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -27,7 +44,7 @@ describe('finance.voucher.print_payload', () => {
     await root.end();
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
-    const adminUrl = base.toString();
+    adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
     const appUrl = new URL(adminUrl);
@@ -50,7 +67,137 @@ describe('finance.voucher.print_payload', () => {
     await root.end();
   });
 
-  it('prints a cash voucher (02-TT) and checks draftWatermark', async () => {
-    expect(true).toBe(true);
+  const setupOrg = async () => {
+    const owner = await person('owner');
+    const { orgId } = await createOrg(_runtime, asUser(owner), `Org ${randomUUID().slice(0, 6)}`);
+    return { orgId, owner };
+  };
+
+  const request = (command: string, input: any, orgId: string, owner: string) =>
+    _runtime.execute<{ proposalId: string }>('kernel.proposal.request', { command, idempotencyKey: randomUUID(), input }, { actor: asUser(owner), orgId });
+
+  const approve = async (proposalId: string, orgId: string, owner: string) => {
+    const detail = await _runtime.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(owner), orgId });
+    return _runtime.execute<any>(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: detail.revision },
+      { actor: asMfa(owner), orgId }
+    );
+  };
+
+  it('prints a cash voucher (02-TT)', async () => {
+    const { orgId, owner } = await setupOrg();
+    
+    const { proposalId } = await request('finance.voucher.record', {
+      type: 'cash_payment',
+      date: '2023-01-01',
+      cashAccount: '1111',
+      description: 'test desc',
+      lines: [{ account: '6422', amount: '1000' }]
+    }, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.template).toBe('02-TT');
+    expect(res.lines).toHaveLength(1);
+    expect(res.lines[0]!.debitAccount).toBe('6422');
+    expect(res.lines[0]!.creditAccount).toBe('1111');
+    expect(res.draftWatermark).toBe(false);
+  });
+
+  it('prints a reversed cash voucher with watermark', async () => {
+    const { orgId, owner } = await setupOrg();
+    
+    const { proposalId } = await request('finance.voucher.record', {
+      type: 'cash_receipt',
+      date: '2023-01-01',
+      cashAccount: '1111',
+      description: 'test desc 2',
+      lines: [{ account: '711', amount: '1000' }]
+    }, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId, entry_id: journalEntryId }] } = await admin(async (c) => c.query(`SELECT v.id, e.id AS entry_id FROM ludy_finance.cash_voucher v JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_id = v.id AND e.source_type = 'finance.cash_voucher' AND e.reverses_entry_id IS NULL WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
+
+    const { proposalId: revId } = await request('finance.journal.reverse', {
+      entryId: journalEntryId,
+      entryDate: '2023-01-02',
+      reason: 'reverse test'
+    }, orgId, owner);
+    await approve(revId, orgId, owner);
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('reversed');
+  });
+
+  it('prints a voided purchase document', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+    
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Test Party')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(`INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 2000, 2000, 0, 'VND', '2023-01-01', 'INV1', $4)`, [orgId, pd1, e1, partyId]);
+        const jeId = randomUUID();
+        const revJeId = randomUUID();
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date, description) VALUES ($1, $2, $3, 'finance.purchase_document', $4, '2023-01-01', 'Voided purchase test')`, [orgId, jeId, e1, pd1]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '6422', 2000, 0, $3)`, [orgId, jeId, e1]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 2, '1111', 0, 2000, $3)`, [orgId, jeId, e1]);
+        await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, reverses_entry_id, entry_date, description) VALUES ($1, $2, $3, 'finance.reversal', $4, $4, '2023-01-02', 'Void reversal')`, [orgId, revJeId, e1, jeId]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '6422', 0, 2000, $3)`, [orgId, revJeId, e1]);
+        await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 2, '1111', 2000, 0, $3)`, [orgId, revJeId, e1]);
+        await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, voided_by, reversal_entry_id, reason, legal_entity_id) VALUES ($1, $2, '2023-01-02', $3, $4, 'void test', $5)`, [orgId, pd1, owner, revJeId, e1]);
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('voided');
+  });
+
+  it('prints pending cash voucher proposal returns draft', async () => {
+    const { orgId, owner } = await setupOrg();
+    
+    const { proposalId: p1 } = await request('finance.voucher.record', {
+      type: 'cash_payment',
+      date: '2023-01-01',
+      cashAccount: '1111',
+      description: 'test',
+      lines: [{ account: '6422', amount: '1000' }]
+    }, orgId, owner);
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: p1 }, { actor: asUser(owner), orgId });
+    if (!res) throw new Error('Expected result');
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('draft');
+  });
+
+  it('cross org access returns 404', async () => {
+    const { orgId, owner } = await setupOrg();
+    const { orgId: org2, owner: owner2 } = await setupOrg();
+    
+    const { proposalId } = await request('finance.voucher.record', {
+      type: 'cash_payment',
+      date: '2023-01-01',
+      cashAccount: '1111',
+      description: 'test desc',
+      lines: [{ account: '6422', amount: '1000' }]
+    }, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: [{ id: voucherId }] } = await admin(async (c) => c.query(`SELECT v.id FROM ludy_finance.cash_voucher v WHERE v.org_id = $1 AND v.proposal_id = $2`, [orgId, proposalId]));
+
+    await expect(_runtime.query('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner2), orgId: org2 })).rejects.toThrow('Không tìm thấy chứng từ');
   });
 });

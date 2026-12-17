@@ -54,6 +54,7 @@ import { bookEntitiesList } from './legal-entity.ts';
 import { statementsExport, statementsPeriodQuery } from './statements.ts';
 export { balances } from './statements.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
+import { printPayload } from './voucher-print.ts';
 import { missingInvoicesReminderSet, missingInvoicesRemind, missingInvoicesRequest, missingInvoicesStatus } from './missing-invoices.ts';
 import { searchQuery } from './search.ts';
 import { documentExports } from './document-exports.ts';
@@ -790,6 +791,7 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  printPayload,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,
