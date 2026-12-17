@@ -1,10 +1,10 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type FinanceBooksHealthResult } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
@@ -14,6 +14,7 @@ import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
+import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -855,6 +856,8 @@ export interface RpcChannels {
   // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
   // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
   analyticsBigQueryClient?: BigQueryClientPort | undefined;
+  // Metered @Vy reply responder for Ludy Messenger Phase 2A (#9580, Refs #9274). Unset degrades cleanly to disabled.
+  messengerVyResponder?: MessengerVyResponder | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -2383,6 +2386,31 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inAnalytics(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // Ludy Messenger Phase 2A (#9580, Refs #9274): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const messenger = runtime.installed('messenger');
+  const messengerVyBudget = draftBucket(6, 30);
+  const inMessenger = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!messenger) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Tin nhắn chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const messengerCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const messengerQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -12667,6 +12695,163 @@ export function createRpcHandler(
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         folder_set: os.sign.envelope.folder_set.handler(signCommand('sign.envelope.folder_set')),
         star_set: os.sign.envelope.star_set.handler(signCommand('sign.envelope.star_set')),
+        prep_pages: os.sign.envelope.prep_pages.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!store || !extract) {
+              throw new ORPCError('SERVICE_UNAVAILABLE', {
+                status: 503,
+                message: 'Dịch vụ xử lý và lưu trữ tệp PDF chưa được cấu hình',
+              });
+            }
+            const source = await runtime.query<{
+              envelopeId: string;
+              documentId: string | null;
+              docIndex: number;
+              fileId: string;
+              storageKey: string;
+              generation: string;
+              sha256: string;
+              filename: string;
+              expectedVersion: number;
+              pageCount: number | null;
+            }>(
+              'sign.envelope.prep_pages_source',
+              {
+                envelopeId: input.envelopeId,
+                ...(input.documentId !== undefined ? { documentId: input.documentId } : {}),
+                pages: input.pages,
+                ...(input.confirmDropAffectedFields !== undefined
+                  ? { confirmDropAffectedFields: input.confirmDropAffectedFields }
+                  : {}),
+              },
+              { actor, orgId },
+            );
+
+            let sourceBytes: Uint8Array;
+            try {
+              sourceBytes = await readVerified(
+                store,
+                {
+                  key: source.storageKey,
+                  sha256: source.sha256,
+                  generation: source.generation,
+                },
+                EXTRACT_LIMITS.maxFileBytes,
+              );
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError) {
+                throw new ORPCError('CONFLICT', {
+                  status: 409,
+                  message: 'Không thể đọc tệp PDF nguồn để chỉnh sửa trang',
+                });
+              }
+              throw error;
+            }
+
+            const requestBytes = encodePdfTransformInput({
+              pdfBase64: Buffer.from(sourceBytes).toString('base64'),
+              pages: input.pages,
+            });
+            const transformed = await extract.extract('pdf_transform', requestBytes);
+            if (!transformed.ok) {
+              throw new ORPCError(transformed.code === 'too_large' ? 'PAYLOAD_TOO_LARGE' : 'UNPROCESSABLE_CONTENT', {
+                status: transformed.code === 'too_large' ? 413 : 422,
+                message: transformed.message,
+              });
+            }
+
+            const outBytes = new Uint8Array(Buffer.from(transformed.pdfBase64, 'base64'));
+            const computedSha256 = sha256Hex(outBytes);
+            if (computedSha256 !== transformed.sha256 || outBytes.byteLength !== transformed.byteSize) {
+              throw new ORPCError('INTERNAL_SERVER_ERROR', {
+                status: 500,
+                message: 'Kết quả chỉnh sửa PDF không khớp mã kiểm tra toàn vẹn',
+              });
+            }
+
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: outBytes.byteLength, sha256: transformed.sha256 },
+              { actor, orgId },
+            );
+            const newStorageKey = fileKey(orgId, transformed.sha256);
+            const generation = await putFile(store, newStorageKey, outBytes, 'application/pdf', transformed.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: source.filename,
+                contentType: 'application/pdf',
+                sizeBytes: outBytes.byteLength,
+                sha256: transformed.sha256,
+                storageKey: newStorageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            const pageDimensions = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              widthPt: p.widthPt,
+              heightPt: p.heightPt,
+              rotation: p.rotation,
+            }));
+            const pageTexts = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              text: p.text,
+            }));
+
+            const queued = await runtime.execute<{
+              envelopeId: string;
+              documentId: string | null;
+              fileId: string;
+              sha256: string;
+              pageCount: number;
+              version: number;
+              droppedFieldCount: number;
+              remappedFieldCount: number;
+            }>(
+              'sign.envelope.prep_pages_request',
+              {
+                envelopeId: input.envelopeId,
+                documentId: source.documentId,
+                expectedVersion: source.expectedVersion,
+                newFileId: ingested.fileId,
+                newSha256: transformed.sha256,
+                pages: input.pages,
+                pageCount: transformed.inspect.pageCount,
+                pageDimensions,
+                detectedTags: transformed.inspect.detectedTags,
+                pageTexts,
+                confirmDropAffectedFields: input.confirmDropAffectedFields ?? false,
+                actedByUserId: actor.userId,
+                actedByLabel: `user:${actor.userId}`,
+              },
+              {
+                actor,
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
+
+            // Wait briefly for ludy_worker to commit sign.envelope.prep_pages from the outbox so the UI sees the updated PDF immediately.
+            const deadline = Date.now() + 4000;
+            while (Date.now() < deadline) {
+              const latest = await runtime
+                .query<{ envelope: { version: number; sourceFileId: string | null } }>(
+                  'sign.envelope.get',
+                  { envelopeId: input.envelopeId },
+                  { actor, orgId },
+                )
+                .catch(() => null);
+              if (latest && latest.envelope.version > source.expectedVersion) {
+                return { ...queued, version: latest.envelope.version };
+              }
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            return queued;
+          }),
+        ),
         document: {
           add: os.sign.envelope.document.add.handler(signCommand('sign.envelope.document.add')),
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
@@ -13853,6 +14038,48 @@ export function createRpcHandler(
           ),
         ),
       },
+    },
+    messenger: {
+      channelList: os.messenger.channelList.handler(messengerQuery('messenger.channel.list')),
+      channelGet: os.messenger.channelGet.handler(messengerQuery('messenger.channel.get')),
+      channelCreate: os.messenger.channelCreate.handler(messengerCommand('messenger.channel.create')),
+      channelUpdate: os.messenger.channelUpdate.handler(messengerCommand('messenger.channel.update')),
+      channelArchive: os.messenger.channelArchive.handler(messengerCommand('messenger.channel.archive')),
+      dmOpen: os.messenger.dmOpen.handler(messengerCommand('messenger.dm.open')),
+      memberList: os.messenger.memberList.handler(messengerQuery('messenger.member.list')),
+      memberAdd: os.messenger.memberAdd.handler(messengerCommand('messenger.member.add')),
+      memberRemove: os.messenger.memberRemove.handler(messengerCommand('messenger.member.remove')),
+      messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
+      messageSend: os.messenger.messageSend.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const result = await runtime.execute<MessengerMessageSendResult>('messenger.message.send', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          if (!result.deduplicated && result.vyDispatch.status === 'queued') {
+            const vyDispatch = await dispatchMessengerVyMention({
+              runtime,
+              orgId,
+              actor,
+              channelId: result.message.channelId,
+              parentMessageId: result.message.parentMessageId,
+              triggerMessageId: result.message.id,
+              body: result.message.body,
+              aiEnabled,
+              responder: channels?.messengerVyResponder ?? null,
+              budget: messengerVyBudget,
+            });
+            return { ...result, vyDispatch };
+          }
+          return result;
+        }),
+      ),
+      messageEdit: os.messenger.messageEdit.handler(messengerCommand('messenger.message.edit')),
+      messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
+      reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
+      readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
     },
   });
 
