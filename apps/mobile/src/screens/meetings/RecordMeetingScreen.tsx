@@ -256,21 +256,26 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     backgroundEnabled: false,
   });
 
+  const initialActive = activeStore.get();
+  const initialActiveHere =
+    initialActive && recordingBelongsTo(initialActive, { serverUrl, orgSlug, userId })
+      ? initialActive
+      : null;
   const [title, setTitle] = useState(() =>
     resolveRecordPrefillDraft({
-      hasActiveRecording: activeStore.get() !== null,
+      hasActiveRecording: initialActive !== null,
       isRecorderBusy: false,
-      currentTitle: '',
-      currentAgendaId: null,
+      currentTitle: initialActiveHere?.title ?? '',
+      currentAgendaId: initialActiveHere?.agendaId ?? null,
       prefill: props.initialPrefill,
     }).title,
   );
   const [pendingAgendaId, setPendingAgendaId] = useState<string | null>(() =>
     resolveRecordPrefillDraft({
-      hasActiveRecording: activeStore.get() !== null,
+      hasActiveRecording: initialActive !== null,
       isRecorderBusy: false,
-      currentTitle: '',
-      currentAgendaId: null,
+      currentTitle: initialActiveHere?.title ?? '',
+      currentAgendaId: initialActiveHere?.agendaId ?? null,
       prefill: props.initialPrefill,
     }).agendaId,
   );
@@ -1033,10 +1038,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               <Banner tone="info">
                 <Body tone="muted">{t('meetings.record.linkedAgendaBanner')}</Body>
               </Banner>
-              <LinkButton
-                label={t('meetings.record.unlinkAgendaButton')}
-                onPress={() => setPendingAgendaId(null)}
-              />
+              {activeMetaHere === null && busyAction === null ? (
+                <LinkButton
+                  label={t('meetings.record.unlinkAgendaButton')}
+                  onPress={() => setPendingAgendaId(null)}
+                />
+              ) : null}
             </View>
           ) : null}
 

@@ -599,16 +599,16 @@ export async function uploadMeetingRecordingToServer(
         if (
           classified.kind === 'auth' ||
           classified.kind === 'mfa' ||
-          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF')
+          classified.kind === 'transient' ||
+          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF') ||
+          (classified.kind === 'permanent' && classified.code === 'MEETING_NOT_FOUND')
         ) {
           return classified;
         }
         // Best-effort link matching Web recording-controller: permanent calendar/link conflicts
-        // clear pending agendaId so retries do not loop, while preserving agendaId on MEETING_NOT_FOUND
-        // and never blocking the recorded audio upload.
-        if (classified.kind === 'permanent' && classified.code !== 'MEETING_NOT_FOUND') {
-          await input.onAgendaLinked?.();
-        }
+        // clear pending agendaId so retries do not loop, while preserving audio upload and retrying
+        // transient link errors cleanly so promised calendar links are never silently lost.
+        await input.onAgendaLinked?.();
       }
     } else {
       await input.onAgendaLinked?.();
