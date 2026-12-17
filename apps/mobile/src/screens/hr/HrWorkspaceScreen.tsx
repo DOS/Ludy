@@ -28,12 +28,20 @@ import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadHrSelfProfile } from './attendance-actions.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
+import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import {
   canAccessHrSelfService,
   hrFailureMessageKey,
   type HrActionFailureReason,
   type HrSelfProfile,
 } from './model.ts';
+import { loadHrTeamManagerConsole } from './team-console-actions.ts';
+import {
+  canOpenTeamSubTab,
+  isUnlinkedTeamManager,
+  type HrTeamManagerConsoleResult,
+  type TeamActionFailureReason,
+} from './team-console-model.ts';
 
 interface HrWorkspaceScreenProps {
   serverUrl: string;
@@ -48,10 +56,11 @@ interface HrWorkspaceScreenProps {
   isReadOnly?: boolean;
 }
 
-type HrSubTab = 'attendance';
+type HrSubTab = 'attendance' | 'team';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
+  { id: 'team', labelKey: 'hr.tabs.team' },
 ];
 
 export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
@@ -79,6 +88,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   >(null);
 
   const mountedRef = useRef(true);
+  const autoSwitchedUnlinkedRef = useRef<string | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -91,6 +101,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   }, []);
 
   useEffect(() => {
+    autoSwitchedUnlinkedRef.current = null;
     setSubTab('attendance');
     setVerifyingMfa(false);
     setMfaFeedback(null);
@@ -135,6 +146,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         ) {
           qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
           qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+          if (outcome.reason !== 'not-linked') {
+            qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
+          }
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), { reason: outcome.reason });
       }
@@ -144,6 +160,89 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     retry: false,
     staleTime: 30_000,
   });
+
+  const isStaleProfileError = profileQuery.isError && profileQuery.error.message === 'stale-session';
+  const profileErrorReason =
+    profileQuery.isError && !isStaleProfileError ? (profileQuery.error.reason ?? 'refused') : null;
+  const profile = profileQuery.data ?? null;
+
+  const teamProbeQuery = useQuery<
+    HrTeamManagerConsoleResult | null,
+    Error & { reason?: TeamActionFailureReason }
+  >({
+    queryKey: ['hr', 'team-probe', serverUrl, orgSlug, userId ?? ''] as const,
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTeamManagerConsole({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'forbidden') {
+          return null;
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      if (outcome.value.managesTeam) {
+        qc.setQueryData(['hr', 'team', serverUrl, orgSlug, userId ?? '', ''], outcome.value);
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActiveTab &&
+      !isViewer &&
+      profile !== null &&
+      !profile.linked &&
+      profile.managesDepartmentCount === 0 &&
+      (childRevokedReason === null || childRevokedReason === 'not-linked') &&
+      profileErrorReason === null,
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const isStaleTeamProbeError =
+    teamProbeQuery.isError && teamProbeQuery.error.message === 'stale-session';
+  const teamProbeErrorReason =
+    teamProbeQuery.isError && !isStaleTeamProbeError
+      ? ((teamProbeQuery.error.reason ?? 'refused') as HrActionFailureReason)
+      : null;
+
+  const managesTeamFromProbe = teamProbeQuery.data?.managesTeam === true;
+  const unlinkedManager = isUnlinkedTeamManager(profile, managesTeamFromProbe);
+  const canOpenTeam = canOpenTeamSubTab({
+    role,
+    profile,
+    managesTeam: managesTeamFromProbe,
+  });
+  const canOpenAttendance = Boolean(profile?.linked && childRevokedReason !== 'not-linked');
+
+  useEffect(() => {
+    if (
+      !isViewer &&
+      !isReadOnly &&
+      unlinkedManager &&
+      canOpenTeam &&
+      autoSwitchedUnlinkedRef.current !== currentScope
+    ) {
+      autoSwitchedUnlinkedRef.current = currentScope;
+      setSubTab('team');
+    }
+  }, [isViewer, isReadOnly, unlinkedManager, canOpenTeam, currentScope]);
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
@@ -165,6 +264,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setChildRevokedReason(null);
       await qc.invalidateQueries({ queryKey: ['hr'] });
       await profileQuery.refetch();
+      if (!profile?.linked && profile?.managesDepartmentCount === 0) {
+        void teamProbeQuery.refetch();
+      }
     } finally {
       if (mountedRef.current) setVerifyingMfa(false);
     }
@@ -175,13 +277,16 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setChildRevokedReason(null);
     setMfaFeedback(null);
     void profileQuery.refetch();
+    if (profile && !profile.linked && profile.managesDepartmentCount === 0) {
+      void teamProbeQuery.refetch();
+    }
   }
 
-  const isStaleProfileError = profileQuery.isError && profileQuery.error.message === 'stale-session';
-  const profileErrorReason =
-    profileQuery.isError && !isStaleProfileError ? (profileQuery.error.reason ?? 'refused') : null;
-  const effectiveBlockedReason = childRevokedReason ?? profileErrorReason;
-  const profile = profileQuery.data ?? null;
+  const effectiveBlockedReason = childRevokedReason ?? profileErrorReason ?? teamProbeErrorReason;
+  const fatalBlockedReason =
+    effectiveBlockedReason !== null && effectiveBlockedReason !== 'not-linked'
+      ? effectiveBlockedReason
+      : null;
 
   const baseHeader = (
     <View style={{ gap: 10 }}>
@@ -204,9 +309,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   if (
     !isViewer &&
     !isReadOnly &&
-    effectiveBlockedReason === null &&
+    fatalBlockedReason === null &&
     profile !== null &&
-    profile.linked
+    (canOpenAttendance || canOpenTeam)
   ) {
     const profileDetails = [profile.jobTitle, profile.departmentName, profile.legalEntityName]
       .filter((part): part is string => Boolean(part && part.trim().length > 0))
@@ -228,10 +333,17 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
             </Text>
             {profile.status === 'ended' ? (
               <Badge tone="warn" label={t('hr.profile.statusEnded')} />
+            ) : !profile.linked ? (
+              <Badge tone="info" label={t('hr.unlinked.title')} />
             ) : null}
           </View>
           {profileDetails.length > 0 ? (
             <Text style={[styles.meta, { color: palette.muted }]}>{profileDetails}</Text>
+          ) : null}
+          {!profile.linked && profile.managesDepartmentCount > 0 ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('hr.unlinked.managerHint', { count: String(profile.managesDepartmentCount) })}
+            </Text>
           ) : null}
         </View>
 
@@ -255,7 +367,31 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       </View>
     );
 
-    if (subTab === 'attendance') {
+    if (subTab === 'team' && canOpenTeam) {
+      return (
+        <HrTeamConsoleView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isUnlinkedManager={unlinkedManager}
+          isActiveTab={isActiveTab && subTab === 'team'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={(reason) => {
+            qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
+            setChildRevokedReason(reason);
+          }}
+        />
+      );
+    }
+
+    if (subTab === 'attendance' && canOpenAttendance) {
       return (
         <HrAttendanceView
           serverUrl={serverUrl}
@@ -270,15 +406,44 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
             qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
             qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
             if (reason === 'not-linked') {
+              const callScope = scopeRef.current;
               setChildRevokedReason('not-linked');
-              void profileQuery.refetch();
+              void profileQuery.refetch().then((res) => {
+                if (
+                  mountedRef.current &&
+                  scopeRef.current === callScope &&
+                  res.status === 'success' &&
+                  res.data?.linked === true
+                ) {
+                  setChildRevokedReason((cur) => (cur === 'not-linked' ? null : cur));
+                }
+              });
               return;
             }
+            qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
+            qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
             setChildRevokedReason(reason);
           }}
         />
       );
     }
+
+    return (
+      <ScrollView
+        style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {workspaceHeader}
+        <Banner tone="info">
+          <Text style={[styles.cardTitle, { color: palette.text }]}>{t('hr.unlinked.title')}</Text>
+          <Body>{t('hr.unlinked.body')}</Body>
+          {canOpenTeam ? (
+            <PrimaryButton label={t('hr.team.unlinkedOpenTeamBtn')} onPress={() => setSubTab('team')} />
+          ) : null}
+        </Banner>
+      </ScrollView>
+    );
   }
 
   return (
@@ -304,7 +469,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         <Banner tone="warn">
           <Body tone="warning">{t('hr.error.offline')}</Body>
         </Banner>
-      ) : profileQuery.isPending ? (
+      ) : profileQuery.isPending ||
+        (profile !== null &&
+          !profile.linked &&
+          profile.managesDepartmentCount === 0 &&
+          teamProbeQuery.isPending) ? (
         <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('hr.loading')} />
           <Body tone="muted">{t('hr.loading')}</Body>
