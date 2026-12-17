@@ -175,7 +175,8 @@ describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
       />,
     );
 
-    expect(html).toContain(`data-testid="ceremony-text-validation-error-${SAMPLE_TEXT_FIELD.id}"`);
+    expect(html).toContain(`id="ceremony-text-validation-error-${SAMPLE_TEXT_FIELD.id}"`);
+    expect(html).toContain('Mã số thuế không hợp lệ');
     expect(html).toContain(`data-testid="ceremony-image-field-${SAMPLE_IMAGE_FIELD.id}"`);
     expect(html).toContain('capture="environment"');
     expect(html).toContain(`data-testid="ceremony-image-preview-${SAMPLE_IMAGE_FIELD.id}"`);
