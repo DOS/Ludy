@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -29,6 +29,11 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.today_mail': "private to its member: a member's own daily mail setting is readable by that member alone",
   'ludy_kernel.member_home_layout': "private to its member: a member's own Global Home layout preference is readable by that member alone",
   'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
+  'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
+  'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.message': 'private channel and DM message bodies carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.message_reaction': 'reactions on private channels and DMs carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.read_cursor': "private to its member: a member's own Messenger read cursors are readable by that member alone (#9580)",
   'ludy_kernel.calendar_connection': "private to its member: a member's own connected calendar account is readable by that member alone",
   'ludy_kernel.meeting_platform_connection': "private to its member: a member's own connected meeting platform account is readable by that member alone",
   'ludy_crm.booking_feed': "a member's calendar feed token (hash): a credential",

@@ -1,5 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type FinanceBooksHealthResult } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -14,6 +14,7 @@ import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
+import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -848,6 +849,8 @@ export interface RpcChannels {
   // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
   // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
   analyticsBigQueryClient?: BigQueryClientPort | undefined;
+  // Metered @Vy reply responder for Ludy Messenger Phase 2A (#9580, Refs #9274). Unset degrades cleanly to disabled.
+  messengerVyResponder?: MessengerVyResponder | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -2375,6 +2378,31 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inAnalytics(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // Ludy Messenger Phase 2A (#9580, Refs #9274): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const messenger = runtime.installed('messenger');
+  const messengerVyBudget = draftBucket(6, 30);
+  const inMessenger = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!messenger) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Tin nhắn chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const messengerCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const messengerQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -13766,6 +13794,48 @@ export function createRpcHandler(
           ),
         ),
       },
+    },
+    messenger: {
+      channelList: os.messenger.channelList.handler(messengerQuery('messenger.channel.list')),
+      channelGet: os.messenger.channelGet.handler(messengerQuery('messenger.channel.get')),
+      channelCreate: os.messenger.channelCreate.handler(messengerCommand('messenger.channel.create')),
+      channelUpdate: os.messenger.channelUpdate.handler(messengerCommand('messenger.channel.update')),
+      channelArchive: os.messenger.channelArchive.handler(messengerCommand('messenger.channel.archive')),
+      dmOpen: os.messenger.dmOpen.handler(messengerCommand('messenger.dm.open')),
+      memberList: os.messenger.memberList.handler(messengerQuery('messenger.member.list')),
+      memberAdd: os.messenger.memberAdd.handler(messengerCommand('messenger.member.add')),
+      memberRemove: os.messenger.memberRemove.handler(messengerCommand('messenger.member.remove')),
+      messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
+      messageSend: os.messenger.messageSend.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const result = await runtime.execute<MessengerMessageSendResult>('messenger.message.send', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          if (!result.deduplicated && result.vyDispatch.status === 'queued') {
+            const vyDispatch = await dispatchMessengerVyMention({
+              runtime,
+              orgId,
+              actor,
+              channelId: result.message.channelId,
+              parentMessageId: result.message.parentMessageId,
+              triggerMessageId: result.message.id,
+              body: result.message.body,
+              aiEnabled,
+              responder: channels?.messengerVyResponder ?? null,
+              budget: messengerVyBudget,
+            });
+            return { ...result, vyDispatch };
+          }
+          return result;
+        }),
+      ),
+      messageEdit: os.messenger.messageEdit.handler(messengerCommand('messenger.message.edit')),
+      messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
+      reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
+      readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
     },
   });
 
