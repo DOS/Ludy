@@ -2440,7 +2440,7 @@ async function startRecording(): Promise<void> {
     }
   } catch {
     if (opSeq !== startOpSeq) {
-      shouldRender = Boolean(reply?.ok);
+      shouldRender = false;
       return;
     }
     notice = T.blockers.setup;
