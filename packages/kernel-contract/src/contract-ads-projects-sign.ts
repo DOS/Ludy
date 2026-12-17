@@ -337,6 +337,26 @@ import {
   zProjectTaskSetCustomFieldResult,
 } from './projects-custom-fields.ts';
 import {
+  PROJECT_META_FIELD_REORDER_DUPLICATE_ISSUE,
+  PROJECT_META_FIELD_UPDATE_ISSUE,
+  uniqueMetaFieldReorderIds,
+  validMetaFieldUpdateInput,
+  validateMetaFieldCreateShape,
+  zProjectMetaFieldArchiveInput,
+  zProjectMetaFieldArchiveResult,
+  zProjectMetaFieldCreateFields,
+  zProjectMetaFieldMutateResult,
+  zProjectMetaFieldReorderFields,
+  zProjectMetaFieldReorderResult,
+  zProjectMetaFieldSetValueInput,
+  zProjectMetaFieldSetValueResult,
+  zProjectMetaFieldUpdateFields,
+  zProjectMetaFieldsListInput,
+  zProjectMetaFieldsListResult,
+  zProjectMetaFieldsSuggestSchemaInput,
+  zProjectMetaFieldsSuggestSchemaResult,
+} from './projects-meta-fields.ts';
+import {
   zProjectAutomationDraftRuleInput,
   zProjectAutomationDraftRuleResult,
   zProjectAutomationProposal,
@@ -1121,6 +1141,39 @@ export const projectsContract = {
     suggestFill: oc
       .input(zProjectCustomFieldsSuggestFillInput)
       .output(zProjectCustomFieldsSuggestFillResult),
+  },
+  metaFields: {
+    list: oc.input(zProjectMetaFieldsListInput).output(zProjectMetaFieldsListResult),
+    create: oc
+      .input(
+        zProjectMetaFieldCreateFields
+          .extend({ idempotencyKey: zId })
+          .superRefine(validateMetaFieldCreateShape),
+      )
+      .output(zProjectMetaFieldMutateResult),
+    update: oc
+      .input(
+        zProjectMetaFieldUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validMetaFieldUpdateInput, PROJECT_META_FIELD_UPDATE_ISSUE),
+      )
+      .output(zProjectMetaFieldMutateResult),
+    archive: oc
+      .input(zProjectMetaFieldArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMetaFieldArchiveResult),
+    reorder: oc
+      .input(
+        zProjectMetaFieldReorderFields
+          .extend({ idempotencyKey: zId })
+          .refine(uniqueMetaFieldReorderIds, PROJECT_META_FIELD_REORDER_DUPLICATE_ISSUE),
+      )
+      .output(zProjectMetaFieldReorderResult),
+    setValue: oc
+      .input(zProjectMetaFieldSetValueInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMetaFieldSetValueResult),
+    suggestSchema: oc
+      .input(zProjectMetaFieldsSuggestSchemaInput)
+      .output(zProjectMetaFieldsSuggestSchemaResult),
   },
   settings: {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),

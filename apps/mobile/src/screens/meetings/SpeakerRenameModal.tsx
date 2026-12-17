@@ -233,8 +233,10 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onCloseRef.current();
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
+          onCloseRef.current();
           onMeetingNotFound();
         }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });

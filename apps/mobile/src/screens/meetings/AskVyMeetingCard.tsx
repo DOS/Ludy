@@ -26,6 +26,7 @@ import {
   normalizeSpeakerDisplayText,
   resolveAskVyAvailability,
   safeMeetingErrorKey,
+  shouldResetAskVyForTranscriptChange,
   validateMeetingAskQuestion,
   type MeetingAskAnswer,
   type MeetingAskLines,
@@ -50,6 +51,10 @@ export interface AskVyMeetingCardProps {
   isReadOnly: boolean;
   hasTranscript: boolean;
   canPlayAudio: boolean;
+  transcriptSignature?: string;
+  citationNotice?: { kind: 'loading' | 'offline' | 'error' | 'empty' } | null;
+  onDismissCitationNotice?: () => void;
+  onRetryTranscript?: () => void;
   onJumpToCitation: (citation: AskVyCitationTarget) => void;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
@@ -162,6 +167,10 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     isReadOnly,
     hasTranscript,
     canPlayAudio,
+    transcriptSignature = 'none',
+    citationNotice = null,
+    onDismissCitationNotice,
+    onRetryTranscript,
     onJumpToCitation,
     onScopeRevoked,
     onMeetingNotFound,
@@ -181,6 +190,9 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   const requestSeqRef = useRef(0);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const transcriptSignatureRef = useRef(transcriptSignature);
+  transcriptSignatureRef.current = transcriptSignature;
+  const prevTranscriptSignatureRef = useRef(transcriptSignature);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -189,10 +201,9 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     };
   }, []);
 
-  function resetConversationState() {
+  function clearAnswersAndInFlight() {
     actingRef.current = false;
     requestSeqRef.current += 1;
-    setQuestionText('');
     setAsking(false);
     setValidationError(null);
     setSubmitError(null);
@@ -200,9 +211,25 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     setPlainLines(null);
   }
 
+  function resetConversationState() {
+    clearAnswersAndInFlight();
+    setQuestionText('');
+    onDismissCitationNotice?.();
+  }
+
   useEffect(() => {
+    prevTranscriptSignatureRef.current = transcriptSignature;
     resetConversationState();
   }, [serverUrl, orgSlug, userId, meetingId]);
+
+  useEffect(() => {
+    const prev = prevTranscriptSignatureRef.current;
+    prevTranscriptSignatureRef.current = transcriptSignature;
+    if (shouldResetAskVyForTranscriptChange(prev, transcriptSignature)) {
+      clearAnswersAndInFlight();
+      onDismissCitationNotice?.();
+    }
+  }, [transcriptSignature]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -329,6 +356,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const startTranscriptSignature = transcriptSignatureRef.current;
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setAsking(true);
@@ -336,6 +364,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     setSubmitError(null);
     setAskAnswer(null);
     setPlainLines(null);
+    onDismissCitationNotice?.();
 
     try {
       if (availability.mode === 'vy') {
@@ -353,7 +382,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           },
         );
 
-        if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
+        if (
+          !isSameTenantEpoch(activeScope, startEpoch) ||
+          requestSeqRef.current !== seq ||
+          shouldResetAskVyForTranscriptChange(startTranscriptSignature, transcriptSignatureRef.current)
+        ) {
           return;
         }
 
@@ -410,7 +443,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           },
         );
 
-        if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
+        if (
+          !isSameTenantEpoch(activeScope, startEpoch) ||
+          requestSeqRef.current !== seq ||
+          shouldResetAskVyForTranscriptChange(startTranscriptSignature, transcriptSignatureRef.current)
+        ) {
           return;
         }
 
@@ -655,6 +692,46 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
             onJumpToCitation={onJumpToCitation}
           />
         )
+      ) : null}
+
+      {citationNotice ? (
+        <View style={{ gap: 8 }}>
+          <Banner
+            tone={
+              citationNotice.kind === 'error'
+                ? 'danger'
+                : citationNotice.kind === 'offline'
+                  ? 'warn'
+                  : 'info'
+            }
+          >
+            <Body
+              tone={
+                citationNotice.kind === 'error'
+                  ? 'danger'
+                  : citationNotice.kind === 'offline'
+                    ? 'warning'
+                    : 'muted'
+              }
+            >
+              {citationNotice.kind === 'loading'
+                ? t('meetings.detail.ask.citationLoadingTranscript')
+                : citationNotice.kind === 'offline'
+                  ? t('meetings.detail.ask.citationTranscriptOffline')
+                  : citationNotice.kind === 'error'
+                    ? t('meetings.detail.ask.citationTranscriptError')
+                    : t('meetings.detail.ask.citationTranscriptEmpty')}
+            </Body>
+          </Banner>
+          {(citationNotice.kind === 'error' || citationNotice.kind === 'empty') &&
+          !isReadOnly &&
+          onRetryTranscript ? (
+            <SecondaryButton
+              label={t('meetings.detail.ask.reloadTranscript')}
+              onPress={onRetryTranscript}
+            />
+          ) : null}
+        </View>
       ) : null}
     </View>
   );

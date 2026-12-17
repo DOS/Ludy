@@ -308,6 +308,7 @@ export * from './projects.ts';
 export * from './projects-automations.ts';
 export * from './projects-calendar-feed.ts';
 export * from './projects-custom-fields.ts';
+export * from './projects-meta-fields.ts';
 export * from './ads.ts';
 export * from './channel-providers.ts';
 export * from './ads-autoboost.ts';

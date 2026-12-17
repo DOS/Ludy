@@ -2,6 +2,7 @@
 // The words of the app, Vietnamese first and English (issues #4880, #4881). Both languages have the same keys (checked in test).
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
+import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -931,6 +932,11 @@ const vi = {
   'meetings.detail.ask.citedBadge': 'Vy trích dẫn',
   'meetings.detail.ask.citationSeekAudioA11y': 'Tua âm thanh tới {time} của {speaker} và mở đoạn lời thoại',
   'meetings.detail.ask.citationJumpA11y': 'Nhảy tới đoạn lời thoại lúc {time} của {speaker}',
+  'meetings.detail.ask.citationLoadingTranscript': 'Đang tải bản ghi lời, sẽ tự chuyển tới đoạn trích dẫn khi sẵn sàng...',
+  'meetings.detail.ask.citationTranscriptOffline': 'Đang ngoại tuyến trước khi tải bản ghi lời. Kết nối mạng rồi tải lại để xem đoạn trích dẫn.',
+  'meetings.detail.ask.citationTranscriptError': 'Chưa tải được bản ghi lời nên chưa thể chuyển tới đoạn trích dẫn. Hãy tải lại bản ghi.',
+  'meetings.detail.ask.citationTranscriptEmpty': 'Bản ghi lời chưa sẵn sàng để chuyển tới đoạn trích dẫn. Hãy thử tải lại.',
+  'meetings.detail.ask.reloadTranscript': 'Tải lại bản ghi',
   'meetings.detail.ask.error.off': 'Tính năng hỏi Vy hiện đang tắt.',
   'meetings.detail.ask.error.busy': 'Vy đang trả lời câu hỏi khác. Hãy thử lại sau giây lát.',
   'meetings.detail.ask.error.busyWait': 'Vy đang trả lời câu hỏi khác. Hãy thử lại sau {seconds} giây.',
@@ -975,6 +981,7 @@ const vi = {
   'meetings.detail.speaker.error.personalData': 'Tên người nói không được chứa email, số điện thoại hoặc số giấy tờ cá nhân.',
   'meetings.detail.speaker.error.redactionForged': 'Tên người nói không được chứa ký hiệu che dữ liệu.',
   ...HR_MESSAGES_VI,
+  ...HR_LEAVE_OT_MESSAGES.vi,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -1903,6 +1910,11 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.ask.citedBadge': 'Vy cited',
   'meetings.detail.ask.citationSeekAudioA11y': 'Seek audio to {time} by {speaker} and jump to transcript line',
   'meetings.detail.ask.citationJumpA11y': 'Jump to transcript line at {time} by {speaker}',
+  'meetings.detail.ask.citationLoadingTranscript': 'Loading transcript; will jump to the cited line once ready...',
+  'meetings.detail.ask.citationTranscriptOffline': 'Offline before the transcript loaded. Reconnect and reload to jump to the cited line.',
+  'meetings.detail.ask.citationTranscriptError': 'Transcript failed to load, so the cited line is unavailable. Try reloading.',
+  'meetings.detail.ask.citationTranscriptEmpty': 'Transcript is not loaded yet. Try reloading to jump to the cited line.',
+  'meetings.detail.ask.reloadTranscript': 'Reload transcript',
   'meetings.detail.ask.error.off': 'Asking Vy is currently turned off.',
   'meetings.detail.ask.error.busy': 'Vy is answering another question. Try again in a moment.',
   'meetings.detail.ask.error.busyWait': 'Vy is answering another question. Try again in {seconds}s.',
@@ -1947,6 +1959,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.speaker.error.personalData': 'Speaker name cannot contain an email address, phone number, or ID number.',
   'meetings.detail.speaker.error.redactionForged': 'Speaker name cannot contain redaction markers.',
   ...HR_MESSAGES_EN,
+  ...HR_LEAVE_OT_MESSAGES.en,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };
