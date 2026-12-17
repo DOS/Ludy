@@ -30,6 +30,7 @@ import { loadHrSelfProfile } from './attendance-actions.ts';
 import { HrAttendanceView } from './HrAttendanceView.tsx';
 import { HrLeaveOtView } from './HrLeaveOtView.tsx';
 import { HrPayslipsView } from './HrPayslipsView.tsx';
+import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import {
@@ -59,10 +60,11 @@ interface HrWorkspaceScreenProps {
   isReadOnly?: boolean;
 }
 
-type HrSubTab = 'attendance' | 'requests' | 'payslips' | 'team';
+type HrSubTab = 'attendance' | 'shifts' | 'requests' | 'payslips' | 'team';
 
 const HR_SUB_TABS: ReadonlyArray<{ id: HrSubTab; labelKey: MessageKey }> = [
   { id: 'attendance', labelKey: 'hr.tabs.attendance' },
+  { id: 'shifts', labelKey: 'hr.tabs.shifts' },
   { id: 'requests', labelKey: 'hr.tabs.requests' },
   { id: 'payslips', labelKey: 'hr.tabs.payslips' },
   { id: 'team', labelKey: 'hr.tabs.team' },
@@ -123,6 +125,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   function clearChildHrQueries(includeTeam = true) {
     qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: ['hr', 'shift-open-slots', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
     purgePayslipQueries(qc);
     if (includeTeam) {
@@ -446,6 +449,22 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'attendance'}
+          isReadOnly={isReadOnly}
+          headerContent={workspaceHeader}
+          onScopeRevoked={handleChildScopeRevoked}
+        />
+      );
+    }
+
+    if (subTab === 'shifts' && canOpenAttendance) {
+      return (
+        <HrShiftsView
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          employeeStatus={profile.status}
+          isActiveTab={isActiveTab && subTab === 'shifts'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
           onScopeRevoked={handleChildScopeRevoked}
