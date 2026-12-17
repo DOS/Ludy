@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and style tests for the always-visible recording pill (draggable bar, loading/error recovery, dark-mode focus contrast).
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,10 +9,15 @@ import {
   PILL_DETACH_FAILED_TEXT,
   PILL_DETACHING_LABEL,
   PILL_DETACH_LABEL,
+  PILL_QUICK_TAGS,
   PILL_STOPPING_LABEL,
   PILL_STOP_LABEL,
+  applyPillQuickTagPrefix,
   bootPillUi,
+  detectPillQuickTagId,
   formatPillClock,
+  formatPillFrozenTimestamp,
+  type PillNoteResponse,
   type PillViewPayload,
 } from '../src/capture/ui/pill-ui.ts';
 
@@ -159,5 +165,235 @@ describe('pill-ui DOM and styles', () => {
       g.window = prevWindow;
       g.document = prevDocument;
     }
+  });
+
+  it('inserts and replaces quick-tag prefixes cleanly without stacking duplicates and formats frozen timestamps (#9702)', () => {
+    expect(PILL_QUICK_TAGS.map((t) => t.label)).toEqual(['Quyết định', 'Việc cần làm', 'Câu hỏi']);
+
+    expect(applyPillQuickTagPrefix('', '[Quyết định] ')).toBe('[Quyết định] ');
+    expect(applyPillQuickTagPrefix('   ', '[Quyết định] ')).toBe('[Quyết định] ');
+    expect(applyPillQuickTagPrefix('Chốt giá 15tr', '[Quyết định] ')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix('[Quyết định] Chốt giá 15tr', '[Việc cần làm] ')).toBe('[Việc cần làm] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix('[Quyết định] Chốt giá 15tr', '[Quyết định] ')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix('[Quyết định]', '[Câu hỏi] ')).toBe('[Câu hỏi] ');
+    expect(applyPillQuickTagPrefix('  [Việc cần làm]   Gửi báo giá', '[Câu hỏi] ')).toBe('[Câu hỏi] Gửi báo giá');
+    // Unrelated bracket text is preserved, not stripped.
+    expect(applyPillQuickTagPrefix('[Q4] Chốt kế hoạch', '[Quyết định] ')).toBe('[Quyết định] [Q4] Chốt kế hoạch');
+
+    expect(detectPillQuickTagId('[Quyết định] Chốt giá')).toBe('decision');
+    expect(detectPillQuickTagId('[Việc cần làm] ')).toBe('action');
+    expect(detectPillQuickTagId('[Câu hỏi] Khi nào giao?')).toBe('question');
+    expect(detectPillQuickTagId('[Q4] Không phải thẻ nhanh')).toBeNull();
+    expect(detectPillQuickTagId('')).toBeNull();
+
+    expect(formatPillFrozenTimestamp(0)).toBe('[00:00]');
+    expect(formatPillFrozenTimestamp(65)).toBe('[01:05]');
+    expect(formatPillFrozenTimestamp(65.9)).toBe('[01:05]');
+    expect(formatPillFrozenTimestamp(3661)).toBe('[1:01:01]');
+    expect(formatPillFrozenTimestamp(-10)).toBe('[00:00]');
+    expect(formatPillFrozenTimestamp(Number.NaN)).toBe('[00:00]');
+  });
+
+  it('wires quick-tag chips, focus, non-stacking prefix replacement, and frozen [mm:ss] badge matching submitted elapsedSeconds (#9702)', async () => {
+    const focusState: { active: string | null } = { active: null };
+    const selectionCalls: Array<{ start: number; end: number }> = [];
+    const makeInteractiveEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => {
+          focusState.active = id;
+        },
+        setSelectionRange: (start: number, end: number) => {
+          selectionCalls.push({ start, end });
+        },
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const ids = [
+      'pill-title',
+      'pill-clock',
+      'pill-warning',
+      'pill-stop',
+      'pill-event',
+      'pill-event-title',
+      'pill-detach',
+      'pill-detach-status',
+      'pill-note-toggle',
+      'pill-notes-count',
+      'pill-note-bar',
+      'pill-note-timestamp',
+      'pill-note-input',
+      'pill-note-save',
+      'pill-note-status',
+      'pill-tag-decision',
+      'pill-tag-action',
+      'pill-tag-question',
+    ];
+    const byId = new Map(ids.map((id) => [id, makeInteractiveEl(id)]));
+    byId.get('pill-note-bar')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const submitted: Array<{ text: string; elapsedSeconds?: number }> = [];
+    let resolveNote!: (res: PillNoteResponse) => void;
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-9702',
+            title: 'Họp chốt kế hoạch',
+            elapsedMs: 65_000,
+            warning: null,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillQuickNote: (text: string, elapsedSeconds?: number) => {
+            submitted.push({ text, ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}) });
+            return new Promise<PillNoteResponse>((resolve) => {
+              resolveNote = resolve;
+            });
+          },
+          pillSetExpanded: async (expanded: boolean) => ({ ok: true, expanded }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const tsBadge = byId.get('pill-note-timestamp')!;
+      const input = byId.get('pill-note-input')!;
+      const decisionChip = byId.get('pill-tag-decision')!;
+      const actionChip = byId.get('pill-tag-action')!;
+      const questionChip = byId.get('pill-tag-question')!;
+
+      // Expand note bar at 01:05 -> badge freezes at [01:05].
+      byId.get('pill-note-toggle')!.dispatch('click');
+      expect(tsBadge.textContent).toBe('[01:05]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+
+      // Clock advances to 01:35 while user composes -> badge stays frozen at [01:05].
+      pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 95_000, warning: null, notesExpanded: true });
+      expect(tsBadge.textContent).toBe('[01:05]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+
+      // Clicking Quyết định prepends prefix, sets aria-pressed, and focuses input.
+      decisionChip.dispatch('click');
+      expect(input.value).toBe('[Quyết định] ');
+      expect(decisionChip.getAttribute('aria-pressed')).toBe('true');
+      expect(actionChip.getAttribute('aria-pressed')).toBe('false');
+      expect(focusState.active).toBe('pill-note-input');
+      expect(selectionCalls.at(-1)).toEqual({ start: input.value.length, end: input.value.length });
+
+      // User types note body, then switches chip to Việc cần làm -> replaces prefix without stacking, preserves text and frozen [01:05].
+      input.value = '[Quyết định] Gửi báo giá thứ 6';
+      input.dispatch('input');
+      actionChip.dispatch('click');
+      expect(input.value).toBe('[Việc cần làm] Gửi báo giá thứ 6');
+      expect(decisionChip.getAttribute('aria-pressed')).toBe('false');
+      expect(actionChip.getAttribute('aria-pressed')).toBe('true');
+      expect(tsBadge.textContent).toBe('[01:05]');
+      expect(focusState.active).toBe('pill-note-input');
+
+      // Submit via Enter -> exact frozen elapsedSeconds (65) is sent via bridge.pillQuickNote.
+      input.dispatch('keydown', 'Enter');
+      expect(submitted).toEqual([{ text: '[Việc cần làm] Gửi báo giá thứ 6', elapsedSeconds: 65 }]);
+      expect(decisionChip.disabled).toBe(true);
+      expect(actionChip.disabled).toBe(true);
+
+      // On save success, draft & chip state reset and badge refreshes to current elapsed [01:35] (unfrozen).
+      resolveNote({ ok: true, elapsedSeconds: 65, notesCount: 1, statusText: 'Đã lưu ghi chú 01:05' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(input.value).toBe('');
+      expect(actionChip.getAttribute('aria-pressed')).toBe('false');
+      expect(actionChip.disabled).toBe(false);
+      expect(tsBadge.textContent).toBe('[01:35]');
+      expect(tsBadge.dataset.frozen).toBe('false');
+
+      // Starting a second note via Câu hỏi chip freezes the new timestamp [01:35] even as clock advances to 01:50.
+      questionChip.dispatch('click');
+      expect(input.value).toBe('[Câu hỏi] ');
+      expect(questionChip.getAttribute('aria-pressed')).toBe('true');
+      expect(tsBadge.textContent).toBe('[01:35]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+
+      pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 110_000, warning: null, notesExpanded: true, notesCount: 1 });
+      expect(tsBadge.textContent).toBe('[01:35]');
+      input.value = '[Câu hỏi] Khi nào nghiệm thu?';
+      input.dispatch('input');
+      byId.get('pill-note-save')!.dispatch('click');
+      expect(submitted[1]).toEqual({ text: '[Câu hỏi] Khi nào nghiệm thu?', elapsedSeconds: 95 });
+
+      // Failed save preserves draft text, chip state, and frozen [01:35] anchor so user can retry.
+      resolveNote({ ok: false, statusText: 'Chưa lưu được ghi chú, thử lại sau.' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(input.value).toBe('[Câu hỏi] Khi nào nghiệm thu?');
+      expect(questionChip.getAttribute('aria-pressed')).toBe('true');
+      expect(tsBadge.textContent).toBe('[01:35]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+
+      // Clearing draft unfreezes timestamp and resumes ticking with live clock updates.
+      input.value = '';
+      input.dispatch('input');
+      expect(questionChip.getAttribute('aria-pressed')).toBe('false');
+      expect(tsBadge.textContent).toBe('[01:50]');
+      expect(tsBadge.dataset.frozen).toBe('false');
+      pushUpdate({ meetingId: 'm-9702', title: 'Họp chốt kế hoạch', elapsedMs: 120_000, warning: null, notesExpanded: true, notesCount: 1 });
+      expect(tsBadge.textContent).toBe('[02:00]');
+      expect(tsBadge.dataset.frozen).toBe('false');
+
+      // Pressing Escape on a quick-tag chip collapses the note bar and returns focus to toggle.
+      decisionChip.dispatch('keydown', 'Escape');
+      expect(byId.get('pill-note-bar')!.classList.contains('hidden')).toBe(true);
+      expect(focusState.active).toBe('pill-note-toggle');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+
+    const pillHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill.html', import.meta.url)), 'utf8');
+    const pillSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill-ui.ts', import.meta.url)), 'utf8');
+    const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
+    expect(pillHtml).toContain('id="pill-tag-decision"');
+    expect(pillHtml).toContain('id="pill-tag-action"');
+    expect(pillHtml).toContain('id="pill-tag-question"');
+    expect(pillHtml).toContain('id="pill-note-timestamp"');
+    expect(pillHtml).toContain('aria-describedby="pill-note-timestamp"');
+    expect(pillHtml).not.toMatch(/\sstyle=/);
+    expect(pillHtml).not.toContain('\u2014');
+    expect(pillSrc).not.toContain('\u2014');
+    expect(stripTypeScriptTypes(pillSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(css).toContain('.pill-tag-chip');
+    expect(css).toContain('.pill-note-timestamp');
+    expect(css).toMatch(/input\[type='text'\]\.pill-note-input\s*\{[^}]*min-height:\s*24px;/s);
   });
 });
