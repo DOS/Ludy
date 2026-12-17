@@ -13277,7 +13277,7 @@ export const vi = {
       title: 'Tiêu đề cuộc họp',
       titlePlaceholder: 'Ví dụ: Họp giao ban tuần, Họp rà soát kế hoạch...',
       quickTitle: 'Điền nhanh theo giờ',
-      quickTitleAria: 'Điền nhanh tên cuộc họp theo giờ hiện tại',
+      quickTitleAria: 'Điền nhanh theo giờ: đặt tên cuộc họp theo giờ hiện tại',
       language: 'Ngôn ngữ chính',
       langVi: 'Tiếng Việt',
       langEn: 'English',

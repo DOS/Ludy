@@ -674,7 +674,34 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
     expect(container.querySelector('#record-title')!.value).toBe('');
   });
 
-  it('keeps new bilingual VI/EN copy concise and free of em dashes', () => {
+  it('handles untitled calendar events and invalid timestamps safely without showing Invalid Date', async () => {
+    state.agendaEvents = [
+      makeEvent({ id: AGENDA_1, title: '   ', startsAt: 'not-a-date', endsAt: 'also-invalid' }),
+    ];
+    const { container } = await mountNode(<MeetingRecordPage />, 'vi');
+    await waitUntil(
+      () => container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_1}"]`) !== null,
+      'untitled chip rendered',
+    );
+    const chip = container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_1}"]`)!;
+    expect(chip.textContent).toContain(viMessages.meetings.agenda.untitled);
+    expect(chip.textContent).not.toContain('Invalid Date');
+    expect(chip.getAttribute('aria-label')).toBe(viMessages.meetings.agenda.untitled);
+
+    await act(async () => {
+      clickNode(chip);
+    });
+    expect(container.querySelector('#record-title')!.value).toBe(viMessages.meetings.agenda.untitled);
+    expect(isCheckboxChecked(container, 'record-consent-agreed')).toBe(false);
+  });
+
+  it('keeps new bilingual VI/EN copy concise, WCAG 2.5.3 Label-in-Name compliant, and free of em dashes', () => {
+    expect(viMessages.meetings.form.quickTitleAria.toLowerCase()).toContain(
+      viMessages.meetings.form.quickTitle.toLowerCase(),
+    );
+    expect(en.meetings.form.quickTitleAria.toLowerCase()).toContain(
+      en.meetings.form.quickTitle.toLowerCase(),
+    );
     const strings = [
       viMessages.meetings.form.quickTitle,
       viMessages.meetings.form.quickTitleAria,

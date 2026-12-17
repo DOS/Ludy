@@ -13256,7 +13256,7 @@ export const en = {
       title: 'Meeting title',
       titlePlaceholder: 'e.g. Weekly sync, Planning review...',
       quickTitle: 'Quick title',
-      quickTitleAria: 'Fill meeting title with current time',
+      quickTitleAria: 'Quick title: fill meeting title with current time',
       language: 'Primary language',
       langVi: 'Vietnamese',
       langEn: 'English',

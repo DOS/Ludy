@@ -487,6 +487,9 @@ export function MeetingRecordPage() {
   const uploadedKindsRef = useRef<Set<'audio' | 'video'>>(new Set());
   const [uploadMeetingCreated, setUploadMeetingCreated] = useState(false);
   const [uploadedKinds, setUploadedKinds] = useState<ReadonlyArray<'audio' | 'video'>>([]);
+  // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
+  const [formError, setFormError] = useState<string | null>(null);
+  const error = formError ?? recorder.error;
   const titleLocked = phase !== 'idle' || uploadingFile || uploadMeetingCreated;
   const isIdleForm = !titleLocked;
   const modulesVersion = useModulesVersion();
@@ -565,9 +568,6 @@ export function MeetingRecordPage() {
     setSelectedAgenda(null);
     setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
   };
-  // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
-  const [formError, setFormError] = useState<string | null>(null);
-  const error = formError ?? recorder.error;
   const [elapsed, setElapsed] = useState(0);
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
@@ -932,9 +932,9 @@ export function MeetingRecordPage() {
                     {t('record.quickPick.title')}
                   </h2>
                   {selectedAgenda !== null && (
-                    <div className="flex flex-wrap items-center gap-2" data-testid="record-agenda-selected">
-                      <Badge variant="secondary" className="max-w-full truncate">
-                        {t('record.quickPick.linked', { title: selectedAgenda.title })}
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="record-agenda-selected">
+                      <Badge variant="secondary" className="min-w-0 max-w-full">
+                        <span className="truncate">{t('record.quickPick.linked', { title: selectedAgenda.title })}</span>
                       </Badge>
                       <Button
                         type="button"

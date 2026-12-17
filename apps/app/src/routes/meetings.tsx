@@ -499,6 +499,7 @@ export function NewMeetingFormPanel({
             aria-label={t('form.quickTitleAria')}
             onClick={() => {
               if (meetingCreated || submitting) return;
+              setFormError(null);
               setTitle(formatQuickMeetingTitle(locale));
             }}
             data-testid="new-meeting-quick-title"
