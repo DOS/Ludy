@@ -40566,6 +40566,7 @@ export const en = {
         shared_summary_set: 'Save and toggle the sender-approved counterparty reference summary',
         star_set: 'Star or unstar a signing envelope for the current member',
         prep_pages: 'Rotate, delete, or reorder PDF pages on a draft signing envelope',
+        prep_pages_request: 'Request rotating, deleting, or reordering PDF pages on a draft signing envelope',
         prep_pages_source: 'Validate draft PDF source before rotating, deleting, or reordering pages',
         update: 'Edit a draft signing envelope',
         verify: 'Verify the signing audit chain and file hashes of an envelope',

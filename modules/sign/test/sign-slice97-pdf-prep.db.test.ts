@@ -422,6 +422,6 @@ suite('eSign Slice 97 draft PDF page prep on PostgreSQL 17 (#9615)', () => {
         { envelopeId: lockedId, pages: [{ sourcePage: 1, rotateDeg: 0 }], confirmDropAffectedFields: true },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'SIGN_APPROVAL_LOCKED' });
+    ).rejects.toMatchObject({ code: 'ENVELOPE_APPROVAL_LOCKED' });
   });
 });

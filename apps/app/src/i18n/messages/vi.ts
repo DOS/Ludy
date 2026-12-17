@@ -40590,6 +40590,7 @@ export const vi = {
         shared_summary_set: 'Lưu và bật tắt bản tóm tắt tham khảo chia sẻ cho người ký',
         star_set: 'Gắn dấu sao hoặc bỏ dấu sao hồ sơ ký cho thành viên hiện tại',
         prep_pages: 'Xoay, xóa hoặc sắp xếp lại trang PDF của hồ sơ ký nháp',
+        prep_pages_request: 'Yêu cầu xoay, xóa hoặc sắp xếp lại trang PDF của hồ sơ ký nháp',
         prep_pages_source: 'Kiểm tra nguồn PDF trước khi xoay, xóa hoặc sắp xếp lại trang hồ sơ ký nháp',
         update: 'Cập nhật bản nháp hồ sơ ký',
         verify: 'Kiểm tra tính toàn vẹn chuỗi sự kiện và mã băm của hồ sơ ký',

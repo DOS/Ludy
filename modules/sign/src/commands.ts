@@ -3954,8 +3954,168 @@ const envelopePrepPages = defineCommand({
   },
 });
 
+const envelopePrepPagesRequest = defineCommand({
+  name: 'sign.envelope.prep_pages_request',
+  input: zEnvelopePrepPages,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target,
+  writes: [],
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx);
+    const row = await lockEnvelope(ctx, input.envelopeId);
+    assertCanAccessEnvelopeRow(ctx, row);
+    await assertCanAccessMeetingMinutesEnvelopeRow(ctx, row);
+    assertCanActOnMeetingMinutesEnvelope(ctx, row, userId);
+    assertEditableDraft(row);
+    if (input.expectedVersion !== undefined && row.version !== input.expectedVersion) {
+      throw new DomainError('SIGN_VERSION_CONFLICT', 409, 'Envelope was modified concurrently', {
+        version: row.version,
+      });
+    }
+
+    const fileRow = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id', 'storage_key', 'generation', 'sha256', 'content_type', 'source'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.newFileId)
+      .executeTakeFirst();
+    if (
+      !fileRow ||
+      !fileRow.storage_key ||
+      !fileRow.generation ||
+      !fileRow.sha256 ||
+      fileRow.source !== 'sign_document' ||
+      fileRow.content_type !== 'application/pdf' ||
+      fileRow.sha256 !== input.newSha256
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE_FILE',
+        422,
+        'Transformed PDF file must be an ingested application/pdf with source sign_document',
+      );
+    }
+
+    let targetDoc: { id: string; doc_index: number; page_count: number | null } | null = null;
+    if (input.documentId) {
+      const found = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['id', 'doc_index', 'page_count'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .where('id', '=', input.documentId)
+        .executeTakeFirst();
+      if (!found) {
+        throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, 'Packet document not found');
+      }
+      targetDoc = found;
+    } else {
+      const firstDoc = await ctx.trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select(['id', 'doc_index', 'page_count'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', '=', row.id)
+        .orderBy('doc_index', 'asc')
+        .orderBy('id', 'asc')
+        .executeTakeFirst();
+      targetDoc = firstDoc ?? null;
+    }
+
+    const prevPageCount = targetDoc ? targetDoc.page_count : row.page_count;
+    if (prevPageCount !== null) {
+      for (const op of input.pages) {
+        if (op.sourcePage > prevPageCount) {
+          throw new DomainError(
+            'SIGN_INVALID_PAGE_PREP',
+            422,
+            `Requested sourcePage ${op.sourcePage} exceeds document page count ${prevPageCount}`,
+          );
+        }
+      }
+    }
+
+    let fieldsQuery = ctx.trx
+      .selectFrom('ludy_sign.field')
+      .select(['id', 'page_number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id);
+    if (targetDoc) {
+      if (targetDoc.doc_index === 1) {
+        const docId = targetDoc.id;
+        fieldsQuery = fieldsQuery.where((eb) =>
+          eb.or([eb('document_id', '=', docId), eb('document_id', 'is', null)]),
+        );
+      } else {
+        fieldsQuery = fieldsQuery.where('document_id', '=', targetDoc.id);
+      }
+    } else {
+      fieldsQuery = fieldsQuery.where('document_id', 'is', null);
+    }
+    const existingFields = await fieldsQuery.execute();
+
+    const opBySourcePage = new Map<number, { newPage: number; rotateDeg: 0 | 90 | 180 | 270 }>();
+    for (let i = 0; i < input.pages.length; i += 1) {
+      const op = input.pages[i];
+      if (!op) continue;
+      opBySourcePage.set(op.sourcePage, { newPage: i + 1, rotateDeg: op.rotateDeg });
+    }
+
+    let droppedFieldCount = 0;
+    let remappedFieldCount = 0;
+    const affectedPagesSet = new Set<number>();
+    for (const field of existingFields) {
+      const mapped = opBySourcePage.get(field.page_number);
+      if (!mapped || mapped.rotateDeg !== 0) {
+        droppedFieldCount += 1;
+        affectedPagesSet.add(field.page_number);
+      } else if (mapped.newPage !== field.page_number) {
+        remappedFieldCount += 1;
+      }
+    }
+    if (droppedFieldCount > 0 && !input.confirmDropAffectedFields) {
+      const affectedPages = [...affectedPagesSet].sort((a, b) => a - b);
+      throw new DomainError(
+        'SIGN_PREP_AFFECTS_FIELDS',
+        409,
+        'Some placed fields sit on deleted or rotated pages and require confirmation to drop',
+        { affectedFieldCount: droppedFieldCount, affectedPages },
+      );
+    }
+
+    await ctx.emit('sign.envelope.prep_pages_queued', {
+      ...input,
+      documentId: targetDoc?.id ?? null,
+      expectedVersion: row.version,
+      actedByUserId: userId,
+      actedByLabel: `user:${userId}`,
+    });
+
+    ctx.audit({
+      envelopeId: row.id,
+      documentId: targetDoc?.id ?? null,
+      fileId: fileRow.id,
+      pageCount: input.pageCount,
+      droppedFieldCount,
+      remappedFieldCount,
+    });
+
+    return {
+      envelopeId: row.id,
+      documentId: targetDoc?.id ?? null,
+      fileId: fileRow.id,
+      sha256: fileRow.sha256,
+      pageCount: input.pageCount,
+      version: row.version + 1,
+      droppedFieldCount,
+      remappedFieldCount,
+    };
+  },
+});
+
 export const signCommands: SignCommandList = [
   envelopePrepPages,
+  envelopePrepPagesRequest,
   envelopeCreate,
   envelopeArchiveExternal,
   envelopeCreateFollowup,

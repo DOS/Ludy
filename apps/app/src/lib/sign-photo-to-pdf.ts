@@ -89,8 +89,12 @@ export function parseJpegDimensions(bytes: Uint8Array): { width: number; height:
     const marker = bytes[pos]!;
     pos += 1;
 
+    // Stop scanning at Start of Scan (0xDA) or End of Image (0xD9); SOF always precedes SOS.
+    if (marker === 0xda || marker === 0xd9) {
+      break;
+    }
     // Standalone markers without length payload.
-    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue;
     }
     if (pos + 1 >= bytes.byteLength) break;
@@ -252,8 +256,12 @@ async function rotateJpegFile(file: File, rotateDeg: PhotoRotateDeg): Promise<Fi
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate((rotateDeg * Math.PI) / 180);
     ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+    if (typeof canvas.toBlob !== 'function') {
+      throw new PhotoToPdfError('rotate_failed', 'Canvas toBlob is unavailable');
+    }
+    const targetCanvas = canvas;
     const blob = await new Promise<Blob | null>((resolve) => {
-      canvas?.toBlob((out) => resolve(out), 'image/jpeg', JPEG_ROTATE_QUALITY);
+      targetCanvas.toBlob((out) => resolve(out), 'image/jpeg', JPEG_ROTATE_QUALITY);
     });
     if (!blob || blob.size === 0) {
       throw new PhotoToPdfError('rotate_failed', 'Failed to encode rotated JPEG');

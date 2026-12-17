@@ -12686,7 +12686,7 @@ export function createRpcHandler(
               text: p.text,
             }));
 
-            return runtime.execute<{
+            const queued = await runtime.execute<{
               envelopeId: string;
               documentId: string | null;
               fileId: string;
@@ -12696,7 +12696,7 @@ export function createRpcHandler(
               droppedFieldCount: number;
               remappedFieldCount: number;
             }>(
-              'sign.envelope.prep_pages',
+              'sign.envelope.prep_pages_request',
               {
                 envelopeId: input.envelopeId,
                 documentId: source.documentId,
@@ -12713,11 +12713,28 @@ export function createRpcHandler(
                 actedByLabel: `user:${actor.userId}`,
               },
               {
-                actor: { type: 'system', component: 'sign.envelope.prep_pages' },
+                actor,
                 orgId,
                 ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
               },
             );
+
+            // Wait briefly for ludy_worker to commit sign.envelope.prep_pages from the outbox so the UI sees the updated PDF immediately.
+            const deadline = Date.now() + 4000;
+            while (Date.now() < deadline) {
+              const latest = await runtime
+                .query<{ envelope: { version: number; sourceFileId: string | null } }>(
+                  'sign.envelope.get',
+                  { envelopeId: input.envelopeId },
+                  { actor, orgId },
+                )
+                .catch(() => null);
+              if (latest && latest.envelope.version > source.expectedVersion) {
+                return { ...queued, version: latest.envelope.version };
+              }
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            return queued;
           }),
         ),
         document: {

@@ -226,7 +226,7 @@ export function PdfPageThumbnailsRail({
       opBySource.set(op.sourcePage, op);
     }
     let affected = 0;
-    for (const field of fieldsOnDoc) {
+    for (const field of fieldsOnDoc ?? []) {
       const op = opBySource.get(field.pageNumber);
       if (!op || op.rotateDeg !== 0) {
         affected += 1;
