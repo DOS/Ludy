@@ -378,6 +378,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_document_request.sql',
       // #9550 (CRM manual activity log & unified deal timeline): org_purge restates the full table list adding ludy_crm.activity_log ahead of ludy_crm.deal.
       'ludy_crm_activity_log.sql',
+      // #9546 (CRM batch B2B company enrichment): org_purge restates the full table list adding ludy_crm.enrichment_schedule and ludy_crm.enrichment_run ahead of ludy_crm.import_row.
+      'ludy_crm_enrichment_batch.sql',
       // #9551 (Slice 2 Target Accounts & Sales Revenue Targets): org_purge restates the full table list adding ludy_crm.party_profile and ludy_crm.sales_target ahead of ludy_crm.party_attention_seen.
       'ludy_crm_targets_and_profiles.sql',
     ]);

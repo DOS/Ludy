@@ -1507,6 +1507,24 @@ export type CrmActivityLogTable = Refine<
     outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
   }
 >;
+export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
+export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export const ENRICHMENT_SCHEDULE_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type CrmEnrichmentRunTable = Refine<
+  G.CrmEnrichmentRunTable,
+  {
+    trigger_kind: ColumnType<(typeof ENRICHMENT_RUN_TRIGGERS)[number], (typeof ENRICHMENT_RUN_TRIGGERS)[number], G.NotGranted>;
+    status: Generated<(typeof ENRICHMENT_RUN_STATUSES)[number]>;
+    stop_reason: (typeof ENRICHMENT_STOP_REASONS)[number] | null;
+  }
+>;
+export type CrmEnrichmentScheduleTable = Refine<
+  G.CrmEnrichmentScheduleTable,
+  {
+    cadence: Generated<(typeof ENRICHMENT_SCHEDULE_CADENCES)[number]>;
+  }
+>;
 // Contact import staging (#2229): a batch is staged until it is committed, cancelled or expired; a row is classified as
 // new, a duplicate of a party or of an earlier row, a conflict between two parties, or invalid.
 export const IMPORT_BATCH_STATUSES = ['staged', 'committed', 'cancelled', 'expired'] as const;
@@ -3759,6 +3777,8 @@ type Refined = Tables<{
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
+  'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;

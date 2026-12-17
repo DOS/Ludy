@@ -258,6 +258,8 @@ export const EXPORT_TABLES = {
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
+  'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },

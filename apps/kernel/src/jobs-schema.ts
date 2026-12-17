@@ -81,6 +81,9 @@ export const QUEUES = {
   crmDealStale: 'crm-deal-stale',
   // Created by the booking prep migration (20270426100000): the sweep every 15 minutes that prepares Dy's brief before a customer booking (#6512).
   crmBookingPrep: 'crm-booking-prep',
+  // Created by the batch company enrichment migration (20270530130000, #9546).
+  crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
+  crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
   // Created by the notes core migration (20261103130000).
@@ -285,6 +288,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmDealStale]: 'none',
   // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
   [QUEUES.crmBookingPrep]: ['provider:ai'],
+  // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
+  [QUEUES.crmEnrichmentBatchSweep]: 'none',
+  [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
   [QUEUES.periodBalanceVerify]: 'none',
   [QUEUES.notesMemberPurge]: 'none',
   [QUEUES.notesTrash]: 'none',
@@ -431,6 +437,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signAnchorSubmit]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',
+  [QUEUES.crmEnrichmentBatchScan]: 'stately',
 };
 
 // The dead letter queue's own options, as 20261103150000_crove_jobs_dead_letter.sql created it: a few retries, in case
