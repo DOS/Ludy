@@ -22054,6 +22054,8 @@ export const en = {
     doc_req_matched: 'Documents received',
     doc_req_overdue: 'Overdue',
     doc_req_pending: 'Pending documents',
+    selectAll: 'Select all open lines',
+    selectRow: 'Select bank line',
     title: 'Bank statements',
     accountNumbersLink: 'Bank account numbers',
     subtitle: 'Import bank statements and reconcile each line.',

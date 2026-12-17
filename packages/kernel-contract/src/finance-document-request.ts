@@ -37,6 +37,20 @@ export const zDocumentRequestByBankLinesInput = z.object({
 });
 export type DocumentRequestByBankLinesInput = z.infer<typeof zDocumentRequestByBankLinesInput>;
 
+export const zDocumentRequestByBankLineRow = z.object({
+  id: zId,
+  request_id: zId,
+  bank_line_id: zId,
+  status: z.string(),
+  item_status: z.string(),
+  due_date: z.string(),
+  channel: z.string(),
+  recipient_name: z.string(),
+  recipient_email: z.string().nullable(),
+  matched_document_id: zId.nullable(),
+});
+export type DocumentRequestByBankLineRow = z.infer<typeof zDocumentRequestByBankLineRow>;
+
 
 
 

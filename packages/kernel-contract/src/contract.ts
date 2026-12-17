@@ -148,6 +148,7 @@ export const contract: ContractRouter = {
   savedViews: inboxContractParts.savedViews,
   conversations: inboxContractParts.conversations,
   search: inboxContractParts.search,
+  financeDocumentRequests: financeContractParts.documentRequests,
   adInvoicePosting: financeContractParts.adInvoicePosting,
   journal: financeContractParts.journal,
   vouchers: financeContractParts.vouchers,

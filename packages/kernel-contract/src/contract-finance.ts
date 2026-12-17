@@ -604,6 +604,7 @@ import {
   zDocumentRequestRemindInput,
   zDocumentRequestListInput,
   zDocumentRequestByBankLinesInput,
+  zDocumentRequestByBankLineRow,
 } from './finance-document-request.ts';
 
 export const financeContractParts = {
@@ -612,7 +613,7 @@ export const financeContractParts = {
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
     remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
     list: oc.input(zDocumentRequestListInput).output(z.any()),
-    byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.any()),
+    byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
   },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),

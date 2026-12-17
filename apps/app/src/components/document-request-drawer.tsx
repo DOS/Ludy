@@ -10,7 +10,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@ludy/ui/components/sheet';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
-import { client, errorMessage, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { DateInput } from './date-input.tsx';
@@ -27,6 +27,7 @@ export function DocumentRequestDrawer({
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useTranslations('bank');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   
   const [recipientName, setRecipientName] = useState('');
@@ -39,45 +40,48 @@ export function DocumentRequestDrawer({
 
   const { mutate: createRequest, isPending } = useMutation({
     mutationFn: async () => {
-      return client.finance.document_request.create({
+      return client.financeDocumentRequests.create({
         legalEntityId,
-        bankLineIds: bankLines.map(l => l.id),
+        bankLineIds: bankLines.map((l) => l.id),
         recipientName,
-        recipientEmail: recipientEmail || undefined,
+        ...(recipientEmail ? { recipientEmail } : {}),
         channel,
-        dueDate,
-        note: note || undefined,
+        ...(dueDate ? { dueDate } : {}),
+        ...(note ? { note } : {}),
       });
     },
     onSuccess: () => {
-      toast({ title: t('document_request_created') });
-      queryClient.invalidateQueries({ queryKey: ['finance.bank_lines'] });
-      queryClient.invalidateQueries({ queryKey: ['finance.document_request.by_bank_lines'] });
+      toast(t('document_request_created'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
       onOpenChange(false);
     },
     onError: (err) => {
-      toast({ title: t('document_request_failed'), description: errorMessage(err), variant: 'destructive' });
-    }
+      toast(`${t('document_request_failed')}: ${errorMessage(err)}`, 'error');
+    },
   });
 
-  const handleCopyZalo = () => {
+  const handleCopyZalo = async () => {
     let text = `Yêu cầu bổ sung chứng từ:\n\n`;
     if (note) text += `${note}\n\n`;
     text += `Các giao dịch cần bổ sung:\n`;
     for (const l of bankLines) {
       text += `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}\n`;
     }
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast(tCommon('copy_failed'), 'error');
+    }
   };
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:max-w-xl overflow-y-auto" aria-describedby="document-request-drawer-desc">
+      <SheetContent closeLabel={t('cancel')} className="w-full sm:max-w-xl overflow-y-auto" aria-describedby="document-request-drawer-desc">
         <SheetHeader>
           <SheetTitle>{t('document_request_title')}</SheetTitle>
-          <SheetDescription id="document-request-drawer-desc">{t('document_request_desc', { count: bankLines.length })}</SheetDescription>
+          <SheetDescription id="document-request-drawer-desc">{t('document_request_desc', { count: String(bankLines.length) })}</SheetDescription>
         </SheetHeader>
         
         <div className="mt-6 flex flex-col gap-4">
@@ -88,7 +92,7 @@ export function DocumentRequestDrawer({
           
           <div>
             <Label htmlFor="req-channel">{t('channel')}</Label>
-            <NativeSelect id="req-channel" value={channel} onChange={e => setChannel(e.target.value as any)} className="min-h-[44px]">
+            <NativeSelect id="req-channel" value={channel} onChange={(e) => setChannel(e.target.value as 'email' | 'zalo_copy' | 'link')} className="min-h-[44px]">
               <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
               <NativeSelectOption value="email">{t('channel_email')}</NativeSelectOption>
               <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>

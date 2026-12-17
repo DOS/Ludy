@@ -22054,6 +22054,8 @@ export const vi = {
     doc_req_matched: 'Đã bổ sung chứng từ',
     doc_req_overdue: 'Quá hạn chứng từ',
     doc_req_pending: 'Đang chờ chứng từ',
+    selectAll: 'Chọn tất cả dòng mở',
+    selectRow: 'Chọn dòng sao kê',
     title: 'Sao kê ngân hàng',
     accountNumbersLink: 'Số tài khoản ngân hàng',
     subtitle: 'Nhập sao kê ngân hàng và đối chiếu từng dòng.',
