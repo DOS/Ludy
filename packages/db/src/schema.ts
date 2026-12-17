@@ -2910,6 +2910,10 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
+export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
+export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
+export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
@@ -2934,6 +2938,15 @@ export type ProjectsProjectTable = Refine<
     billing_mode: ProjectBillingMode | null;
     budget_currency: Generated<ProjectBudgetCurrency>;
     health_status: ProjectHealthStatus | null;
+    cost_alert_tier: Generated<ProjectCostAlertTier>;
+  }
+>;
+
+export type ProjectsProjectExpenseTable = Refine<
+  G.ProjectsProjectExpenseTable,
+  {
+    category: ProjectExpenseCategory;
+    currency: Generated<ProjectBudgetCurrency>;
   }
 >;
 
@@ -3839,6 +3852,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle': ProjectsProjectCycleTable;
   'ludy_projects.project_cycle_snapshot': ProjectsProjectCycleSnapshotTable;
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
+  'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;

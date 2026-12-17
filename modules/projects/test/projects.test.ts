@@ -40,6 +40,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_expense',
       'project_goal',
       'project_goal_link',
       'project_intake_form',
@@ -131,9 +132,15 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocked_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.cost_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billed_at).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.invoice_ref).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.invoice_ref).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_expense.amount).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
@@ -174,6 +181,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
@@ -190,7 +198,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 171 commands and 101 queries with consistent module prefix', () => {
+  it('exports all 174 commands and 102 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -245,6 +253,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.expense.create',
+      'projects.expense.delete',
+      'projects.expense.update',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',
       'projects.github.create_issue',
@@ -403,6 +414,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle_summary_source',
       'projects.dependency.list',
       'projects.embeds.resolve',
+      'projects.expense.list',
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',

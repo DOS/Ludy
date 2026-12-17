@@ -50,7 +50,7 @@ import {
   projectHealthVariant,
   projectStatusVariant,
 } from '../../lib/projects.ts';
-import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import { formatDecimalHours, formatDecimalMoney, formatSignedDecimalMoney } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
@@ -389,6 +389,8 @@ export function ProjectPortfolioView({
           tasks: tp('csv.tasks'),
           overdue: tp('columns.overdue'),
           budgetBurn: tp('columns.budget'),
+          actualCost: tp('csv.actualCost'),
+          grossMargin: tp('csv.grossMargin'),
           owner: tp('columns.owner'),
         },
         statusLabels: {
@@ -645,6 +647,7 @@ export function ProjectPortfolioView({
                       <TableHead className="min-w-36">{tp('columns.progress')}</TableHead>
                       <TableHead className="w-24 text-right">{tp('columns.overdue')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.budget')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.actualCost')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.owner')}</TableHead>
                       {activeMetaFields.map((mf) => (
                         <TableHead
@@ -783,6 +786,49 @@ export function ProjectPortfolioView({
                             )}
                           </TableCell>
 
+                          <TableCell data-testid={`portfolio-margin-cell-${project.id}`}>
+                            {project.canManage && project.marginSummary?.hasCostData ? (
+                              <div className="space-y-1 text-xs tabular-nums">
+                                <p className="font-medium text-foreground">
+                                  {tp('actualCostAmount', {
+                                    amount: formatDecimalMoney(project.marginSummary.totalActualCostAmount, locale),
+                                    currency: project.marginSummary.currency,
+                                  })}
+                                </p>
+                                {project.marginSummary.grossMarginPct !== null && (
+                                  <Badge
+                                    variant={
+                                      project.marginSummary.marginStatus === 'negative'
+                                        ? 'destructive'
+                                        : project.marginSummary.marginStatus === 'thin'
+                                          ? 'warning'
+                                          : 'success'
+                                    }
+                                    className="text-xs tabular-nums"
+                                  >
+                                    {project.marginSummary.marginStatus === 'negative'
+                                      ? tp('marginNegativeBadge', {
+                                          pct: formatDecimalMoney(
+                                            project.marginSummary.grossMarginPct.replace(/^-/, ''),
+                                            locale,
+                                            false,
+                                          ),
+                                        })
+                                      : tp('marginPctValue', {
+                                          pct: formatSignedDecimalMoney(
+                                            project.marginSummary.grossMarginPct,
+                                            locale,
+                                            false,
+                                          ),
+                                        })}
+                                  </Badge>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+
                           <TableCell>
                             <span className="text-xs text-foreground">
                               {project.ownerName ?? tp('unassigned')}
@@ -834,6 +880,7 @@ export function ProjectPortfolioView({
                             ? `${tp('totalsRowLabel')} (${tp('totalsTruncatedShort')})`
                             : tp('totalsRowLabel')}
                         </TableCell>
+                        <TableCell />
                         <TableCell />
                         <TableCell />
                         <TableCell />

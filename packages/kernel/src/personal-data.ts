@@ -44,6 +44,10 @@ import {
   PROJECT_CYCLE_GOAL_MAX,
   PROJECT_CYCLE_NAME_MAX,
   PROJECT_DESCRIPTION_MAX,
+  PROJECT_EXPENSE_INVOICE_REF_MAX,
+  PROJECT_EXPENSE_NOTE_MAX,
+  PROJECT_EXPENSE_TITLE_MAX,
+  PROJECT_EXPENSE_VENDOR_MAX,
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
@@ -1405,6 +1409,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Draft sales invoice reference written by a member on a billed time entry (#8347), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'A project expense title written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.vendor_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'A project expense vendor or contractor name written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional project expense note written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_expense.invoice_ref': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional project expense invoice reference written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -3905,6 +3929,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.roadmap_announcement.body_md',
   'ludy_projects.time_entry.note',
   'ludy_projects.time_entry.invoice_ref',
+  'ludy_projects.project_expense.title',
+  'ludy_projects.project_expense.vendor_name',
+  'ludy_projects.project_expense.note',
+  'ludy_projects.project_expense.invoice_ref',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -6855,6 +6883,61 @@ export const personalDataErase = defineCommand({
                    (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
       add('ludy_projects.time_entry.note', timeEntries.filter((e) => e.note).length);
       add('ludy_projects.time_entry.invoice_ref', timeEntries.filter((e) => e.invoice_ref).length);
+
+      // Project expense text fields that quote the person (#9539): replace mentions in place while preserving CHECK constraints.
+      const expenseTitleMatch = freeTextMatch(probe, sql.ref('pe.title'));
+      const expenseVendorMatch = freeTextMatch(probe, sql.ref('pe.vendor_name'));
+      const expenseNoteMatch = freeTextMatch(probe, sql.ref('pe.note'));
+      const expenseInvoiceRefMatch = freeTextMatch(probe, sql.ref('pe.invoice_ref'));
+      const { rows: projectExpenses } = await sql<{
+        title: boolean;
+        vendor_name: boolean;
+        note: boolean;
+        invoice_ref: boolean;
+      }>`
+        UPDATE ludy_projects.project_expense pe
+           SET title = CASE
+                 WHEN ${expenseTitleMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.title'), REDACTED_MARK)}, ${PROJECT_EXPENSE_TITLE_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.title
+               END,
+               vendor_name = CASE
+                 WHEN pe.vendor_name IS NOT NULL AND ${expenseVendorMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.vendor_name'), REDACTED_MARK)}, ${PROJECT_EXPENSE_VENDOR_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.vendor_name
+               END,
+               note = CASE
+                 WHEN pe.note IS NOT NULL AND ${expenseNoteMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.note'), REDACTED_MARK)}, ${PROJECT_EXPENSE_NOTE_MAX}::int)
+                 ELSE pe.note
+               END,
+               invoice_ref = CASE
+                 WHEN pe.invoice_ref IS NOT NULL AND ${expenseInvoiceRefMatch} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pe.invoice_ref'), REDACTED_MARK)}, ${PROJECT_EXPENSE_INVOICE_REF_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE pe.invoice_ref
+               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_expense o
+         WHERE o.org_id = pe.org_id AND o.id = pe.id AND pe.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${expenseTitleMatch}
+             OR (pe.vendor_name IS NOT NULL AND ${expenseVendorMatch})
+             OR (pe.note IS NOT NULL AND ${expenseNoteMatch})
+             OR (pe.invoice_ref IS NOT NULL AND ${expenseInvoiceRefMatch})
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.vendor_name IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.vendor_name'))}) AS vendor_name,
+                   (o.note IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.note'))}) AS note,
+                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
+      add('ludy_projects.project_expense.title', projectExpenses.filter((e) => e.title).length);
+      add('ludy_projects.project_expense.vendor_name', projectExpenses.filter((e) => e.vendor_name).length);
+      add('ludy_projects.project_expense.note', projectExpenses.filter((e) => e.note).length);
+      add('ludy_projects.project_expense.invoice_ref', projectExpenses.filter((e) => e.invoice_ref).length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

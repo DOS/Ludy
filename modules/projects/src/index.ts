@@ -41,6 +41,14 @@ import {
   type ProjectBudgetHealthInputsSource,
 } from './budget-health.ts';
 import {
+  projectExpenseCommands,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseQueries,
+  projectExpenseUpdate,
+} from './expenses.ts';
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -690,6 +698,10 @@ export {
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
   projectBudgetRetainerRollover,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseUpdate,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -767,6 +779,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
+  ...projectExpenseCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -821,4 +834,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
+  ...projectExpenseQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

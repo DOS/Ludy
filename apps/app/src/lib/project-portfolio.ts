@@ -344,6 +344,8 @@ export interface PortfolioCsvLabels {
     tasks: string;
     overdue: string;
     budgetBurn: string;
+    actualCost?: string | undefined;
+    grossMargin?: string | undefined;
     owner: string;
   };
   statusLabels: Readonly<Record<string, string>>;
@@ -361,6 +363,7 @@ export function buildPortfolioCsv(
   metaFields: readonly ProjectMetaField[] = [],
 ): string {
   const activeMetaFields = metaFields.filter((f) => f.archivedAt === null);
+  const includeCostColumns = labels.headers.actualCost !== undefined || labels.headers.grossMargin !== undefined;
   const headerCells = [
     labels.headers.project,
     labels.headers.status,
@@ -373,6 +376,8 @@ export function buildPortfolioCsv(
     labels.headers.tasks,
     labels.headers.overdue,
     labels.headers.budgetBurn,
+    ...(labels.headers.actualCost !== undefined ? [labels.headers.actualCost] : []),
+    ...(labels.headers.grossMargin !== undefined ? [labels.headers.grossMargin] : []),
     labels.headers.owner,
     ...activeMetaFields.map((f) => f.label),
   ];
@@ -394,6 +399,9 @@ export function buildPortfolioCsv(
         ? effectiveProjectBudgetBurnFloorInt(project.budgetSummary)
         : null;
     const budgetBurnText = burnFloor !== null ? `${burnFloor}%` : '';
+    const margin = project.canManage ? project.marginSummary : undefined;
+    const actualCostCsv = margin?.hasCostData ? `${margin.totalActualCostAmount} ${margin.currency}` : '';
+    const grossMarginCsv = margin?.hasCostData && margin.grossMarginPct != null ? `${margin.grossMarginPct}%` : '';
     const metaValueByFieldId = new Map((project.metaFieldValues ?? []).map((v) => [v.fieldId, v]));
 
     const rowCells = [
@@ -408,6 +416,8 @@ export function buildPortfolioCsv(
       `${project.completedTasks}/${project.totalTasks}`,
       String(project.overdueTasks),
       budgetBurnText,
+      ...(includeCostColumns && labels.headers.actualCost !== undefined ? [actualCostCsv] : []),
+      ...(includeCostColumns && labels.headers.grossMargin !== undefined ? [grossMarginCsv] : []),
       project.ownerName ?? labels.unassignedOwner,
       ...activeMetaFields.map((field) => formatMetaFieldCsvValue(field, metaValueByFieldId.get(field.id))),
     ];
