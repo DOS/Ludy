@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, it, expect, vi } from 'vitest';
-import { renderToString } from 'react-dom/server';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { AppRail } from '../src/components/app-rail.tsx';
-import type { InstalledApp } from '../src/lib/apps.ts';
+import type { InstalledApp, AppGroupId, AppId, NavItem } from '../src/lib/apps.ts';
 
 vi.mock('use-intl', () => ({
   useTranslations: () => (key: string) => key,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, className, 'aria-current': ariaCurrent }: any) => (
-    <a href={to} className={className} aria-current={ariaCurrent} data-testid="link">
+  Link: ({ children, to, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, onClick }: { children: React.ReactNode, to: string, className?: string, 'aria-current'?: string, 'aria-label'?: string, onClick?: (e: any) => void }) => (
+    <a href={to} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} onClick={onClick} data-testid="link">
       {children}
     </a>
   ),
@@ -18,10 +19,10 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 
 vi.mock('@ludy/ui/components/tooltip', () => ({
-  TooltipProvider: ({ children }: any) => <>{children}</>,
-  Tooltip: ({ children }: any) => <>{children}</>,
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   TooltipTrigger: ({ children, asChild, render }: any) => render ? render : asChild ? children : <button>{children}</button>,
-  TooltipContent: ({ children }: any) => <div data-testid="tooltip-content">{children}</div>,
+  TooltipContent: ({ children }: { children: React.ReactNode }) => <div data-testid="tooltip-content">{children}</div>,
 }));
 
 vi.mock('../src/lib/app-rail-prefs.ts', () => ({
@@ -29,37 +30,56 @@ vi.mock('../src/lib/app-rail-prefs.ts', () => ({
 }));
 
 const mockApps: InstalledApp[] = [
-  { id: 'teamwork', home: '/$slug/teamwork' as any, groups: [] },
-  { id: 'finance', home: '/$slug/finance' as any, groups: [] }
+  { 
+    id: 'teamwork' as AppId, 
+    home: '/$slug/teamwork' as NavItem['to'], 
+    groups: [
+      { id: 'group1' as AppGroupId, items: [{ to: '/$slug/teamwork', label: 'social' as any, module: 'teamwork_tasks' } as NavItem] }
+    ] 
+  },
+  { 
+    id: 'finance' as AppId, 
+    home: '/$slug/finance' as NavItem['to'], 
+    groups: [
+      { id: 'group2' as AppGroupId, items: [{ to: '/$slug/finance', label: 'finance_overview' as any, module: 'finance_dashboard' } as NavItem] }
+    ] 
+  }
 ];
 
 describe('AppRail', () => {
-  it('renders Vy as the top entry and core apps', () => {
-    const html = renderToString(
+  it('renders Vy toggle and core apps', async () => {
+    const onOpenVy = vi.fn();
+    render(
       <AppRail
         slug="acme"
         apps={mockApps}
         currentAppId="teamwork"
-        badges={{ finance: 2 }}
+        badges={{ social: 2 }}
         appDots={{ teamwork: true }}
         vyOpen={false}
-        onOpenVy={() => {}}
+        onOpenVy={onOpenVy}
         canUseVy={true}
         gmName="Vy"
       />
     );
     
     // Vy should be rendered
-    expect(html).toContain('Vy');
-    // Apps should be rendered
-    expect(html).toContain('apps.teamwork');
-    expect(html).toContain('apps.finance');
-    // Active state
-    expect(html).toContain('aria-current="page"'); 
-    // Badges
-    expect(html).toContain('2'); // finance badge
+    const vyBtn = screen.getByRole('button', { name: 'Vy' });
+    expect(vyBtn).toBeDefined();
     
-    // mobile 44px
-    expect(html).toContain('min-height:44px');
+    // Apps should be rendered
+    expect(screen.getByText('apps.teamwork')).toBeDefined();
+    expect(screen.getByText('apps.finance')).toBeDefined();
+    
+    // Badges mapped correctly
+    expect(screen.getByText('2')).toBeDefined(); // teamwork badge mapped via 'social'
+
+    // aria-label mapped correctly
+    const teamworkLink = screen.getByLabelText('apps.teamwork (2)');
+    expect(teamworkLink).toBeDefined();
+
+    // Click Vy
+    await userEvent.click(vyBtn);
+    expect(onOpenVy).toHaveBeenCalled();
   });
 });

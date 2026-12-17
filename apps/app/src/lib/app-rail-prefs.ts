@@ -6,7 +6,7 @@ import { useSyncExternalStore } from 'react';
 const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
 
 const listeners = new Set<() => void>();
-let memoryCollapsed = false;
+let memoryCollapsed = true;
 let storageWriteFailed = false;
 let stopStorageListener: (() => void) | null = null;
 
@@ -19,6 +19,7 @@ function localStorageOrNull(): Storage | null {
 }
 
 function parseStoredCollapsed(value: string | null): boolean {
+  if (value === null) return true; // Default is collapsed
   return value === '1' || value === 'true';
 }
 
@@ -47,7 +48,7 @@ function setAppRailCollapsed(next: boolean | ((prev: boolean) => boolean)): void
   if (store) {
     try {
       if (resolved) store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '1');
-      else store.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
+      else store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
       storageWriteFailed = false;
     } catch {
       // Storage unavailable (private mode or blocked quota): keep in memory for this session
@@ -89,7 +90,6 @@ function subscribeAppRailCollapsed(listener: () => void): () => void {
 }
 
 export function useAppRailCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
-  const collapsed = useSyncExternalStore(subscribeAppRailCollapsed, readAppRailCollapsed, () => false);
+  const collapsed = useSyncExternalStore(subscribeAppRailCollapsed, readAppRailCollapsed, () => true);
   return [collapsed, setAppRailCollapsed] as const;
 }
-

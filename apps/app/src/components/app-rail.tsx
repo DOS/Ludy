@@ -37,10 +37,16 @@ export function AppRail({
 
   const handleAppClick = (home: string, e: import("react").MouseEvent) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (typeof document !== 'undefined' && 'startViewTransition' in document) {
+    if (
+      typeof document !== 'undefined' &&
+      'startViewTransition' in document &&
+      typeof document.startViewTransition === 'function' &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
       e.preventDefault();
-      // @ts-ignore
-      document.startViewTransition(() => navigate({ to: home, params: { slug } }));
+      document.startViewTransition(() => {
+        return navigate({ to: home, params: { slug } });
+      });
     }
   };
 
@@ -49,11 +55,13 @@ export function AppRail({
   return (
     <nav 
       aria-label={t('appsLabel')}
+      tabIndex={0}
       className={cn(
-        "flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-300 ease-out z-40 print:hidden",
+        "flex flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-300 ease-out z-40 print:hidden motion-reduce:transition-none",
+        "md:sticky md:top-12 md:h-[calc(100dvh-3rem)] md:shrink-0",
         collapsed ? "w-[60px]" : "w-[240px]",
         // Mobile layout: bottom bar
-        "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:border-t max-md:border-r-0 max-md:z-50"
+        "max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:h-[60px] max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:justify-center max-md:border-t max-md:border-r-0 max-md:z-50"
       )}
     >
       <div className="flex flex-1 flex-col gap-2 p-2 max-md:flex-row max-md:justify-around max-md:p-1 max-md:items-center">
@@ -66,13 +74,13 @@ export function AppRail({
                 aria-expanded={vyOpen}
                 aria-label={gmName}
                 className={cn(
-                  "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
-                  collapsed || false /* mobile */ ? "justify-center" : "gap-3",
+                  "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
+                  collapsed ? "justify-center" : "gap-3 max-md:justify-center",
                   vyOpen ? "bg-primary/15 text-primary" : "text-muted-foreground"
                 )}
                 style={{ minHeight: '44px', minWidth: '44px' }}
               >
-                <NavIcon name="appAi" className={cn("size-6 shrink-0", vyOpen ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
+                <NavIcon name="appAi" className={cn("size-6 shrink-0 transition-colors motion-reduce:transition-none", vyOpen ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
                 {!collapsed && (
                   <span className="font-medium max-md:hidden truncate">{gmName}</span>
                 )}
@@ -85,7 +93,9 @@ export function AppRail({
         {apps.map((a) => {
           const selected = a.id === currentAppId;
           const showDot = appDots?.[a.id] === true;
-          const badgeCount = Object.keys(badges).some(k => k === a.id) ? badges[a.id] : null;
+          const badgeCount = a.groups.flatMap(g => g.items).map(item => badges[item.label as keyof typeof badges]).find(b => b !== undefined && b !== null) || null;
+          
+          const fullAriaLabel = `${appSwitcherLabel(a.id)} ${badgeCount ? `(${badgeCount})` : showDot ? `(${t('unreadBadge')})` : ''}`.trim();
 
           return (
             <Tooltip key={a.id}>
@@ -95,15 +105,15 @@ export function AppRail({
                   params={{ slug }}
                   onClick={(e) => handleAppClick(a.home, e)}
                   aria-current={selected ? 'page' : undefined}
-                  aria-label={appSwitcherLabel(a.id)}
+                  aria-label={fullAriaLabel}
                   className={cn(
-                    "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors",
-                    collapsed ? "justify-center" : "gap-3",
+                    "group relative flex items-center rounded-xl p-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none",
+                    collapsed ? "justify-center" : "gap-3 max-md:justify-center",
                     selected ? "bg-sidebar-accent text-foreground" : "text-muted-foreground"
                   )}
                   style={{ minHeight: '44px', minWidth: '44px' }}
                 >
-                  <NavIcon name={APP_ICON[a.id]} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105", selected ? "text-primary" : "group-hover:text-foreground")} />
+                  <NavIcon name={APP_ICON[a.id]} className={cn("size-6 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none", selected ? "text-primary" : "group-hover:text-foreground")} />
                   {!collapsed && (
                     <span className="font-medium max-md:hidden truncate">{appSwitcherLabel(a.id)}</span>
                   )}
@@ -113,11 +123,6 @@ export function AppRail({
                       aria-hidden="true"
                     >
                       {badgeCount || ''}
-                    </span>
-                  )}
-                  {(showDot || badgeCount) && (
-                    <span className="sr-only">
-                      {appSwitcherLabel(a.id)} {badgeCount ? `(${badgeCount})` : showDot ? '(Unread)' : ''}
                     </span>
                   )}
                 </Link>}
@@ -134,14 +139,14 @@ export function AppRail({
             <button
               type="button"
               onClick={() => setCollapsed(c => !c)}
-              aria-label={collapsed ? t('expandSidebar') : t('collapseSidebar')}
-              className="flex w-full items-center justify-center rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              aria-label={collapsed ? t('expandAppRail') : t('collapseAppRail')}
+              className="flex w-full items-center justify-center rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none transition-colors motion-reduce:transition-none"
               style={{ minHeight: '44px' }}
             >
               <NavIcon name={collapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5" />
             </button>}
             />
-          <TooltipContent side="right" className="max-md:hidden">{collapsed ? t('expandSidebar') : t('collapseSidebar')}</TooltipContent>
+          <TooltipContent side="right" className="max-md:hidden">{collapsed ? t('expandAppRail') : t('collapseAppRail')}</TooltipContent>
         </Tooltip>
       </div>
     </nav>
