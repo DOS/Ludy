@@ -4430,39 +4430,34 @@ mcp_oauth_settings_load() {
   fi
   ((bad == 0)) || return 1
 
-  if [ -z "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then MCP_OAUTH_SET[OAUTH_SERVER]='off'; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_JWKS]+x}" ]; then MCP_OAUTH_SET[OAUTH_JWKS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]+x}" ]; then MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]=''; fi
-
-  if [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
     err 'OAUTH_SERVER must be on or off'
     bad=1
   fi
   
-  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
-    if ! command -v jq >/dev/null || ! jq -e '.keys | arrays | length > 0 and (.[0].crv == "P-256" and .[0].kty == "EC")' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
-      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key'
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    if ! command -v jq >/dev/null || ! jq -e '.keys | arrays | length > 0 and (.[0].crv == "P-256" and .[0].kty == "EC" and .[0].kid != null and .[0].d != null)' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
+      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_JWKS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
-    if ! [[ "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" =~ ^[A-Za-z0-9+/=]+(,[A-Za-z0-9+/=]+)*$ ]]; then
-      err 'OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings'
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+    if ! [[ "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" =~ ^[A-Za-z0-9+/=]{32,}(,[A-Za-z0-9+/=]{32,})*$ ]]; then
+      err 'OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings (each at least 32 chars)'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_COOKIE_KEYS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" ]; then
-    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
-      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain alphanumeric token'
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
+    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ ^[ -~]{1,4096}$ ]]; then
+      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
       bad=1
     fi
   fi
@@ -4651,11 +4646,16 @@ apply_env_settings() {
     if [ -n "${MEETINGS_AI_SET[TRANSCRIBE_API_KEY]:-}" ]; then
       managed[TRANSCRIBE_API_KEY]=1
     fi
-    if ((has_mcp_oauth)); then
-      for line in "${MCP_OAUTH_LINES[@]}"; do
-        printf '%s%s\n' "$line" "$cr"
-        written_count=$((written_count + 1))
-      done
+  fi
+  if ((has_mcp_oauth)); then
+    for key in "${MCP_OAUTH_NON_SECRET_NAMES[@]}"; do
+      managed[$key]=1
+    done
+    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+      managed[OAUTH_JWKS]=1
+    fi
+    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+      managed[OAUTH_COOKIE_KEYS]=1
     fi
   fi
   if ((has_mcp_oauth)); then
@@ -4726,7 +4726,7 @@ apply_env_settings() {
         rhs_raw="${BASH_REMATCH[3]}"
         opens_q=''
         if deploy_dotenv_rhs_open_quote "$rhs_raw"; then opens_q="$DEPLOY_OPEN_QUOTE"; fi
-        if { ((has_auth)) || ((has_meetings_ai)); } && [ -n "${managed[$key]:-}" ]; then
+        if { ((has_auth)) || ((has_meetings_ai)) || ((has_mcp_oauth)); } && [ -n "${managed[$key]:-}" ]; then
           if [ -n "${dropped[$key]:-}" ]; then gone+=("$key"); fi
           if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=1; fi
           continue
@@ -4762,12 +4762,7 @@ apply_env_settings() {
         written_count=$((written_count + 1))
       done
     fi
-    if ((has_mcp_oauth)); then
-      for line in "${MCP_OAUTH_LINES[@]}"; do
-        printf '%s%s\n' "$line" "$cr"
-        written_count=$((written_count + 1))
-      done
-    fi
+
   } >"$ENV_TMP" || {
     err 'writing the new env file failed (is the disk full?); the env file was not touched'
     return 1
@@ -4894,12 +4889,7 @@ apply_env_settings() {
       err "writing $ENV_CHANGE_LABEL into $ENV_FILE failed; the file was put back as it was"
       return 1
     fi
-    if ((has_mcp_oauth)); then
-      for line in "${MCP_OAUTH_LINES[@]}"; do
-        printf '%s%s\n' "$line" "$cr"
-        written_count=$((written_count + 1))
-      done
-    fi
+
     ENV_WRITING=0
     ENV_CHANGED=0
     return 2
@@ -4927,19 +4917,7 @@ apply_env_settings() {
     log "meetings AI settings written to $ENV_FILE; set: $(meetings_ai_set_names); the previous file is $ENV_BACKUP (mode 600)"
   fi
   if ((has_mcp_oauth)); then
-    for line in "${MCP_OAUTH_LINES[@]}"; do
-      found=0
-      for key in "${written[@]}"; do
-        if [ "$key" = "$line$cr" ]; then
-          found=1
-          break
-        fi
-      done
-      if ((found == 0)); then
-        err 'the new env file is incomplete; the env file was not touched'
-        return 1
-      fi
-    done
+    log "MCP OAuth settings written to $ENV_FILE; set: $(mcp_oauth_settings_summary); the previous file is $ENV_BACKUP (mode 600)"
   fi
 }
 
@@ -4967,12 +4945,7 @@ prune_releases() {
       log "removing old release $name"
       rm -rf "$d"
     fi
-    if ((has_mcp_oauth)); then
-      for line in "${MCP_OAUTH_LINES[@]}"; do
-        printf '%s%s\n' "$line" "$cr"
-        written_count=$((written_count + 1))
-      done
-    fi
+
   done < <(for d in "$DEPLOY_DIR"/releases/*/; do if [ -f "$d/release.env" ]; then printf '%s %s\n' "$(sed -n 's/^STAGED_AT=//p' "$d/release.env")" "${d%/}"; fi; done | sort -r | cut -d' ' -f2-)
 }
 
@@ -5289,7 +5262,7 @@ do_deploy() {
   elif [ -n "$meetings_ai_settings" ]; then
     ENV_CHANGE_LABEL='the meetings AI settings'
   elif [ -n "$mcp_oauth_settings" ]; then
-    ENV_CHANGE_LABEL=047the MCP OAuth settings047
+    ENV_CHANGE_LABEL='the MCP OAuth settings'
   fi
   read_registry_password
   preflight
