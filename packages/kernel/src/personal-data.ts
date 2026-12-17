@@ -241,6 +241,16 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.import_row.phone': { kind: 'phone', handling: 'erase', reason: 'The number as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.tax_code': { kind: 'tax_code', handling: 'erase', reason: 'The tax code as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.address': { kind: 'address', handling: 'erase', reason: 'The address as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
+  'ludy_crm.enrichment_external_proposal.proposed_value': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External BYO connector or MCP staged enrichment candidate value waiting for or decided by human review (#9548); redacted on contact erasure',
+  },
+  'ludy_crm.enrichment_external_proposal.source_label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External BYO connector or MCP staged enrichment source label (#9548); redacted when containing or tied to erased personal data',
+  },
   'ludy_kernel.party.address': {
     kind: 'address',
     handling: 'erase',
@@ -3768,6 +3778,32 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // External enrichment proposals linked to a person the value matches (#9548; exclude rows already redacted to '[đã xóa]').
+  const seenExternalProposalIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.enrichment_external_proposal.proposed_value' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const externalProposalEntry = PERSONAL_DATA_COLUMNS['ludy_crm.enrichment_external_proposal.proposed_value'];
+  const linkedExternalProposals = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT ep.id, pg_catalog.to_jsonb(ep) AS row
+      FROM ludy_crm.enrichment_external_proposal ep
+      JOIN ludy_kernel.party p ON p.org_id = ep.org_id AND p.id = ep.party_id
+     WHERE ep.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND ep.proposed_value <> ${ERASED_TEXT_MARK}
+     ORDER BY ep.created_at DESC, ep.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedExternalProposals.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedExternalProposals.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenExternalProposalIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.enrichment_external_proposal.proposed_value',
+      handling: externalProposalEntry.handling,
+      reason: externalProposalEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenActivityIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.activity_log.') && m.rowId !== null).map((m) => m.rowId!));
   const activityEntry = PERSONAL_DATA_COLUMNS['ludy_crm.activity_log.title'];
   const linkedActivities = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -4084,6 +4120,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
   'ludy_projects.github_task_link.latest_commit_message',
+  'ludy_crm.enrichment_external_proposal.proposed_value',
+  'ludy_crm.enrichment_external_proposal.source_label',
   'ludy_hr.candidate.notes',
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
@@ -4285,8 +4323,9 @@ export const personalDataErase = defineCommand({
       company: boolean;
       documented: boolean;
     };
-    const queryMatchingParties = async (excludeIds: string[]): Promise<MatchedPartyRow[]> => {
+    const queryMatchingParties = async (excludeIds: string[], onlyIds?: string[]): Promise<MatchedPartyRow[]> => {
       const excludeClause = excludeIds.length > 0 ? sql`AND p.id <> ALL(${excludeIds}::uuid[])` : sql``;
+      const onlyClause = onlyIds ? sql`AND p.id = ANY(${onlyIds}::uuid[])` : sql``;
       const { rows } = await sql<MatchedPartyRow>`
         SELECT p.id, p.email IS NOT NULL AS email, p.phone IS NOT NULL AS phone, p.address IS NOT NULL AS address,
                p.job_title IS NOT NULL AS job_title, p.website IS NOT NULL AS website,
@@ -4295,7 +4334,7 @@ export const personalDataErase = defineCommand({
                 OR EXISTS (SELECT 1 FROM ludy_finance.cash_voucher v WHERE v.org_id = p.org_id AND v.party_id = p.id)
                 OR EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = p.org_id AND l.party_id = p.id)) AS documented
           FROM ludy_kernel.party p
-         WHERE p.org_id = ${ctx.orgId}::uuid AND ${partyMatch} ${excludeClause}
+         WHERE p.org_id = ${ctx.orgId}::uuid AND ${partyMatch} ${excludeClause} ${onlyClause}
          ORDER BY p.id ASC
          -- personalDataErase never changes party PK (org_id, id) or deletes party rows; FOR NO KEY UPDATE blocks concurrent party edits without conflicting with FK FOR KEY SHARE inserts (e.g. notes.link.add -> private_erase).
          FOR NO KEY UPDATE OF p`.execute(ctx.trx);
@@ -4408,14 +4447,33 @@ export const personalDataErase = defineCommand({
     // 'erasure' hash in mail_suppression so the address stays suppressed after the value is cleared.
     const phoneCpMatch = probe.kind === 'digits' ? match('phone', 'value_norm') : null;
     type MatchedContactPointRow = { id: string; party_id: string; kind: string; value_norm: string | null };
-    const queryMatchingContactPoints = async (
-      matchedPartyIds: string[],
-      excludeCpIds: string[],
-    ): Promise<MatchedContactPointRow[]> => {
-      if (probe.kind !== 'email' && phoneCpMatch === null && matchedPartyIds.length === 0) return [];
-      return ctx.trx
+    // Parties of matched contact points are locked (party -> contact_point, the order every party writer uses) even when they keep
+    // other data, so a concurrent enrichment apply or proposal staging that locks the party first cannot restore or stage the erased
+    // value against a contact point this erasure is clearing (#9548).
+    const lockedCpPartyIds = new Set<string>();
+    const lockContactPointParties = async (pids: Iterable<string>): Promise<void> => {
+      const toLock = [...new Set(pids)].filter((pid) => !lockedCpPartyIds.has(pid) && !partyIdList.includes(pid)).sort();
+      if (toLock.length === 0) return;
+      await sql`
+        SELECT p.id
+          FROM ludy_kernel.party p
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.id = ANY(${toLock}::uuid[])
+         ORDER BY p.id ASC
+           FOR NO KEY UPDATE OF p`.execute(ctx.trx);
+      for (const pid of toLock) lockedCpPartyIds.add(pid);
+      // If a concurrent enrichment apply committed the erased email/phone onto one of these newly locked parties right before we
+      // acquired the lock, re-check only those already-locked rows and erase them in the same transaction.
+      const newlyMatched = await queryMatchingParties(partyIdList, toLock);
+      if (newlyMatched.length > 0) {
+        parties.push(...newlyMatched);
+        partyIdList.push(...newlyMatched.map((p) => p.id));
+        await erasePartyBatch(newlyMatched);
+      }
+    };
+    const matchingContactPointsQuery = (matchedPartyIds: string[], excludeCpIds: string[]) =>
+      ctx.trx
         .selectFrom('ludy_kernel.contact_point')
-        .select(['id', 'party_id', 'kind', 'value_norm'])
         .where('org_id', '=', ctx.orgId)
         .where('erased_at', 'is', null)
         .$if(excludeCpIds.length > 0, (qb) => qb.where('id', 'not in', excludeCpIds))
@@ -4431,10 +4489,22 @@ export const personalDataErase = defineCommand({
             ors.push(eb('party_id', 'in', matchedPartyIds));
           }
           return eb.or(ors);
-        })
+        });
+    const queryMatchingContactPoints = async (
+      matchedPartyIds: string[],
+      excludeCpIds: string[],
+    ): Promise<MatchedContactPointRow[]> => {
+      if (probe.kind !== 'email' && phoneCpMatch === null && matchedPartyIds.length === 0) return [];
+      const candidates = await matchingContactPointsQuery(matchedPartyIds, excludeCpIds).select('party_id').execute();
+      await lockContactPointParties(candidates.map((c) => c.party_id));
+      const rows = await matchingContactPointsQuery(matchedPartyIds, excludeCpIds)
+        .select(['id', 'party_id', 'kind', 'value_norm'])
         .orderBy('id', 'asc')
         .forUpdate()
         .execute();
+      // A contact point inserted between the two reads: its party is locked now (rare, out of the usual order).
+      await lockContactPointParties(rows.map((c) => c.party_id));
+      return rows;
     };
     const contactPoints = await queryMatchingContactPoints(partyIdList, []);
     const suppressionHashes = new Map<string, string>();
@@ -4834,6 +4904,45 @@ export const personalDataErase = defineCommand({
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
+    }
+
+    // External enrichment proposals linked to an erased/forgotten party or a matched person (even when retained on books or via another field) or mentioning the erased value (#9548).
+    const forgottenExternalPartyIds = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
+    const matchedExternalPersonIds = [
+      ...new Set([...partyIdList, ...forgottenCpPartyIds, ...documentedCpPartyIds, ...contactPoints.map((c) => c.party_id)]),
+    ];
+    if (forgottenExternalPartyIds.length > 0 || matchedExternalPersonIds.length > 0 || !shortNumber) {
+      const proposalTextMatch = !shortNumber ? freeTextMatch(probe, sql.ref('ep.proposed_value')) : sql<boolean>`false`;
+      const sourceLabelTextMatch = !shortNumber ? freeTextMatch(probe, sql.ref('ep.source_label')) : sql<boolean>`false`;
+      const { rows: redactedExternalProposals } = await sql<{ erased_value: boolean; erased_label: boolean }>`
+        UPDATE ludy_crm.enrichment_external_proposal ep
+           SET proposed_value = ${ERASED_TEXT_MARK},
+               source_label = CASE
+                 WHEN ep.source = 'mcp_external' OR ${sourceLabelTextMatch} THEN ${ERASED_TEXT_MARK}
+                 ELSE ep.source_label
+               END,
+               status = CASE WHEN ep.status = 'pending' THEN 'dismissed' ELSE ep.status END,
+               decided_at = COALESCE(ep.decided_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM ludy_crm.enrichment_external_proposal o
+          JOIN ludy_kernel.party p ON p.org_id = o.org_id AND p.id = o.party_id
+         WHERE o.org_id = ep.org_id
+           AND o.id = ep.id
+           AND ep.org_id = ${ctx.orgId}::uuid
+           AND (
+             ep.proposed_value <> ${ERASED_TEXT_MARK}
+             OR (ep.source_label <> ${ERASED_TEXT_MARK} AND (ep.source = 'mcp_external' OR ${sourceLabelTextMatch}))
+           )
+           AND (
+             (${forgottenExternalPartyIds.length > 0} AND ep.party_id = ANY(${forgottenExternalPartyIds}::uuid[]))
+             OR (${matchedExternalPersonIds.length > 0} AND p.kind = 'person' AND ep.party_id = ANY(${matchedExternalPersonIds}::uuid[]))
+             OR ${proposalTextMatch}
+             OR ${sourceLabelTextMatch}
+           )
+         RETURNING (o.proposed_value <> ${ERASED_TEXT_MARK}) AS erased_value,
+                   (ep.source_label = ${ERASED_TEXT_MARK} AND o.source_label <> ${ERASED_TEXT_MARK}) AS erased_label`.execute(ctx.trx);
+      add('ludy_crm.enrichment_external_proposal.proposed_value', redactedExternalProposals.filter((r) => r.erased_value).length);
+      add('ludy_crm.enrichment_external_proposal.source_label', redactedExternalProposals.filter((r) => r.erased_label).length);
     }
 
     // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.

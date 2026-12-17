@@ -48,6 +48,8 @@ export interface LudyCrmSchema {
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
+  'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
+  'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
   'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
@@ -1155,6 +1157,47 @@ export interface CrmDealTable {
   referred_by_party_id: string | null;
   referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
   referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.enrichment_connector */
+export interface CrmEnrichmentConnectorTable {
+  org_id: string;
+  id: Generated<string>;
+  preset: string;
+  name: string;
+  endpoint_url: string;
+  auth_mode: string;
+  auth_header_name: string | null;
+  masked_key_suffix: string | null;
+  enabled: Generated<boolean>;
+  last_tested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_test_status: Generated<string>;
+  last_error_code: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.enrichment_external_proposal */
+export interface CrmEnrichmentExternalProposalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  connector_id: ColumnType<string | null, string | null, NotGranted>;
+  source: ColumnType<string, string | undefined, NotGranted>;
+  source_label: string;
+  field: ColumnType<string, string, NotGranted>;
+  proposed_value: string;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  actor_origin: ColumnType<string, string | undefined, NotGranted>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  created_by: ColumnType<string, string, NotGranted>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.enrichment_run */

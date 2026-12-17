@@ -621,4 +621,17 @@ describe('createHintBatcher', () => {
     await invalidateHint(qc2, { type: 'journal_entry', id: ENTRY });
     expect(qc2.getQueryState(key)?.isInvalidated).toBe(true);
   });
+
+  it('invalidates external enrichment proposals list on crm_party hints (#9548)', async () => {
+    const qc = new QueryClient();
+    const pendingKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { status: 'pending', limit: 50 } });
+    const partyKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { partyId: CONTACT, status: 'pending', limit: 50 } });
+    const otherPartyKey = orpc.crm.enrichment.externalProposals.list.queryKey({ input: { partyId: DEAL, status: 'pending', limit: 50 } });
+    for (const k of [pendingKey, partyKey, otherPartyKey]) qc.setQueryData(k, { items: [] });
+
+    await invalidateHint(qc, { type: 'crm_party', id: CONTACT });
+    expect(qc.getQueryState(pendingKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(partyKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherPartyKey)?.isInvalidated).toBe(false);
+  });
 });

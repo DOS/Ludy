@@ -37,6 +37,8 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
+  'ludy_crm.enrichment_connector_secret.envelope',
   'ludy_email.dkim_key.envelope',
   'ludy_hr.chat_channel_target.envelope',
   'ludy_kernel.calendar_credential.envelope',
@@ -47,13 +49,7 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
-  'ludy_crm.enrichment_connector_secret.envelope': {
-    issue: '#9548',
-    expires: '2027-06-30',
-    reason: 'Step 0 pre-registration for CredentialBroker-sealed CRM BYO enrichment connector keys (definer-only table; Step 1 graduates or pins tests)',
-  },
-};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
