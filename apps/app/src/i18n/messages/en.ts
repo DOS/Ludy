@@ -38,6 +38,7 @@ export const en = {
     reload: 'Reload',
     signOut: 'Sign out',
     cancel: 'Cancel',
+    copy_failed: 'Copy failed',
     close: 'Close',
     discardAsk: 'What you typed is not saved and will be lost if you close.',
     discard: 'Discard changes',
@@ -22033,6 +22034,30 @@ export const en = {
     },
   },
   bank: {
+    document_request_action: 'Request documents ({count}/{max})',
+    document_request_title: 'Document request',
+    document_request_desc: 'Request documents for {count} bank transactions.',
+    recipient_name: 'Recipient name',
+    recipient_email: 'Recipient email',
+    channel: 'Delivery channel',
+    channel_zalo_copy: 'Copy for Zalo/Chat',
+    channel_email: 'Send email',
+    channel_link: 'Create link',
+    due_date: 'Due date',
+    note_optional: 'Note (optional)',
+    preview_zalo: 'Preview message (Zalo/Chat)',
+    copy: 'Copy',
+    copied: 'Copied!',
+    cancel: 'Cancel',
+    send_request: 'Send request',
+    sending: 'Sending...',
+    document_request_created: 'Document request created',
+    document_request_failed: 'Failed to create request',
+    doc_req_matched: 'Documents received',
+    doc_req_overdue: 'Overdue',
+    doc_req_pending: 'Pending documents',
+    selectAll: 'Select all open lines',
+    selectRow: 'Select bank line',
     title: 'Bank statements',
     accountNumbersLink: 'Bank account numbers',
     subtitle: 'Import bank statements and reconcile each line.',
@@ -35835,6 +35860,12 @@ export const en = {
   },
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
+  documentRequests: {
+    title: 'Document requests',
+    status_pending: 'Pending documents',
+    status_overdue: 'Overdue',
+    status_matched: 'Matched',
+  },
   commands: {
     analytics: {
       metric: {
@@ -36438,6 +36469,13 @@ export const en = {
       },
     },
     finance: {
+      document_request: {
+        create: 'Create document request',
+        cancel: 'Cancel request',
+        remind: 'Send reminder',
+        list: 'Document requests',
+        by_bank_lines: 'Requests by bank lines',
+      },
       books_health: { summary: "View books health" },
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',

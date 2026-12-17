@@ -7194,6 +7194,23 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
       ),
     },
+    financeDocumentRequests: {
+      create: os.financeDocumentRequests.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.create', input, { actor, orgId })),
+      ),
+      cancel: os.financeDocumentRequests.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.cancel', input, { actor, orgId })),
+      ),
+      remind: os.financeDocumentRequests.remind.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.remind', input, { actor, orgId })),
+      ),
+      list: os.financeDocumentRequests.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.document_request.list', input, { actor, orgId })),
+      ),
+      byBankLines: os.financeDocumentRequests.byBankLines.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.document_request.by_bank_lines', input, { actor, orgId })),
+      ),
+    },
     journalVoucher: {
       prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal_voucher.prepare', input, { actor, orgId })),

@@ -56,6 +56,7 @@ export const vi = {
     reload: 'Tải lại',
     signOut: 'Đăng xuất',
     cancel: 'Hủy',
+    copy_failed: 'Không thể sao chép',
     close: 'Đóng',
     discardAsk: 'Những gì bạn vừa nhập chưa được lưu và sẽ mất nếu đóng.',
     discard: 'Bỏ thay đổi',
@@ -22053,6 +22054,30 @@ export const vi = {
     },
   },
   bank: {
+    document_request_action: 'Yêu cầu bổ sung chứng từ ({count}/{max})',
+    document_request_title: 'Yêu cầu bổ sung chứng từ',
+    document_request_desc: 'Tạo yêu cầu bổ sung chứng từ cho {count} giao dịch ngân hàng.',
+    recipient_name: 'Tên người nhận',
+    recipient_email: 'Email người nhận',
+    channel: 'Kênh gửi',
+    channel_zalo_copy: 'Copy gửi Zalo/Chat',
+    channel_email: 'Gửi Email',
+    channel_link: 'Tạo Link',
+    due_date: 'Hạn bổ sung',
+    note_optional: 'Ghi chú (không bắt buộc)',
+    preview_zalo: 'Xem trước nội dung (Zalo/Chat)',
+    copy: 'Sao chép',
+    copied: 'Đã sao chép!',
+    cancel: 'Hủy',
+    send_request: 'Gửi yêu cầu',
+    sending: 'Đang gửi...',
+    document_request_created: 'Đã tạo yêu cầu chứng từ',
+    document_request_failed: 'Lỗi khi tạo yêu cầu',
+    doc_req_matched: 'Đã bổ sung chứng từ',
+    doc_req_overdue: 'Quá hạn chứng từ',
+    doc_req_pending: 'Đang chờ chứng từ',
+    selectAll: 'Chọn tất cả dòng mở',
+    selectRow: 'Chọn dòng sao kê',
     title: 'Sao kê ngân hàng',
     accountNumbersLink: 'Số tài khoản ngân hàng',
     subtitle: 'Nhập sao kê ngân hàng và đối chiếu từng dòng.',
@@ -35859,6 +35884,12 @@ export const vi = {
   },
   // The label of every registered command and query, by its name (#1654), for the audit log and its export.
   // apps/kernel/test/command-labels.test.ts fails on a registered name without one.
+  documentRequests: {
+    title: 'Yêu cầu bổ sung chứng từ',
+    status_pending: 'Đang chờ chứng từ',
+    status_overdue: 'Quá hạn',
+    status_matched: 'Đã khớp',
+  },
   commands: {
     analytics: {
       metric: {
@@ -36462,6 +36493,13 @@ export const vi = {
       },
     },
     finance: {
+      document_request: {
+        create: 'Tạo yêu cầu chứng từ',
+        cancel: 'Hủy yêu cầu',
+        remind: 'Gửi nhắc nhở',
+        list: 'Danh sách yêu cầu',
+        by_bank_lines: 'Yêu cầu theo dòng sao kê',
+      },
       books_health: { summary: "Xem sức khỏe sổ sách" },
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',

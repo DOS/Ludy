@@ -337,6 +337,17 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: "The street address of the org's own warehouse or stock location, kept with the org and removed on offboarding (#7040)",
   },
+  // Transaction-linked document requests on bank lines (#9415): counterparty contact details for missing voucher follow-ups, removed with the org on offboarding.
+  'ludy_finance.document_request.recipient_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: 'Name of the counterparty or person asked to supply missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
+  },
+  'ludy_finance.document_request.recipient_email': {
+    kind: 'email',
+    handling: 'keep_org',
+    reason: 'Email address used to request missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {
