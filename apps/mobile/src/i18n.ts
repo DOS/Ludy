@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The words of the app, Vietnamese first and English (issues #4880, #4881). Both languages have the same keys (checked in test).
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
+import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
+
 export const LOCALES = ['vi', 'en'] as const;
 export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = 'vi';
@@ -972,6 +974,7 @@ const vi = {
   'meetings.detail.speaker.error.unchanged': 'Người nói này đang mang đúng tên này rồi.',
   'meetings.detail.speaker.error.personalData': 'Tên người nói không được chứa email, số điện thoại hoặc số giấy tờ cá nhân.',
   'meetings.detail.speaker.error.redactionForged': 'Tên người nói không được chứa ký hiệu che dữ liệu.',
+  ...HR_MESSAGES_VI,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -1943,6 +1946,7 @@ const en: Record<MessageKey, string> = {
   'meetings.detail.speaker.error.unchanged': 'This speaker already has that name.',
   'meetings.detail.speaker.error.personalData': 'Speaker name cannot contain an email address, phone number, or ID number.',
   'meetings.detail.speaker.error.redactionForged': 'Speaker name cannot contain redaction markers.',
+  ...HR_MESSAGES_EN,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };
