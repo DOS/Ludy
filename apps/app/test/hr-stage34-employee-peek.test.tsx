@@ -12,6 +12,18 @@ import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+// Prevent Chai inspectHTML from crashing on FakeDomNode (which uses childNodes without .children).
+const CHAI_INSPECT = Symbol.for('chai/inspect');
+if (!(CHAI_INSPECT in FakeDomNode.prototype)) {
+  (FakeDomNode.prototype as unknown as Record<symbol, () => string>)[CHAI_INSPECT] = function (
+    this: FakeDomNode,
+  ) {
+    const tag = this.tagName?.toLowerCase() || '#node';
+    const tid = this.getAttribute('data-testid');
+    return tid ? `<${tag} data-testid="${tid}">` : `<${tag}>`;
+  };
+}
+
 const cache = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
 }));
@@ -456,6 +468,16 @@ async function flushMicrotasks(): Promise<void> {
   });
 }
 
+async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    });
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
 describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
   const domHarness = createScopedDomHarness();
   let savedLocation: { had: boolean; value: unknown } | null = null;
@@ -656,12 +678,20 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     expect(detail?.querySelector('[data-testid="hr-assets-panel"]')).toBeTruthy();
 
     await pressEscape();
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-employee-detail"]') === null,
+      'EMP_1 detail closed on Escape',
+    );
     expect(container.querySelector('[data-testid="hr-employee-detail"]')).toBeNull();
     expect(sheetLifecycle.unmounted).toBe(0);
     // data-selected clears on close even though useListPeekNav retains selectedId internally (#9330).
     expect(rows[0]!.getAttribute('data-selected')).toBeNull();
     // Focus restores to EMP_1 trigger or row.
-    expect([openBtn1, rows[0]!]).toContain(activeEl());
+    await waitUntil(
+      () => activeEl() === openBtn1 || activeEl() === rows[0],
+      'focus restores to EMP_1 trigger or row after Escape',
+    );
+    expect(activeEl() === openBtn1 || activeEl() === rows[0]).toBe(true);
 
     // Directory tabs remain completely unlocked after Escape -> switching to approvals prevents J/K directory nav.
     await act(async () => {
@@ -694,7 +724,10 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     await act(async () => {
       clickNode(closeBtn);
     });
-    await flushMicrotasks();
+    await waitUntil(
+      () => container.querySelector('[data-testid="hr-employee-detail"]') === null,
+      'EMP_2 detail closed via Đóng button',
+    );
     expect(container.querySelector('[data-testid="hr-employee-detail"]')).toBeNull();
   });
 

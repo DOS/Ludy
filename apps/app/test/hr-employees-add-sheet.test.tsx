@@ -480,6 +480,9 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
 
   afterEach(async () => {
     for (const item of currentToasts()) dismissToast(item.id);
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    });
     await domHarness.teardownScopedDom();
     if (savedLocation) {
       if (savedLocation.had) {
@@ -500,8 +503,11 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
     }
     (globalThis as { location?: { search: string } }).location = { search: '' };
     const body = domHarness.installScopedDom();
-    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
-    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    const doc = globalThis.document as unknown as Record<string, unknown>;
+    doc.oninput = null;
+    doc.onchange = null;
+    doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+    doc.querySelector = (selector: string) => body.querySelector(selector);
     cache.current.setQueryData(['org', 'get'], { orgId: '00000000-0000-7000-8000-000000000001', role: 'owner', name: 'Công ty TNHH Ludy', members: [] });
     cache.current.setQueryData(['org', 'apps'], { apps: [] });
     cache.current.setQueryData(['legalEntities', 'list'], [SAMPLE_ENTITY]);
@@ -701,6 +707,13 @@ describe('HR /hr/employees Add Employee Sheet & directory-first layout (#9271)',
         bubbles: true,
         cancelable: true,
       });
+    });
+    await waitUntil(
+      () => container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]') === null,
+      'right-side employee peek sheet close',
+    );
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 15));
     });
     expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')).toBeNull();
   });
