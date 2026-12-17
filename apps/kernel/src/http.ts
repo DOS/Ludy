@@ -213,6 +213,16 @@ import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
+import {
+  MAX_PAYMENT_COLLECTION_HOOK_BYTES,
+  PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
+  acceptPaymentCollectionWebhook,
+} from './payment-collection-hook.ts';
+import {
+  SANDBOX_COLLECTION_SECRET,
+  sandboxPaymentCollection,
+  type PaymentCollectionProvider,
+} from '@ludy/payment-collection';
 import { MARKETPLACE_APP_PUSHES_PER_MINUTE, MARKETPLACE_PUSHES_PER_MINUTE, MARKETPLACE_PUSH_ADDRESS_PER_MINUTE, MAX_MARKETPLACE_PUSH_BYTES, acceptMarketplaceAppPush, acceptMarketplacePush, isMarketplaceHookKey } from './marketplace-push-hook.ts';
 import type { PartnerApp } from './marketplace-partner-app.ts';
 import {
@@ -622,6 +632,18 @@ export interface HttpDeps {
   // Requests per minute per client address, checked before the body is read, and notices per minute per hook, checked once the hook is found.
   bankFeedHookLimit?: RateLimiter;
   bankFeedHookBudget?: RateLimiter;
+  // Payment collection webhook handlers (Tingee and offline sandbox; Issue #9532):
+  // POST /api/payment-collection/:provider/webhook/:orgId validates raw-body HMAC-SHA512 + +/-5 min replay window.
+  paymentCollectionHooks?: Readonly<
+    Record<
+      string,
+      {
+        provider: PaymentCollectionProvider;
+        resolveSecret: (orgId: string) => Promise<string | null>;
+      }
+    >
+  >;
+  paymentCollectionHookLimit?: RateLimiter;
   // The marketplaces whose push (webhook) the route takes (TikTok Shop, Shopee, Lazada; #4346, S2 of #4315): POST /api/marketplace/<adapter>/webhook/<hookKey> exists for these alone, with finance installed, and only where
   // the deployment runs the adapter (MARKETPLACE_PROVIDERS) and holds a credential broker (the worker's relay opens the connection's secret). Unset or empty: the route does not exist.
   // `apps` (#5491, slice 4): the adapters this deployment runs on Ludy's OWN partner app, with the app (its key and secret, from the environment): each gets ONE callback address without a hook key, verified here
@@ -1889,6 +1911,88 @@ export function createHttpApp(deps: HttpDeps) {
         } catch (error) {
           // Nothing of the error is logged: a database error's DETAIL can quote the notice's body, which is personal data. The line carries the error's name only.
           console.error('[bank-feed-hook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
+  // Inbound payment collection webhooks (Tingee and explicit opt-in offline sandbox; Issue #9532).
+  // Never mount the sandbox provider by default in production: only mount when deps.paymentCollectionHooks
+  // is explicitly supplied or LUDY_PAYMENT_COLLECTION_SANDBOX=1 is enabled for local docker compose / tests.
+  const collectionHooks:
+    | Readonly<
+        Record<
+          string,
+          {
+            provider: PaymentCollectionProvider;
+            resolveSecret: (orgId: string) => Promise<string | null>;
+          }
+        >
+      >
+    | undefined =
+    deps.paymentCollectionHooks ??
+    (process.env.LUDY_PAYMENT_COLLECTION_SANDBOX === '1' && process.env.NODE_ENV !== 'production'
+      ? {
+          sandbox: {
+            provider: sandboxPaymentCollection(),
+            resolveSecret: async () => SANDBOX_COLLECTION_SECRET,
+          },
+        }
+      : undefined);
+  if (collectionHooks && Object.keys(collectionHooks).length > 0 && runtime.installed('finance')) {
+    const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+    app.post(
+      '/api/payment-collection/:provider/webhook/:orgId',
+      async (c, next) => {
+        if (!Object.hasOwn(collectionHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const decision = collectionHookLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
+      async (c) => {
+        try {
+          const entry = collectionHooks[c.req.param('provider')];
+          if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
+          const orgId = c.req.param('orgId');
+          const secret = await entry.resolveSecret(orgId);
+          if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
+            orgId,
+            headers,
+            body: new Uint8Array(await c.req.arrayBuffer()),
+          });
+          if (outcome.status === 200) {
+            return c.json(
+              {
+                code: '00',
+                message: 'Success',
+                duplicate: outcome.result.duplicate,
+                matched: outcome.result.matched,
+                proposalId: outcome.result.proposalId,
+              },
+              200,
+            );
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
           return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
         }
       },

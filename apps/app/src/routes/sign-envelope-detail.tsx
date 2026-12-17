@@ -25,6 +25,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { FieldOptionsAndAttachmentEditor } from '../components/sign/field-options-editor.tsx';
+import { FieldValidationEditor } from '../components/sign/field-validation-editor.tsx';
 import { SendLaterDialog } from '../components/sign/send-later-dialog.tsx';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { scheduledSendAtOf } from '../lib/sign-send-later.ts';
@@ -370,6 +371,7 @@ function toDraftPlacements(fields: readonly SignFieldRecord[]): DraftFieldPlacem
     fieldKey: f.fieldKey ?? null,
     condition: f.condition ?? null,
     formula: f.formula ?? null,
+    validation: f.validation ?? null,
     prefillValue: f.fieldType === 'text' ? (f.valueText ?? null) : null,
   }));
 }
@@ -1479,6 +1481,9 @@ export function SignEnvelopeDetailPage() {
           ...(fItem.fieldType === 'formula'
             ? { formula: fItem.formula ?? { expression: '', decimals: 0, currency: 'VND' } }
             : { formula: null }),
+          ...(fItem.fieldType === 'text' && fItem.validation
+            ? { validation: fItem.validation }
+            : { validation: null }),
           ...(fItem.fieldType === 'text'
             ? { prefillValue: normalizeFieldPrefillValue(fItem.prefillValue) }
             : {}),
@@ -2897,6 +2902,18 @@ export function SignEnvelopeDetailPage() {
               }}
             />
           ) : null}
+
+          <FieldValidationEditor
+            fieldType={selectedField.fieldType}
+            validation={selectedField.validation}
+            onChangeValidation={(nextValidation) => {
+              updateDraftFields((prev) =>
+                prev.map((item) =>
+                  item.localId === selectedField.localId ? { ...item, validation: nextValidation } : item,
+                ),
+              );
+            }}
+          />
 
           <FieldLogicEditor
             field={{

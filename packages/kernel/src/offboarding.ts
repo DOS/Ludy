@@ -242,6 +242,10 @@ export const EXPORT_TABLES = {
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
   'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
+  // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log (omitting signature hash).
+  'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
+  'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
+  'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
