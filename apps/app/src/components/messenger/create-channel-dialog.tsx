@@ -67,7 +67,7 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent closeLabel={t('cancel')}>
         <div data-testid="messenger-create-channel-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>

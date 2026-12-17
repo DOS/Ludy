@@ -70,7 +70,7 @@ export function StartDmDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent closeLabel={t('close')}>
         <div data-testid="messenger-start-dm-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
