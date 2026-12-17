@@ -113,11 +113,11 @@ describe('Workspace Shell', () => {
     expect(shell.openExternal).toHaveBeenCalledWith('https://google.com');
 
     // Window open internal
-    const openRes1 = getWorkspaceWindow()?.webContents?.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
+    const openRes1 = (getWorkspaceWindow()?.webContents as any)?.invokeWindowOpen({ url: 'https://app.ludy.vn/test' });
     expect(openRes1).toEqual({ action: 'allow', overrideBrowserWindowOptions: expect.anything() });
 
     // Window open external
-    const openRes2 = getWorkspaceWindow()?.webContents?.invokeWindowOpen({ url: 'https://google.com' });
+    const openRes2 = (getWorkspaceWindow()?.webContents as any)?.invokeWindowOpen({ url: 'https://google.com' });
     expect(openRes2).toEqual({ action: 'deny' });
   });
 
