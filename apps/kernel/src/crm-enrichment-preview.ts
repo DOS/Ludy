@@ -263,9 +263,17 @@ export async function runCrmEnrichmentPreview({
       });
       aiSignatureState = sigRes.ai;
       const existingKeys = new Set(items.map((item) => `${item.partyId}:${item.field}`));
+      const existingTaxCodes = new Set(
+        items.filter((item) => item.field === 'tax_code').map((item) => item.proposedValue.trim()),
+      );
       for (const candidate of sigRes.items) {
         const key = `${candidate.partyId}:${candidate.field}`;
         if (existingKeys.has(key)) continue;
+        if (candidate.field === 'tax_code') {
+          const val = candidate.proposedValue.trim();
+          if (existingTaxCodes.has(val)) continue;
+          existingTaxCodes.add(val);
+        }
         existingKeys.add(key);
         items.push(candidate);
         aiSignatureApplied = true;

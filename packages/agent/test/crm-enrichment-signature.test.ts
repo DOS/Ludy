@@ -119,7 +119,7 @@ const BASE_INPUT: EnrichmentSignatureExtractInput = {
           id: 'b1',
           sourceKind: 'booking',
           label: 'Lịch hẹn tư vấn',
-          text: 'Chức danh: Giám đốc Điều hành\nSĐT: 0900000002',
+          text: 'Chức danh: Giám đốc Điều hành\nSĐT: 0900000001',
         },
       ],
     },
@@ -250,7 +250,7 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
           {
             partyId: PARTY_B,
             email: null,
-            phone: '0900000002',
+            phone: '0900000001',
             companyName: null,
             jobTitle: 'Giám đốc Điều hành',
             taxCode: null,

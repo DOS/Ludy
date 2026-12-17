@@ -66,12 +66,7 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $3)",
       [orgId, dmMember, owner],
     );
-    await execute(
-      { orgId, owner, member, dmMember, viewer },
-      'crm.pipeline.setup',
-      {},
-      owner,
-    );
+    await execute({ orgId, owner }, 'crm.pipeline.setup', {}, owner);
     return { orgId, owner, member, dmMember, viewer };
   }
 
@@ -513,5 +508,13 @@ suite('crm.enrichment first-party signature/quote/booking extractor (#9547)', ()
       sourceChars: 420,
       candidatesCount: 3,
     });
+
+    // Two contacts sharing the same unseen MST in one preview batch never emit colliding tax_code candidates.
+    const coContact1 = await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'person', name: 'Contact Mst 1' });
+    const coContact2 = await execute<{ partyId: string }>(o, 'kernel.party.create', { kind: 'person', name: 'Contact Mst 2' });
+    await insertQuote(o, { partyId: coContact1.partyId, number: 'BG-MST-1', buyerTaxCode: '0312345699' });
+    await insertQuote(o, { partyId: coContact2.partyId, number: 'BG-MST-2', buyerTaxCode: '0312345699' });
+    const batchPrev = await preview(o, { kind: 'person' }, o.owner);
+    expect(batchPrev.items.filter((i) => i.field === 'tax_code' && i.proposedValue === '0312345699')).toHaveLength(1);
   });
 });

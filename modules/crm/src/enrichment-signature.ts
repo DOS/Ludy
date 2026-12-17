@@ -449,7 +449,10 @@ export function stripEmailQuotedTail(plainText: string): string {
   }
   const kept = cutIndex >= 0 ? lines.slice(0, cutIndex) : lines;
   return kept
-    .filter((line) => !line.trim().startsWith('>'))
+    .filter((line) => {
+      const t = line.trim();
+      return t.startsWith('>>>') || !t.startsWith('>');
+    })
     .join('\n')
     .trim();
 }

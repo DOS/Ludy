@@ -33473,6 +33473,7 @@ export const vi = {
       COMPANY_NOT_FOUND: 'Không tìm thấy công ty đích trong tổ chức',
       DUPLICATE_ENRICHMENT_FIELD: 'Mỗi trường dữ liệu chỉ được cập nhật một lần trong cùng đợt làm giàu',
       INVALID_COMPANY_ID: 'Mã công ty không hợp lệ',
+      INVALID_COMPANY_NAME: 'Tên công ty không hợp lệ',
       INVALID_COMPANY_TARGET: 'Chỉ có thể gán công ty cho hồ sơ người liên hệ',
       INVALID_PARTY_KIND: 'Chỉ tra cứu website công khai cho hồ sơ công ty',
       NO_ACTIVE_HYGIENE_RISK: 'Liên hệ này hiện không còn cảnh báo email lỗi hoặc mã số thuế cần xử lý.',

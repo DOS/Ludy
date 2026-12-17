@@ -146,6 +146,7 @@ function mapExtractedToCandidates(
       });
     }
     if (item.fields.taxCode && item.citations.taxCode && !takenTaxSet.has(item.fields.taxCode)) {
+      takenTaxSet.add(item.fields.taxCode);
       addField({
         field: 'tax_code',
         source: item.citations.taxCode.sourceKind,

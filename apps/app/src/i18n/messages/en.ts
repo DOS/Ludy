@@ -33449,6 +33449,7 @@ export const en = {
       COMPANY_NOT_FOUND: 'Target company was not found in this organization.',
       DUPLICATE_ENRICHMENT_FIELD: 'Each property can only be updated once in the same enrichment batch.',
       INVALID_COMPANY_ID: 'Not a valid company ID.',
+      INVALID_COMPANY_NAME: 'Not a valid company name.',
       INVALID_COMPANY_TARGET: 'Only person contacts can be linked to a company.',
       INVALID_PARTY_KIND: 'Public website lookup is only available for company records.',
       NO_ACTIVE_HYGIENE_RISK: 'This contact no longer has an active bounced-email or tax-code risk warning.',

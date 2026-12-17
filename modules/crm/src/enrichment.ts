@@ -773,6 +773,12 @@ async function computePreviewBatch(
     const seenFields = new Set<EnrichmentField>();
     const pushCandidate = (candidate: Omit<CrmEnrichmentCandidate, 'id' | 'partyId' | 'partyKind' | 'partyName' | 'partyVersion' | 'currentValue' | 'isHumanVerified' | 'tainted'>) => {
       if (seenFields.has(candidate.field)) return;
+      if (candidate.field === 'tax_code') {
+        const normTax = normalizeTaxCode(candidate.proposedValue);
+        if (!normTax || takenTaxCodes.has(normTax)) return;
+        // Reserve emitted MST across the preview batch so batch apply never hits party_tax_code_uq.
+        takenTaxCodes.add(normTax);
+      }
       seenFields.add(candidate.field);
       items.push({
         id: `${party.id}:${candidate.field}:${candidate.source}`,
@@ -947,10 +953,6 @@ async function computePreviewBatch(
 
     for (const draft of signatureDrafts) {
       if (draft.field === 'email' && suppressedEmails.has(draft.proposedValue.trim().toLowerCase())) continue;
-      if (draft.field === 'tax_code' && party.kind === 'person') {
-        // Guard against misclassifying already-known org tax code as person's own MST if taken.
-        if (takenTaxCodes.has(draft.proposedValue)) continue;
-      }
       pushCandidate({
         field: draft.field,
         source: draft.source,
