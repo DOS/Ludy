@@ -107,7 +107,7 @@ export function CvIntakePanel({
           </div>
           <p className="mt-1 text-xs text-muted-foreground">{t('cvExtract.subtitle')}</p>
         </div>
-        <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={handleClose}>
+        <Button variant="ghost" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={handleClose}>
           {t('close')}
         </Button>
       </div>
@@ -166,7 +166,7 @@ export function CvIntakePanel({
         >
           {extract.isPending ? t('cvExtract.extracting') : t('cvExtract.extractButton')}
         </Button>
-        <Button variant="ghost" className="max-md:min-h-11" onClick={handleClose}>
+        <Button variant="ghost" className="max-md:min-h-11 max-md:min-w-11" onClick={handleClose}>
           {t('cancel')}
         </Button>
       </div>

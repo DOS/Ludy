@@ -265,8 +265,10 @@ export function VyDrawerBody({
                        key={chip.id}
                        to={chip.to}
                        params={{ slug }}
+                       {...(chip.search ? { search: chip.search as never } : {})}
                        onClick={onClose}
-                       className={buttonVariants({ variant: 'outline', size: 'xs' })}
+                       data-testid={`vy-drawer-chip-${chip.id}`}
+                       className={cn(buttonVariants({ variant: 'outline', size: 'xs' }), PHONE_TARGET)}
                      >
                        {tv(chip.id)}
                      </Link>

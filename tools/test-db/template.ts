@@ -208,8 +208,8 @@ async function cloneInto(root: pg.ClientBase, target: string, template: string, 
 export interface WrapOptions {
   // The repository's migrations directory: only a call for it can take the template.
   dir: string;
-  // The template's name, or undefined when the globalSetup turned the template off. It is built on the first clone, so
-  // a file that migrates for real before any clone still starts from a cluster no migration has touched (#9386 review).
+  // The template's name, or undefined when the globalSetup turned the template off. It is built on the first clone (in
+  // the `db` project, under the cluster lock); the files that migrate for real run after it, in `db-serial`.
   template: string | undefined;
   contextTokenKey: string | undefined;
   // LUDY_TEST_ADMIN_URL: the server and the maintenance database the clone is made from.
@@ -282,3 +282,23 @@ export function wrapMigrate(mod: MigrateModule, opts: WrapOptions): typeof realM
     return (await mod.readMigrations(options.dir)).map((f) => f.name);
   };
 }
+
+// The cluster-wide lock of the database tests (#9386): the `db` project runs two files at once, and the writes they share
+// the cluster for (a migration, which creates and grants roles, builds the template and clones it, and a role password)
+// run under one session-level advisory lock taken on the maintenance database, so two of them never update the same role
+// at once ("tuple concurrently updated") or build the template twice. Closing the lock's session releases it, whatever
+// happens in `fn`. Without a server to lock on, `fn` runs as is.
+export const CLUSTER_LOCK = 'ludy_test_cluster';
+
+export async function withClusterLock<T>(rootUrl: string | undefined, fn: () => Promise<T>): Promise<T> {
+  if (rootUrl === undefined) return fn();
+  const lock = new pg.Client({ connectionString: rootUrl, application_name: 'ludy-test-cluster-lock' });
+  await lock.connect();
+  try {
+    await lock.query('SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))', [CLUSTER_LOCK]);
+    return await fn();
+  } finally {
+    await lock.end().catch(() => {});
+  }
+}
+

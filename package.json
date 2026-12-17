@@ -18,7 +18,7 @@
     "knip": "knip --no-progress",
     "depcruise": "depcruise --config .dependency-cruiser.mjs --output-type err-long apps packages modules e2e",
     "test": "node tools/local-guard.mjs test vitest run --project unit --",
-    "test:db": "node tools/local-guard.mjs test:db vitest run --project db --",
+    "test:db": "node tools/local-guard.mjs test:db vitest run --project db --project db-serial --",
     "test:e2e": "node tools/local-guard.mjs test:e2e pnpm --filter @ludy/e2e test --",
     "ai:conformance": "vitest run --project ai conformance",
     "mcp:conformance": "node tools/mcp-conformance/cli.mjs",
