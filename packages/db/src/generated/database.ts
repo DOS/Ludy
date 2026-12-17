@@ -48,6 +48,8 @@ export interface LudyCrmSchema {
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
+  'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
+  'ludy_crm.enrichment_schedule': CrmEnrichmentScheduleTable;
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
@@ -1148,6 +1150,42 @@ export interface CrmDealTable {
   referred_by_party_id: string | null;
   referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
   referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.enrichment_run */
+export interface CrmEnrichmentRunTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  trigger_kind: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  requested_limit: ColumnType<number, number | undefined, NotGranted>;
+  include_mst: ColumnType<boolean, boolean | undefined, NotGranted>;
+  include_website: ColumnType<boolean, boolean | undefined, NotGranted>;
+  scanned_count: Generated<number>;
+  mst_hit_count: Generated<number>;
+  website_hit_count: Generated<number>;
+  logo_hit_count: Generated<number>;
+  suggestion_count: Generated<number>;
+  error_count: Generated<number>;
+  stop_reason: string | null;
+  results: ColumnType<unknown, string | undefined, string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.enrichment_schedule */
+export interface CrmEnrichmentScheduleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  cadence: Generated<string>;
+  next_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_id: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.event_type */

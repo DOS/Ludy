@@ -57,7 +57,7 @@ import {
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
+export const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const EMAIL_MAX_LENGTH = 254;
 const ADDRESS_MAX_LENGTH = 500;
@@ -96,7 +96,7 @@ function normalizePhoneValue(raw: string): string | null {
   return value;
 }
 
-function normalizeAddressValue(raw: string): string | null {
+export function normalizeAddressValue(raw: string): string | null {
   if (/\p{Cc}/u.test(raw.replace(/[\r\n\t]/g, ' '))) return null;
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   if (!cleaned || cleaned.length > ADDRESS_MAX_LENGTH) return null;
@@ -113,7 +113,7 @@ function domainOfWebsite(website: string | null): string | null {
   }
 }
 
-function truncateSourceLabel(raw: string): string {
+export function truncateSourceLabel(raw: string): string {
   const cleaned = cleanOneLine(raw, ENRICHMENT_SOURCE_LABEL_MAX);
   return cleaned ?? '';
 }
