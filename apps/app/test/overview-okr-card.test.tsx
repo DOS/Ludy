@@ -435,7 +435,7 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
     expect(html).toContain('data-testid="overview-okr-card"');
     expect(html).toContain('Mục tiêu &amp; Check-in tuần này');
     expect(html).toContain('href="/acme-vn/projects?tab=goals"');
-    expect(html).toContain('>7 ngày chưa cập nhật');
+    expect(html).toContain('&gt;7 ngày chưa cập nhật');
     expect(html).toContain(`data-testid="overview-okr-stale-${krStaleId}"`);
     expect(html).toContain(`data-testid="overview-okr-health-${krStaleId}"`);
     expect(html).toContain('Chậm tiến độ');
@@ -752,5 +752,64 @@ describe('Wave 24 Slice 3: OverviewOkrCard & ProjectGoalCheckinDialog (#9478)', 
       'Ghi chú đang nhập cho B',
     );
     expect(container.querySelector(`[data-testid="overview-okr-stale-${goalA.id}"]`)).toBeNull();
+  });
+
+  it('ignores unloaded/disabled goal list cache entries and patches filtered goal list queries on check-in', async () => {
+    const goalId = '00000000-0000-4000-8000-000000000071';
+    const initialGoal = makeGoal({ id: goalId, title: 'Filtered Goal', health: 'at_risk', staleCheckin: true });
+    const updatedGoal: ProjectGoalView = {
+      ...initialGoal,
+      health: 'on_track',
+      staleCheckin: false,
+      lastCheckinNote: 'Cập nhật lọc theo quý',
+    };
+    const filteredKey = ['projects', 'goal', 'list', { includeArchived: false, includeHrOptions: true, quarter: '2027-Q2' }];
+    state.client.setQueryData(filteredKey, {
+      goalsEnabled: true,
+      canToggleGoals: true,
+      canCreateGoals: true,
+      hrAvailable: false,
+      hrOkrOptions: [],
+      goals: [initialGoal],
+    } satisfies ProjectGoalListResult);
+    // Simulate disabled/unloaded overviewGoalsKey existing in QueryCache with data === undefined
+    state.client.getQueryCache().build(state.client, { queryKey: GOAL_LIST_KEY });
+    state.queryHandlers.set('projects.goal.checkins', async () => ({ goalId, checkins: [] }));
+    state.mutationHandlers.set('projects.goal.checkin', async () => ({ goalId, goal: updatedGoal }));
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    let latestGoal = initialGoal;
+
+    await act(async () => {
+      root.render(
+        wrap(
+          'vi',
+          <ProjectGoalCheckinDialog
+            goal={latestGoal}
+            orgSlug="org-a"
+            onClose={() => undefined}
+            onGoalUpdated={(next) => {
+              latestGoal = next;
+            }}
+          />,
+        ),
+      );
+    });
+    await flushMicrotasks();
+
+    const form = container.querySelector('[data-testid="project-goal-checkin-dialog"] form');
+    await act(async () => {
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flushMicrotasks();
+
+    expect(latestGoal.health).toBe('on_track');
+    const cachedFiltered = state.client.getQueryData<ProjectGoalListResult>(filteredKey);
+    expect(cachedFiltered?.goals[0]?.health).toBe('on_track');
+    expect(cachedFiltered?.goals[0]?.staleCheckin).toBe(false);
   });
 });

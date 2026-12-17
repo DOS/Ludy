@@ -55,11 +55,11 @@ import {
   invalidateQueriesWithOptimisticGuard,
 } from '../lib/cache-epoch.ts';
 import {
-  findQueryCacheEntry,
   isSameOrgContext,
   isSameQueryCacheEntry,
   readLiveOrgSlug,
   wasObservedCacheCleared,
+  type ObservedQueryEntry,
 } from '../lib/notes-cache-guard.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
@@ -465,6 +465,16 @@ async function invalidateGoalQueries(): Promise<void> {
   ]);
 }
 
+function collectLoadedGoalListEntries(): ObservedQueryEntry[] {
+  if (typeof queryClient.getQueryCache !== 'function') return [];
+  const prefix = orpc.projects.goal.list.key();
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: prefix })
+    .filter((entry) => isSameQueryCacheEntry(queryClient, entry.queryKey, entry))
+    .map((entry) => ({ key: entry.queryKey, entry }));
+}
+
 function patchGoalInListCache(key: QueryKey, updatedGoal: ProjectGoalView, observedEntry: unknown): void {
   if (!observedEntry || !isSameQueryCacheEntry(queryClient, key, observedEntry)) return;
   queryClient.setQueryData<ProjectGoalListResult>(key, (prev) => {
@@ -544,36 +554,17 @@ function ProjectGoalCheckinDialogBody({
       : {}),
   });
 
-  const overviewGoalsKey = orpc.projects.goal.list.queryOptions({
-    input: { includeArchived: false, includeHrOptions: false },
-  }).queryKey;
-  const panelGoalsKey = orpc.projects.goal.list.queryOptions({
-    input: { includeArchived: false, includeHrOptions: true },
-  }).queryKey;
-
   const submitCheckin = useMutation(
     orpc.projects.goal.checkin.mutationOptions({
-      onMutate: () => {
-        const originOrg = activeSlugRef.current;
-        const originEpoch = getCacheEpoch(queryClient);
-        return {
-          originOrg,
-          originEpoch,
-          observedOverviewEntry: findQueryCacheEntry(queryClient, overviewGoalsKey),
-          observedPanelEntry: findQueryCacheEntry(queryClient, panelGoalsKey),
-        };
-      },
+      onMutate: () => ({
+        originOrg: activeSlugRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+        observedEntries: collectLoadedGoalListEntries(),
+      }),
       onSuccess: async (res, _vars, context) => {
         const originOrg = context?.originOrg ?? '';
         const originEpoch = context?.originEpoch ?? getCacheEpoch(queryClient);
-        const observed = [
-          ...(context?.observedOverviewEntry
-            ? [{ key: overviewGoalsKey, entry: context.observedOverviewEntry }]
-            : []),
-          ...(context?.observedPanelEntry
-            ? [{ key: panelGoalsKey, entry: context.observedPanelEntry }]
-            : []),
-        ];
+        const observed = context?.observedEntries ?? [];
         if (
           getCacheEpoch(queryClient) !== originEpoch ||
           (originOrg && !isSameOrgContext(originOrg, activeSlugRef)) ||
@@ -581,8 +572,9 @@ function ProjectGoalCheckinDialogBody({
         ) {
           return;
         }
-        patchGoalInListCache(overviewGoalsKey, res.goal, context?.observedOverviewEntry ?? null);
-        patchGoalInListCache(panelGoalsKey, res.goal, context?.observedPanelEntry ?? null);
+        for (const { key, entry } of observed) {
+          patchGoalInListCache(key, res.goal, entry);
+        }
         if (mountedRef.current) {
           setCheckinHealth(res.goal.health);
           setCheckinCurrentValue(res.goal.currentValue ?? '');
