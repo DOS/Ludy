@@ -828,11 +828,33 @@ describe('Mobile Meetings Slice 3i safety guards, concurrency, and cache updates
       positions: [{ id: POS_2, title: 'Trưởng nhóm' }],
     });
 
+    const titleOnlyItem: MeetingActionItem = { ...multiSeatItem, title: 'Đổi tiêu đề' };
     const sigBefore = actionItemAssigneeSignature(multiSeatItem);
-    const sigTitleOnly = actionItemAssigneeSignature({ ...multiSeatItem, title: 'Đổi tiêu đề' });
+    const sigTitleOnly = actionItemAssigneeSignature(titleOnlyItem);
     const sigWhoEdited = actionItemAssigneeSignature(editedWhoItem);
     expect(sigTitleOnly).toBe(sigBefore);
     expect(sigWhoEdited).not.toBe(sigBefore);
+
+    expect(
+      buildActionItemEditPayload({
+        itemId: ITEM_1,
+        baseline: {
+          title: 'Gửi hợp đồng',
+          who: 'Lan',
+          whoUserId: USER_2.toUpperCase(),
+          when: '',
+          whenDate: null,
+          basedOn: '2026-12-16T08:00:00.000Z',
+        },
+        draft: {
+          title: 'Gửi hợp đồng',
+          who: 'Lan',
+          whoUserId: USER_2,
+          when: '',
+          whenDate: '',
+        },
+      }),
+    ).toEqual({ ok: true, payload: null });
 
     const stateMulti = resolveActionItemAcceptState(multiSeatItem, { role: 'member', chartPositions });
     expect(
@@ -869,17 +891,12 @@ describe('Mobile Meetings Slice 3i safety guards, concurrency, and cache updates
       }),
     ).toBe(POS_2);
 
+    const sampleMembers: OrgMemberSummary[] = [
+      { userId: USER_1, email: 'an@example.com', displayName: 'Nguyễn An', role: 'member' },
+      { userId: USER_2, email: 'lan@example.com', displayName: null, role: 'member' },
+    ];
     expect(attendeeOptionIds([USER_2, USER_1], USER_1, USER_3)).toEqual([USER_1, USER_2, USER_3]);
-    expect(
-      formatMemberDisplayLabel(
-        [
-          { userId: USER_1, email: 'an@example.com', displayName: 'Nguyễn An', role: 'member' },
-          { userId: USER_2, email: 'lan@example.com', displayName: null, role: 'member' },
-        ],
-        USER_2,
-        'Thành viên',
-      ),
-    ).toBe('lan@example.com');
+    expect(formatMemberDisplayLabel(sampleMembers, USER_2, 'Thành viên')).toBe('lan@example.com');
     expect(formatMemberDisplayLabel([], USER_3, 'Thành viên')).toBe('Thành viên');
   });
 

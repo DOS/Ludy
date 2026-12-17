@@ -135,7 +135,7 @@ interface MeetingDetailScreenProps {
 }
 
 type ActionItemEditSubmitOutcome =
-  | { ok: true; assigneeChanged: boolean }
+  | { ok: true }
   | { ok: false; conflict: boolean; lockedOut: boolean; message: string };
 
 function ActionItemCard(props: {
@@ -344,9 +344,6 @@ function ActionItemCard(props: {
         setEditLockedOut(outcome.lockedOut);
         setEditErrorText(outcome.message);
         return;
-      }
-      if (outcome.assigneeChanged) {
-        setSelectedSeatId(null);
       }
       setEditConflict(false);
       setEditLockedOut(false);
@@ -2115,12 +2112,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       };
     }
 
-    const built = buildActionItemEditPayload({ itemId: item.id, baseline, draft });
-    const assigneeChanged =
-      built.ok &&
-      built.payload !== null &&
-      (built.payload.who !== undefined || built.payload.whoUserId !== undefined);
-
     if (!outcome.value.unchanged) {
       setItemFeedback((prev) => ({
         ...prev,
@@ -2133,7 +2124,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       ]);
     }
 
-    return { ok: true, assigneeChanged };
+    return { ok: true };
   }
 
   async function handleReloadLatestActionItems(): Promise<MeetingResults | null> {

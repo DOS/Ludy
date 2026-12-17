@@ -68,7 +68,6 @@ export type ActionItemCreated = Awaited<ReturnType<LudyClient['meetings']['actio
 export type ActionItemEditInput = Parameters<LudyClient['meetings']['actionItems']['edit']>[0];
 export type ActionItemEdited = Awaited<ReturnType<LudyClient['meetings']['actionItems']['edit']>>;
 export type ActionItemDeleted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['delete']>>;
-export type MeetingRenameInput = Parameters<LudyClient['meetings']['rename']>[0];
 export type MeetingRenamed = Awaited<ReturnType<LudyClient['meetings']['rename']>>;
 export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
@@ -2589,11 +2588,12 @@ export function buildActionItemEditPayload(input: {
 
   const baseWhoUserId = input.baseline.whoUserId ?? null;
   const baseWhenDate = input.baseline.whenDate ?? null;
+  const whoUserIdChanged = (nextWhoUserId?.toLowerCase() ?? null) !== (baseWhoUserId?.toLowerCase() ?? null);
 
   const changed =
     nextTitle !== input.baseline.title ||
     nextWho !== input.baseline.who ||
-    nextWhoUserId !== baseWhoUserId ||
+    whoUserIdChanged ||
     nextWhen !== input.baseline.when ||
     nextWhenDate !== baseWhenDate;
 
@@ -2607,7 +2607,7 @@ export function buildActionItemEditPayload(input: {
       itemId: input.itemId,
       ...(nextTitle !== input.baseline.title ? { title: nextTitle } : {}),
       ...(nextWho !== input.baseline.who ? { who: nextWho } : {}),
-      ...(nextWhoUserId !== baseWhoUserId ? { whoUserId: nextWhoUserId } : {}),
+      ...(whoUserIdChanged ? { whoUserId: nextWhoUserId } : {}),
       ...(nextWhen !== input.baseline.when ? { when: nextWhen } : {}),
       ...(nextWhenDate !== baseWhenDate ? { whenDate: nextWhenDate } : {}),
       ...(input.baseline.basedOn === undefined ? {} : { basedOn: input.baseline.basedOn }),
