@@ -16,6 +16,11 @@ import {
   zProjectTaskCustomFieldValue,
   type ProjectBulkCustomFieldUpdateItem,
 } from './projects-custom-fields.ts';
+import {
+  zProjectMetaField,
+  zProjectMetaFieldRollup,
+  zProjectMetaFieldValue,
+} from './projects-meta-fields.ts';
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalStatus } from './projects-goals.ts';
@@ -576,6 +581,7 @@ export const zProjectSummary = z.object({
   doneTaskCount: z.number().int().nonnegative(),
   canManage: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -606,6 +612,8 @@ export const zProjectDetail = z.object({
   canManage: z.boolean(),
   canWrite: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
+  metaFields: z.array(zProjectMetaField).optional(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -734,6 +742,9 @@ export const zProjectListResult = z.object({
   projects: z.array(zProjectSummary),
   canWrite: z.boolean(),
   goalsEnabled: z.boolean().optional(),
+  metaFields: z.array(zProjectMetaField).optional(),
+  // Aggregated strictly over the returned caller-visible projects page (`limit <= 200`).
+  metaFieldRollups: z.array(zProjectMetaFieldRollup).optional(),
   truncated: z.boolean(),
   nextCursor: zId.nullable().optional(),
 });
@@ -3366,6 +3377,7 @@ export const zProjectPortfolioItem = z.object({
   completionPct: z.number().int().min(0).max(100),
   milestones: z.array(zProjectPortfolioMilestone),
   budgetSummary: zProjectBudgetSummary.nullable(),
+  metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   updatedAt: z.string(),
@@ -3399,6 +3411,9 @@ export const zProjectPortfolioOverviewResult = z.object({
   owners: z.array(zProjectPortfolioOwnerOption),
   workload: z.array(zProjectPortfolioOwnerWorkload),
   totals: zProjectPortfolioOverviewTotals,
+  metaFields: z.array(zProjectMetaField).optional(),
+  // Aggregated strictly over the loaded caller-visible portfolio slice (`limit <= 200`).
+  metaFieldRollups: z.array(zProjectMetaFieldRollup).optional(),
   canWrite: z.boolean(),
   truncated: z.boolean(),
 });
@@ -3484,6 +3499,8 @@ export const zProjectPortfolioExecutiveBriefResult = z.object({
 });
 export type ProjectPortfolioExecutiveBriefResult = z.infer<typeof zProjectPortfolioExecutiveBriefResult>;
 
+export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-custom-fields.ts';
+export * from './projects-meta-fields.ts';

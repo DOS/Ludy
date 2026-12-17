@@ -185,10 +185,10 @@ function TemplateEditor({
         <p className="text-xs text-muted-foreground">{t('contentHint', { token: '{month}' })}</p>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button className={PHONE_TARGET} loading={save.isPending} disabled={problems.size > 0 || save.isPending} onClick={() => save.mutate()} data-testid="hr-bank-save">
+        <Button className={`${PHONE_TARGET} max-md:min-w-11`} loading={save.isPending} disabled={problems.size > 0 || save.isPending} onClick={() => save.mutate()} data-testid="hr-bank-save">
           {t('save')}
         </Button>
-        <Button variant="ghost" className={PHONE_TARGET} onClick={onClose}>
+        <Button variant="ghost" className={`${PHONE_TARGET} max-md:min-w-11`} onClick={onClose}>
           {t('cancel')}
         </Button>
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}

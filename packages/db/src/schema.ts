@@ -3120,6 +3120,9 @@ export const PROJECT_CUSTOM_FIELD_TYPES = [
 ] as const;
 export type ProjectCustomFieldType = (typeof PROJECT_CUSTOM_FIELD_TYPES)[number];
 
+export const PROJECT_META_FIELD_TYPES = ['text', 'number', 'money', 'date', 'select'] as const;
+export type ProjectMetaFieldType = (typeof PROJECT_META_FIELD_TYPES)[number];
+
 export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
 export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
 
@@ -3134,6 +3137,13 @@ export type ProjectsProjectCustomFieldTable = Refine<
   G.ProjectsProjectCustomFieldTable,
   {
     field_type: ColumnType<ProjectCustomFieldType, ProjectCustomFieldType, G.NotGranted>;
+  }
+>;
+
+export type ProjectsProjectMetaFieldTable = Refine<
+  G.ProjectsProjectMetaFieldTable,
+  {
+    field_type: ColumnType<ProjectMetaFieldType, ProjectMetaFieldType, G.NotGranted>;
   }
 >;
 
@@ -3793,6 +3803,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;
@@ -3807,6 +3818,8 @@ type Refined = Tables<{
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
+  'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
+  'ludy_projects.project_meta_field_value': G.ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;

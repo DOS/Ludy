@@ -104,7 +104,7 @@ function invalidValue(message: string): DomainError {
   return new DomainError('CUSTOM_FIELD_VALUE_INVALID', 422, message);
 }
 
-function isUniqueViolation(error: unknown): boolean {
+export function isUniqueViolation(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: string }).code === '23505';
 }
 
@@ -112,7 +112,7 @@ function escapeSqlLike(value: string): string {
   return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
-function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
+export function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
   if (raw === null || raw === undefined) return null;
   const arr = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
   if (!Array.isArray(arr)) return null;
@@ -126,13 +126,13 @@ function parseOptions(raw: unknown): ProjectCustomFieldOption[] | null {
   });
 }
 
-function formatDateCol(val: Date | string | null): string | null {
+export function formatDateCol(val: Date | string | null): string | null {
   if (val === null || val === undefined) return null;
   if (typeof val === 'string') return val.slice(0, 10);
   return val.toISOString().slice(0, 10);
 }
 
-function formatDecimalCol(val: string | null): string | null {
+export function formatDecimalCol(val: string | null): string | null {
   if (val === null || val === undefined) return null;
   return toMoney(money(val));
 }
@@ -171,7 +171,7 @@ function toTaskValueView(row: FieldValueJoinedRow): ProjectTaskCustomFieldValue 
   };
 }
 
-function slugifyFieldKey(name: string): string {
+export function slugifyFieldKey(name: string): string {
   const ascii = name
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -186,7 +186,7 @@ function slugifyFieldKey(name: string): string {
   return base.slice(0, 32);
 }
 
-function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, now: Date): string {
+export function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, now: Date): string {
   if (!takenKeys.has(baseKey.toLowerCase()) && PROJECT_CUSTOM_FIELD_KEY_PATTERN.test(baseKey)) {
     return baseKey;
   }
@@ -200,7 +200,10 @@ function pickUniqueActiveKey(baseKey: string, takenKeys: ReadonlySet<string>, no
   return `cf_${now.getTime().toString(36).slice(-8)}`;
 }
 
-function validateNormalizedOptions(options: readonly ProjectCustomFieldOption[]): ProjectCustomFieldOption[] {
+export function validateNormalizedOptions(
+  options: readonly ProjectCustomFieldOption[],
+  onInvalid: (message: string) => DomainError = invalidValue,
+): ProjectCustomFieldOption[] {
   const normalized = options.map((opt) => ({
     key: opt.key.trim().toLowerCase(),
     label: opt.label.trim(),
@@ -208,25 +211,28 @@ function validateNormalizedOptions(options: readonly ProjectCustomFieldOption[])
   }));
   const seenKeys = new Set<string>();
   for (const opt of normalized) {
-    if (!opt.label) throw invalidValue('Nhãn lựa chọn không được để trống');
-    if (seenKeys.has(opt.key)) throw invalidValue('Mã lựa chọn bị trùng trong cùng một trường');
+    if (!opt.label) throw onInvalid('Nhãn lựa chọn không được để trống');
+    if (seenKeys.has(opt.key)) throw onInvalid('Mã lựa chọn bị trùng trong cùng một trường');
     seenKeys.add(opt.key);
   }
   const bytes = new TextEncoder().encode(JSON.stringify(normalized)).length;
   if (bytes > PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES) {
-    throw invalidValue('Danh sách lựa chọn vượt quá giới hạn dung lượng cho phép');
+    throw onInvalid('Danh sách lựa chọn vượt quá giới hạn dung lượng cho phép');
   }
   return normalized;
 }
 
-function normalizeDecimalString(raw: string): string {
+export function normalizeDecimalString(
+  raw: string,
+  onInvalid: (message: string) => DomainError = invalidValue,
+): string {
   const trimmed = raw.trim();
   if (!PROJECT_CUSTOM_FIELD_DECIMAL_PATTERN.test(trimmed)) {
-    throw invalidValue('Giá trị số hoặc tiền phải là chuỗi thập phân hợp lệ');
+    throw onInvalid('Giá trị số hoặc tiền phải là chuỗi thập phân hợp lệ');
   }
   const parsed = money(trimmed);
   if (!parsed.isFinite() || parsed.abs().gte(MAX_DECIMAL_ABS)) {
-    throw invalidValue('Giá trị vượt quá giới hạn cho phép');
+    throw onInvalid('Giá trị vượt quá giới hạn cho phép');
   }
   return toMoney(parsed);
 }

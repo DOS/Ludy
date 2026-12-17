@@ -1,3 +1,4 @@
+import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
@@ -1277,6 +1278,9 @@ export const financeContractParts = {
   // "Ask the books in plain words" (#5181): a question typed in words, or a report picked on the card; the answer is a card with every figure from an existing read, run as the asking member.
   financeAskBooks: {
     ask: oc.input(zFinanceAskBooksInput).output(zAskBooksAnswer),
+  },
+  financeBooksHealth: {
+    summary: oc.input(zFinanceBooksHealthInput).output(zFinanceBooksHealthResult),
   },
   financeOverview: {
     get: oc.input(zFinanceOverviewInput).output(zFinanceOverview),

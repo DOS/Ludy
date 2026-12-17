@@ -421,6 +421,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_proposal': ProjectsProjectAutomationProposalTable;
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
+  'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': ProjectsProjectCommsBookmarkTable;
@@ -438,6 +439,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
+  'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
+  'ludy_projects.project_meta_field_value': ProjectsProjectMetaFieldValueTable;
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_task': ProjectsProjectTaskTable;
@@ -7367,6 +7370,21 @@ export interface ProjectsProjectAutomationRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_calendar_feed */
+export interface ProjectsProjectCalendarFeedTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  member_id: ColumnType<string, string, NotGranted>;
+  token_sha256: ColumnType<string, string, NotGranted>;
+  privacy_masked: Generated<boolean>;
+  include_milestones: Generated<boolean>;
+  include_tasks: Generated<boolean>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_column */
 export interface ProjectsProjectColumnTable {
   org_id: string;
@@ -7630,6 +7648,38 @@ export interface ProjectsProjectMemberTable {
   project_id: string;
   user_id: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_meta_field */
+export interface ProjectsProjectMetaFieldTable {
+  org_id: string;
+  id: Generated<string>;
+  key: string;
+  label: string;
+  field_type: string;
+  currency_code: string | null;
+  options_json: ColumnType<unknown, string | null | undefined, string | null>;
+  position: Generated<number>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_meta_field_value */
+export interface ProjectsProjectMetaFieldValueTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  field_id: string;
+  value_text: string | null;
+  value_number: string | null;
+  value_money: string | null;
+  value_currency: string | null;
+  value_date: string | null;
+  value_option: string | null;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_milestone */

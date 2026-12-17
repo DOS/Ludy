@@ -36,6 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
@@ -130,6 +134,10 @@ jobs:
           version: v0.39.1
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
           cache-binary: false
+          # BuildKit pulls the base images itself, so it gets the Docker Hub mirror too (#9467).
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Build the images (reads the layer cache)
         env:
@@ -227,6 +235,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Docker Hub refuses anonymous pulls from shared runner addresses (429, #9467): pull through a mirror.
+      - name: Pull Docker Hub images through a mirror
+        run: bash tools/ci/docker-hub-mirror.sh
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26'
@@ -307,9 +319,36 @@ jobs:
           path: /var/cache/apt/archives/*.deb
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ steps.playwright.outputs.version }}
 
-      # Fresh volumes on every run: the runner starts empty.
-      - name: Build and start the stack with the fake model
-        run: pnpm --filter @ludy/e2e stack:up:ai
+      # The same three images as the shards, from the same layer cache (#9387), which this job only reads: shard 1 of a push
+      # to dev or main is its one writer. The fake model's image is a pinned one (compose.ai.yml), built by no one, and the AI
+      # override changes no build, so the bake files are the shards' own.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          cache-binary: false
+
+      - name: Build the images (reads the layer cache)
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          files: |
+            docker-compose.yml
+            e2e/compose.e2e.yml
+          targets: ludy,ludy-extract,ludy-media
+          load: true
+          provenance: false
+          set: |
+            ludy.cache-from=type=gha,scope=e2e-ludy
+            ludy-extract.cache-from=type=gha,scope=e2e-ludy-extract
+            ludy-media.cache-from=type=gha,scope=e2e-ludy-media
+
+      # Fresh volumes on every run: the runner starts empty. `--no-build`: the images come from the step above.
+      - name: Start the stack with the fake model
+        run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml -f e2e/compose.ai.yml up -d --no-build
 
       - name: Playwright (AI specs)
         run: pnpm --filter @ludy/e2e test:ai

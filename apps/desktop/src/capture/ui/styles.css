@@ -887,6 +887,25 @@ h1[tabindex='-1']:focus-visible {
   flex: 1;
 }
 
+.title-input-row {
+  flex-wrap: wrap;
+}
+
+.title-input-row input[type='text'] {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.quick-title-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  min-width: 44px;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
 .success-box {
   padding: 10px 12px;
   border-radius: var(--radius-control);

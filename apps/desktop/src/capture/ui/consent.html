@@ -42,7 +42,10 @@
 
           <div>
             <label for="title-input">Tên cuộc họp</label>
-            <input id="title-input" name="title" type="text" required maxlength="200" placeholder="Ví dụ: Họp đồng bộ tuần" />
+            <div class="inline-row title-input-row">
+              <input id="title-input" name="title" type="text" required maxlength="200" placeholder="Ví dụ: Họp đồng bộ tuần" />
+              <button type="button" id="quick-title" class="quick-title-btn" aria-label="Điền nhanh theo giờ cho tên cuộc họp">Điền nhanh theo giờ</button>
+            </div>
           </div>
 
           <details class="template-disclosure" open>

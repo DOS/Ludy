@@ -279,6 +279,8 @@ export const AI_FEATURES = {
   // Vy's custom field schema advisor & smart empty-field auto-fill (#7606, Wave 15F Slice 3): <<< >>> fenced project/task context, strict typed validation, 100% deterministic AI-off fallback, read-only suggestions only.
   'projects.custom_fields_schema_suggest': 'projects',
   'projects.custom_fields_fill_suggest': 'projects',
+  // Vy's org-wide project meta field schema advisor (#9476, Wave 24 Slice 1): <<< >>> fenced workspace project context, strict typed validation, 100% deterministic VN SME fallback, read-only proposals only.
+  'projects.meta_fields_schema_suggest': 'projects',
   // Vy's async project comms thread digest & action-task extractor (#7719, Wave 15G Slice 3): <<< >>> fenced channel/thread/message context, deterministic AI-off fallback, human explicitly approves every suggested task.
   'projects.comms_thread_digest': 'projects',
   // Vy's async project comms decision note draft (#8340, Wave 17D Slice 2): <<< >>> fenced thread messages, deterministic AI-off fallback, human explicitly reviews and saves as note.

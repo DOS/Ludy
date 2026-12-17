@@ -191,6 +191,16 @@ import {
   projectIntakeFormUpdate,
 } from './intake-forms.ts';
 import {
+  newProjectCalendarFeedToken,
+  projectCalendarFeedCommands,
+  projectCalendarFeedGet,
+  projectCalendarFeedQueries,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
+} from './calendar-feed.ts';
+import {
   projectTimeDelete,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
@@ -368,6 +378,18 @@ import {
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
 } from './custom-fields.ts';
+import {
+  projectMetaFieldArchive,
+  projectMetaFieldCommands,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldQueries,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
+} from './meta-fields.ts';
 import { projectsCommands as baseProjectsCommands } from './projects.ts';
 import {
   projectColumnCreate,
@@ -580,6 +602,14 @@ export {
   projectTaskSetCustomField,
   type ProjectCustomFieldAiFillSource,
   type ProjectCustomFieldAiSchemaSource,
+  projectMetaFieldArchive,
+  projectMetaFieldCreate,
+  projectMetaFieldList,
+  projectMetaFieldReorder,
+  projectMetaFieldSetValue,
+  projectMetaFieldUpdate,
+  projectMetaFieldsAiSchemaSource,
+  type ProjectMetaFieldsAiSchemaSource,
   projectCommsAiDigestSource,
   type ProjectCommsAiDigestSource,
   projectCommsAttachmentCreate,
@@ -650,6 +680,12 @@ export {
   projectIntakeFormList,
   projectIntakeFormRevoke,
   projectIntakeFormUpdate,
+  newProjectCalendarFeedToken,
+  projectCalendarFeedGet,
+  projectCalendarFeedRevoke,
+  projectCalendarFeedRotate,
+  projectCalendarFeedTokenHash,
+  projectCalendarFeedUpsert,
   buildRetainerMonthWindow,
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
@@ -706,6 +742,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCycleCommands,
   ...projectLabelCommands,
   ...projectCustomFieldCommands,
+  ...projectMetaFieldCommands,
   ...projectCommsCommands,
   ...projectSavedViewCommands,
   ...projectBulkCommands,
@@ -729,6 +766,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectPortalCommands,
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
+  ...projectCalendarFeedCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -758,6 +796,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCycleQueries,
   ...projectLabelQueries,
   ...projectCustomFieldQueries,
+  ...projectMetaFieldQueries,
   ...projectCommsQueries,
   ...projectSavedViewQueries,
   ...projectGoalQueries,
@@ -781,4 +820,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
+  ...projectCalendarFeedQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

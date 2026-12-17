@@ -569,6 +569,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_automation_proposal',
           'project_automation_rule',
           'project_automation_run',
+          'project_calendar_feed',
           'project_column',
           'project_comms_channel',
           'project_comms_message',
@@ -581,6 +582,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_issue_template',
           'project_label',
           'project_member',
+          'project_meta_field_value',
           'project_milestone',
           'project_saved_view',
           'project_task',
@@ -948,6 +950,26 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         await attemptSql(
           actor,
           `DELETE FROM ludy_projects.project_task_field_value WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insMetaFieldValue = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_meta_field_value (org_id, project_id, field_id, value_text) VALUES ($1, $2, $3, 'Hijack meta value')`,
+        [orgId, privateProjectId, randomUUID()],
+      );
+      expect(insMetaFieldValue).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_meta_field_value SET value_text = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_meta_field_value WHERE org_id = $1 AND project_id = $2`,
           [orgId, privateProjectId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });

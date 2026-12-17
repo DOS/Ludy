@@ -65,6 +65,7 @@ export default function App() {
     if (state.status !== 'active') {
       stepUp.reset();
       void deviceAudioPlayer.dispose();
+      queryClient.removeQueries({ queryKey: ['hr'] });
       previousScope.current = null;
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
@@ -74,6 +75,7 @@ export default function App() {
         void deviceAudioPlayer.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
+        queryClient.removeQueries({ queryKey: ['hr'] });
         void meetingsCache.clear();
       }
       previousScope.current = activeScope;

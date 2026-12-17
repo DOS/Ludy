@@ -47,14 +47,21 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import type { CachedMeetingDetail } from './cache.ts';
+import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
+import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import {
   buildMeetingWebPath,
+  buildTranscriptContentSignature,
   buildTranscriptWindow,
+  canRenameMeetingSpeaker,
+  canShowMeetingAskVy,
   canShowMeetingAudioPlayer,
   clearRevokedMeetingsQueries,
+  collectDistinctSpeakerLabels,
+  countSpeakerLines,
   evictNotFoundMeetingQueries,
   findActiveSegmentIndex,
   findNearestTranscriptSegmentIndex,
@@ -66,12 +73,14 @@ import {
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
   resolveActionItemAcceptState,
+  resolveCitationJumpAction,
   resolveFocusedSegmentId,
   resolveMeetingMinutesView,
   safeMeetingErrorKey,
   selectCleanActionItems,
   splitMatchedSnippetParts,
   TRANSCRIPT_WINDOW_STEP,
+  updateTranscriptSearchSpeakerCache,
   type ChartPosition,
   type MeetingActionItem,
   type MeetingDetail,
@@ -85,6 +94,7 @@ interface MeetingDetailScreenProps {
   initialMeeting?: MeetingListItem | null;
   initialSegmentId?: string | null;
   initialSearchQuery?: string | null;
+  initialSummaryRunId?: string | null;
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
@@ -292,6 +302,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     initialMeeting,
     initialSegmentId = null,
     initialSearchQuery = null,
+    initialSummaryRunId = null,
     serverUrl,
     orgSlug,
     userId,
@@ -319,6 +330,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [jumpToken, setJumpToken] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
   const [windowAnchorSegmentId, setWindowAnchorSegmentId] = useState<string | null>(null);
+  const [summaryRunId, setSummaryRunId] = useState<string | null>(
+    isValidUuid(initialSummaryRunId) ? initialSummaryRunId : null,
+  );
+  const [citedSegmentId, setCitedSegmentId] = useState<string | null>(null);
+  const [pendingCitation, setPendingCitation] = useState<AskVyCitationTarget | null>(null);
+  const [citationNotice, setCitationNotice] = useState<{ kind: 'loading' | 'offline' | 'error' | 'empty' } | null>(null);
+  const [retryingTranscript, setRetryingTranscript] = useState(false);
+  const [renameTargetLabel, setRenameTargetLabel] = useState<string | null>(null);
+  const [speakerFeedback, setSpeakerFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const lastUnavailableCitationRef = useRef<AskVyCitationTarget | null>(null);
 
   const activeAudioPort = props.audioPlayerPort ?? deviceAudioPlayer;
   const audioSnapshot = useSyncExternalStore(activeAudioPort.subscribe, activeAudioPort.snapshot);
@@ -386,6 +407,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken(0);
     setAutoFollow(true);
     setWindowAnchorSegmentId(null);
+    setSummaryRunId(isValidUuid(initialSummaryRunId) ? initialSummaryRunId : null);
+    setCitedSegmentId(null);
+    setPendingCitation(null);
+    setCitationNotice(null);
+    setRetryingTranscript(false);
+    lastUnavailableCitationRef.current = null;
+    setRenameTargetLabel(null);
+    setSpeakerFeedback(null);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -412,7 +441,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort]);
+  }, [serverUrl, orgSlug, userId, meetingId, activeAudioPort, initialSummaryRunId]);
 
   const detailQueryKey = useMemo(
     () => ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -702,13 +731,43 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const errorReason = detailErrorReason ?? transcriptErrorReason;
   const meeting: MeetingDetail | MeetingListItem | null = isAuthError ? null : cachedOrInitialMeeting;
   const effectiveReadOnly = isReadOnly || isOffline;
+  const accessRevoked = isModuleDisabled || isNotFound || isAuthError;
 
   const transcriptSegments = useMemo(() => transcript?.segments ?? [], [transcript]);
+  const transcriptSignature = useMemo(
+    () => buildTranscriptContentSignature(transcript),
+    [transcript],
+  );
+  const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
+  const distinctSpeakerLabels = useMemo(
+    () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
+    [transcriptSegments],
+  );
   const resolvedFocusedSegmentId = useMemo(
     () => resolveFocusedSegmentId(transcriptSegments, targetSegmentId),
     [transcriptSegments, targetSegmentId],
   );
   const transcriptJumpMissing = Boolean(targetSegmentId && transcript && !resolvedFocusedSegmentId);
+  const showAskVyCard = canShowMeetingAskVy({
+    meeting,
+    hasTranscriptSegments: transcriptSegments.length > 0,
+    role,
+    isModuleDisabled,
+    isNotFound,
+    isAuthError,
+  });
+  const canRenameDraftSpeakers = canRenameMeetingSpeaker({
+    role,
+    isRecorder: effectiveIsRecorder,
+    transcriptStage: transcript?.stage,
+    isReadOnly: effectiveReadOnly,
+  });
+
+  useEffect(() => {
+    if (effectiveReadOnly || accessRevoked || !canRenameDraftSpeakers) {
+      setRenameTargetLabel(null);
+    }
+  }, [effectiveReadOnly, accessRevoked, canRenameDraftSpeakers]);
   const showAudioPlayer = canShowMeetingAudioPlayer({
     meeting,
     role,
@@ -946,6 +1005,138 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setJumpToken((n) => n + 1);
   }
 
+  const isTranscriptLoading =
+    (transcriptQuery.isPending || transcriptQuery.isFetching || retryingTranscript) && shouldLoadTranscript;
+  const isTranscriptError = transcriptQuery.isError && !transcriptQuery.isFetching && !retryingTranscript;
+
+  function applyResolvedCitationJump(
+    resolved: { segmentId: string | null; isExactSegment: boolean; seekSeconds: number },
+    seekAudio: boolean,
+  ) {
+    setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
+    if (resolved.segmentId) {
+      const targetIdx = transcriptSegments.findIndex((seg) => seg.id === resolved.segmentId);
+      userScrolledRef.current = false;
+      if (!canPlayAudio) {
+        setAutoFollow(false);
+      }
+      if (targetIdx >= 0) {
+        if (targetIdx < transcriptWindow.startIndex || targetIdx >= transcriptWindow.endIndex) {
+          pendingScrollSegmentIdRef.current = resolved.segmentId;
+          setWindowAnchorSegmentId(resolved.segmentId);
+        } else if (!maybeScrollToSegmentId(resolved.segmentId)) {
+          pendingScrollSegmentIdRef.current = resolved.segmentId;
+        }
+      }
+    }
+    if (seekAudio && canPlayAudio) {
+      void handleSeekAndPlay(resolved.seekSeconds, !resolved.segmentId);
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingCitation) return;
+    const action = resolveCitationJumpAction({
+      segments: transcriptSegments,
+      citation: pendingCitation,
+      isTranscriptLoading,
+      isTranscriptError,
+      isOffline: effectiveReadOnly,
+    });
+    if (action.kind === 'jump') {
+      lastUnavailableCitationRef.current = null;
+      setPendingCitation(null);
+      setCitationNotice(null);
+      applyResolvedCitationJump(action.target, false);
+    } else if (action.kind === 'unavailable') {
+      lastUnavailableCitationRef.current = pendingCitation;
+      setPendingCitation(null);
+      setCitationNotice({ kind: action.reason });
+    }
+  }, [pendingCitation, transcriptSegments, isTranscriptLoading, isTranscriptError, effectiveReadOnly]);
+
+  function handleJumpToCitation(citation: AskVyCitationTarget) {
+    const action = resolveCitationJumpAction({
+      segments: transcriptSegments,
+      citation,
+      isTranscriptLoading,
+      isTranscriptError,
+      isOffline: effectiveReadOnly,
+    });
+    if (action.kind === 'jump') {
+      lastUnavailableCitationRef.current = null;
+      setPendingCitation(null);
+      setCitationNotice(null);
+      applyResolvedCitationJump(action.target, true);
+      return;
+    }
+    if (action.kind === 'defer') {
+      lastUnavailableCitationRef.current = null;
+      setPendingCitation(citation);
+      setCitationNotice({ kind: 'loading' });
+      if (canPlayAudio) {
+        void handleSeekAndPlay(action.seekSeconds, false);
+      }
+      return;
+    }
+    lastUnavailableCitationRef.current = citation;
+    setPendingCitation(null);
+    setCitationNotice({ kind: action.reason });
+    if (canPlayAudio) {
+      void handleSeekAndPlay(action.seekSeconds, false);
+    }
+  }
+
+  async function handleSpeakerRenamed(result: { oldLabel: string; newName: string; lines: number }) {
+    setSpeakerFeedback({
+      tone: 'info',
+      text: t('meetings.detail.speaker.renamedSuccess', {
+        count: String(result.lines),
+        from: result.oldLabel,
+        to: result.newName,
+      }),
+    });
+    qc.setQueryData<MeetingTranscript>(transcriptQueryKey, (prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        segments: prev.segments.map((seg) =>
+          seg.stage === 'draft' && seg.speakerLabel === result.oldLabel
+            ? { ...seg, speakerLabel: result.newName, corrected: true }
+            : seg,
+        ),
+      };
+    });
+    updateTranscriptSearchSpeakerCache(qc, {
+      serverUrl,
+      orgSlug,
+      userId,
+      meetingId,
+      oldLabel: result.oldLabel,
+      newName: result.newName,
+    });
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+      qc.invalidateQueries({ queryKey: transcriptQueryKey, exact: true }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
+      }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'transcript-search', serverUrl, orgSlug, userId ?? ''] }),
+    ]);
+  }
+
+  async function handleSpeakerLabelGone() {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+      qc.invalidateQueries({ queryKey: transcriptQueryKey, exact: true }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
+      }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'transcript-search', serverUrl, orgSlug, userId ?? ''] }),
+    ]);
+  }
+
   function handleMeetingNotFoundFromQuery(
     preserveQueryKey: QueryKey,
     startEpoch: number,
@@ -965,6 +1156,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      setRenameTargetLabel(null);
+      setPendingCitation(null);
+      setCitationNotice(null);
       setCachedDetail(null);
       onMeetingNotFound?.(meetingId);
     }
@@ -979,6 +1173,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey: transcriptQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      setRenameTargetLabel(null);
+      setPendingCitation(null);
+      setCitationNotice(null);
       setCachedDetail(null);
     }
   }
@@ -992,6 +1189,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       preserveQueryKey: detailQueryKey,
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
+      setRenameTargetLabel(null);
+      setPendingCitation(null);
+      setCitationNotice(null);
       setCachedDetail(null);
     }
     void detailQuery.refetch();
@@ -1042,6 +1242,16 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     void qc.invalidateQueries({
       queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'ask-status', serverUrl, orgSlug, userId ?? ''],
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-links', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaker-suggestions', serverUrl, orgSlug, userId ?? '', meetingId],
     });
   }
 
@@ -1434,6 +1644,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   hasLiveResults={Boolean(liveData?.results)}
                   onRefreshMeeting={handleRefreshMeetingResults}
                   onAfterPublish={handleAfterPublish}
+                  onSummaryRunReady={(runId) => setSummaryRunId(runId)}
                   onScopeRevoked={handleScopeRevokedFromDraft}
                   onMeetingNotFound={handleMeetingNotFoundFromDraft}
                 />
@@ -1527,6 +1738,43 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             </Banner>
           ) : null}
 
+          {showAskVyCard ? (
+            <AskVyMeetingCard
+              meetingId={meetingId}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              aiEnabled={aiEnabled}
+              isReadOnly={effectiveReadOnly}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              canPlayAudio={canPlayAudio}
+              transcriptSignature={transcriptSignature}
+              citationNotice={citationNotice}
+              onDismissCitationNotice={() => {
+                lastUnavailableCitationRef.current = null;
+                setPendingCitation(null);
+                setCitationNotice(null);
+              }}
+              onRetryTranscript={() => {
+                if (lastUnavailableCitationRef.current) {
+                  setPendingCitation(lastUnavailableCitationRef.current);
+                }
+                setRetryingTranscript(true);
+                setCitationNotice({ kind: 'loading' });
+                void transcriptQuery.refetch().finally(() => {
+                  if (mountedRef.current) {
+                    setRetryingTranscript(false);
+                  }
+                });
+              }}
+              onJumpToCitation={handleJumpToCitation}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
           <View
             onLayout={(event) => {
               transcriptCardYRef.current = event.nativeEvent.layout.y;
@@ -1610,6 +1858,18 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 ) : null}
 
+                {canRenameDraftSpeakers ? (
+                  <Body tone="muted">{t('meetings.detail.speaker.tapHint')}</Body>
+                ) : null}
+
+                {speakerFeedback ? (
+                  <Banner tone={speakerFeedback.tone}>
+                    <Body tone={speakerFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                      {speakerFeedback.text}
+                    </Body>
+                  </Banner>
+                ) : null}
+
                 {transcriptWindow.hiddenBefore > 0 ? (
                   <SecondaryButton
                     label={t('meetings.detail.transcriptShowEarlier', {
@@ -1622,7 +1882,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 {transcriptWindow.items.map((segment) => {
                   const isFocused = resolvedFocusedSegmentId === segment.id;
                   const isActiveSegment = activeSegmentId === segment.id;
-                  const highlighted = isFocused || isActiveSegment;
+                  const isCitedSegment = citedSegmentId !== null && citedSegmentId === segment.id;
+                  const highlighted = isFocused || isActiveSegment || isCitedSegment;
+                  const canRenameRowSpeaker = canRenameMeetingSpeaker({
+                    role,
+                    isRecorder: effectiveIsRecorder,
+                    transcriptStage: transcript?.stage,
+                    segmentStage: segment.stage,
+                    isReadOnly: effectiveReadOnly,
+                  });
                   const timeLabel = formatTranscriptClock(segment.startSeconds) ?? '00:00';
                   const textParts =
                     isFocused && initialSearchQuery
@@ -1649,12 +1917,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                           maybeScrollToSegmentId(segment.id);
                         }
                       }}
-                      accessible={isFocused}
-                      accessibilityLabel={
-                        isFocused
-                          ? `${t('meetings.detail.transcriptMatchBadge')}: ${timeLabel} ${segment.speakerLabel}: ${segment.text}`
-                          : undefined
-                      }
                       style={[
                         styles.card,
                         {
@@ -1703,33 +1965,74 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         {isFocused ? (
                           <Badge label={t('meetings.detail.transcriptMatchBadge')} tone="info" />
                         ) : null}
+                        {isCitedSegment && !isFocused ? (
+                          <Badge label={t('meetings.detail.ask.citedBadge')} tone="info" />
+                        ) : null}
                         {segment.corrected ? (
                           <Badge label={t('meetings.detail.transcriptCorrectedBadge')} tone="info" />
                         ) : null}
                       </View>
-                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                        {segment.speakerLabel}
-                      </Text>
-                      <Text style={[styles.body, { color: palette.text }]}>
-                        {textParts
-                          ? textParts.map((part, idx) =>
-                              part.mark ? (
-                                <Text
-                                  key={`${segment.id}-part-${idx}`}
-                                  style={{
-                                    backgroundColor: palette.warningBg,
-                                    color: palette.warning,
-                                    fontWeight: '700',
-                                  }}
-                                >
-                                  {part.text}
-                                </Text>
-                              ) : (
-                                <Text key={`${segment.id}-part-${idx}`}>{part.text}</Text>
-                              ),
-                            )
-                          : segment.text}
-                      </Text>
+                      {canRenameRowSpeaker ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('meetings.detail.speaker.tapToRenameA11y', {
+                            label: segment.speakerLabel,
+                          })}
+                          onPress={() => {
+                            setSpeakerFeedback(null);
+                            setRenameTargetLabel(segment.speakerLabel);
+                          }}
+                          style={{
+                            alignSelf: 'flex-start',
+                            minHeight: 48,
+                            minWidth: 48,
+                            paddingHorizontal: 10,
+                            paddingVertical: 8,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            backgroundColor: palette.surface,
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                            {segment.speakerLabel}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                          {segment.speakerLabel}
+                        </Text>
+                      )}
+                      <View
+                        accessible={isFocused}
+                        accessibilityLabel={
+                          isFocused
+                            ? `${t('meetings.detail.transcriptMatchBadge')}: ${timeLabel} ${segment.speakerLabel}: ${segment.text}`
+                            : undefined
+                        }
+                      >
+                        <Text style={[styles.body, { color: palette.text }]}>
+                          {textParts
+                            ? textParts.map((part, idx) =>
+                                part.mark ? (
+                                  <Text
+                                    key={`${segment.id}-part-${idx}`}
+                                    style={{
+                                      backgroundColor: palette.warningBg,
+                                      color: palette.warning,
+                                      fontWeight: '700',
+                                    }}
+                                  >
+                                    {part.text}
+                                  </Text>
+                                ) : (
+                                  <Text key={`${segment.id}-part-${idx}`}>{part.text}</Text>
+                                ),
+                              )
+                            : segment.text}
+                        </Text>
+                      </View>
                     </View>
                   );
                 })}
@@ -1765,6 +2068,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           onRetry={handleRetryAudio}
         />
       ) : null}
+
+      <SpeakerRenameModal
+        visible={renameTargetLabel !== null && canRenameDraftSpeakers && !accessRevoked}
+        meetingId={meetingId}
+        targetLabel={renameTargetLabel}
+        affectedLineCount={countSpeakerLines(transcriptSegments, renameTargetLabel, { stage: 'draft' })}
+        existingLabels={distinctSpeakerLabels}
+        recorderUserId={meeting?.recorderUserId ?? null}
+        readers={meeting && 'readers' in meeting ? meeting.readers : []}
+        summaryRunId={summaryRunId}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        isRecorder={effectiveIsRecorder}
+        aiEnabled={aiEnabled}
+        isReadOnly={effectiveReadOnly}
+        onClose={() => setRenameTargetLabel(null)}
+        onRenamed={handleSpeakerRenamed}
+        onLabelGone={handleSpeakerLabelGone}
+        onScopeRevoked={handleScopeRevokedFromDraft}
+        onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
     </View>
   );
 }
