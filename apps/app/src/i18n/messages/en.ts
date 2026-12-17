@@ -47643,6 +47643,14 @@ export const en = {
       pending_proposals: "Pending Proposals",
       tax_risk_blockers: "Tax Risks",
       month_close_readiness: "Month Close",
+    },
+    priorityHints: {
+      healthy: "All indicators are healthy.",
+      missing_purchase_invoices: "Prioritize adding missing purchase invoices.",
+      unmatched_bank_lines: "Prioritize matching bank statements.",
+      tax_risk_blockers: "Prioritize resolving tax risks.",
+      month_close_readiness: "Prioritize completing month-close steps.",
+      pending_proposals: "Prioritize reviewing pending proposals.",
     }
   },
 } as const satisfies CatalogShape<Messages>;

@@ -47647,6 +47647,14 @@ export const vi = {
       pending_proposals: "Duyệt đề xuất",
       tax_risk_blockers: "Rủi ro thuế",
       month_close_readiness: "Khóa sổ",
+    },
+    priorityHints: {
+      healthy: "Mọi chỉ số đều tốt.",
+      missing_purchase_invoices: "Cần ưu tiên bổ sung hóa đơn đầu vào.",
+      unmatched_bank_lines: "Cần ưu tiên khớp sổ phụ ngân hàng.",
+      tax_risk_blockers: "Cần giải quyết rủi ro thuế.",
+      month_close_readiness: "Cần hoàn thành các bước khóa sổ.",
+      pending_proposals: "Cần duyệt các đề xuất đang chờ.",
     }
   },
 } as const;

@@ -41,4 +41,15 @@ describe('computeBooksHealth', () => {
     expect(result.band).toBe('attention');
     expect(result.items.find(i => i.key === 'unmatched_bank_lines')?.severity).toBe('critical');
   });
+
+  it('returns english locale text', () => {
+    const result = computeBooksHealth({
+      unmatchedBankLines: 0,
+      missingPurchaseInvoices: 2,
+      pendingProposals: 0,
+      taxRiskBlockers: 0,
+      monthCloseReadiness: 0,
+    }, 'en');
+    expect(result.priorityHint.text).toBe('Prioritize adding missing purchase invoices.');
+  });
 });
