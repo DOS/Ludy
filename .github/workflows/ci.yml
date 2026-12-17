@@ -174,7 +174,9 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: pnpm exec vitest run --project unit --shard="$SHARD/3" --maxWorkers=2
 
-  # The database tests run one file at a time (fileParallelism: false) and took 17 minutes in one job (#1041). Two
+  # The database tests ran one file at a time and took 17 minutes in one job (#1041); since #9386 the `db` project runs two
+  # files at once and the files that touch cluster-wide state run one at a time after it, in `db-serial`
+  # (tools/test-db/serial-files.mjs), so every step names both projects. Two
   # files take 44% of that (finance-search on 50,000 documents, about 260 s; archive, about 150 s), so they run in a
   # job of their own and every other file in eighteen shards, each job on its own PostgreSQL. A renamed heavy file fails the
   # heavy job (no test files found) until this list follows it.
@@ -308,7 +310,7 @@ jobs:
             mapfile -t files < <(node tools/ci/db-shards.mjs "$PART_SHARD")
           fi
           echo "Running ${#files[@]} database test files"
-          pnpm exec vitest run --project db "${files[@]}"
+          pnpm exec vitest run --project db --project db-serial "${files[@]}"
 
       # Planned against actual time, so an imbalance shows in the summary before it reaches the timeout (#2769).
       - name: Duration of this part
@@ -364,7 +366,7 @@ jobs:
 
       - name: RLS matrix, EXECUTE matrix and search_path hijack test, shared mode
         run: >-
-          pnpm exec vitest run --project db
+          pnpm exec vitest run --project db --project db-serial
           apps/kernel/test/invariant/rls-matrix.db.test.ts apps/kernel/test/invariant/kernel-invariants.db.test.ts
           -t '^(?!.*gives the login roles no temporary schema)'
 
@@ -726,7 +728,7 @@ jobs:
         env:
           LUDY_TEST_SUPABASE_URL: ${{ env.SUPABASE_DB_URL }}
           LUDY_REQUIRE_SUPABASE_TEST: "1"
-        run: pnpm exec vitest run --project db packages/db/test/supabase.db.test.ts
+        run: pnpm exec vitest run --project db --project db-serial packages/db/test/supabase.db.test.ts
 
       # Shared-database mode (#2284): Ludy migrated beside another system's schema, role and default privileges, in a database
       # of its own in the same container; the other system keeps its privileges and raises no DDL alert.
@@ -734,7 +736,7 @@ jobs:
         env:
           LUDY_TEST_SUPABASE_URL: ${{ env.SUPABASE_DB_URL }}
           LUDY_REQUIRE_SUPABASE_TEST: "1"
-        run: pnpm exec vitest run --project db packages/db/test/shared-database.db.test.ts
+        run: pnpm exec vitest run --project db --project db-serial packages/db/test/shared-database.db.test.ts
 
       - name: The kernel migrate role, twice, so the guard also checks pg-boss's ludy_jobs schema
         env:

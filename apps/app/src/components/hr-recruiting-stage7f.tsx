@@ -447,7 +447,7 @@ export function InterviewScorecardsPanel({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="min-h-11"
+                    className="min-h-11 max-md:min-w-11"
                     onClick={() => setRows((cur) => cur.filter((_, i) => i !== idx))}
                   >
                     {t('removeCriterion')}
@@ -497,7 +497,7 @@ export function InterviewScorecardsPanel({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 max-md:min-w-11"
               onClick={() => {
                 setFormOpen(false);
                 setEditingScorecard(null);
@@ -1005,7 +1005,7 @@ export function JobOffersPanel({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-11"
+              className="min-h-11 max-md:min-w-11"
               onClick={() => {
                 setFormOpen(false);
                 setEditingOffer(null);
