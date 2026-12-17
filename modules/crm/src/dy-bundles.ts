@@ -17,6 +17,7 @@ import {
   DY_BUNDLE_ITEM_KINDS,
   DY_BUNDLE_SOURCE_KINDS,
   DY_BUNDLE_TTL_DAYS,
+  dyBundleConversationAdvisoryKey,
   zDyBundleApproveInput,
   zDyBundleApproveOutput,
   zDyBundleDismissInput,
@@ -296,41 +297,6 @@ export async function stageDyBundleRow(
   let resolvedSourceVersion: string | null = null;
   let storedContextMessageIds: string[] = [];
 
-  if (params.origin === 'mcp' && params.sourceKind === 'meeting_published') {
-    if (!ctx.installed('meetings') || (ctx.appEnabled && !(await ctx.appEnabled('meetings')))) {
-      throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
-    }
-    try {
-      const live = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
-        meetingIds: [params.sourceId],
-      });
-      if (live.status !== 'ok' || !live.value.visibleIds.includes(params.sourceId)) {
-        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
-      }
-      const prefetched = ctx.prefetchedQuery?.<{ visibleIds: string[]; versionsById?: Record<string, string> }>(
-        'meetings.mcp.visible_ids',
-        { meetingIds: [params.sourceId] },
-      );
-      if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(params.sourceId))) {
-        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
-      }
-      const version =
-        live.value.versionsById?.[params.sourceId] ??
-        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[params.sourceId] : undefined) ??
-        null;
-      if (!version) {
-        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
-      }
-      resolvedSourceVersion = version;
-    } catch (error) {
-      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') throw error;
-      if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
-        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
-      }
-      throw error;
-    }
-  }
-
   if (params.sourceKind === 'deal_inbound' && !params.conversationId) {
     throw new DomainError('CONVERSATION_REQUIRED', 422, 'Gợi ý từ tin nhắn/email đến phải gắn với một hội thoại');
   }
@@ -357,6 +323,10 @@ export async function stageDyBundleRow(
   const effectiveConversationId = params.conversationId ?? replyConvId;
 
   if (params.sourceKind === 'deal_inbound' && effectiveConversationId) {
+    // Hold SHARED conversation-bundle lock through INSERT/commit so concurrent event.removed / edit /
+    // partial purge either completes first (seen in fresh SELECT below) or waits in scrubRemovedInboundBundles.
+    // Plain SELECT without FOR SHARE avoids both MCP UPDATE-RLS rejection and conversation_message <-> advisory lock cycles.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, effectiveConversationId)}, 0))`.execute(ctx.trx);
     const contextIds = [...new Set(params.contextMessageIds ?? [])];
     const requiredIds = new Set<string>([
       ...(params.origin === 'builtin' ? [params.sourceId] : []),
@@ -375,8 +345,7 @@ export async function stageDyBundleRow(
       WHERE org_id = ${ctx.orgId}::uuid
         AND conversation_id = ${effectiveConversationId}::uuid
         AND id = ANY(${checkIds}::uuid[])
-      ORDER BY id
-      ${params.origin === 'builtin' ? sql`FOR SHARE` : sql``}`.execute(ctx.trx);
+      ORDER BY id`.execute(ctx.trx);
     const foundById = new Map(srcMsgs.map((m) => [m.id, m]));
     for (const reqId of requiredIds) {
       if (!foundById.has(reqId)) {
@@ -398,6 +367,44 @@ export async function stageDyBundleRow(
     } else if (srcMsgs.length > 0) {
       resolvedSourceVersion = computeInboundSourceVersion(srcMsgs);
       storedContextMessageIds = srcMsgs.map((m) => m.id);
+    }
+  }
+
+  if (params.origin === 'mcp' && params.sourceKind === 'meeting_published') {
+    if (!ctx.installed('meetings') || (ctx.appEnabled && !(await ctx.appEnabled('meetings')))) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+    }
+    try {
+      // Acquire meetings.dy_bundle SHARED lock and re-verify visibility AFTER locking so concurrent
+      // delete/shred/redact/clear serializes strictly with MCP INSERT (#9313).
+      const live = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
+        meetingIds: [params.sourceId],
+        lockShare: true,
+      });
+      if (live.status !== 'ok' || !live.value.visibleIds.includes(params.sourceId)) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      const prefetched = ctx.prefetchedQuery?.<{ visibleIds: string[]; versionsById?: Record<string, string> }>(
+        'meetings.mcp.visible_ids',
+        { meetingIds: [params.sourceId] },
+      );
+      if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(params.sourceId))) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      const version =
+        live.value.versionsById?.[params.sourceId] ??
+        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[params.sourceId] : undefined) ??
+        null;
+      if (!version) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      resolvedSourceVersion = version;
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') throw error;
+      if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
+      }
+      throw error;
     }
   }
 
@@ -913,6 +920,7 @@ export const dyBundleApprove = defineCommand({
       });
     }
     if (preRow.source_kind === 'deal_inbound' && preRow.conversation_id) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, preRow.conversation_id)}, 0))`.execute(ctx.trx);
       const srcMsg = await sql<{
         platform_removed_at: Date | null;
         hidden_at: Date | null;
@@ -922,8 +930,7 @@ export const dyBundleApprove = defineCommand({
         WHERE org_id = ${ctx.orgId}::uuid
           AND conversation_id = ${preRow.conversation_id}::uuid
           AND id = ${preRow.source_id}::uuid
-        LIMIT 1
-        FOR SHARE`.execute(ctx.trx);
+        LIMIT 1`.execute(ctx.trx);
       const msgRow = srcMsg.rows[0];
       if (preRow.origin === 'builtin' && !msgRow) {
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy tin nhắn nguồn của gợi ý hành động');

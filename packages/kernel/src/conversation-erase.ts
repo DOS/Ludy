@@ -5,6 +5,7 @@
 // deletion callback, explicit channel erase) and `channels.ts` (automatic deletion on TikTok Shop
 // disconnect) without introducing circular imports.
 import { sql } from 'kysely';
+import { dyBundleConversationAdvisoryKey } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 
 export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
@@ -15,15 +16,33 @@ const SCRUBBED_DY_BUNDLE_ITEMS = JSON.stringify({
   proposedTask: null,
 });
 
+/** Acquires transaction-scoped exclusive locks on `crm.dy_bundle_conv` in sorted conversation ID order before touching dy_action_bundle. */
+export async function acquireDyBundleConvLocks(ctx: CommandContext, conversationIds: readonly string[]): Promise<void> {
+  for (const convId of [...new Set(conversationIds)].sort()) {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${dyBundleConversationAdvisoryKey(ctx.orgId, convId)}, 0))`.execute(ctx.trx);
+  }
+}
+
 // Scrubs derived deal_inbound Dy action bundles whenever any source or context message in the thread is removed, purged, or (when pendingOnly) edited (#9313).
 export async function scrubRemovedInboundBundles(
   ctx: CommandContext,
   targets: { messageIds: readonly string[]; conversationIds?: readonly string[]; pendingOnly?: boolean },
 ): Promise<number> {
   const msgIds = [...new Set(targets.messageIds)];
-  const convIds = [...new Set(targets.conversationIds ?? [])];
+  let convIds = [...new Set(targets.conversationIds ?? [])];
   const pendingOnly = targets.pendingOnly === true;
   if (msgIds.length === 0 && convIds.length === 0) return 0;
+  if (convIds.length === 0 && msgIds.length > 0) {
+    const inferred = await sql<{ conversation_id: string }>`
+      SELECT DISTINCT conversation_id FROM ludy_crm.dy_action_bundle
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND source_kind = 'deal_inbound'
+        AND conversation_id IS NOT NULL
+        AND (source_id = ANY(${msgIds}::uuid[]) OR context_message_ids && ${msgIds}::uuid[])`.execute(ctx.trx);
+    convIds = inferred.rows.map((r) => r.conversation_id);
+  }
+  // Serialize against concurrent builtin and MCP deal_inbound bundle staging on these threads before locking rows.
+  await acquireDyBundleConvLocks(ctx, convIds);
   const { rows: targetsRows } = await sql<{ id: string }>`
     SELECT id
     FROM ludy_crm.dy_action_bundle
@@ -103,15 +122,34 @@ export async function deleteThreads(
       FOR NO KEY UPDATE`.execute(ctx.trx);
     ytRows = lockedYt.rows;
   }
+  const lockedTargetRows = await sql<{ id: string }>`
+    SELECT c.id FROM ludy_kernel.conversation c
+    WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
+    ORDER BY c.id
+    FOR UPDATE OF c`.execute(ctx.trx);
+  const lockedTargetIds = lockedTargetRows.rows.map((r) => r.id);
+  if (lockedTargetIds.length === 0) {
+    await eraseGoneProposals(ctx);
+    return { threads: 0, messages: 0 };
+  }
+  // Lock child conversation_message rows in id order BEFORE crm.dy_bundle_conv so ON DELETE CASCADE
+  // matches ingestEvents (conversation -> conversation_message -> crm.dy_bundle_conv -> dy_action_bundle).
+  await sql`
+    SELECT m.id FROM ludy_kernel.conversation_message m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.conversation_id = ANY (${lockedTargetIds}::uuid[])
+    ORDER BY m.id
+    FOR UPDATE OF m`.execute(ctx.trx);
+  await acquireDyBundleConvLocks(ctx, lockedTargetIds);
   // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
   // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
   await sql`
     UPDATE ludy_kernel.mail_message mm SET to_address = NULL, subject = NULL, payload = NULL
     WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
       AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-                           WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND ${filter})`.execute(ctx.trx);
+                           WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND c.id = ANY (${lockedTargetIds}::uuid[]))`.execute(ctx.trx);
   const { rows } = await sql<{ threads: string; messages: string }>`
-    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
+    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND c.id = ANY (${lockedTargetIds}::uuid[]) RETURNING c.id)
     SELECT (SELECT count(*) FROM gone)::text AS threads,
            (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
   const threads = Number(rows[0]?.threads ?? 0);

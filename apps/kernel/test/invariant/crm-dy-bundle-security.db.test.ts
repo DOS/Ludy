@@ -20,7 +20,14 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { buildFallbackDyBundle, type AiMeter } from '@ludy/agent';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, DyBundleApproveOutput, DyBundleListOutput, DyBundleMeetingSource, PipelineStage } from '@ludy/kernel-contract';
+import {
+  dyBundleConversationAdvisoryKey,
+  type Deal,
+  type DyBundleApproveOutput,
+  type DyBundleListOutput,
+  type DyBundleMeetingSource,
+  type PipelineStage,
+} from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
@@ -1701,9 +1708,98 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       { orgId: o.orgId, ...(genJobRows2[0]!.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
     );
     expect(genV2).toEqual({ outcome: 'staged_ai', created: true });
-    const postRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id });
+    const postRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', {
+      dealId: dealPub.id,
+      status: 'pending',
+    });
     expect(postRepubList.bundles).toHaveLength(1);
+    const allPostRepubList = await o.query<DyBundleListOutput>(o.member, 'crm.dy_bundle.list', { dealId: dealPub.id });
+    expect(allPostRepubList.bundles).toHaveLength(3);
+    expect(allPostRepubList.bundles.filter((b) => b.status === 'dismissed').map((b) => b.items)).toEqual([
+      SENTINEL_ITEMS_OBJ,
+      SENTINEL_ITEMS_OBJ,
+    ]);
     const approvedV2 = await o.exec<DyBundleApproveOutput>(o.member, 'crm.dy_bundle.approve', { bundleId: postRepubList.bundles[0]!.id });
     expect(approvedV2.bundle.status).toBe('applied');
+
+    // MCP deal_inbound stage serializes via SHARED crm.dy_bundle_conv lock against concurrent provider message removal.
+    let mcpInboundRaceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        dyBundleConversationAdvisoryKey(o.orgId, m1.conversation_id),
+      ]);
+      mcpInboundRaceOutcome = rt
+        .execute(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: dealEdit.id,
+            conversationId: m1.conversation_id,
+            sourceKind: 'deal_inbound',
+            sourceId: m2.id,
+            idempotencyKey: 'inv-mcp-conv-lock-race',
+            dealNote: { summary: 'Race MCP inbound text', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      await withAdmin(async (admin) => {
+        await admin.query(
+          `UPDATE ludy_kernel.conversation_message SET body = '', platform_removed_at = now() WHERE org_id = $1 AND id = $2`,
+          [o.orgId, m2.id],
+        );
+      });
+    });
+    const resolvedInboundRace = await mcpInboundRaceOutcome!;
+    expect(resolvedInboundRace.ok).toBe(false);
+    if (!resolvedInboundRace.ok) expect(resolvedInboundRace.error).toMatchObject({ status: 404, code: 'MESSAGE_NOT_FOUND' });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND idempotency_key LIKE '%inv-mcp-conv-lock-race'`,
+          [o.orgId],
+        )
+      ).length,
+    ).toBe(0);
+
+    // MCP meeting_published stage serializes via SHARED meetings.dy_bundle lock against concurrent meeting deletion.
+    let mcpMeetingRaceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
+    await inUserSql(o.owner, o.orgId, async (c) => {
+      await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        `meetings.dy_bundle:${o.orgId.toLowerCase()}:${mRepub.toLowerCase()}`,
+      ]);
+      mcpMeetingRaceOutcome = rt
+        .execute(
+          'crm.mcp.dy_bundle_stage',
+          {
+            dealId: dealPub.id,
+            sourceKind: 'meeting_published',
+            sourceId: mRepub,
+            idempotencyKey: 'inv-mcp-meeting-lock-race',
+            dealNote: { summary: 'Race MCP meeting text', nextStep: null, dueOn: null },
+          },
+          { actor: o.engageActor, orgId: o.orgId },
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      await waitForLockQuery('%pg_advisory_xact_lock_shared%');
+      await c.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [o.orgId, mRepub]);
+    });
+    const resolvedMeetingRace = await mcpMeetingRaceOutcome!;
+    expect(resolvedMeetingRace.ok).toBe(false);
+    if (!resolvedMeetingRace.ok) expect(resolvedMeetingRace.error).toMatchObject({ status: 404, code: 'MEETING_NOT_FOUND' });
+    expect(
+      (
+        await rows<{ id: string }>(
+          `SELECT id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND idempotency_key LIKE '%inv-mcp-meeting-lock-race'`,
+          [o.orgId],
+        )
+      ).length,
+    ).toBe(0);
   });
 });

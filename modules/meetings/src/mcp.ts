@@ -15,11 +15,12 @@
 //
 // A meeting that is unknown, of another org, of attendees only, not published, or whose text period ended answers one and the same MEETING_NOT_FOUND, so a client learns nothing about meetings it may not read.
 import { sql } from 'kysely';
-import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE_ID, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, holdsContactDetail, plainLine, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpMyMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMeetingVisibleIdsInput, type McpMyMeetingsInput } from '@ludy/kernel-contract';
+import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE_ID, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, holdsContactDetail, plainLine, zMcpDecisionsInput, zMcpMeetingVisibleIdsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpMyMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, type McpMyMeetingsInput } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
 import { filterOrgPublishedMeetingIds, readPublishedMeetingVersions } from './dy-bundle-source.ts';
+import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -443,12 +444,22 @@ export const mcpSearch = defineQuery({
  */
 export const mcpMeetingVisibleIds = defineQuery({
   name: 'meetings.mcp.visible_ids',
-  input: zMeetingVisibleIdsInput,
+  input: zMcpMeetingVisibleIdsInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<{ visibleIds: string[]; versionsById: Record<string, string> }> => {
     requireCompanyGrant(ctx);
-    const visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+    let visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+    if (input.lockShare === true && visibleIds.length > 0) {
+      const roRes = await sql<{ ro: string | null }>`
+        SELECT pg_catalog.current_setting('transaction_read_only', true) AS ro`.execute(ctx.trx);
+      if (roRes.rows[0]?.ro !== 'on') {
+        for (const id of [...visibleIds].sort()) {
+          await lockDyBundleMeeting(ctx.trx, ctx.orgId, id, 'read');
+        }
+        visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
+      }
+    }
     const versions = await readPublishedMeetingVersions(ctx.trx, ctx.orgId, visibleIds);
     return { visibleIds, versionsById: Object.fromEntries(versions) };
   },

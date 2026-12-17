@@ -269,3 +269,8 @@ export const zDyBundleDismissOutput = z.strictObject({
   bundle: zDyBundleView,
 });
 export type DyBundleDismissOutput = z.infer<typeof zDyBundleDismissOutput>;
+
+/** Canonical advisory xact lock key serializing Dy deal_inbound staging against inbound message removal/purge scrubbing (#9313). */
+export function dyBundleConversationAdvisoryKey(orgId: string, conversationId: string): string {
+  return `crm.dy_bundle_conv:${orgId.toLowerCase()}:${conversationId.toLowerCase()}`;
+}
