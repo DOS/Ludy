@@ -494,78 +494,6 @@ jobs:
             echo "file=$file"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Upload the deploy script and the compose file
-        if: steps.config.outputs.ready == 'true'
-        env:
-          SSH_CONFIG: ${{ steps.config.outputs.ssh_config }}
-          REMOTE: ${{ steps.config.outputs.remote }}
-          IDP_FILE: ${{ steps.idp.outputs.file }}
-          MEETINGS_AI_FILE: ${{ steps.meetings_ai.outputs.file }}
-          MCP_OAUTH_FILE: ${{ steps.mcp_oauth.outputs.file }}
-
-        run: |
-          set -euo pipefail
-          # compose.pilot.yml travels with the release (#2133): deploy.sh stages it from the directory of the compose file.
-          # A release from before the file existed has none to send.
-          files=(deploy.sh)
-          if [ -f tools/deploy/compose.pilot.yml ]; then files+=(compose.pilot.yml); fi
-          # The identity provider (#2704) and meetings AI (#7037) settings files travel in the same private directory.
-          extra=()
-          if [ -n "$IDP_FILE" ]; then extra+=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
-          if [ -n "$MEETINGS_AI_FILE" ]; then extra+=(-C "$(dirname "$MEETINGS_AI_FILE")" meetings-ai-settings.env); fi
-          if [ -n "$MCP_OAUTH_FILE" ]; then extra+=(-C "$(dirname "$MCP_OAUTH_FILE")" mcp-oauth-settings.env); fi
-
-          tar -cf - -C tools/deploy "${files[@]}" -C "$GITHUB_WORKSPACE" docker-compose.yml "${extra[@]}" \
-            | ssh -F "$SSH_CONFIG" ludy-target "umask 077 && mkdir -p '$REMOTE' && tar -xf - -C '$REMOTE'"
-
-      - name: Deploy, or roll back, on the host
-        id: host
-        if: steps.config.outputs.ready == 'true'
-        env:
-          SSH_CONFIG: ${{ steps.config.outputs.ssh_config }}
-          REMOTE: ${{ steps.config.outputs.remote }}
-          DIR: ${{ steps.config.outputs.dir }}
-          ENV_FILE: ${{ steps.config.outputs.env_file }}
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-          IDP_ENABLED: ${{ steps.idp.outputs.enabled }}
-          MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
-          MODULES: ${{ steps.modules.outputs.modules }}
-          MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
-          MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
-
-
-
-        run: |
-          set -euo pipefail
-          [[ "$ACTOR" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || { echo '::error::unexpected actor name'; exit 1; }
-          # The read-only token goes over stdin: never on a command line, and the host keeps it only for the pull.
-          registry="--dir '$DIR' --env-file '$ENV_FILE' --registry ghcr.io --registry-user '$ACTOR' --registry-password-stdin"
-          if [ "$ACTION" = rollback ]; then
-            printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target "bash '$REMOTE/deploy.sh' rollback $registry"
-          else
-            [[ "$IMAGE" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ && "$EXTRACT" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ && "$MEDIA" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ ]] || { echo '::error::image digests missing'; exit 1; }
-            [[ "$BUILD" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::the release commit is missing'; exit 1; }
-            # The settings file is on the host (sent above); deploy.sh edits the env file only when it is given.
-            settings=''
-            if [ "$IDP_ENABLED" = true ]; then settings+=" --auth-settings '$REMOTE/auth-settings.env'"; fi
-            if [ "$MODULES_ENABLED" = true ]; then
-              [[ "$MODULES" =~ ^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$ ]] || { echo '::error::unexpected module list'; exit 1; }
-              settings+=" --modules '$MODULES'"
-            fi
-            if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
-            if [ "$MCP_OAUTH_ENABLED" = true ]; then settings+=" --mcp-oauth-settings '$REMOTE/mcp-oauth-settings.env'"; fi
-
-            printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target \
-              "bash '$REMOTE/deploy.sh' deploy $registry --release '$RELEASE' --image '$IMAGE' --extract-image '$EXTRACT' --media-image '$MEDIA' --build '$BUILD' --compose '$REMOTE/docker-compose.yml'$settings"
-          fi
-
-      # The same checks through the public URL: DNS, TLS and the reverse proxy. Optional (DEPLOY_PUBLIC_URL). With the
-      # smoke account's secrets (#690, docs/runbooks/deploy.md "Smoke account") it also signs in and uploads one
-      # synthetic e-invoice into the smoke org; without them that step is skipped with a notice. A deploy also checks
-      # that /version reports the release commit (#892): the public URL reaches the new image, not an old one.
-      - name: Smoke test through the public URL
-        id: public-smoke
       # Opt-in (#9505): when DEPLOY_MCP_OAUTH_ENVIRONMENT names this environment, write the allowlisted MCP OAuth
       # settings to a private file, check it with deploy.sh check-mcp-oauth, upload it with the release, and pass
       # --mcp-oauth-settings to deploy.sh deploy. Define all of these in the environment only.
@@ -605,7 +533,6 @@ jobs:
           (
             umask 077
             { set +x; } 2>/dev/null
-            { set +x; } 2>/dev/null
             {
               if [ -n "$DEPLOY_OAUTH_SERVER" ]; then
                 printf 'OAUTH_SERVER=%s\n' "$DEPLOY_OAUTH_SERVER"
@@ -625,7 +552,72 @@ jobs:
           echo 'enabled=true' >> "$GITHUB_OUTPUT"
           echo "file=$file" >> "$GITHUB_OUTPUT"
 
+      - name: Upload the deploy script and the compose file
+        if: steps.config.outputs.ready == 'true'
+        env:
+          SSH_CONFIG: ${{ steps.config.outputs.ssh_config }}
+          REMOTE: ${{ steps.config.outputs.remote }}
+          IDP_FILE: ${{ steps.idp.outputs.file }}
+          MEETINGS_AI_FILE: ${{ steps.meetings_ai.outputs.file }}
+          MCP_OAUTH_FILE: ${{ steps.mcp_oauth.outputs.file }}
+        run: |
+          set -euo pipefail
+          # compose.pilot.yml travels with the release (#2133): deploy.sh stages it from the directory of the compose file.
+          # A release from before the file existed has none to send.
+          files=(deploy.sh)
+          if [ -f tools/deploy/compose.pilot.yml ]; then files+=(compose.pilot.yml); fi
+          # The identity provider (#2704) and meetings AI (#7037) settings files travel in the same private directory.
+          extra=()
+          if [ -n "$IDP_FILE" ]; then extra+=(-C "$(dirname "$IDP_FILE")" auth-settings.env); fi
+          if [ -n "$MEETINGS_AI_FILE" ]; then extra+=(-C "$(dirname "$MEETINGS_AI_FILE")" meetings-ai-settings.env); fi
+          if [ -n "$MCP_OAUTH_FILE" ]; then extra+=(-C "$(dirname "$MCP_OAUTH_FILE")" mcp-oauth-settings.env); fi
+          tar -cf - -C tools/deploy "${files[@]}" -C "$GITHUB_WORKSPACE" docker-compose.yml "${extra[@]}" \
+            | ssh -F "$SSH_CONFIG" ludy-target "umask 077 && mkdir -p '$REMOTE' && tar -xf - -C '$REMOTE'"
 
+      - name: Deploy, or roll back, on the host
+        id: host
+        if: steps.config.outputs.ready == 'true'
+        env:
+          SSH_CONFIG: ${{ steps.config.outputs.ssh_config }}
+          REMOTE: ${{ steps.config.outputs.remote }}
+          DIR: ${{ steps.config.outputs.dir }}
+          ENV_FILE: ${{ steps.config.outputs.env_file }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          IDP_ENABLED: ${{ steps.idp.outputs.enabled }}
+          MODULES_ENABLED: ${{ steps.modules.outputs.enabled }}
+          MODULES: ${{ steps.modules.outputs.modules }}
+          MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
+          MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
+        run: |
+          set -euo pipefail
+          [[ "$ACTOR" =~ ^[A-Za-z0-9._-]+(\[bot\])?$ ]] || { echo '::error::unexpected actor name'; exit 1; }
+          # The read-only token goes over stdin: never on a command line, and the host keeps it only for the pull.
+          registry="--dir '$DIR' --env-file '$ENV_FILE' --registry ghcr.io --registry-user '$ACTOR' --registry-password-stdin"
+          if [ "$ACTION" = rollback ]; then
+            printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target "bash '$REMOTE/deploy.sh' rollback $registry"
+          else
+            [[ "$IMAGE" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ && "$EXTRACT" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ && "$MEDIA" =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ ]] || { echo '::error::image digests missing'; exit 1; }
+            [[ "$BUILD" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::the release commit is missing'; exit 1; }
+            # The settings file is on the host (sent above); deploy.sh edits the env file only when it is given.
+            settings=''
+            if [ "$IDP_ENABLED" = true ]; then settings+=" --auth-settings '$REMOTE/auth-settings.env'"; fi
+            if [ "$MODULES_ENABLED" = true ]; then
+              [[ "$MODULES" =~ ^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,10}$ ]] || { echo '::error::unexpected module list'; exit 1; }
+              settings+=" --modules '$MODULES'"
+            fi
+            if [ "$MEETINGS_AI_ENABLED" = true ]; then settings+=" --meetings-ai-settings '$REMOTE/meetings-ai-settings.env'"; fi
+            if [ "$MCP_OAUTH_ENABLED" = true ]; then settings+=" --mcp-oauth-settings '$REMOTE/mcp-oauth-settings.env'"; fi
+            printf '%s\n' "$GH_TOKEN" | ssh -F "$SSH_CONFIG" ludy-target \
+              "bash '$REMOTE/deploy.sh' deploy $registry --release '$RELEASE' --image '$IMAGE' --extract-image '$EXTRACT' --media-image '$MEDIA' --build '$BUILD' --compose '$REMOTE/docker-compose.yml'$settings"
+          fi
+
+      # The same checks through the public URL: DNS, TLS and the reverse proxy. Optional (DEPLOY_PUBLIC_URL). With the
+      # smoke account's secrets (#690, docs/runbooks/deploy.md "Smoke account") it also signs in and uploads one
+      # synthetic e-invoice into the smoke org; without them that step is skipped with a notice. A deploy also checks
+      # that /version reports the release commit (#892): the public URL reaches the new image, not an old one.
+      - name: Smoke test through the public URL
+        id: public-smoke
         if: steps.config.outputs.ready == 'true' && env.PUBLIC_URL != ''
         env:
           SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
@@ -663,9 +655,6 @@ jobs:
           MODULES: ${{ steps.modules.outputs.modules }}
           MEETINGS_AI_ENABLED: ${{ steps.meetings_ai.outputs.enabled }}
           MCP_OAUTH_ENABLED: ${{ steps.mcp_oauth.outputs.enabled }}
-
-
-
         run: |
           {
             echo "- $ACTION on the host: $HOST_OUTCOME"
@@ -673,7 +662,6 @@ jobs:
             if [ "$MODULES_ENABLED" = true ]; then echo "- module settings: updated for LUDY_MODULES=$MODULES (when changed; see host log)"; fi
             if [ "$MEETINGS_AI_ENABLED" = true ]; then echo '- meetings AI settings: given to the deploy (the host log names what changed)'; fi
             if [ "$MCP_OAUTH_ENABLED" = true ]; then echo '- MCP OAuth settings: given to the deploy (the host log names what changed)'; fi
-
             echo "- public smoke test: ${SMOKE_OUTCOME:-not run (no DEPLOY_PUBLIC_URL)}"
             if [ "$ACTION" = deploy ]; then echo "- release: $RELEASE"; fi
           } >> "$GITHUB_STEP_SUMMARY"

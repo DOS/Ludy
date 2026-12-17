@@ -4456,7 +4456,8 @@ mcp_oauth_settings_load() {
   fi
 
   if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
-    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ ^[ -~]{1,4096}$ ]]; then
+    local challenge_re='^[ -~]{1,4096}$'
+    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
       err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
       bad=1
     fi
@@ -5163,7 +5164,7 @@ read_registry_password() {
 }
 
 do_deploy() {
-  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0
+  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0 mcp_oauth_settings="" mcp_oauth_given=0
   while (($# > 0)); do
     case "$1" in
       --release) release="${2:-}"; shift 2 ;;
@@ -5240,9 +5241,9 @@ do_deploy() {
     if ((meetings_incoming)); then rm -f "$meetings_ai_settings"; fi
   fi
   if ((mcp_oauth_given)); then
-    valid_path "$mcp_oauth_settings" || die "$EXIT_USAGE" "--mcp-oauth-settings must be an absolute path without spaces: 047$mcp_oauth_settings047"
+    valid_path "$mcp_oauth_settings" || die "$EXIT_USAGE" "--mcp-oauth-settings must be an absolute path without spaces: '$mcp_oauth_settings'"
     case "/$mcp_oauth_settings/" in
-      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain 047..047: 047$mcp_oauth_settings047" ;;
+      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain 047..047: '$mcp_oauth_settings'" ;;
     esac
     if [ "$mcp_oauth_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$mcp_oauth_settings" -ef "$compose" ]; then
       die "$EXIT_USAGE" "--mcp-oauth-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed"
@@ -5832,7 +5833,7 @@ main() {
   check-mcp-oauth)
     (($# == 2)) || die "$EXIT_USAGE" "Usage: $0 check-mcp-oauth <file>"
     file="$2"
-    valid_path "$file" || die "$EXIT_USAGE" "check-mcp-oauth file must be an absolute path without spaces: 047$file047"
+    valid_path "$file" || die "$EXIT_USAGE" "check-mcp-oauth file must be an absolute path without spaces: '$file'"
     mcp_oauth_settings_load "$file"
     ;;
 
