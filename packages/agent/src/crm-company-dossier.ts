@@ -253,7 +253,7 @@ function topicOf(text: string): CompanyDossierTopic | null {
   return null;
 }
 
-const PHONE_LABEL_BEFORE = /(?:sdt|dt|tel|phone|mobile|hotline|zalo|fax|lien he|di dong)\s*[:.#-]?\s*$/;
+const PHONE_LABEL_BEFORE = /(?:sdt|dt|tel|phone(?: no)?|mobile|hotline|zalo|fax|call|goi|lien he|di dong|so dien thoai)\s*[:.#-]?\s*$/;
 const TAX_CODE_IN_TEXT = /(?<![\d-])\d{10}(?:-\d{3})?(?![\d-])/g;
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])www\.[\p{L}\p{N}.-]+\.[a-z]{2,24}(?:\/[^\s<>"'`]*)?/giu;
 // Reserved names that never point at a real company (RFC 2606, RFC 6761, onion).
@@ -274,6 +274,8 @@ export function publicWebsiteOrigin(raw: string): { url: string; host: string } 
   if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
   const host = parsed.hostname.toLowerCase();
   if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) || isPrivateOrReservedHostname(host)) return null;
+  // A bare IP address is never a company's website.
+  if (/^\d+$/.test(host.slice(host.lastIndexOf('.') + 1))) return null;
   if (RESERVED_SUFFIXES.some((suffix) => host.endsWith(suffix) || host === suffix.slice(1))) return null;
   const bare = host.replace(/^www\./, '');
   return { url: `${parsed.protocol}//${host}`, host: bare };

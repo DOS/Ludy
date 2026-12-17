@@ -119,6 +119,7 @@ describe('company dossier draft (#9552)', () => {
     ]);
     expect(ids.websites).toEqual([{ url: 'https://hoamai.vn', host: 'hoamai.vn', page: 2 }]);
     expect(publicWebsiteOrigin('localhost')).toBeNull();
+    expect(publicWebsiteOrigin('http://8.8.8.8')).toBeNull();
     expect(publicWebsiteOrigin('www.hoamai.vn/path).')).toEqual({ url: 'https://www.hoamai.vn', host: 'hoamai.vn' });
   });
 
