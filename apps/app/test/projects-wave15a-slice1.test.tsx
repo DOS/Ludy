@@ -250,15 +250,23 @@ describe('Projects Wave 15A Slice 1 Automation Studio & Templates (Refs #7007)',
     expect(milestoneDoneRule.conditions).toEqual([]);
     expect(milestoneDoneRule.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
 
-    const budgetAlertRule = buildStarterRuleInput('budget_threshold_alert', {
+    const budgetAlertRuleVi = buildStarterRuleInput('budget_threshold_alert', {
       projectId: PROJECT_ID,
       locale: 'vi',
     });
-    expect(budgetAlertRule.triggerEvent).toBe('budget.threshold_crossed');
-    expect(budgetAlertRule.conditions).toEqual([]);
-    expect(budgetAlertRule.actions).toHaveLength(2);
-    expect(budgetAlertRule.actions[0]).toEqual({ type: 'notify_member', target: 'project_owner' });
-    expect(budgetAlertRule.actions[1]?.type).toBe('create_task');
+    expect(budgetAlertRuleVi.triggerEvent).toBe('budget.threshold_crossed');
+    expect(budgetAlertRuleVi.conditions).toEqual([]);
+    expect(budgetAlertRuleVi.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+    expect(budgetAlertRuleVi.description).not.toContain('\u2014');
+
+    const budgetAlertRuleEn = buildStarterRuleInput('budget_threshold_alert', {
+      projectId: PROJECT_ID,
+      locale: 'en',
+    });
+    expect(budgetAlertRuleEn.triggerEvent).toBe('budget.threshold_crossed');
+    expect(budgetAlertRuleEn.conditions).toEqual([]);
+    expect(budgetAlertRuleEn.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+    expect(budgetAlertRuleEn.description).not.toContain('\u2014');
 
     const subtasksRule = buildStarterRuleInput('subtasks_done_complete', {
       projectId: PROJECT_ID,

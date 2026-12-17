@@ -550,4 +550,41 @@ describe('Wave 18C Slice 2 Automation Studio UX v2 DOM interactions (#8595)', ()
     expect(installPayload.triggerEvent).toBe('task.due_soon');
     expect(installPayload.triggerConfig).toEqual({ daysBefore: 2 });
   });
+
+  it('keeps budget_threshold_alert starter template manager-private by default and shows visibility note when create_task is opted into (#9584)', async () => {
+    const container = await mountStudio('vi');
+
+    // 1-click install sends manager-private notify_member (project_owner) only (no create_task)
+    await clickNode(byTestId(container, 'automation-template-install-budget_threshold_alert'));
+    expect(apiState.ruleCreateMock).toHaveBeenCalledTimes(1);
+    const installedPayload = apiState.ruleCreateMock.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(installedPayload.triggerEvent).toBe('budget.threshold_crossed');
+    expect(installedPayload.conditions).toEqual([]);
+    expect(installedPayload.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+
+    // Customize loads only notify_member into builder without create_task or visibility warning
+    await clickNode(byTestId(container, 'automation-template-load-budget_threshold_alert'));
+    const triggerSelect = byTestId(container, 'automations-rule-trigger-select');
+    expect(triggerSelect?.options.find((opt) => opt.value === 'budget.threshold_crossed')?.selected).toBe(true);
+    expect(byTestId(container, 'automations-rule-action-select-1')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')).toBeNull();
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+
+    // Manager can still explicitly opt into create_task and sees the board-visibility note
+    const actionSelect = byTestId(container, 'automations-rule-action-select');
+    await selectOption(actionSelect, 'create_task');
+    const taskTitleInput = byTestId(container, 'automation-create-task-title-0');
+    expect(taskTitleInput).not.toBeNull();
+    const visibilityNote = byTestId(container, 'automation-budget-create-task-note-0');
+    expect(visibilityNote).not.toBeNull();
+    expect(visibilityNote?.textContent).toContain('hiển thị với mọi thành viên');
+    const noteId = visibilityNote?.getAttribute('id');
+    expect(noteId).toBeTruthy();
+    expect(taskTitleInput?.getAttribute('aria-describedby')).toBe(noteId);
+
+    // Switching trigger away from budget.threshold_crossed hides the budget-specific visibility note
+    await selectOption(triggerSelect, 'milestone.completed');
+    expect(byTestId(container, 'automation-budget-create-task-note-0')).toBeNull();
+    expect(byTestId(container, 'automation-create-task-title-0')?.getAttribute('aria-describedby')).toBeNull();
+  });
 });
