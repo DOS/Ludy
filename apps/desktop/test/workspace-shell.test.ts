@@ -99,7 +99,7 @@ describe('Workspace Shell', () => {
 
   it('origin allowlist enforcement', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.instances[0] || vi.mocked(BrowserWindow).mock.results[0]?.value;
+    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
     const preventDefault = vi.fn();
     
     // Internal link
@@ -122,7 +122,7 @@ describe('Workspace Shell', () => {
 
   it('badge validation', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.instances[0] || vi.mocked(BrowserWindow).mock.results[0]?.value;
+    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
     setupWorkspaceHandlers(config);
     
     const setBadge = vi.mocked(app.setBadgeCount);
@@ -144,7 +144,7 @@ describe('Workspace Shell', () => {
 
   it('notification bridge sanitization', async () => {
     await ensureWorkspaceWindow(config);
-    const win = vi.mocked(BrowserWindow).mock.instances[0] || vi.mocked(BrowserWindow).mock.results[0]?.value;
+    const win = vi.mocked(BrowserWindow).mock.results.at(-1)?.value;
     setupWorkspaceHandlers(config);
 
     const fakeEvent = { sender: win!.webContents };
