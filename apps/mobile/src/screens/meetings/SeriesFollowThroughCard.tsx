@@ -121,7 +121,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerLoading, setPickerLoading] = useState(false);
-  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerLoadError, setPickerLoadError] = useState<string | null>(null);
+  const [pickerSaveError, setPickerSaveError] = useState<string | null>(null);
   const [pickerCandidates, setPickerCandidates] = useState<MeetingListItem[]>([]);
   const [selectedPreviousId, setSelectedPreviousId] = useState<string | null>(null);
   const [savingSeries, setSavingSeries] = useState(false);
@@ -154,7 +155,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     setPickerOpen(false);
     setPickerSearch('');
     setPickerLoading(false);
-    setPickerError(null);
+    setPickerLoadError(null);
+    setPickerSaveError(null);
     setPickerCandidates([]);
     setSelectedPreviousId(null);
     setSavingSeries(false);
@@ -304,7 +306,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     const activeScope = currentScope;
     const seq = ++pickerSeqRef.current;
     setPickerLoading(true);
-    setPickerError(null);
+    setPickerLoadError(null);
+    setPickerSaveError(null);
 
     const outcome = await loadEligibleSeriesPreviousMeetings(
       {
@@ -338,7 +341,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         onMeetingNotFound();
         return;
       }
-      setPickerError(formatSeriesOutcomeError(outcome));
+      setPickerLoadError(formatSeriesOutcomeError(outcome));
       return;
     }
 
@@ -350,7 +353,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     setSeriesFeedback(null);
     setPickerSearch('');
     setSelectedPreviousId(seriesQuery.data?.previous?.meetingId ?? null);
-    setPickerError(null);
+    setPickerLoadError(null);
+    setPickerSaveError(null);
     setPickerOpen(true);
     void loadPickerOptions();
   }
@@ -359,7 +363,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (savingSeries) return;
     pickerSeqRef.current += 1;
     setPickerOpen(false);
-    setPickerError(null);
+    setPickerLoadError(null);
+    setPickerSaveError(null);
   }
 
   async function handleApplySeries(previousMeetingId: string | null) {
@@ -369,7 +374,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     const activeScope = currentScope;
     actingRef.current = true;
     setSavingSeries(true);
-    setPickerError(null);
+    setPickerSaveError(null);
     setSeriesFeedback(null);
 
     try {
@@ -416,7 +421,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         }
         const message = formatSeriesOutcomeError(outcome);
         if (pickerOpen) {
-          setPickerError(message);
+          setPickerSaveError(message);
         } else {
           setSeriesFeedback({ tone: 'danger', text: message });
         }
@@ -434,7 +439,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
 
       if (isSameTenantEpoch(activeScope, startEpoch)) {
         setPickerOpen(false);
-        setPickerError(null);
+        setPickerLoadError(null);
+        setPickerSaveError(null);
         setSeriesFeedback({
           tone: 'info',
           text:
@@ -867,15 +873,21 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
               ]}
             />
 
+            {pickerSaveError ? (
+              <Banner tone="danger">
+                <Body tone="danger">{pickerSaveError}</Body>
+              </Banner>
+            ) : null}
+
             {pickerLoading ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <ActivityIndicator accessibilityLabel={t('meetings.detail.series.pickerLoading')} />
                 <Body tone="muted">{t('meetings.detail.series.pickerLoading')}</Body>
               </View>
-            ) : pickerError ? (
+            ) : pickerLoadError ? (
               <View style={{ gap: 8 }}>
                 <Banner tone="danger">
-                  <Body tone="danger">{pickerError}</Body>
+                  <Body tone="danger">{pickerLoadError}</Body>
                 </Banner>
                 <View style={{ alignSelf: 'flex-start' }}>
                   <SecondaryButton
@@ -911,7 +923,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
                       disabled={savingSeries}
                       onPress={() => {
                         setSelectedPreviousId(candidate.id);
-                        setPickerError(null);
+                        setPickerSaveError(null);
                       }}
                       style={{
                         minHeight: 48,

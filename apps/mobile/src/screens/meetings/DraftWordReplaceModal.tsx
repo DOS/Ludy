@@ -376,7 +376,15 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     onClose();
   }
 
-  async function runPreview(rawFrom: string, options?: { preserveSelection?: Map<string, string> }) {
+  async function runPreview(
+    rawFrom: string,
+    options?: {
+      preserveSelection?: Map<string, string>;
+      preserveSubmitError?: boolean;
+      preserveAppliedBanner?: boolean;
+      fromVyCandidate?: boolean;
+    },
+  ) {
     if (!isOpen || !mountedRef.current || actingRef.current) return;
     const validated = buildTranscriptWordMatchesInput({ meetingId, rawFrom });
     if (!validated.ok) {
@@ -391,8 +399,12 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     actingRef.current = true;
     setPreviewing(true);
     setValidationError(null);
-    setSubmitError(null);
-    setAppliedBanner(null);
+    if (!options?.preserveSubmitError) {
+      setSubmitError(null);
+    }
+    if (!options?.preserveAppliedBanner) {
+      setAppliedBanner(null);
+    }
 
     try {
       const outcome = await previewDraftWordMatches(
@@ -435,7 +447,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         from: validated.payload.from,
         matches: outcome.value.matches,
         capped: outcome.value.capped,
-        fromVyCandidate: false,
+        fromVyCandidate: options?.fromVyCandidate === true,
       });
 
       if (options?.preserveSelection) {
@@ -512,7 +524,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       );
 
       if (!outcome.ok) {
-        idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
+        // Keep the same idempotencyKey on transient offline/network drops so a retry replays cleanly;
+        // rotate on deterministic/domain/stale refusals before the recorder submits a revised batch.
+        if (outcome.reason !== 'offline') {
+          idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
+        }
         if (
           (outcome.reason === 'transcript-segment-stale' ||
             outcome.reason === 'transcript-word-not-found' ||
@@ -527,66 +543,66 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           });
           shouldReloadAfterDrift = true;
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
-          return;
+        if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            shouldReloadAfterDrift = false;
+            onClose();
+            onScopeRevoked();
+          } else if (outcome.reason === 'not-found') {
+            shouldReloadAfterDrift = false;
+            onClose();
+            onMeetingNotFound();
+          } else {
+            setSubmitError(formatWordReplaceError(outcome));
+          }
+        } else {
+          shouldReloadAfterDrift = false;
         }
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
-          onScopeRevoked();
-          return;
-        }
-        if (outcome.reason === 'not-found') {
-          onClose();
-          onMeetingNotFound();
-          return;
-        }
-        setSubmitError(formatWordReplaceError(outcome));
-        return;
-      }
-
-      // Immediately evict offline `meetingsCache` and refresh draft transcript state so pre-edit
-      // text never lingers offline, even if the modal unmounts or connectivity drops mid-request.
-      if (isSameReadableTenantSessionEpoch(startEpoch)) {
-        const curSession = session.state();
-        const flippedOffline = curSession.status === 'active' && curSession.readOnly;
-        await meetingsCache
-          .evictMeeting({
+      } else {
+        // Immediately evict offline `meetingsCache` and refresh draft transcript state so pre-edit
+        // text never lingers offline, even if the modal unmounts or connectivity drops mid-request.
+        if (isSameReadableTenantSessionEpoch(startEpoch)) {
+          const curSession = session.state();
+          const flippedOffline = curSession.status === 'active' && curSession.readOnly;
+          await meetingsCache
+            .evictMeeting({
+              serverUrl,
+              orgSlug,
+              userId,
+              meetingId,
+              expectedEpoch: startEpoch,
+            })
+            .catch(() => undefined);
+          await invalidateMeetingQueriesAfterWordReplace(qc, {
             serverUrl,
             orgSlug,
             userId,
             meetingId,
-            expectedEpoch: startEpoch,
-          })
-          .catch(() => undefined);
-        await invalidateMeetingQueriesAfterWordReplace(qc, {
-          serverUrl,
-          orgSlug,
-          userId,
-          meetingId,
-          removeCachedMeetingData: flippedOffline,
-        });
-        await onReplaced({
-          segments: outcome.value.segments,
-          occurrences: outcome.value.occurrences,
-        });
-      }
+            removeCachedMeetingData: flippedOffline,
+          });
+          await onReplaced({
+            segments: outcome.value.segments,
+            occurrences: outcome.value.occurrences,
+          });
+        }
 
-      if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
-        idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
-        setAppliedBanner(
-          t('meetings.detail.wordReplace.appliedSuccess', {
-            occurrences: String(outcome.value.occurrences),
-            segments: String(outcome.value.segments),
-          }),
-        );
-        // Clear Vy candidates because segment versions changed after replacement.
-        setVyAnswer(null);
-        setVyError(null);
-        if (snapshotPreview.capped) {
-          shouldRefetchCapped = true;
-        } else {
-          setPreviewState(null);
-          setSelectedVersions(new Map());
+        if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+          idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
+          setAppliedBanner(
+            t('meetings.detail.wordReplace.appliedSuccess', {
+              occurrences: String(outcome.value.occurrences),
+              segments: String(outcome.value.segments),
+            }),
+          );
+          // Clear Vy candidates because segment versions changed after replacement.
+          setVyAnswer(null);
+          setVyError(null);
+          if (snapshotPreview.capped) {
+            shouldRefetchCapped = true;
+          } else {
+            setPreviewState(null);
+            setSelectedVersions(new Map());
+          }
         }
       }
     } finally {
@@ -599,9 +615,16 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     }
 
     if (shouldRefetchCapped && isSameTenantEpoch(activeScope, startEpoch)) {
-      await runPreview(snapshotPreview.from);
+      await runPreview(snapshotPreview.from, {
+        preserveAppliedBanner: true,
+        fromVyCandidate: snapshotPreview.fromVyCandidate,
+      });
     } else if (shouldReloadAfterDrift && isSameTenantEpoch(activeScope, startEpoch)) {
-      await runPreview(snapshotPreview.from, { preserveSelection: snapshotSelection });
+      await runPreview(snapshotPreview.from, {
+        preserveSelection: snapshotSelection,
+        preserveSubmitError: true,
+        fromVyCandidate: snapshotPreview.fromVyCandidate,
+      });
     }
   }
 
@@ -684,7 +707,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   function handleSelectVyCandidate(candidate: MeetingTranscriptWordLookalike) {
     if (applying || previewing || vyLoading) return;
     // Tapping a Vy look-alike candidate NEVER auto-applies: it populates the preview with every line
-    // starting UNTICKED so the recorder explicitly inspects, selects, and confirms before `replaceWord`.
+    // starting UNTICKED so the recorder explicitly inspects, selects, and confirms before applying.
     idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
     setFromInput(candidate.token);
     if (vyForTo.trim().length > 0 && toInput.trim().length === 0) {
@@ -1109,6 +1132,10 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                           />
                           <SecondaryButton
                             label={t('meetings.detail.wordReplace.vyDismissCandidate')}
+                            accessibilityLabel={t(
+                              'meetings.detail.wordReplace.vyDismissCandidateA11y',
+                              { token: candidate.token },
+                            )}
                             disabled={busy}
                             onPress={() =>
                               setDismissedTokens((prev) => {

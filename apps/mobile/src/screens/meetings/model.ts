@@ -7031,8 +7031,7 @@ export async function invalidateMeetingQueriesAfterSeriesSet(
   const userKey = scope.userId ?? '';
   await Promise.all([
     qc.invalidateQueries({
-      queryKey: ['meetings', 'series-open-items', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
-      exact: true,
+      queryKey: ['meetings', 'series-open-items', scope.serverUrl, scope.orgSlug, userKey],
     }),
     qc.invalidateQueries({
       queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],

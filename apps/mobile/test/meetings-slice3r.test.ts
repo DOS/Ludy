@@ -125,7 +125,7 @@ function makeMeetingDetail(overrides: Partial<MeetingDetail> = {}): MeetingDetai
     readersCount: 2,
     createdAt: '2026-12-17T02:00:00.000Z',
     updatedAt: '2026-12-17T03:00:00.000Z',
-    consentMethod: 'live',
+    consentMethod: 'told_at_start',
     consentConfirmedBy: USER_1,
     consentConfirmedAt: '2026-12-17T02:00:00.000Z',
     consentNoticeVersion: 'v1',
@@ -1027,23 +1027,26 @@ describe('Slice 3r - Draft Bulk Word Replace & Vy Look-Alikes actions', () => {
 });
 
 describe('Slice 3r - Offline meetingsCache eviction & React Query invalidation', () => {
-  it('evicts stale pre-edit draft snapshot from meetingsCache for target meeting without touching other orgs', async () => {
+  it('evicts stale pre-edit draft snapshot from meetingsCache without touching sibling meetings or other orgs', async () => {
+    const NOW = 1_760_000_000_000;
     const store = memoryStore();
-    const cache = createMeetingsCache(store);
+    const cache = createMeetingsCache(store, { now: () => NOW });
     const epoch = cache.epoch();
 
-    await cache.saveDetail({
+    await cache.upsertDetail({
       serverUrl: SERVER,
       orgSlug: ORG_A,
       userId: USER_1,
-      meeting: makeMeetingDetail({ id: MEETING_2 }),
-      results: makeEmptyResults(MEETING_2),
+      savedAt: NOW,
+      meeting: makeMeetingDetail({ id: MEETING_1 }),
+      results: makeEmptyResults(MEETING_1),
       expectedEpoch: epoch,
     });
-    await cache.saveDetail({
+    await cache.upsertDetail({
       serverUrl: SERVER,
-      orgSlug: ORG_B,
+      orgSlug: ORG_A,
       userId: USER_1,
+      savedAt: NOW,
       meeting: makeMeetingDetail({ id: MEETING_2 }),
       results: makeEmptyResults(MEETING_2),
       expectedEpoch: epoch,
@@ -1057,9 +1060,28 @@ describe('Slice 3r - Offline meetingsCache eviction & React Query invalidation',
       expectedEpoch: epoch,
     });
 
-    const orgA = await cache.load({ serverUrl: SERVER, orgSlug: ORG_A, userId: USER_1 });
-    const orgB = await cache.load({ serverUrl: SERVER, orgSlug: ORG_B, userId: USER_1 });
+    const orgA = await cache.load(SERVER, ORG_A, USER_1);
     expect(orgA?.details?.[MEETING_2]).toBeUndefined();
+    expect(orgA?.details?.[MEETING_1]).toBeDefined();
+
+    // Cross-org eviction call must not evict another org's cached meeting
+    await cache.upsertDetail({
+      serverUrl: SERVER,
+      orgSlug: ORG_B,
+      userId: USER_1,
+      savedAt: NOW,
+      meeting: makeMeetingDetail({ id: MEETING_2 }),
+      results: makeEmptyResults(MEETING_2),
+      expectedEpoch: epoch,
+    });
+    await cache.evictMeeting({
+      serverUrl: SERVER,
+      orgSlug: ORG_A,
+      userId: USER_1,
+      meetingId: MEETING_2,
+      expectedEpoch: epoch,
+    });
+    const orgB = await cache.load(SERVER, ORG_B, USER_1);
     expect(orgB?.details?.[MEETING_2]).toBeDefined();
   });
 
@@ -1156,12 +1178,21 @@ describe('Slice 3r - i18n parity, AI-first discipline, and static hygiene', () =
       'utf8',
     );
 
+    const codeOnly = (src: string): string =>
+      src
+        .split('\n')
+        .filter((line) => {
+          const trimmed = line.trim();
+          return !trimmed.startsWith('//') && !trimmed.startsWith('*') && !trimmed.startsWith('/*');
+        })
+        .join('\n');
+
     expect(seriesSrc.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
     expect(wordReplaceSrc.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
 
-    // Never calls non-existent meetings.series.list
-    expect(seriesSrc).not.toContain('series.list');
-    expect(actionsSrc).not.toContain('series.list');
+    // Never calls non-existent meetings.series.list in executable code
+    expect(codeOnly(seriesSrc)).not.toContain('series.list');
+    expect(codeOnly(actionsSrc)).not.toContain('series.list');
 
     // No coworker chat buttons
     expect(seriesSrc).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)\b/);
@@ -1174,7 +1205,7 @@ describe('Slice 3r - i18n parity, AI-first discipline, and static hygiene', () =
     // Selecting a Vy look-alike candidate starts unticked (setSelectedVersions(new Map())) and never calls replaceWord
     const selectHandlerStart = wordReplaceSrc.indexOf('function handleSelectVyCandidate(');
     const selectHandlerEnd = wordReplaceSrc.indexOf('function handleToggleSegment(');
-    const selectHandlerBody = wordReplaceSrc.slice(selectHandlerStart, selectHandlerEnd);
+    const selectHandlerBody = codeOnly(wordReplaceSrc.slice(selectHandlerStart, selectHandlerEnd));
     expect(selectHandlerBody).toContain('setSelectedVersions(new Map())');
     expect(selectHandlerBody).not.toContain('replaceDraftTranscriptWord');
     expect(selectHandlerBody).not.toContain('replaceWord');
