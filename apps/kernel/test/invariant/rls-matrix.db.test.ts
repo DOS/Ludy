@@ -1077,7 +1077,7 @@ const hrChatChannelRow = (o: { id: string; owner: string }) => ({
   label: `RLS matrix HR chat ${tag()}`,
   saved_by: o.owner,
 });
-const crmEnrichmentConnectorRow = (o: { id: string; owner: string }): Values => ({
+const crmEnrichmentConnectorRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
   id: randomUUID(),
   preset: 'generic_https_json',
