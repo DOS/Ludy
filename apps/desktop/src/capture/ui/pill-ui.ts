@@ -25,6 +25,21 @@ export interface PillNoteResponse {
   queued?: boolean;
 }
 
+export type PillQuickTagId = 'decision' | 'action' | 'question';
+
+export interface PillQuickTag {
+  readonly id: PillQuickTagId;
+  readonly elementId: string;
+  readonly label: string;
+  readonly prefix: string;
+}
+
+export const PILL_QUICK_TAGS: readonly PillQuickTag[] = [
+  { id: 'decision', elementId: 'pill-tag-decision', label: 'Quyết định', prefix: '[Quyết định] ' },
+  { id: 'action', elementId: 'pill-tag-action', label: 'Việc cần làm', prefix: '[Việc cần làm] ' },
+  { id: 'question', elementId: 'pill-tag-question', label: 'Câu hỏi', prefix: '[Câu hỏi] ' },
+];
+
 export const PILL_STOP_LABEL = 'Dừng ghi';
 export const PILL_STOPPING_LABEL = 'Đang dừng...';
 export const PILL_PAUSE_LABEL = 'Tạm dừng';
@@ -47,6 +62,29 @@ export function formatPillClock(elapsedMs: number): string {
   const s = total % 60;
   const two = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+/** Formats a captured note anchor in seconds into a compact [mm:ss] (or [h:mm:ss]) badge string. */
+export function formatPillFrozenTimestamp(elapsedSeconds: number): string {
+  const safeSeconds = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? Math.floor(elapsedSeconds) : 0;
+  return `[${formatPillClock(safeSeconds * 1000)}]`;
+}
+
+const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Việc cần làm|Câu hỏi)\](?:\s+|$)/;
+
+/** Detects which quick-tag prefix currently leads a note draft, if any. */
+export function detectPillQuickTagId(value: string): PillQuickTagId | null {
+  const match = LEADING_QUICK_TAG_RE.exec(value);
+  if (!match) return null;
+  const label = match[1];
+  const found = PILL_QUICK_TAGS.find((tag) => tag.label === label);
+  return found ? found.id : null;
+}
+
+/** Prepends a quick-tag prefix cleanly, replacing any existing leading quick-tag prefix instead of stacking duplicates. */
+export function applyPillQuickTagPrefix(currentValue: string, tagPrefix: string): string {
+  const stripped = currentValue.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
+  return `${tagPrefix}${stripped}`;
 }
 
 export function bootPillUi(): void {
@@ -83,9 +121,14 @@ export function bootPillUi(): void {
   const noteToggleBtn = document.getElementById('pill-note-toggle') as HTMLButtonElement | null;
   const notesCountEl = document.getElementById('pill-notes-count');
   const noteBarEl = document.getElementById('pill-note-bar');
+  const noteTimestampEl = document.getElementById('pill-note-timestamp');
   const noteInputEl = document.getElementById('pill-note-input') as HTMLInputElement | null;
   const noteSaveBtn = document.getElementById('pill-note-save') as HTMLButtonElement | null;
   const noteStatusEl = document.getElementById('pill-note-status');
+  const tagButtons = PILL_QUICK_TAGS.map((tag) => ({
+    tag,
+    el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
+  }));
 
   let stopping = false;
   let isPaused = false;
@@ -99,6 +142,26 @@ export function bootPillUi(): void {
   let capturedNoteSeconds: number | null = null;
 
   const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+
+  const syncNoteComposerUi = () => {
+    const anchorSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
+    const formattedAnchor = formatPillFrozenTimestamp(anchorSeconds);
+    const isFrozen = capturedNoteSeconds !== null;
+    if (noteTimestampEl) {
+      noteTimestampEl.textContent = formattedAnchor;
+      if ('dataset' in noteTimestampEl && noteTimestampEl.dataset) {
+        noteTimestampEl.dataset.frozen = isFrozen ? 'true' : 'false';
+      }
+      noteTimestampEl.setAttribute?.('data-frozen', isFrozen ? 'true' : 'false');
+      noteTimestampEl.setAttribute?.('aria-label', `Mốc thời gian ghi chú: ${formattedAnchor}`);
+    }
+    const activeTagId = noteInputEl ? detectPillQuickTagId(noteInputEl.value) : null;
+    for (const { tag, el } of tagButtons) {
+      if (!el) continue;
+      el.disabled = savingNote || stopping;
+      el.setAttribute?.('aria-pressed', activeTagId === tag.id ? 'true' : 'false');
+    }
+  };
 
   const syncPauseUi = () => {
     if (shellEl) {
@@ -159,9 +222,11 @@ export function bootPillUi(): void {
     }
     if (expanded) {
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
+      syncNoteComposerUi();
       if (focusTarget === 'input') noteInputEl?.focus?.();
     } else {
       capturedNoteSeconds = null;
+      syncNoteComposerUi();
       if (focusTarget === 'toggle') noteToggleBtn?.focus?.();
     }
   };
@@ -193,6 +258,7 @@ export function bootPillUi(): void {
     if (pendingExpandTarget === null && serverExpanded !== notesExpanded) {
       setExpandedUi(serverExpanded, 'none');
     }
+    syncNoteComposerUi();
     renderNoteStatus(state.noteStatus ?? null, state.noteStatusError === true);
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
@@ -230,6 +296,7 @@ export function bootPillUi(): void {
       noteSaveBtn.textContent = PILL_NOTE_SAVING_LABEL;
     }
     noteInputEl.disabled = true;
+    syncNoteComposerUi();
     void bridge
       .pillQuickNote(text, elapsedSeconds)
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
@@ -246,6 +313,7 @@ export function bootPillUi(): void {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
         }
+        syncNoteComposerUi();
         if (notesExpanded) noteInputEl.focus?.();
       });
   };
@@ -288,7 +356,20 @@ export function bootPillUi(): void {
     } else if (noteInputEl.value.trim().length === 0) {
       capturedNoteSeconds = null;
     }
+    syncNoteComposerUi();
   });
+
+  for (const { tag, el } of tagButtons) {
+    el?.addEventListener('click', () => {
+      if (!noteInputEl || savingNote || stopping) return;
+      if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
+      noteInputEl.value = applyPillQuickTagPrefix(noteInputEl.value, tag.prefix);
+      syncNoteComposerUi();
+      noteInputEl.focus?.();
+      const end = noteInputEl.value.length;
+      noteInputEl.setSelectionRange?.(end, end);
+    });
+  }
 
   noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Enter') {
@@ -329,11 +410,13 @@ export function bootPillUi(): void {
     stopBtn.disabled = true;
     stopBtn.textContent = PILL_STOPPING_LABEL;
     syncPauseUi();
+    syncNoteComposerUi();
     void bridge.pillStop().catch(() => {
       stopping = false;
       stopBtn.disabled = false;
       stopBtn.textContent = PILL_STOP_LABEL;
       syncPauseUi();
+      syncNoteComposerUi();
     });
   });
 

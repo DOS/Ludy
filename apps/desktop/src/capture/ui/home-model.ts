@@ -38,6 +38,14 @@ export interface HomeAction {
   tone: 'primary' | 'danger' | 'secondary';
 }
 
+export type HomeUpcomingCountdownKind = 'in-progress' | 'imminent' | 'upcoming';
+
+export interface HomeUpcomingCountdown {
+  readonly kind: HomeUpcomingCountdownKind;
+  readonly label: string;
+  readonly tone: 'ok' | 'warn' | 'info';
+}
+
 export interface HomeUpcomingEvent {
   id: string;
   title: string;
@@ -45,16 +53,52 @@ export interface HomeUpcomingEvent {
   endsAt: string;
   joinHost: string | null;
   imminent?: boolean | undefined;
+  countdown?: HomeUpcomingCountdown | undefined;
   prep?: HomeAgendaPrep | undefined;
 }
 
 export type HomeRecentMeetingStatus = 'uploaded' | 'processing' | 'completed' | 'error';
+
+export type HomeRecentFilterId = 'all' | 'ready' | 'processing' | 'error';
+
+export type HomeRecentStatusBucket = Exclude<HomeRecentFilterId, 'all'>;
+
+export interface HomeRecentStatusCounts {
+  all: number;
+  ready: number;
+  processing: number;
+  error: number;
+}
+
+export interface HomeRecentFilterSpec {
+  readonly id: HomeRecentFilterId;
+  readonly label: string;
+}
+
+export const HOME_RECENT_FILTER_SPECS: readonly HomeRecentFilterSpec[] = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'ready', label: 'Sẵn sàng' },
+  { id: 'processing', label: 'Đang xử lý' },
+  { id: 'error', label: 'Lỗi' },
+];
 
 const VALID_HOME_RECENT_STATUSES: ReadonlySet<string> = new Set<HomeRecentMeetingStatus>([
   'uploaded',
   'processing',
   'completed',
   'error',
+]);
+
+const VALID_COUNTDOWN_KINDS: ReadonlySet<string> = new Set<HomeUpcomingCountdownKind>([
+  'in-progress',
+  'imminent',
+  'upcoming',
+]);
+
+const VALID_COUNTDOWN_TONES: ReadonlySet<string> = new Set<HomeUpcomingCountdown['tone']>([
+  'ok',
+  'warn',
+  'info',
 ]);
 
 export interface HomeRecentMeeting {
@@ -128,12 +172,98 @@ const PRIMARY_ORDER: readonly TrayItemId[] = [
   'restart',
 ];
 
+const MINUTE_MS = 60_000;
+
 function isImminent(startsAt: string, nowMs: number | undefined): boolean {
   if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
   const startsAtMs = Date.parse(startsAt);
   if (Number.isNaN(startsAtMs)) return false;
   const deltaMs = startsAtMs - nowMs;
   return deltaMs <= IMMINENT_BEFORE_MS && deltaMs >= -IMMINENT_AFTER_MS;
+}
+
+/**
+ * Formats a deterministic countdown badge for an upcoming or active calendar event:
+ * - Started and not yet ended -> "Đang diễn ra" (ok)
+ * - Starting in under 1 minute -> "Sắp bắt đầu" (warn)
+ * - Starting in 1 to 5 minutes -> "Còn X phút" (warn)
+ * - Starting in more than 5 minutes -> "Còn X phút" or "Còn X giờ ..." (info)
+ * - Already ended or invalid timestamps -> null
+ */
+export function formatUpcomingCountdown(
+  startsAt: string,
+  endsAt: string,
+  nowMs: number | undefined,
+): HomeUpcomingCountdown | null {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return null;
+  const startsAtMs = Date.parse(startsAt);
+  if (Number.isNaN(startsAtMs)) return null;
+  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
+  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+
+  if (nowMs >= startsAtMs) {
+    if (hasValidEnd && nowMs < endsAtMs) {
+      return { kind: 'in-progress', label: 'Đang diễn ra', tone: 'ok' };
+    }
+    return null;
+  }
+
+  const deltaMs = startsAtMs - nowMs;
+  if (deltaMs < MINUTE_MS) {
+    return { kind: 'imminent', label: 'Sắp bắt đầu', tone: 'warn' };
+  }
+
+  const minutes = Math.ceil(deltaMs / MINUTE_MS);
+  const label =
+    minutes < 60
+      ? `Còn ${minutes} phút`
+      : minutes % 60 === 0
+        ? `Còn ${Math.floor(minutes / 60)} giờ`
+        : `Còn ${Math.floor(minutes / 60)} giờ ${minutes % 60} phút`;
+
+  if (deltaMs <= IMMINENT_BEFORE_MS) {
+    return { kind: 'imminent', label, tone: 'warn' };
+  }
+  return { kind: 'upcoming', label, tone: 'info' };
+}
+
+function sanitizeUpcomingCountdown(raw: HomeUpcomingCountdown | undefined): HomeUpcomingCountdown | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!VALID_COUNTDOWN_KINDS.has(raw.kind) || !VALID_COUNTDOWN_TONES.has(raw.tone)) return null;
+  const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 64) : '';
+  if (!label) return null;
+  return { kind: raw.kind, label, tone: raw.tone };
+}
+
+/** Maps a recent meeting server status into one of the three Home filter status buckets. */
+export function categorizeHomeRecentStatus(status: HomeRecentMeetingStatus | undefined): HomeRecentStatusBucket {
+  if (status === 'completed') return 'ready';
+  if (status === 'error') return 'error';
+  return 'processing';
+}
+
+/** Counts recent meetings across All, Ready, Processing (including uploaded), and Error buckets. */
+export function countHomeRecentMeetings(meetings: readonly Pick<HomeRecentMeeting, 'status'>[]): HomeRecentStatusCounts {
+  const counts: HomeRecentStatusCounts = {
+    all: meetings.length,
+    ready: 0,
+    processing: 0,
+    error: 0,
+  };
+  for (const item of meetings) {
+    const bucket = categorizeHomeRecentStatus(item.status);
+    counts[bucket] += 1;
+  }
+  return counts;
+}
+
+/** Filters recent meetings by the selected Home triage status filter. */
+export function filterHomeRecentMeetings<T extends Pick<HomeRecentMeeting, 'status'>>(
+  meetings: readonly T[],
+  filter: HomeRecentFilterId,
+): T[] {
+  if (filter === 'all') return [...meetings];
+  return meetings.filter((item) => categorizeHomeRecentStatus(item.status) === filter);
 }
 
 function sanitizeAgendaPrep(items: readonly HomeAgendaPrep[] | undefined): Map<string, HomeAgendaPrep> {
@@ -196,6 +326,10 @@ function sanitizeUpcomingEvents(
     const startsAt = typeof event.startsAt === 'string' ? event.startsAt : '';
     const endsAt = typeof event.endsAt === 'string' ? event.endsAt : '';
     const imminent = event.imminent === true || isImminent(startsAt, nowMs);
+    const countdown =
+      nowMs !== undefined
+        ? formatUpcomingCountdown(startsAt, endsAt, nowMs)
+        : sanitizeUpcomingCountdown(event.countdown);
     const prep = prepByAgendaId.get(event.id.trim().toLowerCase());
     out.push({
       id: event.id,
@@ -204,6 +338,7 @@ function sanitizeUpcomingEvents(
       endsAt,
       joinHost: typeof event.joinHost === 'string' && event.joinHost.trim().length > 0 ? event.joinHost.trim() : null,
       ...(imminent ? { imminent: true } : {}),
+      ...(countdown ? { countdown } : {}),
       ...(prep ? { prep } : {}),
     });
   }

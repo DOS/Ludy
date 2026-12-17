@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for the Ludy Desktop Home window, upcoming meetings, macOS permissions, and bundle allowlist (#8280/#8420).
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +12,15 @@ import {
   macPrivacySettingsUrl,
   normalizeMacMicAccessStatus,
 } from '../src/capture/macos.ts';
-import { buildHomeViewState, MAX_HOME_UPCOMING_EVENTS } from '../src/capture/ui/home-model.ts';
+import {
+  HOME_RECENT_FILTER_SPECS,
+  MAX_HOME_UPCOMING_EVENTS,
+  buildHomeViewState,
+  categorizeHomeRecentStatus,
+  countHomeRecentMeetings,
+  filterHomeRecentMeetings,
+  formatUpcomingCountdown,
+} from '../src/capture/ui/home-model.ts';
 import { createHomeApplier, visibleHomeStatusLines } from '../src/capture/ui/home-ui.ts';
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { resolveUiBundleFile } from '../src/capture/ui-bundle.ts';
@@ -845,5 +854,354 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(mainSrc).toContain('refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key');
     expect(controllerSrc).toContain('preselectedEventId');
     expect(controllerSrc).toContain('onUploadComplete');
+  });
+
+  it('categorizes, counts, and filters recent meetings and formats upcoming countdown boundaries deterministically (#9702)', () => {
+    expect(HOME_RECENT_FILTER_SPECS.map((s) => s.label)).toEqual(['Tất cả', 'Sẵn sàng', 'Đang xử lý', 'Lỗi']);
+
+    expect(categorizeHomeRecentStatus('completed')).toBe('ready');
+    expect(categorizeHomeRecentStatus('processing')).toBe('processing');
+    expect(categorizeHomeRecentStatus('uploaded')).toBe('processing');
+    expect(categorizeHomeRecentStatus(undefined)).toBe('processing');
+    expect(categorizeHomeRecentStatus('error')).toBe('error');
+
+    const recent = [
+      { meetingId: '11111111-1111-4111-8111-111111111111', title: 'A', recordedAtMs: 1000, lengthSeconds: 60, status: 'completed' as const },
+      { meetingId: '22222222-2222-4222-8222-222222222222', title: 'B', recordedAtMs: 2000, lengthSeconds: 60, status: 'processing' as const },
+      { meetingId: '33333333-3333-4333-8333-333333333333', title: 'C', recordedAtMs: 3000, lengthSeconds: 60, status: 'uploaded' as const },
+      { meetingId: '44444444-4444-4444-8444-444444444444', title: 'D', recordedAtMs: 4000, lengthSeconds: 60, status: 'error' as const },
+    ];
+    const counts = countHomeRecentMeetings(recent);
+    expect(counts).toEqual({ all: 4, ready: 1, processing: 2, error: 1 });
+    expect(filterHomeRecentMeetings(recent, 'all').map((m) => m.title)).toEqual(['A', 'B', 'C', 'D']);
+    expect(filterHomeRecentMeetings(recent, 'ready').map((m) => m.title)).toEqual(['A']);
+    expect(filterHomeRecentMeetings(recent, 'processing').map((m) => m.title)).toEqual(['B', 'C']);
+    expect(filterHomeRecentMeetings(recent, 'error').map((m) => m.title)).toEqual(['D']);
+
+    const startIso = '2026-12-17T10:00:00.000Z';
+    const endIso = '2026-12-17T10:30:00.000Z';
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+
+    // Invalid / omitted clock or timestamps -> null.
+    expect(formatUpcomingCountdown(startIso, endIso, undefined)).toBeNull();
+    expect(formatUpcomingCountdown(startIso, endIso, Number.NaN)).toBeNull();
+    expect(formatUpcomingCountdown('', endIso, startMs - 60_000)).toBeNull();
+
+    // > 5 minutes before start -> upcoming info badge.
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 20 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 20 phút',
+      tone: 'info',
+    });
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 60 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 1 giờ',
+      tone: 'info',
+    });
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 75 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 1 giờ 15 phút',
+      tone: 'info',
+    });
+
+    // 1 to 5 minutes before start -> imminent warn countdown.
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 3 * 60_000)).toEqual({
+      kind: 'imminent',
+      label: 'Còn 3 phút',
+      tone: 'warn',
+    });
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 60_000)).toEqual({
+      kind: 'imminent',
+      label: 'Còn 1 phút',
+      tone: 'warn',
+    });
+
+    // 0 to 1 minute before start (1ms..59,999ms) -> Sắp bắt đầu.
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 30_000)).toEqual({
+      kind: 'imminent',
+      label: 'Sắp bắt đầu',
+      tone: 'warn',
+    });
+    expect(formatUpcomingCountdown(startIso, endIso, startMs - 1)).toEqual({
+      kind: 'imminent',
+      label: 'Sắp bắt đầu',
+      tone: 'warn',
+    });
+
+    // Exact start and in progress -> Đang diễn ra.
+    expect(formatUpcomingCountdown(startIso, endIso, startMs)).toEqual({
+      kind: 'in-progress',
+      label: 'Đang diễn ra',
+      tone: 'ok',
+    });
+    expect(formatUpcomingCountdown(startIso, endIso, startMs + 10 * 60_000)).toEqual({
+      kind: 'in-progress',
+      label: 'Đang diễn ra',
+      tone: 'ok',
+    });
+
+    // Ended (at exact endsAt or after) or missing endsAt after start -> null.
+    expect(formatUpcomingCountdown(startIso, endIso, endMs)).toBeNull();
+    expect(formatUpcomingCountdown(startIso, endIso, endMs + 60_000)).toBeNull();
+    expect(formatUpcomingCountdown(startIso, '', startMs + 60_000)).toBeNull();
+  });
+
+  it('renders recent filter pills with live counts, empty-filter state, and upcoming countdown badges while keeping home-ui standalone (#9702)', () => {
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<() => void>>;
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      classList: { toggle(name: string, force?: boolean): void };
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: () => void): void;
+      focus(): void;
+    }
+
+    const fakeDoc: { activeElement: FakeEl | null; createElement(tag: string): FakeEl } = {
+      activeElement: null,
+      createElement(tag: string): FakeEl {
+        let text = '';
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') {
+              if (fakeDoc.activeElement && el.contains(fakeDoc.activeElement)) fakeDoc.activeElement = null;
+              el.children = [];
+            }
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          getAttribute(name: string) {
+            return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown): boolean {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: () => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            fakeDoc.activeElement = el;
+          },
+        };
+        return el;
+      },
+    };
+
+    const upcomingSection = fakeDoc.createElement('section');
+    const upcomingList = fakeDoc.createElement('ul');
+    const upcomingEmpty = fakeDoc.createElement('p');
+    const recentSection = fakeDoc.createElement('section');
+    const recentFilters = fakeDoc.createElement('div');
+    const recentList = fakeDoc.createElement('ul');
+    const recentEmpty = fakeDoc.createElement('p');
+    const opened: string[] = [];
+
+    const apply = createHomeApplier(
+      {
+        dot: null,
+        statusSection: null,
+        statusList: fakeDoc.createElement('ul') as unknown as HTMLElement,
+        primaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        secondaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        upcomingSection: upcomingSection as unknown as HTMLElement,
+        upcomingList: upcomingList as unknown as HTMLElement,
+        upcomingEmpty: upcomingEmpty as unknown as HTMLElement,
+        recentSection: recentSection as unknown as HTMLElement,
+        recentFilters: recentFilters as unknown as HTMLElement,
+        recentList: recentList as unknown as HTMLElement,
+        recentEmpty: recentEmpty as unknown as HTMLElement,
+      },
+      {
+        onAction: () => undefined,
+        onOpenRecentMeeting: (id) => opened.push(id),
+      },
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+    );
+
+    const nowMs = Date.parse('2026-12-17T10:05:00.000Z');
+    const signedInSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+
+    const view = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs,
+      upcomingEvents: [
+        {
+          id: 'evt-live',
+          title: 'Họp đang diễn ra',
+          startsAt: '2026-12-17T10:00:00.000Z',
+          endsAt: '2026-12-17T10:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+        {
+          id: 'evt-under-min',
+          title: 'Họp 30 giây nữa',
+          startsAt: '2026-12-17T10:05:30.000Z',
+          endsAt: '2026-12-17T10:35:00.000Z',
+          joinHost: null,
+        },
+        {
+          id: 'evt-upcoming',
+          title: 'Họp 12 phút nữa',
+          startsAt: '2026-12-17T10:17:00.000Z',
+          endsAt: '2026-12-17T10:47:00.000Z',
+          joinHost: null,
+        },
+        {
+          id: 'evt-ended',
+          title: 'Họp đã kết thúc',
+          startsAt: '2026-12-17T09:00:00.000Z',
+          endsAt: '2026-12-17T09:30:00.000Z',
+          joinHost: null,
+        },
+      ],
+      recentMeetings: [
+        {
+          meetingId: '11111111-1111-4111-8111-111111111111',
+          title: 'Họp đã xong',
+          recordedAtMs: nowMs - 300_000,
+          lengthSeconds: 180,
+          status: 'completed',
+        },
+        {
+          meetingId: '22222222-2222-4222-8222-222222222222',
+          title: 'Họp đang chạy',
+          recordedAtMs: nowMs - 120_000,
+          lengthSeconds: 90,
+          status: 'processing',
+        },
+        {
+          meetingId: '33333333-3333-4333-8333-333333333333',
+          title: 'Họp vừa tải',
+          recordedAtMs: nowMs - 60_000,
+          lengthSeconds: 60,
+          status: 'uploaded',
+        },
+      ],
+    });
+
+    apply(view);
+
+    // Upcoming countdown badges: live -> Đang diễn ra, <1m -> single Sắp bắt đầu (no duplicate), +12m -> Còn 12 phút, ended -> none.
+    const badgesFor = (idx: number) =>
+      (upcomingList.children[idx]?.children[0]?.children[0]?.children ?? [])
+        .filter((c) => c.className.includes('home-perm-badge'))
+        .map((c) => ({ text: c.textContent, tone: c.dataset.tone, countdown: c.dataset.countdown }));
+
+    expect(badgesFor(0)).toEqual([{ text: 'Đang diễn ra', tone: 'ok', countdown: 'in-progress' }]);
+    expect(badgesFor(1)).toEqual([{ text: 'Sắp bắt đầu', tone: 'warn', countdown: 'imminent' }]);
+    expect(badgesFor(2)).toEqual([{ text: 'Còn 12 phút', tone: 'info', countdown: 'upcoming' }]);
+    expect(badgesFor(3)).toEqual([]);
+
+    // Recent filter pills show live counts with Tất cả selected initially.
+    expect(recentFilters.hidden).toBe(false);
+    expect(recentFilters.children).toHaveLength(4);
+    expect(
+      recentFilters.children.map((btn) => ({
+        id: btn.dataset.recentFilter,
+        label: btn.children[0]?.textContent,
+        count: btn.children[1]?.textContent,
+        pressed: btn.getAttribute('aria-pressed'),
+      })),
+    ).toEqual([
+      { id: 'all', label: 'Tất cả', count: '3', pressed: 'true' },
+      { id: 'ready', label: 'Sẵn sàng', count: '1', pressed: 'false' },
+      { id: 'processing', label: 'Đang xử lý', count: '2', pressed: 'false' },
+      { id: 'error', label: 'Lỗi', count: '0', pressed: 'false' },
+    ]);
+    expect(recentList.children).toHaveLength(3);
+    expect(recentEmpty.hidden).toBe(true);
+
+    // Clicking "Sẵn sàng" filters to completed meeting, restores focus to pill, and preserves open action.
+    const readyPill = recentFilters.children[1]!;
+    readyPill.focus();
+    readyPill.listeners.click?.[0]?.();
+    expect(fakeDoc.activeElement?.dataset.recentFilter).toBe('ready');
+    expect(recentFilters.children[1]!.getAttribute('aria-pressed')).toBe('true');
+    expect(recentList.children).toHaveLength(1);
+    expect(recentEmpty.hidden).toBe(true);
+    const openBtn = recentList.children[0]!.children.find((c) => c.tagName === 'BUTTON')!;
+    openBtn.listeners.click?.[0]?.();
+    expect(opened).toEqual(['11111111-1111-4111-8111-111111111111']);
+
+    // Clicking "Đang xử lý" includes both processing and uploaded meetings.
+    recentFilters.children[2]!.listeners.click?.[0]?.();
+    expect(recentList.children).toHaveLength(2);
+
+    // Clicking "Lỗi" (0 items) renders informative empty-filter state cleanly.
+    recentFilters.children[3]!.listeners.click?.[0]?.();
+    expect(recentList.children).toHaveLength(0);
+    expect(recentEmpty.hidden).toBe(false);
+    expect(recentEmpty.textContent).toBe('Không có cuộc họp nào bị lỗi.');
+
+    // Clearing recentMeetings hides filters/empty state and resets filter to "all" when meetings reappear.
+    apply({ ...view, recentMeetings: [] });
+    expect(recentSection.hidden).toBe(true);
+    expect(recentFilters.hidden).toBe(true);
+    expect(recentEmpty.hidden).toBe(true);
+
+    apply(view);
+    expect(recentFilters.children[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(recentList.children).toHaveLength(3);
+
+    // Critical runtime bundle invariant: home-ui.ts stripped to JS must have ZERO runtime ES module imports
+    // because ui-bundle.ts does not serve home-model.js under ludy-desktop://ui/.
+    const homeUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
+    const homeModelSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
+    const homeHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/home.html', import.meta.url)), 'utf8');
+    expect(stripTypeScriptTypes(homeUiSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(homeHtml).toContain('id="home-recent-filters"');
+    expect(homeHtml).toContain('id="home-recent-empty"');
+    expect(homeHtml).not.toMatch(/\sstyle=/);
+    expect(homeHtml).not.toContain('\u2014');
+    expect(homeUiSrc).not.toContain('\u2014');
+    expect(homeModelSrc).not.toContain('\u2014');
   });
 });
