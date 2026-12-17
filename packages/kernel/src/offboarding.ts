@@ -253,7 +253,9 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
+  'crm.sales_target': { from: 'ludy_crm.sales_target', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },

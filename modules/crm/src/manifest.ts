@@ -25,6 +25,8 @@ export const crmManifest = defineModule({
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact' }),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
+      // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2): free-text target_notes is pii; stage/tier/owner are internal.
+      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at'], { target_notes: 'pii' }),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'created_at', 'updated_at']),
       // The quote's free text is `remarks` (the API and the screens say notes): a column named `notes` is a personal-data fact of its own. Every text column is free text a
@@ -42,6 +44,8 @@ export const crmManifest = defineModule({
       sales_order_line: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'], { description: 'pii' }),
       // GHN shipping carrier config and order shipments (#6823, #8176, #8195): carrier tokens live solely in ludy_kernel.credential; sender and recipient fields are classified as contact/pii.
       sales_order_shipment: columns(['org_id', 'id', 'order_id', 'channel_connection_id', 'carrier', 'status', 'status_at', 'status_history', 'quoted_fee_vnd', 'actual_fee_vnd', 'cod_amount_vnd', 'cod_collected_vnd', 'weight_grams', 'service_type_id', 'to_district_id', 'to_ward_code', 'tracking_code', 'carrier_order_id', 'expected_delivery_at', 'error_code', 'proposal_id', 'created_by', 'created_at', 'quoted_at', 'queued_at', 'claimed_at', 'settled_at', 'pii_redacted_at', 'last_polled_at', 'next_poll_after', 'poll_backoff_count'], { recipient_name: 'pii', recipient_phone: 'contact', recipient_address: 'contact' }),
+      // Monthly/quarterly org and member Sales Revenue Targets in VND (#9551 Slice 2): dates, scope, ids and NUMERIC target_amount only; no free text.
+      sales_target: columns(['org_id', 'id', 'period_kind', 'period_start', 'period_end', 'scope_kind', 'user_id', 'target_amount', 'currency', 'created_by_user_id', 'updated_by_user_id', 'created_at', 'updated_at']),
       shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
     },
   },
@@ -55,9 +59,11 @@ export const crmManifest = defineModule({
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.dy_bundle', table: 'dy_action_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.sales_target', table: 'sales_target', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.stage', table: 'pipeline_stage', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
