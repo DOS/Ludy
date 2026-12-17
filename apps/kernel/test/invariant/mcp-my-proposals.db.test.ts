@@ -188,7 +188,7 @@ suite('the own proposals MCP read: own grant only, projection, filters and refus
       const keys = Object.keys(p).sort();
       expect([ITEM_KEYS, ITEM_KEYS_WITH_FEEDBACK]).toContainEqual(keys);
       if ('edited' in p) expect(typeof p.edited).toBe('boolean');
-      if ('styleSignal' in p && p.styleSignal !== null && p.styleSignal !== undefined) {
+      if ('styleSignal' in p && p.styleSignal !== null) {
         expect(Array.isArray(p.styleSignal)).toBe(true);
         expect(p.styleSignal.length).toBeLessThanOrEqual(5);
         for (const token of p.styleSignal) expect(token).toMatch(STYLE_SIGNAL_TOKEN);
