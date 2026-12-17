@@ -498,10 +498,15 @@ function buildAllowedSummaryInput(
   options: { includeInternalCostMetrics: boolean } = { includeInternalCostMetrics: true },
 ): Pick<SummaryRequest, 'language' | 'period' | 'figures' | 'channels'> {
   const { metrics, language } = input;
+  const includeMarginThreshold =
+    options.includeInternalCostMetrics &&
+    metrics.totalActualCostAmount !== undefined &&
+    metrics.marginStatus !== undefined &&
+    metrics.marginStatus !== 'none';
   const figures: SummaryFigure[] = [
     { label: 'Open tasks', value: metrics.openTaskCount },
     { label: 'Overdue tasks', value: metrics.overdueTaskCount },
-    ...(options.includeInternalCostMetrics ? [{ label: 'Threshold 20', value: 20 }] : []),
+    ...(includeMarginThreshold ? [{ label: 'Threshold 20', value: 20 }] : []),
     { label: 'Threshold 30', value: 30 },
     { label: 'Threshold 80', value: 80 },
     { label: 'Threshold 100', value: 100 },

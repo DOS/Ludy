@@ -495,6 +495,10 @@ async function persistProjectCostAlertTransition(
     'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
   >,
 ): Promise<void> {
+  if (project.status === 'archived') {
+    return;
+  }
+
   const budgetDec = project.budget_amount !== null ? money(project.budget_amount) : null;
   const hasPositiveBudget = budgetDec !== null && budgetDec.greaterThan(0);
 
