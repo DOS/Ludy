@@ -48411,6 +48411,32 @@ export const vi = {
       pending_proposals: "Cần duyệt các đề xuất đang chờ.",
     }
   },
+  vyWorkspace: {
+    title: 'Không gian làm việc {name}',
+    activeStatus: '{name} (AI-Native Workspace) đang hoạt động.',
+    today: 'Hôm nay',
+    tasksRail: {
+      title: 'Công việc & Hoạt động',
+      filters: {
+        all: 'Tất cả',
+        needsInput: 'Cần ý kiến',
+        inProgress: 'Đang làm',
+        readyForReview: 'Chờ duyệt',
+        suggested: 'Gợi ý',
+        tracking: 'Đang theo dõi',
+      },
+      empty: 'Không có hoạt động nào.',
+    },
+    taskDetail: {
+      title: 'Chi tiết công việc',
+      sourceRecords: 'Dữ liệu gốc',
+      plan: 'Kế hoạch thực hiện',
+      startTask: 'Bắt đầu',
+      approve: 'Mở công việc',
+      emptySource: 'Không có dữ liệu gốc đính kèm',
+      emptyPlan: 'Chưa có bước thực hiện cụ thể',
+    },
+  },
 } as const;
 
 export type Messages = typeof vi;

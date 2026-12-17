@@ -26,6 +26,7 @@ const ALLOWED: Record<string, string> = {
   'routes/org-layout.tsx': 'the shell reads the org-wide meter once and passes it to the top bar',
   'routes/overview.tsx': 'the Home overview reads the org-wide meter for its ambient Vy slots',
   'routes/agents.tsx': 'reads the agents report, not the meter',
+  'routes/vy-workspace.tsx': 'the Vy workspace reads the org-wide meter for its ambient chat slots',
 };
 
 function withoutComments(source: string): string {
