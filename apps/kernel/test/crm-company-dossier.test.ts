@@ -54,7 +54,7 @@ describe('analyzeCompanyDossier (#9552)', () => {
             {
               page: 1,
               text: 'Cong ty Co phan Minh Phat\nWebsite: https://minhphat.vn',
-              notes: 'MST: 0100109106',
+              notes: 'MST: 0100109106', // mst-guard: allow synthetic checksum-valid enterprise MST to test PPTX note MST extraction
               hidden: false,
             },
             {
@@ -85,6 +85,7 @@ describe('analyzeCompanyDossier (#9552)', () => {
       },
     };
 
+    let createdDossier: CrmCompanyDossier | null = null;
     const runtime = {
       query: async (name: string) => {
         calls.push(`query:${name}`);
@@ -96,15 +97,20 @@ describe('analyzeCompanyDossier (#9552)', () => {
             partyTaxCode: null,
             partyWebsite: null,
             taxLookupEnabled: false,
+            existingDossier: null,
           };
+        }
+        if (name === 'crm.dossier.get' && createdDossier) {
+          return createdDossier;
         }
         throw new Error(`unexpected query ${name}`);
       },
       execute: async (name: string, input: Record<string, unknown>) => {
         calls.push(`exec:${name}`);
         savedInput = input;
-        return {
-          id: randomUUID(),
+        const id = randomUUID();
+        createdDossier = {
+          id,
           partyId,
           dealId: null,
           sourceFileId: null,
@@ -117,6 +123,7 @@ describe('analyzeCompanyDossier (#9552)', () => {
           createdAt: '2026-12-17T00:00:00.000Z',
           updatedAt: '2026-12-17T00:00:00.000Z',
         } as CrmCompanyDossier;
+        return { id };
       },
     } as unknown as Runtime;
 
@@ -142,9 +149,10 @@ describe('analyzeCompanyDossier (#9552)', () => {
       'extract:pptx_pages_text',
       'probe:https://minhphat.vn',
       'exec:crm.dossier.create',
+      'query:crm.dossier.get',
     ]);
     expect(savedInput).not.toBeNull();
-    expect(result.deckClaims.identifiers.taxCodes[0]?.value).toBe('0100109106');
+    expect(result.deckClaims.identifiers.taxCodes[0]?.value).toBe('0100109106'); // mst-guard: allow synthetic checksum-valid enterprise MST to test PPTX note MST extraction
     expect(result.publicVerified.mst?.status).toBe('disabled');
     expect(result.publicVerified.website?.status).toBe('reachable');
     expect(result.unverifiedAndQuestions.gaps.some((g) => g.code === 'revenue_unverified')).toBe(true);

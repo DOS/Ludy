@@ -115,14 +115,14 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
         },
       ],
       identifiers: {
-        taxCodes: [{ value: '0100109106', kind: 'enterprise' as const, page: 1 }],
+        taxCodes: [{ value: '0100109106', kind: 'enterprise' as const, page: 1 }], // mst-guard: allow synthetic checksum-valid enterprise MST for dossier DB test
         websites: [{ url: 'https://doitaca.vn', host: 'doitaca.vn', page: 1 }],
       },
     },
     publicVerified: {
       mst: {
         status: 'verified' as const,
-        taxCode: '0100109106',
+        taxCode: '0100109106', // mst-guard: allow synthetic checksum-valid enterprise MST for dossier DB test
         legalName: 'CONG TY CO PHAN DOI TAC A',
         address: '123 Le Loi, Quan 1, TP Ho Chi Minh',
         operatingStatus: 'Dang hoat dong',
@@ -180,7 +180,7 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     appUrl.password = 'test-app-pw';
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
     db = createDb(appPool);
-    rt = new Runtime(db, { manifests: [kernelManifest, crmManifest] }).register({
+    rt = new Runtime(db, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...crmQueries],
     });
@@ -203,9 +203,14 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
       rt.execute('crm.dossier.create', sampleCreateInput(partyId), { actor: asUser(viewer), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    const created = await rt.execute<CrmCompanyDossier>(
+    const createdRef = await rt.execute<{ id: string }>(
       'crm.dossier.create',
       sampleCreateInput(partyId),
+      { actor: asUser(owner), orgId },
+    );
+    const created = await rt.query<CrmCompanyDossier>(
+      'crm.dossier.get',
+      { dossierId: createdRef.id },
       { actor: asUser(owner), orgId },
     );
     expect(created.partyId).toBe(partyId);
@@ -266,10 +271,10 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     // When a company already has a different locked MST (unverified), apply_to_company skips tax_code cleanly and still applies website without rolling back.
     const otherCompany = await rt.execute<{ id: string }>(
       'kernel.party.create',
-      { kind: 'organization', name: 'Cong ty Co MST San', taxCode: '0300588569' },
+      { kind: 'organization', name: 'Cong ty Co MST San', taxCode: '0300588569' }, // mst-guard: allow synthetic checksum-valid enterprise MST for locked-MST apply test
       { actor: asUser(owner), orgId },
     );
-    const otherDossier = await rt.execute<CrmCompanyDossier>(
+    const otherDossier = await rt.execute<{ id: string }>(
       'crm.dossier.create',
       sampleCreateInput(otherCompany.id),
       { actor: asUser(owner), orgId },
@@ -309,7 +314,7 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     const orgA = await seedOrg();
     const orgB = await seedOrg();
 
-    const dossierA = await rt.execute<CrmCompanyDossier>(
+    const dossierA = await rt.execute<{ id: string }>(
       'crm.dossier.create',
       sampleCreateInput(orgA.partyId),
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
@@ -328,7 +333,7 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
     );
     expect(mcpRead).toMatchObject({
       dossierId: dossierA.id,
-      taxCodes: ['0100109106'],
+      taxCodes: ['0100109106'], // mst-guard: allow synthetic checksum-valid enterprise MST for dossier DB test
       websites: ['https://doitaca.vn'],
       verifiedLegalName: 'CONG TY CO PHAN DOI TAC A',
       verifiedDomain: 'doitaca.vn',
@@ -388,7 +393,7 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
       tainted: true,
     });
     // Prior MST & website facts remain intact.
-    expect(refreshed.publicVerified.mst?.taxCode).toBe('0100109106');
+    expect(refreshed.publicVerified.mst?.taxCode).toBe('0100109106'); // mst-guard: allow synthetic checksum-valid enterprise MST for dossier DB test
     expect(refreshed.publicVerified.website?.domain).toBe('doitaca.vn');
 
     // Cross-org isolation: Org B cannot read or attach research to Org A's dossier.

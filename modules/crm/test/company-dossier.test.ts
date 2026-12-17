@@ -21,7 +21,7 @@ describe('extractDeterministicCompanyDossier (#9552)', () => {
           page: 1,
           text: [
             'Công ty Cổ phần Công nghệ Sao Mai',
-            'MST: 0100109106',
+            'MST: 0100109106', // mst-guard: allow synthetic checksum-valid enterprise MST to test deterministic checksum parser
             'Website: https://saomai.vn/gioi-thieu?ref=deck',
             'Hotline: 0301234567',
           ].join('\n'),
@@ -54,7 +54,7 @@ describe('extractDeterministicCompanyDossier (#9552)', () => {
 
     // Enterprise MST passes checksum; phone-labelled 10-digit number is skipped.
     expect(deck.identifiers.taxCodes).toEqual([
-      { value: '0100109106', kind: 'enterprise', page: 1 },
+      { value: '0100109106', kind: 'enterprise', page: 1 }, // mst-guard: allow synthetic checksum-valid enterprise MST to test deterministic checksum parser
     ]);
 
     // Only public HTTPS origin is kept (path stripped, private/localhost/IPs rejected).
@@ -138,7 +138,7 @@ describe('buildUnverifiedAndQuestions (#9552)', () => {
       deckClaims,
       mst: {
         status: 'not_found',
-        taxCode: '0100109106',
+        taxCode: '0100109106', // mst-guard: allow synthetic checksum-valid enterprise MST for unverified gap test
         legalName: null,
         address: null,
         operatingStatus: null,

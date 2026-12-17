@@ -104,6 +104,7 @@ export function CompanyDossierPanel({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [skippedNotice, setSkippedNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [researchPollingUntil, setResearchPollingUntil] = useState<number>(0);
 
   const listQueryInput = useMemo(
     () => ({
@@ -118,6 +119,7 @@ export function CompanyDossierPanel({
     ...orpc.crm.dossier.list.queryOptions({ input: listQueryInput }),
     enabled: Boolean(partyId || dealId),
     retry: false,
+    refetchInterval: () => (researchPollingUntil > Date.now() ? 10_000 : false),
   });
 
   const dossiers = dossiersQuery.data?.items ?? [];
@@ -167,6 +169,7 @@ export function CompanyDossierPanel({
     },
     onSuccess: () => {
       setStatusNotice(t('requestResearchDone'));
+      setResearchPollingUntil(Date.now() + 60_000);
     },
     onError: (err) => {
       setActionError(errorMessage(err));
@@ -188,11 +191,11 @@ export function CompanyDossierPanel({
     },
     onSuccess: async (res) => {
       if (res.appliedFields.length > 0) {
-        setStatusNotice(t('applySuccess', { count: res.appliedFields.length }));
+        setStatusNotice(t('applySuccess', { count: String(res.appliedFields.length) }));
         refreshParties();
       }
       if (res.skippedVerifiedFields.length > 0) {
-        setSkippedNotice(t('applySkippedNotice', { count: res.skippedVerifiedFields.length }));
+        setSkippedNotice(t('applySkippedNotice', { count: String(res.skippedVerifiedFields.length) }));
       }
       await invalidateList();
     },
@@ -376,7 +379,7 @@ export function CompanyDossierPanel({
                     {activeDossier.deckClaims.claims.map((claim, idx) => (
                       <li key={`${claim.page}-${idx}`} className="rounded-md border border-border bg-background p-2.5 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="secondary">{t('pageRef', { page: claim.page })}</Badge>
+                          <Badge variant="secondary">{t('pageRef', { page: String(claim.page) })}</Badge>
                           <Badge variant="outline">{t(`topics.${claim.topic}`)}</Badge>
                           {claim.needsVerification && (
                             <Badge variant="destructive">{t('needsVerifyBadge')}</Badge>
@@ -503,7 +506,7 @@ export function CompanyDossierPanel({
                           </div>
                           <p className="font-medium text-foreground">{item.title}</p>
                           <p className="text-muted-foreground">{item.summary}</p>
-                          {isSafeHttpsUrl(item.sourceUrl) && (
+                          {isSafeHttpsUrl(item.sourceUrl) ? (
                             <a
                               href={item.sourceUrl}
                               target="_blank"
@@ -512,6 +515,8 @@ export function CompanyDossierPanel({
                             >
                               {item.sourceName}
                             </a>
+                          ) : (
+                            <span className="text-muted-foreground">{item.sourceName}</span>
                           )}
                         </li>
                       ))}

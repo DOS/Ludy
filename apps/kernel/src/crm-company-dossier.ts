@@ -94,8 +94,10 @@ export function decodeDossierBase64(rawBase64: string): Uint8Array {
   if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
     throw new DomainError('DOSSIER_FILE_INVALID', 422, 'Dữ liệu tài liệu đối tác không đúng định dạng base64');
   }
-  const buf = Buffer.from(cleaned, 'base64');
-  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  const raw = Buffer.from(cleaned, 'base64');
+  // Copy into a dedicated ArrayBuffer so zeroing uploaded bytes in finally never mutates Node's shared 8 KiB Buffer pool.
+  const copy = new Uint8Array(raw);
+  return copy;
 }
 
 const DOCX_SECTION_CHARS_MAX = 1_900;
@@ -238,19 +240,19 @@ async function crossCheckMstOutOfTx(params: {
         { actor: params.actor, orgId: params.orgId },
       );
       if (recorded.household) {
-      return {
-        status: 'household_skipped',
-        taxCode: prep.normalized,
-        legalName: null,
-        address: null,
-        operatingStatus: null,
-        riskLevel: 'unknown',
-        source: recorded.source,
-        checkedAt,
-      };
-    }
+        return {
+          status: 'household_skipped',
+          taxCode: prep.normalized,
+          legalName: null,
+          address: null,
+          operatingStatus: null,
+          riskLevel: 'unknown',
+          source: recorded.source,
+          checkedAt,
+        };
+      }
 
-    if (!recorded.found) {
+      if (!recorded.found) {
         return {
           status: 'not_found',
           taxCode: prep.normalized,
@@ -543,6 +545,7 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
             logoUrl: res.logoUrl,
             probedAt: res.probedAt,
           }))
+          .catch(() => null)
       : Promise.resolve<CrmDossierWebsiteFact | null>(null),
   ]);
 
@@ -569,8 +572,9 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
       }
     : publicVerified;
 
-  // Phase 3: short write tx through Runtime.execute().
-  return params.runtime.execute<CrmCompanyDossier>(
+  // Phase 3: short write tx through Runtime.execute() returning only { id } (zero PII in idempotency_key.response),
+  // followed by live read via crm.dossier.get.
+  const created = await params.runtime.execute<{ id: string }>(
     'crm.dossier.create',
     {
       partyId: access.partyId,
@@ -588,6 +592,11 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
       orgId: params.orgId,
       ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
     },
+  );
+  return params.runtime.query<CrmCompanyDossier>(
+    'crm.dossier.get',
+    { dossierId: created.id },
+    { actor: params.actor, orgId: params.orgId },
   );
 }
 

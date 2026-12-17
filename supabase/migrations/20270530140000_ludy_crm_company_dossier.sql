@@ -158,6 +158,10 @@ BEGIN
   END IF;
 
   IF v_actor = 'user' THEN
+    -- INSERT writer role and cross-org tenant checks are enforced by apply_tenant_rls and company_dossier_insert RESTRICTIVE RLS policy.
+    IF TG_OP = 'INSERT' THEN
+      RETURN NEW;
+    END IF;
     IF NOT EXISTS (
       SELECT 1 FROM ludy_kernel.tenant_member m
       WHERE m.org_id = NEW.org_id

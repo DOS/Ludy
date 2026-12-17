@@ -18,7 +18,6 @@ import {
   normalizePartyWebsite,
   plainLine,
   vietnamToday,
-  zCrmCompanyDossier,
   zCrmDossierApplyToCompanyInput,
   zCrmDossierAttachResearchInput,
   zCrmDossierDeckClaims,
@@ -663,15 +662,47 @@ export const companyDossierAccess = defineQuery({
         if (idem.command !== 'crm.dossier.create') {
           throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
         }
-        const parsed = zCrmCompanyDossier.safeParse(idem.response);
+        if (idem.response === null) {
+          throw new DomainError('BUSY', 409, 'Hồ sơ đối tác đang được xử lý, vui lòng thử lại sau giây lát');
+        }
+        const wrapped =
+          typeof idem.response === 'object' && idem.response !== null && 'value' in idem.response
+            ? (idem.response as { value?: unknown }).value
+            : idem.response;
+        const storedId =
+          typeof wrapped === 'object' && wrapped !== null && typeof (wrapped as { id?: unknown }).id === 'string'
+            ? (wrapped as { id: string }).id
+            : null;
+        if (!storedId || !zId.safeParse(storedId).success) {
+          throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+        }
+        const storedRow = await ctx.trx
+          .selectFrom('ludy_crm.company_dossier')
+          .select([
+            'id',
+            'party_id',
+            'deal_id',
+            'source_file_id',
+            'source_filename',
+            'status',
+            'deck_claims',
+            'public_verified',
+            'unverified_and_questions',
+            'created_by_user_id',
+            'created_at',
+            'updated_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', storedId)
+          .executeTakeFirst();
         const safeName = input.sourceFilename ? plainLine(input.sourceFilename, 300) || 'partner-deck' : null;
         if (
-          parsed.success &&
-          parsed.data.partyId === resolvedPartyId &&
-          parsed.data.dealId === resolvedDealId &&
-          (safeName === null || parsed.data.sourceFilename === safeName)
+          storedRow &&
+          storedRow.party_id === resolvedPartyId &&
+          storedRow.deal_id === resolvedDealId &&
+          (safeName === null || storedRow.source_filename === safeName)
         ) {
-          existingDossier = parsed.data;
+          existingDossier = parseDossierRow(storedRow);
         } else {
           throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
         }
@@ -707,7 +738,17 @@ export const companyDossierList = defineQuery({
       if (!deal) {
         throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
       }
-      dealPartyId = deal.party_id;
+      if (deal.party_id) {
+        const dealParty = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', deal.party_id)
+          .executeTakeFirst();
+        if (dealParty && dealParty.duplicate_of === null && dealParty.erased_at === null && dealParty.name !== ERASED_PARTY_NAME) {
+          dealPartyId = dealParty.kind === 'person' && dealParty.company_id ? dealParty.company_id : dealParty.id;
+        }
+      }
     }
 
     let query = ctx.trx
@@ -816,11 +857,11 @@ export const companyDossierCreate = defineCommand({
   access: WRITERS,
   target: (input) =>
     input.partyId
-      ? { type: 'party', id: input.partyId }
+      ? { type: 'kernel.party', id: input.partyId }
       : input.dealId
         ? { type: 'crm.deal', id: input.dealId }
         : null,
-  handler: async (ctx, input): Promise<CrmCompanyDossier> => {
+  handler: async (ctx, input): Promise<{ id: string }> => {
     const userId = userOf(ctx.actor);
     if (ctx.actor.type === 'user' && ctx.actor.mcp) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới tạo hồ sơ từ tài liệu đối tác');
@@ -925,20 +966,24 @@ export const companyDossierCreate = defineCommand({
 
     if (input.requestExternalResearch && input.status === 'ready') {
       const requestedOn = vietnamToday(ctx.now);
-      await ctx.emit(CRM_DOSSIER_REQUESTED_EVENT, { dossierId: row.id, requestedOn });
+      await ctx.emit('crm.dossier_requested', { dossierId: row.id, requestedOn });
     }
 
+    const claimsCount = input.deckClaims.claims.length;
+    const hasMst = input.publicVerified.mst !== null;
+    const hasPublicSite = input.publicVerified.website !== null;
     ctx.audit({
       dossierId: row.id,
       partyId,
       dealId,
       status: row.status,
-      claimsCount: input.deckClaims.claims.length,
-      hasMst: input.publicVerified.mst !== null,
-      hasWebsite: input.publicVerified.website !== null,
+      claimsCount,
+      hasMst,
+      hasPublicSite,
       requestExternalResearch: input.requestExternalResearch,
     });
-    return parseDossierRow(row);
+    // Return only the new dossier ID so ludy_kernel.idempotency_key.response never retains a PII snapshot (#9552).
+    return { id: row.id };
   },
 });
 
@@ -967,7 +1012,7 @@ export const companyDossierRequestResearch = defineCommand({
       throw new DomainError('DOSSIER_NOT_READY', 409, 'Hồ sơ đối tác chưa sẵn sàng để gửi yêu cầu nghiên cứu sâu');
     }
     const requestedOn = vietnamToday(ctx.now);
-    await ctx.emit(CRM_DOSSIER_REQUESTED_EVENT, { dossierId: existing.id, requestedOn });
+    await ctx.emit('crm.dossier_requested', { dossierId: existing.id, requestedOn });
     ctx.audit({ dossierId: existing.id, requestedOn });
     return { dossierId: existing.id, requested: true, requestedOn };
   },
