@@ -299,6 +299,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.enrichment_external_proposal.party_id',
       // Manual CRM activity logs (#9550) attach meetings, calls, and notes to a customer party (person or company) without reading party.kind.
       'ludy_crm.activity_log.party_id',
+      // Target Accounts & Contact Lifecycle Stage profile (#9551 Slice 2) attaches lifecycle/target metadata to any party (person or organization) without reading party.kind.
+      'ludy_crm.party_profile.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

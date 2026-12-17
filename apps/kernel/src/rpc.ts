@@ -5033,6 +5033,13 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
         ),
       },
+      targets: {
+        progress: os.crm.targets.progress.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_target.progress', input, { actor, orgId })),
+        ),
+        upsert: os.crm.targets.upsert.handler(crmCommand('crm.sales_target.upsert')),
+        delete: os.crm.targets.delete.handler(crmCommand('crm.sales_target.delete')),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -5264,6 +5271,10 @@ export function createRpcHandler(
         hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
         ),
+        getProfile: os.crm.contacts.getProfile.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.party_profile.get', input, { actor, orgId })),
+        ),
+        setProfile: os.crm.contacts.setProfile.handler(crmCommand('crm.party_profile.set')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
