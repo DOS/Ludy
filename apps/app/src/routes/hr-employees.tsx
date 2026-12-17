@@ -2101,7 +2101,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             />
             <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
             <HrAppraisalCyclesPanel entities={entities} />
-            <HrOkrPanel mode="manager" />
+            <HrOkrPanel mode="manager" slug={org.data?.slug ?? observedSlug} />
             <HrOneOnOnePanel mode="manager" />
           </TabsContent>
         )}

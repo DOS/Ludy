@@ -788,7 +788,12 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
       <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready && bootstrapSettled} />
 
       {/* OKR & weekly check-in nudge card when Projects OKRs are enabled and active goals exist (#9478; hidden otherwise). */}
-      <OverviewOkrCard slug={slug} bootstrapSettled={bootstrapSettled} />
+      <OverviewOkrCard
+        slug={slug}
+        bootstrapSettled={bootstrapSettled}
+        canReadHr={isMemberOrAbove}
+        canManageHr={isAdmin}
+      />
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (

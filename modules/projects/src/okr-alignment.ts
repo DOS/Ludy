@@ -22,6 +22,7 @@ import {
   type ProjectStatus,
   type ProjectVisibility,
   type ProjectsOkrLinkSource,
+  type ProjectsOkrLinkTarget,
   type ProjectsOkrLinkedProject,
   type ProjectsOkrLinkedProjectsResult,
 } from '@ludy/kernel-contract';
@@ -44,6 +45,7 @@ interface LinkedProjectCandidate {
   updated_at: Date | string;
   hrOkrObjectiveId: string | null;
   hrOkrKeyResultId: string | null;
+  links: ProjectsOkrLinkTarget[];
   hasDirect: boolean;
   hasGoal: boolean;
 }
@@ -145,8 +147,9 @@ export const projectsOkrLinkedProjects = defineQuery({
       .execute();
 
     // 2. Indirect project_goal -> project_goal_link links (only when org projects_goals_enabled = true).
-    // Deduplicate per visible project in SQL (DISTINCT ON (p.id)) BEFORE applying LIMIT so projects with many
-    // goal/milestone/task links never crowd out later projects or skew the truncated flag.
+    // Group per visible project in SQL (GROUP BY p.id) BEFORE applying LIMIT so projects with many
+    // goal/milestone/task links never crowd out later projects or skew the truncated flag, while
+    // preserving every distinct (objectiveId, keyResultId) pair aligned via goals.
     interface GoalLinkedProjectRow {
       id: string;
       name: string;
@@ -159,8 +162,7 @@ export const projectsOkrLinkedProjects = defineQuery({
       budget_currency: string;
       budget_hours: string | null;
       updated_at: Date | string;
-      goal_hr_okr_objective_id: string | null;
-      goal_hr_okr_key_result_id: string | null;
+      goal_link_pairs: string[];
     }
 
     const goalRowsPromise: Promise<GoalLinkedProjectRow[]> = goalsEnabled
@@ -174,48 +176,68 @@ export const projectsOkrLinkedProjects = defineQuery({
           const archivedClause = includeArchived
             ? sql`true`
             : sql`(p.status <> 'archived' AND g.status <> 'archived')`;
-          const orderByClause =
-            keyResultIds.length > 0
-              ? sql`ORDER BY p.id, CASE WHEN g.hr_okr_key_result_id = ANY(${keyResultIds}::uuid[]) THEN 0 ELSE 1 END ASC, g.updated_at DESC, g.id ASC`
-              : sql`ORDER BY p.id, g.updated_at DESC, g.id ASC`;
 
           const { rows } = await sql<GoalLinkedProjectRow>`
-            SELECT *
-            FROM (
-              SELECT DISTINCT ON (p.id)
-                p.id,
-                p.name,
-                p.status,
-                p.visibility,
-                p.health_status,
-                p.target_on,
-                p.billing_mode,
-                p.budget_amount,
-                p.budget_currency,
-                p.budget_hours,
-                p.updated_at,
-                g.hr_okr_objective_id AS goal_hr_okr_objective_id,
-                g.hr_okr_key_result_id AS goal_hr_okr_key_result_id
-              FROM ludy_projects.project p
-              JOIN ludy_projects.project_goal_link gl
-                ON gl.org_id = p.org_id
-               AND gl.project_id = p.id
-              JOIN ludy_projects.project_goal g
-                ON g.org_id = gl.org_id
-               AND g.id = gl.goal_id
-              WHERE p.org_id = ${ctx.orgId}::uuid
-                AND NOT p.is_template
-                AND ${archivedClause}
-                AND ${matchClause}
-              ${orderByClause}
-            ) dedup
-            ORDER BY dedup.target_on ASC NULLS LAST, dedup.updated_at DESC, dedup.id DESC
+            SELECT
+              p.id,
+              p.name,
+              p.status,
+              p.visibility,
+              p.health_status,
+              p.target_on,
+              p.billing_mode,
+              p.budget_amount,
+              p.budget_currency,
+              p.budget_hours,
+              p.updated_at,
+              pg_catalog.array_agg(
+                DISTINCT (
+                  COALESCE(g.hr_okr_objective_id::text, '') || '|' || COALESCE(g.hr_okr_key_result_id::text, '')
+                )
+              ) AS goal_link_pairs
+            FROM ludy_projects.project p
+            JOIN ludy_projects.project_goal_link gl
+              ON gl.org_id = p.org_id
+             AND gl.project_id = p.id
+            JOIN ludy_projects.project_goal g
+              ON g.org_id = gl.org_id
+             AND g.id = gl.goal_id
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND NOT p.is_template
+              AND ${archivedClause}
+              AND ${matchClause}
+            GROUP BY p.org_id, p.id
+            ORDER BY p.target_on ASC NULLS LAST, p.updated_at DESC, p.id DESC
             LIMIT ${fetchLimit}`.execute(ctx.trx);
           return rows;
         })()
       : Promise.resolve([]);
 
     const [directRows, goalRows] = await Promise.all([directRowsPromise, goalRowsPromise]);
+
+    const keyResultIdSet = new Set(keyResultIds);
+    const parseGoalPairs = (pairs: readonly string[] | undefined): ProjectsOkrLinkTarget[] => {
+      const out: ProjectsOkrLinkTarget[] = [];
+      for (const raw of pairs ?? []) {
+        const sep = raw.indexOf('|');
+        if (sep < 0) continue;
+        const objPart = raw.slice(0, sep);
+        const krPart = raw.slice(sep + 1);
+        const objectiveId = objPart.length > 0 ? objPart : null;
+        const keyResultId = krPart.length > 0 ? krPart : null;
+        if (objectiveId !== null || keyResultId !== null) {
+          out.push({ objectiveId, keyResultId, source: 'goal' });
+        }
+      }
+      // Prefer a goal link matching a requested keyResultId first for legacy single-pair consumers.
+      out.sort((a, b) => {
+        const aMatch = a.keyResultId !== null && keyResultIdSet.has(a.keyResultId) ? 0 : 1;
+        const bMatch = b.keyResultId !== null && keyResultIdSet.has(b.keyResultId) ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+        return (a.objectiveId ?? '').localeCompare(b.objectiveId ?? '') || (a.keyResultId ?? '').localeCompare(b.keyResultId ?? '');
+      });
+      return out;
+    };
 
     const byProjectId = new Map<string, LinkedProjectCandidate>();
     for (const r of directRows) {
@@ -233,16 +255,28 @@ export const projectsOkrLinkedProjects = defineQuery({
         updated_at: r.updated_at,
         hrOkrObjectiveId: r.hr_okr_objective_id,
         hrOkrKeyResultId: r.hr_okr_key_result_id,
+        links: [
+          {
+            objectiveId: r.hr_okr_objective_id,
+            keyResultId: r.hr_okr_key_result_id,
+            source: 'direct',
+          },
+        ],
         hasDirect: true,
         hasGoal: false,
       });
     }
 
     for (const r of goalRows) {
+      const goalLinks = parseGoalPairs(r.goal_link_pairs);
       const existing = byProjectId.get(r.id);
       if (existing) {
         existing.hasGoal = true;
+        for (const link of goalLinks) {
+          existing.links.push(link);
+        }
       } else {
+        const primary = goalLinks[0] ?? { objectiveId: null, keyResultId: null, source: 'goal' as const };
         byProjectId.set(r.id, {
           id: r.id,
           name: r.name,
@@ -255,8 +289,9 @@ export const projectsOkrLinkedProjects = defineQuery({
           budget_currency: r.budget_currency as ProjectBudgetCurrency,
           budget_hours: r.budget_hours,
           updated_at: r.updated_at,
-          hrOkrObjectiveId: r.goal_hr_okr_objective_id,
-          hrOkrKeyResultId: r.goal_hr_okr_key_result_id,
+          hrOkrObjectiveId: primary.objectiveId,
+          hrOkrKeyResultId: primary.keyResultId,
+          links: goalLinks.length > 0 ? goalLinks : [primary],
           hasDirect: false,
           hasGoal: true,
         });
@@ -337,6 +372,7 @@ export const projectsOkrLinkedProjects = defineQuery({
         hrOkrObjectiveId: p.hrOkrObjectiveId,
         hrOkrKeyResultId: p.hrOkrKeyResultId,
         sources,
+        links: p.links,
         completedTasks,
         totalTasks,
         overdueTasks,
