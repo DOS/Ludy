@@ -215,14 +215,19 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     staleTime: 15_000,
   });
 
+  const shouldUseTeamProbe =
+    profile !== null &&
+    !profile.linked &&
+    profile.managesDepartmentCount === 0 &&
+    profileErrorReason === null;
   const isStaleTeamProbeError =
     teamProbeQuery.isError && teamProbeQuery.error.message === 'stale-session';
   const teamProbeErrorReason =
-    teamProbeQuery.isError && !isStaleTeamProbeError
+    shouldUseTeamProbe && teamProbeQuery.isError && !isStaleTeamProbeError
       ? ((teamProbeQuery.error.reason ?? 'refused') as HrActionFailureReason)
       : null;
 
-  const managesTeamFromProbe = teamProbeQuery.data?.managesTeam === true;
+  const managesTeamFromProbe = shouldUseTeamProbe && teamProbeQuery.data?.managesTeam === true;
   const unlinkedManager = isUnlinkedTeamManager(profile, managesTeamFromProbe);
   const canOpenTeam = canOpenTeamSubTab({
     role,

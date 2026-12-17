@@ -338,6 +338,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [adviseNeedsMfa, setAdviseNeedsMfa] = useState(false);
   const [adviseResult, setAdviseResult] = useState<{
     scopeKey: string;
+    dataUpdatedAt: number;
     data: HrTeamManagerCoverageAdviseResult;
   } | null>(null);
 
@@ -447,7 +448,15 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     staleTime: 15_000,
   });
 
-  const data = consoleQuery.data ?? null;
+  const isStaleConsoleError =
+    consoleQuery.isError && consoleQuery.error.message === 'stale-session';
+  const consoleErrorReason =
+    consoleQuery.isError && !isStaleConsoleError ? (consoleQuery.error.reason ?? null) : null;
+  const isAccessDeniedError =
+    consoleErrorReason === 'forbidden' ||
+    consoleErrorReason === 'auth' ||
+    consoleErrorReason === 'module-disabled';
+  const data = isAccessDeniedError ? null : (consoleQuery.data ?? null);
   const managesTeam = data?.managesTeam === true;
 
   const aiStatusQueryKey = useMemo(
@@ -539,7 +548,11 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   );
 
   const visibleAdvise =
-    adviseResult && adviseResult.scopeKey === viewScopeKey ? adviseResult.data : null;
+    adviseResult &&
+    adviseResult.scopeKey === viewScopeKey &&
+    adviseResult.dataUpdatedAt === consoleQuery.dataUpdatedAt
+      ? adviseResult.data
+      : null;
 
   const activeCleanConfirmItems = useMemo(() => {
     if (!cleanConfirmOpen || !cleanConfirmSnapshot) return [];
@@ -556,37 +569,46 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     }
   }, [cleanConfirmOpen, activeCleanConfirmItems.length]);
 
+  const clearTeamDraftPanels = useCallback(() => {
+    adviseReqRef.current += 1;
+    setAdviseBusy(false);
+    setAdviseResult(null);
+    setAdviseError(null);
+    setAdviseNeedsMfa(false);
+    setCleanConfirmOpen(false);
+    setCleanConfirmSnapshot(null);
+    setRejectingItemKey(null);
+    setRejectNote('');
+  }, []);
+
+  useEffect(() => {
+    if (!isAccessDeniedError) return;
+    clearTeamDraftPanels();
+  }, [isAccessDeniedError, clearTeamDraftPanels]);
+
   const handleDepartmentSelect = useCallback(
     (nextDeptId: string) => {
       if (submittingTarget !== null || adviseBusy) return;
-      adviseReqRef.current += 1;
-      setAdviseError(null);
-      setAdviseNeedsMfa(false);
-      setAdviseResult(null);
+      clearTeamDraftPanels();
       setSelectedCoverageDate(null);
-      setCleanConfirmOpen(false);
-      setCleanConfirmSnapshot(null);
       setBatchNote('');
-      setRejectingItemKey(null);
-      setRejectNote('');
       setActionSuccess(null);
       setActionError(null);
       setNeedsMfaStepUp(false);
       setSelectedDepartmentId(nextDeptId);
     },
-    [submittingTarget, adviseBusy],
+    [submittingTarget, adviseBusy, clearTeamDraftPanels],
   );
 
   const handleRefresh = useCallback(() => {
     if (isReadOnly) return;
+    clearTeamDraftPanels();
     setActionSuccess(null);
     setActionError(null);
-    setAdviseError(null);
-    setAdviseNeedsMfa(false);
     setMfaFeedback(null);
     void consoleQuery.refetch();
     if (managesTeam) void aiStatusQuery.refetch();
-  }, [isReadOnly, consoleQuery, managesTeam, aiStatusQuery]);
+  }, [isReadOnly, clearTeamDraftPanels, consoleQuery, managesTeam, aiStatusQuery]);
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
@@ -633,10 +655,13 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       }
       setActionError(t(teamFailureMessageKey(reason)));
       if (reason === 'conflict' || reason === 'not-found' || reason === 'forbidden') {
+        if (reason === 'forbidden') {
+          clearTeamDraftPanels();
+        }
         void qc.invalidateQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
       }
     },
-    [onScopeRevoked, qc, serverUrl, orgSlug],
+    [onScopeRevoked, clearTeamDraftPanels, qc, serverUrl, orgSlug],
   );
 
   const handleBatchApproveClean = useCallback(async () => {
@@ -682,11 +707,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         return;
       }
 
-      setCleanConfirmOpen(false);
-      setCleanConfirmSnapshot(null);
+      clearTeamDraftPanels();
       setBatchNote('');
-      adviseReqRef.current += 1;
-      setAdviseResult(null);
       setActionSuccess(
         t('hr.team.batch.approvedSuccess', { count: String(outcome.value.processedCount) }),
       );
@@ -705,6 +727,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     serverUrl,
     orgSlug,
     applyFailureOutcome,
+    clearTeamDraftPanels,
   ]);
 
   const handleSingleDecision = useCallback(
@@ -755,10 +778,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           return;
         }
 
-        setRejectingItemKey(null);
-        setRejectNote('');
-        adviseReqRef.current += 1;
-        setAdviseResult(null);
+        clearTeamDraftPanels();
         setActionSuccess(
           decision === 'approve'
             ? t('hr.team.queue.singleApprovedSuccess')
@@ -769,13 +789,23 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         if (mountedRef.current && scopeRef.current === callScope) setSubmittingTarget(null);
       }
     },
-    [submittingTarget, isReadOnly, client, qc, serverUrl, orgSlug, applyFailureOutcome],
+    [
+      submittingTarget,
+      isReadOnly,
+      client,
+      qc,
+      serverUrl,
+      orgSlug,
+      applyFailureOutcome,
+      clearTeamDraftPanels,
+    ],
   );
 
   const handleAnalyzeCoverageWithLy = useCallback(async () => {
     if (!data || adviseBusy || isReadOnly) return;
     const callScope = scopeRef.current;
     const callViewScope = viewScopeRef.current;
+    const callDataUpdatedAt = consoleQuery.dataUpdatedAt;
     const requestId = ++adviseReqRef.current;
     setAdviseBusy(true);
     setAdviseError(null);
@@ -805,7 +835,11 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       }
 
       if (outcome.ok) {
-        setAdviseResult({ scopeKey: callViewScope, data: outcome.value });
+        setAdviseResult({
+          scopeKey: callViewScope,
+          dataUpdatedAt: callDataUpdatedAt,
+          data: outcome.value,
+        });
         return;
       }
 
@@ -821,6 +855,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       }
 
       if (outcome.reason === 'forbidden') {
+        setAdviseResult(null);
         setAdviseError(t(teamFailureMessageKey('forbidden')));
         void qc.invalidateQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
         return;
@@ -835,13 +870,21 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       setAdviseError(t(teamFailureMessageKey(outcome.reason)));
       setAdviseResult({
         scopeKey: callViewScope,
+        dataUpdatedAt: callDataUpdatedAt,
         data: buildDeterministicCoverageSummary(data, locale, fallbackMode),
       });
     } finally {
-      if (mountedRef.current && scopeRef.current === callScope) setAdviseBusy(false);
+      if (
+        mountedRef.current &&
+        scopeRef.current === callScope &&
+        adviseReqRef.current === requestId
+      ) {
+        setAdviseBusy(false);
+      }
     }
   }, [
     data,
+    consoleQuery.dataUpdatedAt,
     adviseBusy,
     isReadOnly,
     client,
@@ -882,7 +925,6 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     );
   }
 
-  const consoleErrorReason = consoleQuery.isError ? (consoleQuery.error.reason ?? null) : null;
   const busyMutations = submittingTarget !== null;
 
   const listHeader = (
@@ -915,7 +957,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         </View>
       ) : null}
 
-      {consoleQuery.isError && consoleQuery.error.message !== 'stale-session' ? (
+      {consoleQuery.isError && !isStaleConsoleError ? (
         <Banner
           tone={
             consoleErrorReason === 'offline' || consoleErrorReason === 'kernel-step-up'
@@ -1621,7 +1663,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           ) : null}
         </View>
       </View>
-      ) : null,
+      ) : undefined,
     [
       data,
       palette,

@@ -705,7 +705,7 @@ describe('Wiring, copy invariants, and @ludy/kernel-contract Zod sync', () => {
     expect(workspaceSrc).toContain('canOpenTeamSubTab');
     expect(workspaceSrc).toContain('isUnlinkedTeamManager');
     expect(workspaceSrc).toContain("'team-probe'");
-    expect(workspaceSrc).toContain("res.status === 'success' && res.data?.linked === true");
+    expect(workspaceSrc).toMatch(/res\.status === 'success' &&\s*res\.data\?\.linked === true/);
 
     const i18nSrc = readFileSync(join(MOBILE_ROOT, 'src', 'i18n.ts'), 'utf8');
     expect(i18nSrc).toContain('...HR_TEAM_MESSAGES.vi');
