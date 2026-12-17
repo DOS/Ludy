@@ -37,6 +37,7 @@ export * from './tax-calendar.ts';
 export * from './vietnam-time.ts';
 export * from './bank-statement.ts';
 export * from './bank-multi-match.ts';
+export * from './payment-collection.ts';
 export * from './payment-reminder.ts';
 export * from './finance-month-close.ts';
 export * from './finance-month-end.ts';
