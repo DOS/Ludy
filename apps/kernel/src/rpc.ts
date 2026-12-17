@@ -378,6 +378,10 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
+import {
+  crmEnrichmentSignatureAi,
+  runCrmEnrichmentSignatureRefinement,
+} from './crm-enrichment-signature.ts';
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
@@ -1642,6 +1646,13 @@ export function createRpcHandler(
   // Dy's optional CRM enrichment prioritization draft (#8943): non-PII aggregate stats only, sharing the drafts' rate budget.
   const crmEnrichmentCoworker = crmEnrichmentAi(
     conversationReader?.prioritizeEnrichment ? { prioritizeEnrichment: conversationReader.prioritizeEnrichment.bind(conversationReader) } : null,
+    drafts,
+  );
+  // Dy's opt-in bounded email-signature, quote, and booking enrichment extractor (#9547): shares drafts' rate budget.
+  const crmEnrichmentSignatureCoworker = crmEnrichmentSignatureAi(
+    conversationReader?.extractEnrichmentSignature
+      ? { extractEnrichmentSignature: conversationReader.extractEnrichmentSignature.bind(conversationReader) }
+      : null,
     drafts,
   );
   // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
@@ -5247,6 +5258,18 @@ export function createRpcHandler(
               runtime,
               adapter: getPartyTaxLookupAdapter(runtime),
               defaultLimiter: defaultTaxLookupLimiter,
+              signatureAi: crmEnrichmentSignatureCoworker,
+              orgId,
+              actor,
+              input,
+            }),
+          ),
+        ),
+        signatureRefine: os.crm.enrichment.signatureRefine.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runCrmEnrichmentSignatureRefinement({
+              ai: crmEnrichmentSignatureCoworker,
+              runtime,
               orgId,
               actor,
               input,
