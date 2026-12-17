@@ -4436,7 +4436,7 @@ mcp_oauth_settings_load() {
   fi
   
   if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
-    if ! command -v jq >/dev/null || ! jq -e '.keys | arrays | length > 0 and (.[0].crv == "P-256" and .[0].kty == "EC" and .[0].kid != null and .[0].d != null)' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
+    if ! command -v jq >/dev/null || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; .crv == "P-256" and .kty == "EC" and .kid != null and .d != null))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
       err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
       bad=1
     fi
@@ -4659,32 +4659,7 @@ apply_env_settings() {
       managed[OAUTH_COOKIE_KEYS]=1
     fi
   fi
-  if ((has_mcp_oauth)); then
-    for line in "${MCP_OAUTH_LINES[@]}"; do
-      found=0
-      for key in "${written[@]}"; do
-        if [ "$key" = "$line$cr" ]; then
-          found=1
-          break
-        fi
-      done
-      if ((found == 0)); then
-        err 'the new env file is incomplete; the env file was not touched'
-        return 1
-      fi
-    done
-  fi
-  if ((has_mcp_oauth)); then
-    for key in "${MCP_OAUTH_NON_SECRET_NAMES[@]}"; do
-      managed[$key]=1
-    done
-    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
-      managed[OAUTH_JWKS]=1
-    fi
-    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
-      managed[OAUTH_COOKIE_KEYS]=1
-    fi
-  fi
+
 
   # Pre-scan for CRLF endings across the whole file and the last LUDY_MODULES assignment line.
   local in_quote='' skip_cont=0 opens_q='' rhs_raw=''
@@ -4773,21 +4748,7 @@ apply_env_settings() {
     err 'the new env file is incomplete (is the disk full?); the env file was not touched'
     return 1
   fi
-  if ((has_mcp_oauth)); then
-    for line in "${MCP_OAUTH_LINES[@]}"; do
-      found=0
-      for key in "${written[@]}"; do
-        if [ "$key" = "$line$cr" ]; then
-          found=1
-          break
-        fi
-      done
-      if ((found == 0)); then
-        err 'the new env file is incomplete; the env file was not touched'
-        return 1
-      fi
-    done
-  fi
+
   # With builtins only: a settings line (the allowed addresses are a secret) is never an argument of another process.
   mapfile -t written <"$ENV_TMP"
   if ((has_modules)); then
@@ -5834,7 +5795,8 @@ main() {
     (($# == 2)) || die "$EXIT_USAGE" "Usage: $0 check-mcp-oauth <file>"
     file="$2"
     valid_path "$file" || die "$EXIT_USAGE" "check-mcp-oauth file must be an absolute path without spaces: '$file'"
-    mcp_oauth_settings_load "$file"
+    mcp_oauth_settings_load "$file" || die "$EXIT_USAGE" 'the MCP OAuth settings are not valid (see above)'
+    log "MCP OAuth settings ok; they set: $(mcp_oauth_settings_summary)"
     ;;
 
     check-meetings-ai)
