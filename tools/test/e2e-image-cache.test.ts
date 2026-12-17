@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The layer cache of the E2E shards' images (#9387): Buildx builds the compose stack's images once per shard from a GitHub Actions
+// The layer cache of the E2E shards' and AI job's images (#9387): Buildx builds the compose stack's images once per shard from a GitHub Actions
 // cache, and only shard 1 of a push to dev or main writes that cache (merged code, one writer). A pull request only reads it, the
 // buildx binary and the BuildKit image are pinned, and the stack then starts without building, so every image it runs must be one
 // the bake step built.
@@ -113,6 +113,44 @@ describe('the layer cache of the E2E shard images (#9387)', () => {
     }
     const built = new Set(TARGETS.map((t) => imageOf(base.get(t) ?? '')));
     expect([...started].sort()).toEqual([...built].sort());
+  });
+
+  it('builds the AI job\'s images from the same cache, which it only reads, and starts its stack without building (#9387)', () => {
+    const ai = withoutComments(job(read('.github/workflows/e2e.yml'), 'ai'));
+    expect(ai.match(/uses: docker\/setup-buildx-action@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(1);
+    expect(ai.match(/uses: docker\/bake-action@[0-9a-f]{40} # v\d+\.\d+\.\d+/g)).toHaveLength(1);
+    expect(ai).not.toMatch(/uses: docker\/[\w-]+@(?![0-9a-f]{40} )/);
+    expect(ai).toContain('cache-binary: false');
+    // The same pinned buildx and BuildKit as the shards.
+    for (const pin of [/\n {10}version: (v\d+\.\d+\.\d+)\n/, /driver-opts: (image=moby\/buildkit:\S+)\n/]) expect(pin.exec(ai)?.[1]).toBe(pin.exec(shard)?.[1]);
+    // It never writes the cache, on any event: shard 1 of a push stays the one writer.
+    expect(ai).not.toContain('cache-to');
+    const build = step(ai, READ_ONLY);
+    expect(build).not.toMatch(/\n {8}if:/);
+    for (const t of TARGETS) expect(build).toContain(`\n            ${t}.cache-from=type=gha,scope=e2e-${t}\n`);
+    expect(build).toContain(`targets: ${TARGETS.join(',')}\n`);
+    expect(build).toContain('load: true\n');
+    expect(build).toMatch(/files: \|\n {12}docker-compose\.yml\n {12}e2e\/compose\.e2e\.yml\n/);
+    const start = step(ai, 'Start the stack with the fake model');
+    expect(start).toContain('run: docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml -f e2e/compose.ai.yml up -d --no-build\n');
+    expect(ai).not.toContain('stack:up:ai');
+    expect(ai).not.toMatch(/secrets\./);
+    expect(ai).not.toContain('restore-keys');
+    const order = ['uses: docker/setup-buildx-action@', READ_ONLY, '- name: Start the stack with the fake model', '- name: Playwright (AI specs)'].map((n) => ai.indexOf(n));
+    expect(order.every((at) => at > -1)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // The same stack as the package scripts that start it locally, read its logs and take it down (run from e2e/, so their paths start one level up).
+    const files = (cmd: string): string[] => [...cmd.matchAll(/ -f (\S+)/g)].map((m) => m[1] as string);
+    const scripts = (JSON.parse(read('e2e/package.json')) as { scripts: Record<string, string> }).scripts;
+    for (const name of ['stack:up:ai', 'stack:logs:ai', 'stack:down:ai']) {
+      const fromE2e = files(scripts[name] ?? '').map((f) => (f.startsWith('../') ? f.slice(3) : `e2e/${f}`));
+      expect(fromE2e, name).toEqual(files(start));
+      expect(scripts[name], name).toContain('-p ludy-e2e ');
+    }
+    // The AI override builds nothing: its only extra service runs a pinned image.
+    const extra = services(read('e2e/compose.ai.yml'));
+    for (const block of extra.values()) expect(block).not.toMatch(/\n {4}build:/);
+    expect(extra.get('fake-model')).toMatch(/\n {4}image: node:[\w.-]+@sha256:[0-9a-f]{64}\n/);
   });
 
   it('fetches the dependencies from the lockfile before the source in each image, so a source change keeps that layer', () => {

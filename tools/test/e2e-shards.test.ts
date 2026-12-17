@@ -53,7 +53,8 @@ describe('Playwright shards', () => {
 
   it('runs the specs of tests-ai only in the AI job, on a stack with the fake model, and never in a shard', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
-    expect(workflow).toContain('pnpm --filter @ludy/e2e stack:up:ai');
+    // The AI job starts the stack of stack:up:ai (the same three compose files) from the images its bake step built (#9387).
+    expect(workflow).toContain('docker compose -p ludy-e2e -f docker-compose.yml -f e2e/compose.e2e.yml -f e2e/compose.ai.yml up -d --no-build');
     expect(workflow).toContain('pnpm --filter @ludy/e2e test:ai');
     // The shards' files come from e2e/tests (the default Playwright project's testDir), and the AI specs sit in another directory with a config of their own, so no shard can list them:
     // pinned by the two directories, not by a negative on a list that could never hold them.

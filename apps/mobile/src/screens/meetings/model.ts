@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure data model, minutes formatting, action-item acceptance state, and safe error classification for mobile Meetings (issue #4889, Slice 3a).
 
-import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { hashKey, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import {
   normalizeServerUrl,
@@ -14,7 +14,7 @@ import {
   clampAudioSeconds,
   type MeetingAudioErrorReason,
 } from '../../platform/audio-player.ts';
-import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
+import { formatDateShort, formatDateTimeShort, formatMoney, type Locale } from '../approvals/format.ts';
 import {
   isAuthBlockingError,
   isLikelyNetworkError,
@@ -57,6 +57,15 @@ export type MeetingSummarized = Awaited<ReturnType<LudyClient['meetings']['resul
 export type MeetingSummaryCopied = Awaited<ReturnType<LudyClient['meetings']['results']['copySummary']>>;
 export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
 export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
+export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
+export type MeetingAskAnswer = Awaited<ReturnType<LudyClient['meetings']['ask']['ask']>>;
+export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['lines']>>;
+export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
+export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
+export type MeetingSpeakerNamed = Awaited<ReturnType<LudyClient['meetings']['results']['nameSpeaker']>>;
+export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
+export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
+export type OrgMemberSummary = OrgSummary['members'][number];
 export type MeetingSummaryTemplate = MeetingDetail['summaryTemplate'];
 export type MinutesTemplateCopy = NonNullable<MeetingDetail['minutesTemplate']>;
 export type TemplateSectionDef = MinutesTemplateCopy['sections'][number];
@@ -92,6 +101,10 @@ export const RESULT_DECISION_MAX = 500;
 export const RESULT_DECISIONS_MAX = 50;
 export const SECTION_TEXT_MAX = 1200;
 export const SECTIONS_MAX = 8;
+export const ASK_QUESTION_MIN = 6;
+export const ASK_QUESTION_MAX = 300;
+export const TRANSCRIPT_SPEAKER_MAX = 80;
+export const SPEAKER_QUICK_PICKS_MAX = 30;
 
 type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
 
@@ -1048,6 +1061,14 @@ export type MeetingFailureReasonKey =
   | 'ai-stopped'
   | 'summary-off'
   | 'summary-busy'
+  | 'ask-off'
+  | 'ask-busy'
+  | 'speaker-label-gone'
+  | 'speaker-name-invalid'
+  | 'speaker-name-taken'
+  | 'speaker-name-unchanged'
+  | 'speaker-personal-data'
+  | 'speaker-redaction-forged'
   | 'transcribe-running'
   | 'transcript-empty'
   | 'draft-exists'
@@ -1089,6 +1110,14 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.vy.codes.AI_STOPPED'
   | 'meetings.detail.vy.error.off'
   | 'meetings.detail.vy.error.busy'
+  | 'meetings.detail.ask.error.off'
+  | 'meetings.detail.ask.error.busy'
+  | 'meetings.detail.speaker.error.labelGone'
+  | 'meetings.detail.speaker.error.invalidName'
+  | 'meetings.detail.speaker.error.nameTaken'
+  | 'meetings.detail.speaker.error.unchanged'
+  | 'meetings.detail.speaker.error.personalData'
+  | 'meetings.detail.speaker.error.redactionForged'
   | 'meetings.detail.vy.error.transcribeRunning'
   | 'meetings.detail.vy.codes.SUMMARY_NO_TRANSCRIPT'
   | 'meetings.detail.vy.error.draftExists'
@@ -1140,6 +1169,22 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.vy.error.off';
     case 'summary-busy':
       return 'meetings.detail.vy.error.busy';
+    case 'ask-off':
+      return 'meetings.detail.ask.error.off';
+    case 'ask-busy':
+      return 'meetings.detail.ask.error.busy';
+    case 'speaker-label-gone':
+      return 'meetings.detail.speaker.error.labelGone';
+    case 'speaker-name-invalid':
+      return 'meetings.detail.speaker.error.invalidName';
+    case 'speaker-name-taken':
+      return 'meetings.detail.speaker.error.nameTaken';
+    case 'speaker-name-unchanged':
+      return 'meetings.detail.speaker.error.unchanged';
+    case 'speaker-personal-data':
+      return 'meetings.detail.speaker.error.personalData';
+    case 'speaker-redaction-forged':
+      return 'meetings.detail.speaker.error.redactionForged';
     case 'transcribe-running':
       return 'meetings.detail.vy.error.transcribeRunning';
     case 'transcript-empty':
@@ -1263,6 +1308,8 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'transcript',
   'minutes-link',
   'summary-status',
+  'speaker-suggestions',
+  'speaker-links',
 ]);
 
 /**
@@ -1831,6 +1878,446 @@ export function audioErrorMessageKey(
     case 'playback-error':
       return 'meetings.detail.audio.playbackError';
   }
+}
+
+export function canShowMeetingAskVy(options: {
+  meeting: Pick<MeetingListItem, 'hasTranscript'> | null | undefined;
+  hasTranscriptSegments?: boolean;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+}): boolean {
+  return Boolean(
+    options.role !== 'viewer' &&
+      !options.isModuleDisabled &&
+      !options.isNotFound &&
+      !options.isAuthError &&
+      (options.meeting?.hasTranscript || options.hasTranscriptSegments),
+  );
+}
+
+export function normalizeMeetingAskQuestion(raw: string): string {
+  return raw.replaceAll('\u0000', '').trim();
+}
+
+export type AskQuestionValidationError = 'empty' | 'too-short' | 'too-long';
+
+export function validateMeetingAskQuestion(
+  raw: string,
+): { ok: true; question: string } | { ok: false; reason: AskQuestionValidationError } {
+  const question = normalizeMeetingAskQuestion(raw);
+  if (question.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (question.length < ASK_QUESTION_MIN) {
+    return { ok: false, reason: 'too-short' };
+  }
+  if (question.length > ASK_QUESTION_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  return { ok: true, question };
+}
+
+export type AskVyBlockedReason = 'off' | 'forbidden' | 'paused' | 'budget' | 'offline';
+
+export function resolveAskVyAvailability(options: {
+  aiEnabled: boolean;
+  isReadOnly: boolean;
+  status: Pick<MeetingAskStatus, 'enabled' | 'reason'> | null | undefined;
+}): { mode: 'vy' | 'plain' | 'offline'; blockedReason: AskVyBlockedReason | null } {
+  if (options.isReadOnly) {
+    return { mode: 'offline', blockedReason: 'offline' };
+  }
+  if (!options.aiEnabled) {
+    return { mode: 'plain', blockedReason: 'off' };
+  }
+  if (!options.status) {
+    return { mode: 'plain', blockedReason: 'off' };
+  }
+  if (!options.status.enabled) {
+    return { mode: 'plain', blockedReason: options.status.reason ?? 'off' };
+  }
+  return { mode: 'vy', blockedReason: null };
+}
+
+export function mapAskBlockedReasonKey(
+  reason: AskVyBlockedReason,
+):
+  | 'meetings.detail.ask.status.off'
+  | 'meetings.detail.ask.status.forbidden'
+  | 'meetings.detail.ask.status.paused'
+  | 'meetings.detail.ask.status.budget'
+  | 'meetings.detail.ask.status.offline' {
+  switch (reason) {
+    case 'offline':
+      return 'meetings.detail.ask.status.offline';
+    case 'forbidden':
+      return 'meetings.detail.ask.status.forbidden';
+    case 'paused':
+      return 'meetings.detail.ask.status.paused';
+    case 'budget':
+      return 'meetings.detail.ask.status.budget';
+    case 'off':
+      return 'meetings.detail.ask.status.off';
+  }
+}
+
+export type AskErrorCodeKey =
+  | 'meetings.detail.ask.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.ask.codes.AI_STOPPED'
+  | 'meetings.detail.ask.codes.ASK_TIMEOUT'
+  | 'meetings.detail.ask.codes.ASK_FAILED'
+  | 'meetings.detail.ask.codes.ASK_UNPARSABLE'
+  | 'meetings.detail.ask.codes.ASK_TOO_LONG'
+  | 'meetings.detail.ask.codes.ASK_NOTHING'
+  | 'meetings.detail.ask.codes.ASK_BUSY'
+  | 'meetings.detail.ask.codes.default';
+
+export function mapAskErrorCodeKey(code: string | null | undefined): AskErrorCodeKey {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.ask.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.ask.codes.AI_STOPPED';
+    case 'ASK_TIMEOUT':
+      return 'meetings.detail.ask.codes.ASK_TIMEOUT';
+    case 'ASK_FAILED':
+      return 'meetings.detail.ask.codes.ASK_FAILED';
+    case 'ASK_UNPARSABLE':
+      return 'meetings.detail.ask.codes.ASK_UNPARSABLE';
+    case 'ASK_TOO_LONG':
+      return 'meetings.detail.ask.codes.ASK_TOO_LONG';
+    case 'ASK_NOTHING':
+      return 'meetings.detail.ask.codes.ASK_NOTHING';
+    case 'ASK_BUSY':
+      return 'meetings.detail.ask.codes.ASK_BUSY';
+    default:
+      return 'meetings.detail.ask.codes.default';
+  }
+}
+
+export function formatAskEstimateCost(
+  cost: string | null | undefined,
+  locale: Locale,
+): string | null {
+  if (typeof cost !== 'string') return null;
+  const trimmed = cost.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const [wholePart = '0', rawFrac = ''] = trimmed.split('.');
+  const clampedFrac = rawFrac.slice(0, 6).replace(/0+$/, '');
+  const normalized = clampedFrac.length > 0 ? `${wholePart}.${clampedFrac}` : wholePart;
+  return formatMoney(normalized, null, locale);
+}
+
+/**
+ * Resolves a cited Ask Vy transcript hit to a rendered segment ID (preferring exact segmentId,
+ * falling back to nearest segment by startSeconds) and a clamped non-negative seek time.
+ */
+export function resolveCitedSegmentTarget(
+  segments: readonly Pick<MeetingTranscriptSegment, 'id' | 'startSeconds' | 'endSeconds'>[],
+  citation: { segmentId?: string | null; startSeconds: number },
+): { segmentId: string | null; isExactSegment: boolean; seekSeconds: number } {
+  const seekSeconds =
+    typeof citation.startSeconds === 'number' && Number.isFinite(citation.startSeconds) && citation.startSeconds >= 0
+      ? citation.startSeconds
+      : 0;
+  const exactId = resolveFocusedSegmentId(segments, citation.segmentId);
+  if (exactId) {
+    return { segmentId: exactId, isExactSegment: true, seekSeconds };
+  }
+  const nearestIdx = findNearestTranscriptSegmentIndex(segments, seekSeconds);
+  const nearestSeg = nearestIdx >= 0 ? segments[nearestIdx] : undefined;
+  return {
+    segmentId: nearestSeg?.id ?? null,
+    isExactSegment: false,
+    seekSeconds,
+  };
+}
+
+/**
+ * Deterministic fingerprint of loaded transcript content (stage, count, line IDs, speakers, and text)
+ * so AskVyMeetingCard clears cached answers and ignores stale in-flight requests on redaction or speaker rename.
+ */
+export function buildTranscriptContentSignature(
+  transcript: Pick<MeetingTranscript, 'stage' | 'segments'> | null | undefined,
+): string {
+  if (!transcript) return 'none';
+  let hash = 2166136261;
+  const push = (str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  push(transcript.stage);
+  push(`:${transcript.segments.length}:`);
+  for (const seg of transcript.segments) {
+    push(`${seg.id}:${seg.stage}:${seg.startSeconds}:${seg.endSeconds}:${seg.speakerLabel}:${seg.text}\0`);
+  }
+  return `${transcript.stage}:${transcript.segments.length}:${(hash >>> 0).toString(16)}`;
+}
+
+export function shouldResetAskVyForTranscriptChange(
+  prevSignature: string | undefined,
+  nextSignature: string | undefined,
+): boolean {
+  return Boolean(prevSignature && prevSignature !== 'none' && nextSignature !== prevSignature);
+}
+
+export type CitationJumpAction =
+  | {
+      kind: 'jump';
+      target: { segmentId: string | null; isExactSegment: boolean; seekSeconds: number };
+    }
+  | { kind: 'defer'; seekSeconds: number }
+  | { kind: 'unavailable'; reason: 'offline' | 'error' | 'empty'; seekSeconds: number };
+
+/**
+ * Decides whether tapping an Ask Vy citation chip can jump immediately, should defer while
+ * transcript segments finish loading, or should guide the user to reload.
+ */
+export function resolveCitationJumpAction(input: {
+  segments: readonly Pick<MeetingTranscriptSegment, 'id' | 'startSeconds' | 'endSeconds'>[];
+  citation: { segmentId?: string | null; startSeconds: number };
+  isTranscriptLoading: boolean;
+  isTranscriptError: boolean;
+  isOffline: boolean;
+}): CitationJumpAction {
+  const seekSeconds =
+    typeof input.citation.startSeconds === 'number' &&
+    Number.isFinite(input.citation.startSeconds) &&
+    input.citation.startSeconds >= 0
+      ? input.citation.startSeconds
+      : 0;
+  if (input.segments.length > 0) {
+    return {
+      kind: 'jump',
+      target: resolveCitedSegmentTarget(input.segments, input.citation),
+    };
+  }
+  if (input.isOffline) {
+    return { kind: 'unavailable', reason: 'offline', seekSeconds };
+  }
+  if (input.isTranscriptLoading) {
+    return { kind: 'defer', seekSeconds };
+  }
+  if (input.isTranscriptError) {
+    return { kind: 'unavailable', reason: 'error', seekSeconds };
+  }
+  return { kind: 'unavailable', reason: 'empty', seekSeconds };
+}
+
+/**
+ * Updates cached `transcript-search` hit pages for the active `(serverUrl, orgSlug, userId)` scope
+ * when a draft speaker label is renamed so search results never show stale speaker names.
+ */
+export function updateTranscriptSearchSpeakerCache(
+  qc: Pick<QueryClient, 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    oldLabel: string;
+    newName: string;
+  },
+): void {
+  qc.setQueriesData<InfiniteData<MeetingSearchResult>>(
+    { queryKey: ['meetings', 'transcript-search', input.serverUrl, input.orgSlug, input.userId ?? ''] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!page || !Array.isArray(page.hits)) return page;
+        let pageChanged = false;
+        const hits = page.hits.map((hit) => {
+          if (
+            hit.meetingId === input.meetingId &&
+            hit.stage === 'draft' &&
+            hit.speakerLabel === input.oldLabel
+          ) {
+            pageChanged = true;
+            changed = true;
+            return { ...hit, speakerLabel: input.newName };
+          }
+          return hit;
+        });
+        return pageChanged ? { ...page, hits } : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+}
+
+export function canRenameMeetingSpeaker(options: {
+  role: OrgRole;
+  isRecorder: boolean;
+  transcriptStage: 'none' | 'draft' | 'published' | null | undefined;
+  segmentStage?: 'draft' | 'published' | null;
+  isReadOnly: boolean;
+}): boolean {
+  if (options.role === 'viewer' || !options.isRecorder || options.isReadOnly) {
+    return false;
+  }
+  const stage = options.segmentStage ?? options.transcriptStage;
+  return stage === 'draft';
+}
+
+const SPEAKER_INVISIBLE_PATTERN =
+  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
+const SPEAKER_INVISIBLE_RE = new RegExp(SPEAKER_INVISIBLE_PATTERN, 'gu');
+const SPEAKER_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+export function normalizeSpeakerDisplayText(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanSpeakerDisplayName(raw: string | null | undefined): string {
+  const cleaned = normalizeSpeakerDisplayText(raw);
+  return Array.from(cleaned).length > TRANSCRIPT_SPEAKER_MAX ? '' : cleaned;
+}
+
+export function foldSpeakerName(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type SpeakerRenameValidationError = 'empty' | 'too-long' | 'unchanged' | 'invalid-label';
+
+export function validateSpeakerRenameInput(input: {
+  oldLabel: string;
+  rawName: string;
+  existingLabels?: readonly string[];
+}):
+  | { ok: true; newName: string; requiresMergeConfirm: boolean }
+  | { ok: false; reason: SpeakerRenameValidationError } {
+  if (!input.oldLabel || input.oldLabel.trim().length === 0) {
+    return { ok: false, reason: 'invalid-label' };
+  }
+  const normalized = normalizeSpeakerDisplayText(input.rawName);
+  if (normalized.length === 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (Array.from(normalized).length > TRANSCRIPT_SPEAKER_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  if (normalized === input.oldLabel) {
+    return { ok: false, reason: 'unchanged' };
+  }
+  const foldedNew = foldSpeakerName(normalized);
+  const requiresMergeConfirm = Boolean(
+    input.existingLabels?.some((label) => label !== input.oldLabel && foldSpeakerName(label) === foldedNew),
+  );
+  return { ok: true, newName: normalized, requiresMergeConfirm };
+}
+
+export interface SpeakerSuggestionOption {
+  name: string;
+  source: 'vy' | 'attendee' | 'contact' | 'existing';
+  seconds?: number;
+  isMerge: boolean;
+}
+
+export function collectDistinctSpeakerLabels(
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
+): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
+    if (!seg.speakerLabel || seen.has(seg.speakerLabel)) continue;
+    seen.add(seg.speakerLabel);
+    labels.push(seg.speakerLabel);
+  }
+  return labels;
+}
+
+export function countSpeakerLines(
+  segments: readonly (Pick<MeetingTranscriptSegment, 'speakerLabel'> &
+    Partial<Pick<MeetingTranscriptSegment, 'stage'>>)[],
+  label: string | null | undefined,
+  options?: { stage?: MeetingTranscriptSegment['stage'] },
+): number {
+  if (!label) return 0;
+  let count = 0;
+  for (const seg of segments) {
+    if (options?.stage && seg.stage !== options.stage) continue;
+    if (seg.speakerLabel === label) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Combines optional Vy summary speaker suggestions with deterministic meeting attendees,
+ * linked CRM contacts, and existing transcript speaker labels for 1-tap selection.
+ */
+export function buildSpeakerSuggestionOptions(input: {
+  targetLabel: string;
+  vySuggestions?: readonly MeetingSpeakerSuggestion[];
+  attendeeNames?: readonly string[];
+  contactNames?: readonly string[];
+  existingLabels?: readonly string[];
+}): SpeakerSuggestionOption[] {
+  const existingLabels = input.existingLabels ?? [];
+  const options: SpeakerSuggestionOption[] = [];
+  const seen = new Set<string>();
+
+  const isMergeFor = (cleanedName: string): boolean => {
+    const folded = foldSpeakerName(cleanedName);
+    return existingLabels.some((label) => label !== input.targetLabel && foldSpeakerName(label) === folded);
+  };
+
+  const pushOption = (
+    rawName: string | null | undefined,
+    source: SpeakerSuggestionOption['source'],
+    seconds?: number,
+  ) => {
+    if (options.length >= SPEAKER_QUICK_PICKS_MAX) return;
+    const cleaned = cleanSpeakerDisplayName(rawName);
+    if (!cleaned || cleaned === input.targetLabel) return;
+    const dedupeKey = cleaned.normalize('NFC').toLocaleLowerCase('vi');
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    options.push({
+      name: cleaned,
+      source,
+      ...(seconds !== undefined ? { seconds } : {}),
+      isMerge: source === 'existing' ? true : isMergeFor(cleaned),
+    });
+  };
+
+  for (const s of input.vySuggestions ?? []) {
+    if (s.label === input.targetLabel) {
+      pushOption(s.name, 'vy', s.seconds);
+    }
+  }
+  for (const name of input.attendeeNames ?? []) {
+    pushOption(name, 'attendee');
+  }
+  for (const name of input.contactNames ?? []) {
+    pushOption(name, 'contact');
+  }
+  for (const label of existingLabels) {
+    if (label !== input.targetLabel) {
+      pushOption(label, 'existing');
+    }
+  }
+
+  return options;
 }
 
 export { isLikelyNetworkError };

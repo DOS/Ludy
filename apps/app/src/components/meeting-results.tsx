@@ -4,17 +4,18 @@
 // date and the seat. Nothing here needs AI; the work Vy does for this screen arrives in a later step and lands in these same drafts.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEFAULT_TIME_ZONE, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
+import { DEFAULT_TIME_ZONE, ITEM_TEXT_MAX, ITEM_TITLE_MAX, isSopReviewOverdue, MEETING_SUMMARY_TEMPLATES, templateSections, textToSections, zonedDate, type ActionItemView, type AssigneeAnswer, type MeetingLanguage, type MeetingResults as MeetingResultsData, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type NotebookSummary, type NoteDocKind, type NoteMeetingHandoffActionItemTodo, type NoteSopStatus, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { DateInput } from './date-input.tsx';
+import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { MeetingDealUpdate } from './meeting-deal-update.tsx';
 import { MeetingPortalUpdate } from './meeting-portal-update.tsx';
@@ -37,6 +38,7 @@ import { MeetingChatRecap } from './meeting-chat-recap.tsx';
 import { MeetingNotesMinutes } from './meeting-notes-minutes.tsx';
 import { MinutesVersionPublisher, MinutesVersionSwitch } from './meeting-minutes-version.tsx';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { MeetingVoiceCues } from './meeting-voice-cues.tsx';
 import { clock } from './meeting-transcript.tsx';
@@ -371,22 +373,375 @@ export function canOfferPersonalTodo({ notesOn, status, stage, isRecorder, taint
   return notesOn && status === 'suggested' && (stage === 'published' || (isRecorder && !tainted));
 }
 
+// Inline edit matches `meetings.action_item.edit` + RLS `action_item_update`: non-viewer recorder only, on unaccepted/undismissed draft items.
+export function canEditActionItem({
+  isRecorder,
+  orgRole,
+  stage,
+  status,
+}: {
+  isRecorder: boolean;
+  orgRole: string | undefined;
+  stage: ActionItemView['stage'];
+  status: ActionItemView['status'];
+}): boolean {
+  return isRecorder && Boolean(orgRole && orgRole !== 'viewer') && stage === 'draft' && status === 'suggested';
+}
+
+const MEETING_ACCESS_REVOKED_CODES = new Set([
+  'NOT_FOUND',
+  'MEETING_NOT_FOUND',
+  'MODULE_OFF',
+  'FORBIDDEN',
+  'NOT_A_MEMBER',
+  'USER_DISABLED',
+  'UNAUTHORIZED',
+  'UNAUTHENTICATED',
+  'SESSION_REVOKED',
+  'SESSION_REVOKED_IN_ORG',
+]);
+
+export function isMeetingResultsAccessRevokedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; status?: unknown; data?: { code?: unknown } | null; message?: unknown };
+  const code =
+    typeof e.code === 'string' && e.code !== ''
+      ? e.code
+      : typeof e.data?.code === 'string' && e.data.code !== ''
+        ? e.data.code
+        : null;
+  if (code && MEETING_ACCESS_REVOKED_CODES.has(code)) return true;
+  if (e.status === 401 || e.status === 403 || e.status === 404) return true;
+  if (error instanceof Error && MEETING_ACCESS_REVOKED_CODES.has(error.message)) return true;
+  return false;
+}
+
+function suggestionSignature(suggestion: ActionItemView['suggestion']): string {
+  if (!suggestion) return '';
+  return `${suggestion.userId}|${suggestion.source}|${suggestion.name}|${suggestion.positions.map((p) => p.id).join(',')}`;
+}
+
+function positionsSignature(positions: ActionItemView['positions']): string {
+  return positions.map((p) => p.id).join(',');
+}
+
+export function isActionItemConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; status?: unknown; data?: { code?: unknown } | null; message?: unknown };
+  const code =
+    typeof e.code === 'string' && e.code !== ''
+      ? e.code
+      : typeof e.data?.code === 'string' && e.data.code !== ''
+        ? e.data.code
+        : null;
+  if (
+    code === 'DRAFT_STALE' ||
+    code === 'CONFLICT' ||
+    code === 'STALE' ||
+    code === 'STALE_REVISION' ||
+    code === 'ACTION_ITEM_ACCEPTED' ||
+    code === 'ACTION_ITEM_DISMISSED' ||
+    code === 'ACTION_ITEM_NOT_FOUND'
+  ) {
+    return true;
+  }
+  if (e.status === 409) return true;
+  if (
+    error instanceof Error &&
+    (error.message === 'DRAFT_STALE' || error.message === 'CONFLICT' || error.message === 'STALE')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface ActionItemEditBaseline {
+  title: string;
+  who: string;
+  whoUserId: string;
+  when: string;
+  whenDate: string;
+  basedOn: string | undefined;
+}
+
+export interface ActionItemEditDraft {
+  title: string;
+  who: string;
+  whoUserId: string;
+  when: string;
+  whenDate: string;
+}
+
+export interface ActionItemEditPayload {
+  itemId: string;
+  title?: string;
+  who?: string;
+  whoUserId?: string | null;
+  when?: string;
+  whenDate?: string | null;
+  basedOn?: string;
+}
+
+export function buildActionItemEditPayload({
+  itemId,
+  baseline,
+  draft,
+}: {
+  itemId: string;
+  baseline: ActionItemEditBaseline;
+  draft: ActionItemEditDraft;
+}): ActionItemEditPayload | null {
+  const nextTitle = draft.title.trim();
+  const nextWho = draft.who.trim();
+  const nextWhoUserId = draft.whoUserId || null;
+  const baselineWhoUserId = baseline.whoUserId || null;
+  const nextWhen = draft.when.trim();
+  const nextWhenDate = draft.whenDate || null;
+  const baselineWhenDate = baseline.whenDate || null;
+  const changed =
+    nextTitle !== baseline.title ||
+    nextWho !== baseline.who ||
+    nextWhoUserId !== baselineWhoUserId ||
+    nextWhen !== baseline.when ||
+    nextWhenDate !== baselineWhenDate;
+  if (!changed) return null;
+  return {
+    itemId,
+    ...(nextTitle !== baseline.title ? { title: nextTitle } : {}),
+    ...(nextWho !== baseline.who ? { who: nextWho } : {}),
+    ...(nextWhoUserId !== baselineWhoUserId ? { whoUserId: nextWhoUserId } : {}),
+    ...(nextWhen !== baseline.when ? { when: nextWhen } : {}),
+    ...(nextWhenDate !== baselineWhenDate ? { whenDate: nextWhenDate } : {}),
+    ...(baseline.basedOn === undefined ? {} : { basedOn: baseline.basedOn }),
+  };
+}
+
+export function attendeeOptionIds(
+  readers: readonly string[],
+  currentUserId: string | null,
+  currentWhoUserId: string | null,
+): string[] {
+  const ids: string[] = [];
+  const push = (id: string | null | undefined) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  push(currentUserId);
+  for (const r of readers) push(r);
+  push(currentWhoUserId);
+  return ids;
+}
+
+function ActionItemEditForm({
+  editIdBase,
+  editErrorId,
+  editTitle,
+  editWho,
+  editWhoUserId,
+  editWhen,
+  editWhenDate,
+  showReload,
+  editErrorText,
+  hasValidationError,
+  isPending,
+  isReloading,
+  canSubmit,
+  attendeeOptions,
+  orgMembers,
+  titleInputRef,
+  onTitleChange,
+  onWhoChange,
+  onWhoUserIdChange,
+  onWhenChange,
+  onWhenDateChange,
+  onSubmit,
+  onCancel,
+  onReloadLatest,
+}: {
+  editIdBase: string;
+  editErrorId: string;
+  editTitle: string;
+  editWho: string;
+  editWhoUserId: string;
+  editWhen: string;
+  editWhenDate: string;
+  showReload: boolean;
+  editErrorText: string | null;
+  hasValidationError: boolean;
+  isPending: boolean;
+  isReloading: boolean;
+  canSubmit: boolean;
+  attendeeOptions: readonly string[];
+  orgMembers: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>;
+  titleInputRef: RefObject<HTMLInputElement | null>;
+  onTitleChange: (value: string) => void;
+  onWhoChange: (value: string) => void;
+  onWhoUserIdChange: (value: string) => void;
+  onWhenChange: (value: string) => void;
+  onWhenDateChange: (value: string) => void;
+  onSubmit: (formEl: HTMLFormElement | null) => void;
+  onCancel: () => void;
+  onReloadLatest: () => void;
+}) {
+  const t = useTranslations('meetings.results');
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const lockedBusy = isPending || isReloading;
+  return (
+    <form
+      ref={formRef}
+      className="space-y-2 rounded-lg border border-border bg-muted/20 p-3"
+      aria-label={t('editFormLabel')}
+      data-testid="action-item-edit-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(e.currentTarget);
+      }}
+      onKeyDown={(e) => {
+        if (isImeComposing(e)) return;
+        if (e.key === 'Escape' && !lockedBusy) {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        } else if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName === 'INPUT') {
+          e.preventDefault();
+          onSubmit(formRef.current);
+        }
+      }}
+    >
+      <div className="space-y-1">
+        <Label htmlFor={`${editIdBase}-title`}>{t('itemTitle')}</Label>
+        <Input
+          ref={titleInputRef}
+          id={`${editIdBase}-title`}
+          value={editTitle}
+          maxLength={ITEM_TITLE_MAX}
+          disabled={lockedBusy}
+          aria-invalid={hasValidationError || undefined}
+          {...(editErrorText ? { 'aria-describedby': editErrorId } : {})}
+          onChange={(e) => onTitleChange(e.target.value)}
+          data-testid="action-item-edit-title"
+        />
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="space-y-1">
+          <Label htmlFor={`${editIdBase}-who`}>{t('who')}</Label>
+          <Input
+            id={`${editIdBase}-who`}
+            value={editWho}
+            maxLength={ITEM_TEXT_MAX}
+            disabled={lockedBusy}
+            onChange={(e) => onWhoChange(e.target.value)}
+            className="w-40"
+            data-testid="action-item-edit-who"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${editIdBase}-attendee`}>{t('attendee')}</Label>
+          <NativeSelect
+            id={`${editIdBase}-attendee`}
+            value={editWhoUserId}
+            disabled={lockedBusy}
+            onChange={(e) => onWhoUserIdChange(e.target.value)}
+            data-testid="action-item-edit-attendee"
+          >
+            <NativeSelectOption value="">{t('noAttendee')}</NativeSelectOption>
+            {attendeeOptions.map((r) => (
+              <NativeSelectOption key={r} value={r}>
+                {memberLabel(orgMembers, r, t('unknownMember'))}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${editIdBase}-when`}>{t('when')}</Label>
+          <Input
+            id={`${editIdBase}-when`}
+            value={editWhen}
+            maxLength={ITEM_TEXT_MAX}
+            disabled={lockedBusy}
+            onChange={(e) => onWhenChange(e.target.value)}
+            className="w-40"
+            data-testid="action-item-edit-when"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${editIdBase}-date`}>{t('date')}</Label>
+          <DateInput
+            id={`${editIdBase}-date`}
+            value={editWhenDate}
+            disabled={lockedBusy}
+            onChange={onWhenDateChange}
+            data-testid="action-item-edit-date"
+          />
+        </div>
+      </div>
+      {editErrorText && <ErrorText id={editErrorId}>{editErrorText}</ErrorText>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="submit"
+          size="sm"
+          loading={isPending}
+          disabled={!canSubmit || isReloading}
+          className="max-md:min-h-11"
+          data-testid="action-item-edit-save"
+        >
+          {t('editSave')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={lockedBusy}
+          onClick={onCancel}
+          className="max-md:min-h-11"
+          data-testid="action-item-edit-cancel"
+        >
+          {t('editCancel')}
+        </Button>
+        {showReload && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={isReloading}
+            disabled={lockedBusy}
+            onClick={onReloadLatest}
+            className="max-md:min-h-11"
+            data-testid="action-item-edit-reload"
+          >
+            {t('editReloadLatest')}
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function Item({
   meetingId,
   item,
   isRecorder,
+  orgRole,
+  readers = [],
+  currentUserId = null,
+  orgMembers = [],
   redactedEpoch = 0,
   notesOn = false,
   slug,
   savedTodo = null,
+  onEditingStateChange,
 }: {
   meetingId: string;
   item: ActionItemView;
   isRecorder: boolean;
+  orgRole?: string | undefined;
+  readers?: readonly string[];
+  currentUserId?: string | null;
+  orgMembers?: ReadonlyArray<{ userId: string; displayName: string | null; email: string }>;
   redactedEpoch?: number;
   notesOn?: boolean;
   slug?: string | undefined;
   savedTodo?: NoteMeetingHandoffActionItemTodo | null;
+  onEditingStateChange?: ((itemId: string, active: boolean) => void) | undefined;
 }) {
   const t = useTranslations('meetings.results');
   const chart = useQuery(orpc.chart.get.queryOptions());
@@ -394,26 +749,160 @@ function Item({
   // Vy's answer to a click (step 2) stands in for it when code found nobody; it is only text on the page, never stored.
   const [vy, setVy] = useState<AssigneeAnswer | null>(null);
   const [localSavedTodo, setLocalSavedTodo] = useState<NoteMeetingHandoffActionItemTodo | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(item.title);
+  const [editWho, setEditWho] = useState(item.who);
+  const [editWhoUserId, setEditWhoUserId] = useState(item.whoUserId ?? '');
+  const [editWhen, setEditWhen] = useState(item.when);
+  const [editWhenDate, setEditWhenDate] = useState(item.whenDate ?? '');
+  const [editBaseline, setEditBaseline] = useState<ActionItemEditBaseline>(() => ({
+    title: item.title,
+    who: item.who,
+    whoUserId: item.whoUserId ?? '',
+    when: item.when,
+    whenDate: item.whenDate ?? '',
+    basedOn: item.updatedAt,
+  }));
+  const [editConflict, setEditConflict] = useState(false);
+  const [editValidationError, setEditValidationError] = useState<string | null>(null);
+  const [reloadingEdit, setReloadingEdit] = useState(false);
+  const itemRowRef = useRef<HTMLLIElement | null>(null);
+  const editTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const hadEditOpenRef = useRef(false);
+  const wasEditPendingRef = useRef(false);
+  const editInFlightRef = useRef(false);
+  const editIdBase = useId();
+  const editErrorId = `${editIdBase}-error`;
   const lastEpochRef = useRef(redactedEpoch);
   useEffect(() => {
     if (redactedEpoch !== lastEpochRef.current) {
       lastEpochRef.current = redactedEpoch;
       setVy(null);
       setLocalSavedTodo(null);
+      hadEditOpenRef.current = false;
+      setEditing(false);
+      setEditConflict(false);
+      setEditValidationError(null);
     }
   }, [redactedEpoch]);
+  useEffect(() => {
+    if (editing) {
+      hadEditOpenRef.current = true;
+      editTitleInputRef.current?.focus();
+    } else if (hadEditOpenRef.current) {
+      hadEditOpenRef.current = false;
+      if (editTriggerRef.current) editTriggerRef.current.focus();
+      else itemRowRef.current?.focus();
+    }
+  }, [editing]);
   const suggested = item.whoUserId === null ? (item.suggestion ?? (vy?.suggestion ? { ...vy.suggestion, source: 'vy' as const } : null)) : null;
   const offered = suggested ? suggested.positions : item.positions;
   // Their own seats first, then the others (a person may give the work to any seat).
   const own = new Set(offered.map((p) => p.id));
   const seats = (chart.data?.positions ?? []).filter((p) => p.status !== 'archived').sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)));
   const [title, setTitle] = useState(item.title);
-  useEffect(() => {
-    setTitle(item.title);
-  }, [item.title]);
   const [due, setDue] = useState(item.whenDate ?? '');
   // The seat is preselected only when that person holds exactly one; otherwise a person picks it (the code never picks).
   const [seat, setSeat] = useState(offered.length === 1 ? (offered[0] as { id: string }).id : '');
+  const prevServerRef = useRef({
+    id: item.id,
+    title: item.title,
+    whenDate: item.whenDate,
+    who: item.who,
+    whoUserId: item.whoUserId,
+    suggestionKey: suggestionSignature(item.suggestion),
+    positionsKey: positionsSignature(item.positions),
+  });
+  useEffect(() => {
+    const prev = prevServerRef.current;
+    const nextSuggestionKey = suggestionSignature(item.suggestion);
+    const nextPositionsKey = positionsSignature(item.positions);
+    const idChanged = prev.id !== item.id;
+    const titleChanged = idChanged || prev.title !== item.title;
+    const dueChanged = idChanged || prev.whenDate !== item.whenDate;
+    const whoChanged =
+      idChanged ||
+      prev.who !== item.who ||
+      prev.whoUserId !== item.whoUserId ||
+      prev.suggestionKey !== nextSuggestionKey ||
+      prev.positionsKey !== nextPositionsKey;
+    if (titleChanged || dueChanged || whoChanged) {
+      prevServerRef.current = {
+        id: item.id,
+        title: item.title,
+        whenDate: item.whenDate,
+        who: item.who,
+        whoUserId: item.whoUserId,
+        suggestionKey: nextSuggestionKey,
+        positionsKey: nextPositionsKey,
+      };
+      if (titleChanged) setTitle(item.title);
+      if (dueChanged) setDue(item.whenDate ?? '');
+      if (whoChanged) {
+        if (idChanged || prev.who !== item.who || prev.whoUserId !== item.whoUserId || prev.suggestionKey !== nextSuggestionKey) {
+          setVy(null);
+        }
+        const nextSuggested = item.whoUserId === null ? item.suggestion : null;
+        const nextOffered = nextSuggested ? nextSuggested.positions : item.positions;
+        setSeat(nextOffered.length === 1 ? (nextOffered[0] as { id: string }).id : '');
+      }
+      if (idChanged) {
+        setLocalSavedTodo(null);
+        hadEditOpenRef.current = false;
+        setEditing(false);
+        setEditConflict(false);
+        setEditValidationError(null);
+      }
+    }
+  }, [item.id, item.title, item.whenDate, item.who, item.whoUserId, item.positions, item.suggestion]);
+  const resultsGetKey = orpc.meetings.results.get.queryOptions({ input: { meetingId } }).queryKey;
+  const editMutation = useMutation({
+    mutationFn: (payload: ActionItemEditPayload) => orpc.meetings.actionItems.edit.call(payload),
+    onSettled: () => {
+      editInFlightRef.current = false;
+    },
+    onSuccess: (_res, payload) => {
+      setEditConflict(false);
+      setEditValidationError(null);
+      setEditing(false);
+      if (payload.who !== undefined || payload.whoUserId !== undefined) {
+        setVy(null);
+        setSeat('');
+      }
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+      if (payload.title !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.get.key({ input: { meetingId } }) });
+      }
+      toast(t('editSaved'), 'success');
+    },
+    onError: (err) => {
+      if (isActionItemConflictError(err)) {
+        setEditConflict(true);
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId } }) });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.actionItems.openList.key() });
+      } else if (isMeetingResultsAccessRevokedError(err)) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input: { meetingId } }) });
+      }
+    },
+  });
+  const isInlineEditActive = editing || editMutation.isPending || reloadingEdit;
+  useEffect(() => {
+    onEditingStateChange?.(item.id, isInlineEditActive);
+  }, [item.id, isInlineEditActive, onEditingStateChange]);
+  useEffect(() => () => onEditingStateChange?.(item.id, false), [item.id, onEditingStateChange]);
+  useEffect(() => {
+    if (editMutation.isPending) {
+      wasEditPendingRef.current = true;
+    } else if (wasEditPendingRef.current) {
+      wasEditPendingRef.current = false;
+      if (editMutation.error && editing) {
+        editTitleInputRef.current?.focus();
+      }
+    }
+  }, [editMutation.isPending, editMutation.error, editing]);
   const accept = useMutation({
     mutationFn: () =>
       orpc.meetings.actionItems.accept.call({ itemId: item.id, confirmed: true, title: title.trim(), due: due || null, positionId: seat, ...(item.updatedAt === undefined ? {} : { basedOn: item.updatedAt }) }),
@@ -445,7 +934,145 @@ function Item({
     },
   });
   const remove = useMutation({ mutationFn: () => orpc.meetings.actionItems.delete.call({ itemId: item.id }), onSuccess: refresh });
+  const editable = canEditActionItem({ isRecorder, orgRole, stage: item.stage, status: item.status });
+  const openEdit = () => {
+    setEditTitle(item.title);
+    setEditWho(item.who);
+    setEditWhoUserId(item.whoUserId ?? '');
+    setEditWhen(item.when);
+    setEditWhenDate(item.whenDate ?? '');
+    setEditBaseline({
+      title: item.title,
+      who: item.who,
+      whoUserId: item.whoUserId ?? '',
+      when: item.when,
+      whenDate: item.whenDate ?? '',
+      basedOn: item.updatedAt,
+    });
+    setEditConflict(false);
+    setEditValidationError(null);
+    editMutation.reset();
+    setEditing(true);
+  };
+  const cancelEdit = () => {
+    if (editMutation.isPending || reloadingEdit) return;
+    setEditConflict(false);
+    setEditValidationError(null);
+    editMutation.reset();
+    setEditing(false);
+  };
+  const reloadLatest = async () => {
+    if (editMutation.isPending || reloadingEdit) return;
+    const qs = queryClient.getQueryState(resultsGetKey);
+    let latestItem: ActionItemView | undefined = item;
+    if (!qs || qs.isInvalidated || qs.status === 'error') {
+      setReloadingEdit(true);
+      try {
+        await queryClient.refetchQueries({ queryKey: resultsGetKey });
+        const afterState = queryClient.getQueryState(resultsGetKey);
+        if (afterState?.status === 'error') {
+          return;
+        }
+        const fresh = queryClient.getQueryData<MeetingResultsData>(resultsGetKey);
+        latestItem = fresh?.items.find((entry) => entry.id === item.id);
+      } finally {
+        setReloadingEdit(false);
+      }
+    } else {
+      const fresh = queryClient.getQueryData<MeetingResultsData>(resultsGetKey);
+      latestItem = fresh?.items.find((entry) => entry.id === item.id) ?? item;
+    }
+    if (
+      !latestItem ||
+      !canEditActionItem({
+        isRecorder,
+        orgRole,
+        stage: latestItem.stage,
+        status: latestItem.status,
+      })
+    ) {
+      setEditConflict(false);
+      setEditValidationError(null);
+      editMutation.reset();
+      setEditing(false);
+      return;
+    }
+    setEditTitle(latestItem.title);
+    setEditWho(latestItem.who);
+    setEditWhoUserId(latestItem.whoUserId ?? '');
+    setEditWhen(latestItem.when);
+    setEditWhenDate(latestItem.whenDate ?? '');
+    setEditBaseline({
+      title: latestItem.title,
+      who: latestItem.who,
+      whoUserId: latestItem.whoUserId ?? '',
+      when: latestItem.when,
+      whenDate: latestItem.whenDate ?? '',
+      basedOn: latestItem.updatedAt,
+    });
+    setEditConflict(false);
+    setEditValidationError(null);
+    editMutation.reset();
+    editTitleInputRef.current?.focus();
+  };
+  const submitEdit = (formEl?: HTMLFormElement | null) => {
+    if (editMutation.isPending || editInFlightRef.current || reloadingEdit || !editable) return;
+    if (formEl && hasInvalidDate(formEl)) {
+      formEl.reportValidity();
+      const invalidField = formEl.querySelector('input[aria-invalid="true"]');
+      if (invalidField instanceof HTMLElement) invalidField.focus();
+      return;
+    }
+    const trimmed = editTitle.trim();
+    if (trimmed === '') {
+      setEditValidationError(t('editTitleEmpty'));
+      editTitleInputRef.current?.focus();
+      return;
+    }
+    if (trimmed.length > ITEM_TITLE_MAX) {
+      setEditValidationError(t('editTitleTooLong', { max: String(ITEM_TITLE_MAX) }));
+      editTitleInputRef.current?.focus();
+      return;
+    }
+    const payload = buildActionItemEditPayload({
+      itemId: item.id,
+      baseline: editBaseline,
+      draft: {
+        title: editTitle,
+        who: editWho,
+        whoUserId: editWhoUserId,
+        when: editWhen,
+        whenDate: editWhenDate,
+      },
+    });
+    if (!payload) {
+      if (!editConflict) {
+        setEditValidationError(null);
+        editMutation.reset();
+        setEditing(false);
+      }
+      return;
+    }
+    setEditValidationError(null);
+    editInFlightRef.current = true;
+    editMutation.mutate(payload);
+  };
   const open = item.status === 'suggested';
+  const attendeeOptions = attendeeOptionIds(readers, isRecorder ? currentUserId : null, item.whoUserId);
+  const editAttendeeOptions =
+    editing && editBaseline.whoUserId && !attendeeOptions.includes(editBaseline.whoUserId)
+      ? [...attendeeOptions, editBaseline.whoUserId]
+      : attendeeOptions;
+  const editLockedOut = !editable;
+  const editErrorText =
+    editValidationError ??
+    (editLockedOut
+      ? t('editLocked')
+      : editConflict
+        ? t('editConflict')
+        : editMutation.error
+          ? errorMessage(editMutation.error)
+          : null);
   const canSavePersonalTodo = canOfferPersonalTodo({ notesOn, status: item.status, stage: item.stage, isRecorder, tainted: item.tainted });
   const effectiveTodo =
     savedTodo !== null && (localSavedTodo === null || (savedTodo.revision ?? 0) >= (localSavedTodo.revision ?? 0))
@@ -497,7 +1124,13 @@ function Item({
     )
   ) : null;
   return (
-    <li {...(item.stage === 'published' ? { id: `meeting-action-${item.id}` } : {})} className="space-y-2 py-3 text-sm" data-testid="action-item">
+    <li
+      ref={itemRowRef}
+      tabIndex={-1}
+      {...(item.stage === 'published' ? { id: `meeting-action-${item.id}` } : {})}
+      className="space-y-2 py-3 text-sm outline-none"
+      data-testid="action-item"
+    >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {item.transcriptSeconds !== null && <span className="font-mono">{clock(item.transcriptSeconds)}</span>}
         {item.who && <span>{item.who}</span>}
@@ -509,7 +1142,50 @@ function Item({
         {item.status === 'dismissed' && <Badge variant="secondary">{t('dismissed')}</Badge>}
         {item.stage === 'draft' && <Badge variant="secondary">{t('draft')}</Badge>}
       </div>
-      {open ? (
+      {editing ? (
+        <ActionItemEditForm
+          editIdBase={editIdBase}
+          editErrorId={editErrorId}
+          editTitle={editTitle}
+          editWho={editWho}
+          editWhoUserId={editWhoUserId}
+          editWhen={editWhen}
+          editWhenDate={editWhenDate}
+          showReload={editConflict && editable}
+          editErrorText={editErrorText}
+          hasValidationError={Boolean(editValidationError)}
+          isPending={editMutation.isPending}
+          isReloading={reloadingEdit}
+          canSubmit={!editMutation.isPending && !reloadingEdit && editable && editTitle.trim() !== '' && editTitle.trim().length <= ITEM_TITLE_MAX}
+          attendeeOptions={editAttendeeOptions}
+          orgMembers={orgMembers}
+          titleInputRef={editTitleInputRef}
+          onTitleChange={(value) => {
+            setEditTitle(value);
+            if (editValidationError) setEditValidationError(null);
+            if (!editConflict && editMutation.error) editMutation.reset();
+          }}
+          onWhoChange={(value) => {
+            setEditWho(value);
+            if (!editConflict && editMutation.error) editMutation.reset();
+          }}
+          onWhoUserIdChange={(value) => {
+            setEditWhoUserId(value);
+            if (!editConflict && editMutation.error) editMutation.reset();
+          }}
+          onWhenChange={(value) => {
+            setEditWhen(value);
+            if (!editConflict && editMutation.error) editMutation.reset();
+          }}
+          onWhenDateChange={(value) => {
+            setEditWhenDate(value);
+            if (!editConflict && editMutation.error) editMutation.reset();
+          }}
+          onSubmit={submitEdit}
+          onCancel={cancelEdit}
+          onReloadLatest={reloadLatest}
+        />
+      ) : open ? (
         <div className="space-y-2">
           <Input aria-label={t('taskTitle')} value={title} maxLength={300} onChange={(e) => setTitle(e.target.value)} />
           <div className="flex flex-wrap items-center gap-2">
@@ -525,6 +1201,21 @@ function Item({
             <Button size="sm" loading={accept.isPending} disabled={title.trim() === '' || seat === ''} onClick={() => accept.mutate()}>
               {t('makeTask')}
             </Button>
+            {editable && (
+              <Button
+                ref={editTriggerRef}
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-expanded={false}
+                aria-label={t('editItemAria', { title: item.title })}
+                onClick={openEdit}
+                className="max-md:min-h-11"
+                data-testid="action-item-edit-button"
+              >
+                {t('edit')}
+              </Button>
+            )}
             {personalTodoControl}
             {isRecorder && item.stage === 'draft' && (
               <Button size="sm" variant="ghost" loading={remove.isPending} onClick={() => remove.mutate()}>
@@ -1091,6 +1782,9 @@ export function MeetingResults({
   const notesOn = hasNotesModule();
   const me = useQuery(orpc.me.get.queryOptions());
   const currentUserId = me.data?.userId ?? null;
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgRole = org.data?.role;
+  const orgMembers = org.data?.members ?? signInfo?.orgMembers ?? [];
   const query = useQuery({ ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const handoffQuery = useQuery({
     ...orpc.notes.meetingHandoffState.queryOptions({ input: { meetingId } }),
@@ -1109,18 +1803,34 @@ export function MeetingResults({
   const [localRedactedEpoch, setLocalRedactedEpoch] = useState(0);
   const localDoneRef = useRef<HTMLDivElement | null>(null);
   const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const [editingItemIds, setEditingItemIds] = useState<ReadonlySet<string>>(() => new Set());
   const [handoffOnPublish, setHandoffOnPublish] = useState(true);
   const [handoffNotebookId, setHandoffNotebookId] = useState('');
   const publishHandoffHintId = useId();
   const publishNotebookSelectId = useId();
+  const itemEditGuardId = useId();
+  const handleItemEditingChange = useCallback((itemId: string, active: boolean) => {
+    setEditingItemIds((prev) => {
+      const has = prev.has(itemId);
+      if (active === has) return prev;
+      const next = new Set(prev);
+      if (active) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     setHasUnsavedDraft(false);
+    setEditingItemIds(new Set());
     setHandoffOnPublish(true);
     setHandoffNotebookId('');
   }, [meetingId]);
-  const redactEnabled = redaction
-    ? redaction.queryEnabled
-    : Boolean(query.data?.isRecorder && (query.data.draft !== null || query.data.items.some((i) => i.stage === 'draft')));
+  const accessRevoked = query.error ? isMeetingResultsAccessRevokedError(query.error) : false;
+  const redactEnabled =
+    !accessRevoked &&
+    (redaction
+      ? redaction.queryEnabled
+      : Boolean(query.data?.isRecorder && (query.data.draft !== null || query.data.items.some((i) => i.stage === 'draft'))));
   const redactCandidatesQuery = useRedactCandidatesQuery(meetingId, redactEnabled);
   // Publishing removes the button that held the focus (the draft is gone): the focus goes to the heading of what was shared, which a screen reader reads out as the result (WCAG 2.4.3, 4.1.3).
   const [focusPublished, setFocusPublished] = useState(false);
@@ -1169,10 +1879,19 @@ export function MeetingResults({
       void queryClient.invalidateQueries({ queryKey: orpc.notes.meetingHandoffState.key() });
     }
   }, [notesOn, effectiveRedactedEpoch]);
+  useEffect(() => {
+    if (!accessRevoked) return;
+    queryClient.removeQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId } }) });
+    queryClient.removeQueries({ queryKey: orpc.meetings.translation.get.key({ input: { meetingId } }) });
+  }, [accessRevoked, meetingId]);
   if (query.isPending) return null;
-  if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  if (query.error && (!query.data || accessRevoked)) {
+    return <ErrorText>{errorMessage(query.error)}</ErrorText>;
+  }
   const data = query.data;
+  if (!data) return null;
   const { isRecorder, draft, published, items } = data;
+  const hasActiveItemEdit = items.some((entry) => editingItemIds.has(entry.id));
   // A reader with nothing shared sees no panel at all.
   if (!isRecorder && !published && items.length === 0) return null;
   const hasDraft = draft !== null || items.some((i) => i.stage === 'draft');
@@ -1213,6 +1932,11 @@ export function MeetingResults({
         <CardDescription className="text-xs text-muted-foreground">{isRecorder ? t('recorderNote') : t('readerNote')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {query.error && (
+          <div data-testid="meeting-results-refetch-error">
+            <ErrorText>{errorMessage(query.error)}</ErrorText>
+          </div>
+        )}
         {published && (
           <section className="space-y-1">
             {isRecorder && (
@@ -1340,14 +2064,29 @@ export function MeetingResults({
         )}
         {items.length > 0 && (
           <section>
-            <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between">
               <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
               {cleanCount > 0 && (
-                <Button size="sm" variant="outline" loading={acceptClean.isPending} onClick={() => acceptClean.mutate()}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={acceptClean.isPending}
+                  disabled={acceptClean.isPending || hasActiveItemEdit}
+                  {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
+                  onClick={() => {
+                    if (!hasActiveItemEdit && !acceptClean.isPending) acceptClean.mutate();
+                  }}
+                  data-testid="accept-clean-button"
+                >
                   {t('acceptClean', { count: String(cleanCount) })}
                 </Button>
               )}
             </div>
+            {hasActiveItemEdit && (
+              <p id={itemEditGuardId} role="status" className="mt-1 text-xs text-warning" data-testid="action-item-edit-bulk-guard">
+                {t('editPendingBulkGuard')}
+              </p>
+            )}
             {acceptClean.error && <ErrorText>{errorMessage(acceptClean.error)}</ErrorText>}
             <ul className="divide-y">
               {items.map((item) => (
@@ -1356,16 +2095,21 @@ export function MeetingResults({
                   meetingId={meetingId}
                   item={item}
                   isRecorder={isRecorder}
+                  orgRole={orgRole}
+                  readers={readers}
+                  currentUserId={currentUserId}
+                  orgMembers={orgMembers}
                   redactedEpoch={effectiveRedactedEpoch}
                   notesOn={notesOn}
                   slug={slug}
                   savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                  onEditingStateChange={handleItemEditingChange}
                 />
               ))}
             </ul>
           </section>
         )}
-        {isRecorder && <NewItem meetingId={meetingId} readers={readers} />}
+        {isRecorder && orgRole !== 'viewer' && <NewItem meetingId={meetingId} readers={readers} />}
         {isRecorder && canPublish && (
           <div className="space-y-2 border-t pt-3">
             <RedactionNudge
@@ -1457,7 +2201,21 @@ export function MeetingResults({
                 )}
               </div>
             )}
-            <Button size="sm" loading={publish.isPending} disabled={unread} onClick={() => publish.mutate()}>
+            {hasActiveItemEdit && (
+              <p role="status" className="text-xs text-warning" data-testid="publish-item-edit-guard">
+                {t('editPendingBulkGuard')}
+              </p>
+            )}
+            <Button
+              size="sm"
+              loading={publish.isPending}
+              disabled={unread || publish.isPending || hasActiveItemEdit}
+              {...(hasActiveItemEdit ? { 'aria-describedby': itemEditGuardId } : {})}
+              onClick={() => {
+                if (!unread && !publish.isPending && !hasActiveItemEdit) publish.mutate();
+              }}
+              data-testid="publish-results-button"
+            >
               {t('publish')}
             </Button>
           </div>
