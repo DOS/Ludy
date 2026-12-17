@@ -51,7 +51,11 @@ export function BooksHealthCard({ slug }: { slug: string }) {
         <div className="flex justify-between items-center">
           <div>
             <h2 className="text-lg font-semibold">{t('title')}</h2>
-            <p className="text-sm text-muted-foreground">{priorityHint.text}</p>
+            <p className="text-sm text-muted-foreground">
+              {priorityHint.kind === 'deterministic' 
+                ? t(`priorityHints.${priorityHint.topKey || 'healthy'}` as any) 
+                : priorityHint.text}
+            </p>
           </div>
           <div className={cn('text-2xl font-bold', bandText)}>{score}/100</div>
         </div>
@@ -72,14 +76,15 @@ export function BooksHealthCard({ slug }: { slug: string }) {
             if (item.key === 'unmatched_bank_lines') {
               to = '/$slug/bank';
             } else if (item.key === 'missing_purchase_invoices') {
-              to = '/$slug/inbox';
+              to = '/$slug/portal-invoices';
             } else if (item.key === 'pending_proposals') {
-              to = '/$slug/vouchers';
+              to = '/$slug/inbox';
+              search = { status: 'pending' };
             } else if (item.key === 'tax_risk_blockers') {
-              to = '/$slug/month-end-hub';
-              search = { tab: 'tax-risk' };
+              to = '/$slug/accounting/month-end';
+              search = { tab: 'cross_audit' };
             } else if (item.key === 'month_close_readiness') {
-              to = '/$slug/month-end-hub';
+              to = '/$slug/accounting/month-end';
               search = { tab: 'checklist' };
             }
 
