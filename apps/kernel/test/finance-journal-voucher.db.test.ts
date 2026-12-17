@@ -248,7 +248,7 @@ suite('general journal vouchers (#888)', () => {
     expect(linkRows[0]?.journal_voucher_id).toBe(approved.voucherId);
 
     // Verify it mapped the party correctly
-    const lines = await admin(async (c) => (await c.query('SELECT account_code, party_id FROM ludy_finance.journal_line WHERE entry_id = (SELECT id FROM ludy_finance.journal_entry WHERE voucher_id = $1) ORDER BY debit DESC', [approved.voucherId])).rows);
+    const lines = await admin(async (c) => (await c.query('SELECT account_code, party_id FROM ludy_finance.journal_line WHERE entry_id = $1 ORDER BY debit DESC', [approved.journalEntryId])).rows);
     expect(lines).toEqual([
       { account_code: '6421', party_id: null },
       { account_code: '331', party_id: metaPartyId },

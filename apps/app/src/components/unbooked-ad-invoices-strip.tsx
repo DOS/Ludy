@@ -12,7 +12,13 @@ import { useFormat } from '../i18n/provider.tsx';
 import { monthLabel } from '../lib/period-lock.ts';
 import { canEnterVoucher } from '../lib/vouchers.ts';
 import { installedModules } from '../lib/org-modules.ts';
-import type { AdAccountView, AdInvoiceView } from '@ludy/kernel-contract';
+import type { AdAccountView, AdInvoiceView, FinanceAdInvoicePostingStatusResult, PreparedJournalVoucher } from '@ludy/kernel-contract';
+
+function chunkIds(ids: readonly string[], size = 200): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) chunks.push(ids.slice(i, i + size));
+  return chunks;
+}
 
 export function AdInvoicePostingBadge({
   state,
@@ -36,7 +42,8 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   const f = useFormat();
   
   const [preparing, setPreparing] = useState(false);
-  const [prepared, setPrepared] = useState<any>(null);
+  const [prepared, setPrepared] = useState<PreparedJournalVoucher | null>(null);
+  const [submitKey, setSubmitKey] = useState<string | null>(null);
   const [confirmedRate, setConfirmedRate] = useState<number | undefined>(undefined);
   const [rate, setRate] = useState<string>('');
   
@@ -70,6 +77,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       });
       setConfirmedRate(parsedRate);
       setPrepared(req);
+      setSubmitKey(crypto.randomUUID());
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
@@ -79,13 +87,17 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
 
   const handleSubmit = async () => {
     if (!prepared) return;
+    const key = submitKey ?? crypto.randomUUID();
+    if (!submitKey) setSubmitKey(key);
     try {
       setPreparing(true);
       await client.inbox.request({
         command: 'finance.journal_voucher.record',
-        idempotencyKey: `ad-invoice-post:${invoice.id}`,
+        idempotencyKey: key,
         input: { adInvoicePosting: { adInvoiceId: invoice.id, ...(confirmedRate !== undefined ? { rate: confirmedRate } : {}) } },
       });
+      setPrepared(null);
+      setSubmitKey(null);
       queryClient.invalidateQueries({ queryKey: orpc.adInvoicePosting.postingStatus.key() });
       toast(t('submitSuccess'), 'success');
     } catch (err) {
@@ -131,6 +143,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
             onChange={(e) => {
               setRate(e.target.value);
               setPrepared(null);
+              setSubmitKey(null);
             }} 
             placeholder="25400" 
             className="w-32 h-8 pointer-coarse:min-h-11 text-xs" 
@@ -141,7 +154,7 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
       {prepared && (
         <div className="mt-3 space-y-3 border-t border-border pt-3">
           <div className="space-y-1 text-xs">
-            {prepared.payload.lines.map((line: any, i: number) => (
+            {prepared.payload.lines.map((line, i) => (
               <div key={i} className="flex justify-between">
                 <span>{line.account}</span>
                 <span>{f.money(line.debit !== '0' ? line.debit : line.credit)}</span>
@@ -198,21 +211,26 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
     const account = accounts[i];
     if (!account || !q.data) return [];
     return q.data.map(inv => ({ invoice: inv, account }));
-  }).slice(0, 200);
-
-  const invoiceIds = allInvoices.map(x => x.invoice.id);
-  
-  const statusQuery = useQuery({
-    ...orpc.adInvoicePosting.postingStatus.queryOptions({
-      input: { adInvoiceIds: invoiceIds },
-    }),
-    enabled: invoiceIds.length > 0,
-    retry: false,
   });
 
-  const statuses = statusQuery.data ?? {};
-  
-  if (!financeOn || !canEnter || !statusQuery.isSuccess) return null;
+  const invoiceChunks = chunkIds(allInvoices.map(x => x.invoice.id), 200);
+
+  const statusQueries = useQueries({
+    queries: invoiceChunks.map((adInvoiceIds) => ({
+      ...orpc.adInvoicePosting.postingStatus.queryOptions({
+        input: { adInvoiceIds },
+      }),
+      retry: false,
+    })),
+  });
+
+  const allStatusesReady = statusQueries.length > 0 && statusQueries.every((q) => q.isSuccess);
+  const statuses: FinanceAdInvoicePostingStatusResult = {};
+  for (const q of statusQueries) {
+    if (q.data) Object.assign(statuses, q.data);
+  }
+
+  if (!financeOn || !canEnter || !allStatusesReady) return null;
 
   const unbooked = allInvoices.filter(x => {
     const s = statuses[x.invoice.id]?.status ?? 'unposted';

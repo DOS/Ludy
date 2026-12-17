@@ -2,10 +2,10 @@
 // Platform-issued monthly billing invoices shown beside card and bank lines in the Ads books strip (plan docs/plan/ads.md
 // section 7.2, slice D, #6735). Reads stored invoices from ads.invoices.list (synced from Google Ads ListInvoices or the
 // offline sandbox). Read-only: never posts or creates a ledger document.
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useTranslations } from 'use-intl';
-import type { AdAccountView, AdInvoiceView } from '@ludy/kernel-contract';
+import type { AdAccountView, AdInvoiceView, FinanceAdInvoicePostingStatusResult } from '@ludy/kernel-contract';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
@@ -47,16 +47,22 @@ export function AdsPlatformInvoices({
     staleTime: 60_000,
   });
 
-  const invoices = (query.data ?? []).slice(0, 200);
+  const invoices = query.data ?? [];
   const invoiceIds = invoices.map((i) => i.id);
-  const statusQuery = useQuery({
-    ...orpc.adInvoicePosting.postingStatus.queryOptions({
-      input: { adInvoiceIds: invoiceIds },
-    }),
-    enabled: invoiceIds.length > 0,
-    staleTime: 60_000,
+  const invoiceChunks: string[][] = [];
+  for (let i = 0; i < invoiceIds.length; i += 200) invoiceChunks.push(invoiceIds.slice(i, i + 200));
+  const statusQueries = useQueries({
+    queries: invoiceChunks.map((adInvoiceIds) => ({
+      ...orpc.adInvoicePosting.postingStatus.queryOptions({
+        input: { adInvoiceIds },
+      }),
+      staleTime: 60_000,
+    })),
   });
-  const statuses = statusQuery.data ?? {};
+  const statuses: FinanceAdInvoicePostingStatusResult = {};
+  for (const q of statusQueries) {
+    if (q.data) Object.assign(statuses, q.data);
+  }
 
   if (!supported) return null;
 

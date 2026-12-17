@@ -72,6 +72,14 @@ export const zAdInvoicePostingRequest = z.strictObject({
 });
 export type AdInvoicePostingRequest = z.infer<typeof zAdInvoicePostingRequest>;
 
+export const zPreparedJournalVoucher = z.object({
+  kind: z.literal(JOURNAL_VOUCHER_KIND),
+  command: z.literal(JOURNAL_VOUCHER_COMMAND),
+  title: z.string(),
+  payload: zJournalVoucherProposal,
+});
+export type PreparedJournalVoucher = z.infer<typeof zPreparedJournalVoucher>;
+
 export const zVatOffsetProposalRequest = z.strictObject({
   vatOffset: z.strictObject({ period: zVatPeriod, legalEntityId: zId.optional() }),
 });
