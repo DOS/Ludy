@@ -57,6 +57,7 @@ import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
+import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import {
@@ -77,6 +78,7 @@ import {
   clearRevokedMeetingsQueries,
   collectDistinctSpeakerLabels,
   countSpeakerLines,
+  evictDeletedMeetingQueries,
   evictNotFoundMeetingQueries,
   findActiveSegmentIndex,
   findNearestTranscriptSegmentIndex,
@@ -1230,6 +1232,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => ['meetings', 'org-members', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
   );
+  const shouldLoadOrgMembers =
+    !effectiveReadOnly &&
+    !accessRevoked &&
+    role !== 'viewer' &&
+    cacheLoaded &&
+    (effectiveIsRecorder || meeting?.visibility === 'attendees');
   const orgMembersQuery = useQuery<OrgMemberSummary[]>({
     queryKey: orgMembersQueryKey,
     queryFn: async ({ signal }) => {
@@ -1240,7 +1248,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           isOffline: isReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
-        { role, isRecorder: effectiveIsRecorder },
+        {
+          role,
+          isRecorder: effectiveIsRecorder,
+          includeNonRecorder: meeting?.visibility === 'attendees',
+        },
       );
       const cur = session.state();
       const stillActive =
@@ -1255,7 +1267,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       }
       return members;
     },
-    enabled: !effectiveReadOnly && !accessRevoked && effectiveIsRecorder && role !== 'viewer' && cacheLoaded,
+    enabled: shouldLoadOrgMembers,
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -1711,6 +1723,42 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       summaryTemplate: refreshed.data.meeting.summaryTemplate,
       minutesTemplate: refreshed.data.meeting.minutesTemplate,
     };
+  }
+
+  async function handleRefreshMeetingSettings(): Promise<boolean> {
+    const refreshed = await detailQuery.refetch();
+    return !refreshed.isError && Boolean(refreshed.data?.meeting);
+  }
+
+  async function handleMeetingDeleted(deletedId: string): Promise<void> {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void activeAudioPort.dispose({ serverUrl, orgSlug, meetingId: deletedId });
+    await meetingsCache
+      .evictMeeting({
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId: deletedId,
+        expectedEpoch: startEpoch,
+      })
+      .catch(() => undefined);
+    evictDeletedMeetingQueries(qc, {
+      serverUrl,
+      orgSlug,
+      meetingId: deletedId,
+    });
+    // Always notify the parent list even if the user navigated Back mid-delete so its offline cachedSnapshot drops the deleted meeting.
+    onMeetingNotFound?.(deletedId);
+    if (mountedRef.current && scopeRef.current === activeScope) {
+      resetRenameEditor();
+      resetActionEditors();
+      setRenameTargetLabel(null);
+      setPendingCitation(null);
+      setCitationNotice(null);
+      setCachedDetail(null);
+      onBack();
+    }
   }
 
   async function handleAfterPublish() {
@@ -3224,6 +3272,36 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               </View>
             )}
           </View>
+
+          <MeetingSettingsCard
+            key={`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+            meetingId={meetingId}
+            meetingTitle={meeting.title}
+            visibility={meeting.visibility}
+            summaryTemplate={meeting.summaryTemplate}
+            minutesTemplate={
+              liveData?.meeting.minutesTemplate ??
+              (cachedOrInitialMeeting && 'minutesTemplate' in cachedOrInitialMeeting
+                ? cachedOrInitialMeeting.minutesTemplate
+                : null)
+            }
+            recorderUserId={meeting.recorderUserId}
+            readers={meetingReaders}
+            orgMembers={orgMembers}
+            orgMembersLoading={orgMembersQuery.isPending && shouldLoadOrgMembers}
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            role={role}
+            isRecorder={effectiveIsRecorder}
+            isReadOnly={effectiveReadOnly}
+            isDetailPending={detailQuery.isPending && !isReadOnly}
+            hasLiveDetail={Boolean(liveData?.meeting)}
+            onRefreshMeeting={handleRefreshMeetingSettings}
+            onMeetingDeleted={handleMeetingDeleted}
+            onScopeRevoked={handleScopeRevokedFromDraft}
+            onMeetingNotFound={handleMeetingNotFoundFromDraft}
+          />
         </>
       ) : null}
       </ScrollView>

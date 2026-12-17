@@ -71,6 +71,12 @@ export type ActionItemEditInput = Parameters<LudyClient['meetings']['actionItems
 export type ActionItemEdited = Awaited<ReturnType<LudyClient['meetings']['actionItems']['edit']>>;
 export type ActionItemDeleted = Awaited<ReturnType<LudyClient['meetings']['actionItems']['delete']>>;
 export type MeetingRenamed = Awaited<ReturnType<LudyClient['meetings']['rename']>>;
+export type MinutesTemplatesResult = Awaited<ReturnType<LudyClient['meetings']['template']['list']>>;
+export type MinutesTemplateView = MinutesTemplatesResult['templates'][number];
+export type MeetingTemplateSetInput = Parameters<LudyClient['meetings']['setTemplate']>[0];
+export type MeetingTemplateSetDone = Awaited<ReturnType<LudyClient['meetings']['setTemplate']>>;
+export type MeetingReaderResult = Awaited<ReturnType<LudyClient['meetings']['readers']['add']>>;
+export type MeetingDeleted = Awaited<ReturnType<LudyClient['meetings']['delete']>>;
 export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
 export type OrgMemberSummary = OrgSummary['members'][number];
@@ -118,8 +124,16 @@ export const ASK_QUESTION_MIN = 6;
 export const ASK_QUESTION_MAX = 300;
 export const TRANSCRIPT_SPEAKER_MAX = 80;
 export const SPEAKER_QUICK_PICKS_MAX = 30;
+export const TEMPLATES_ACTIVE_MAX = 50;
 
-type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
+export type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
+export const BUILT_IN_SUMMARY_TEMPLATES: readonly BuiltInSummaryTemplate[] = [
+  'general',
+  'briefing',
+  'customer',
+  'supplier',
+  'one_on_one',
+] as const;
 
 export const SUMMARY_TEMPLATE_SECTIONS: Readonly<Record<BuiltInSummaryTemplate, readonly TemplateSectionDef[]>> = {
   general: [],
@@ -1328,8 +1342,15 @@ export type MeetingFailureReasonKey =
   | 'nothing-to-publish'
   | 'chapter-anchor-lost'
   | 'template-mismatch'
+  | 'minutes-template-not-found'
+  | 'minutes-template-archived'
+  | 'template-locked'
   | 'too-many-items'
   | 'invalid-reader'
+  | 'reader-ineligible'
+  | 'reader-already-added'
+  | 'cannot-remove-recorder'
+  | 'not-attendees-visibility'
   | 'meeting-title-empty'
   | 'meeting-title-too-long'
   | 'item-locked'
@@ -1382,8 +1403,15 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.publish.error.nothingToPublish'
   | 'meetings.detail.publish.error.chapterAnchorLost'
   | 'meetings.detail.draft.error.templateMismatch'
+  | 'meetings.detail.settings.template.error.notFound'
+  | 'meetings.detail.settings.template.error.archived'
+  | 'meetings.detail.settings.template.error.locked'
   | 'meetings.detail.actionItem.error.tooManyItems'
   | 'meetings.detail.actionItem.error.invalidReader'
+  | 'meetings.detail.settings.readers.error.ineligible'
+  | 'meetings.detail.settings.readers.error.alreadyAdded'
+  | 'meetings.detail.settings.readers.error.cannotRemoveRecorder'
+  | 'meetings.detail.settings.readers.error.notAttendeesVisibility'
   | 'meetings.detail.rename.validation.empty'
   | 'meetings.detail.rename.error.tooLong'
   | 'meetings.detail.actionItem.error.locked'
@@ -1466,10 +1494,24 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.publish.error.chapterAnchorLost';
     case 'template-mismatch':
       return 'meetings.detail.draft.error.templateMismatch';
+    case 'minutes-template-not-found':
+      return 'meetings.detail.settings.template.error.notFound';
+    case 'minutes-template-archived':
+      return 'meetings.detail.settings.template.error.archived';
+    case 'template-locked':
+      return 'meetings.detail.settings.template.error.locked';
     case 'too-many-items':
       return 'meetings.detail.actionItem.error.tooManyItems';
     case 'invalid-reader':
       return 'meetings.detail.actionItem.error.invalidReader';
+    case 'reader-ineligible':
+      return 'meetings.detail.settings.readers.error.ineligible';
+    case 'reader-already-added':
+      return 'meetings.detail.settings.readers.error.alreadyAdded';
+    case 'cannot-remove-recorder':
+      return 'meetings.detail.settings.readers.error.cannotRemoveRecorder';
+    case 'not-attendees-visibility':
+      return 'meetings.detail.settings.readers.error.notAttendeesVisibility';
     case 'meeting-title-empty':
       return 'meetings.detail.rename.validation.empty';
     case 'meeting-title-too-long':
@@ -1592,6 +1634,7 @@ export function evictNotFoundMeetingQueries(
   scope: { serverUrl: string; orgSlug: string; meetingId: string; preserveQueryKey?: QueryKey },
 ): void {
   if (!scope.meetingId) return;
+  const targetMeetingId = scope.meetingId.toLowerCase();
   const preserveHash = scope.preserveQueryKey ? hashKey(scope.preserveQueryKey) : null;
   qc.removeQueries({
     queryKey: ['meetings'],
@@ -1610,7 +1653,7 @@ export function evictNotFoundMeetingQueries(
       }
       if (NOT_FOUND_MEETING_QUERY_PREFIXES.has(kind)) {
         const keyMeetingId = key.length === 5 ? key[4] : key[5];
-        return typeof keyMeetingId === 'string' && keyMeetingId === scope.meetingId;
+        return typeof keyMeetingId === 'string' && keyMeetingId.toLowerCase() === targetMeetingId;
       }
       return false;
     },
@@ -3090,6 +3133,335 @@ export function updateMeetingTitleInCaches(
       });
       return changed ? { ...prev, pages } : prev;
     },
+  );
+}
+
+/**
+ * Removes every React Query entry affected when a meeting is permanently deleted:
+ * evicts the meeting's own detail/transcript/minutes-link/summary-status/speaker queries
+ * as well as the org-scoped list/search/transcript-search/open-actions/prep/agenda caches,
+ * without touching other meetings or other org/server scopes (#9593).
+ */
+export function evictDeletedMeetingQueries(
+  qc: Pick<QueryClient, 'removeQueries'>,
+  scope: { serverUrl: string; orgSlug: string; meetingId: string },
+): void {
+  evictNotFoundMeetingQueries(qc, {
+    serverUrl: scope.serverUrl,
+    orgSlug: scope.orgSlug,
+    meetingId: scope.meetingId,
+  });
+}
+
+const BUILT_IN_SUMMARY_TEMPLATE_SET: ReadonlySet<string> = new Set(BUILT_IN_SUMMARY_TEMPLATES);
+
+export function isBuiltInSummaryTemplateCode(value: unknown): value is BuiltInSummaryTemplate {
+  return typeof value === 'string' && BUILT_IN_SUMMARY_TEMPLATE_SET.has(value);
+}
+
+export function builtInSummaryTemplateLabelKey(
+  template: BuiltInSummaryTemplate,
+):
+  | 'meetings.record.template.general'
+  | 'meetings.record.template.briefing'
+  | 'meetings.record.template.customer'
+  | 'meetings.record.template.supplier'
+  | 'meetings.record.template.one_on_one' {
+  switch (template) {
+    case 'briefing':
+      return 'meetings.record.template.briefing';
+    case 'customer':
+      return 'meetings.record.template.customer';
+    case 'supplier':
+      return 'meetings.record.template.supplier';
+    case 'one_on_one':
+      return 'meetings.record.template.one_on_one';
+    case 'general':
+    default:
+      return 'meetings.record.template.general';
+  }
+}
+
+export interface ActiveMeetingTemplateInfo {
+  label: string;
+  isCustom: boolean;
+  sectionCount: number;
+}
+
+/**
+ * Resolves the human-readable label and section count of the meeting's active minutes template.
+ * Matches contract fallback: a `'custom'` meeting without a stored `minutesTemplate` copy behaves as `'general'`.
+ */
+export function resolveActiveMeetingTemplateLabel(input: {
+  summaryTemplate: MeetingSummaryTemplate;
+  minutesTemplate: MinutesTemplateCopy | null;
+  translateBuiltIn: (template: BuiltInSummaryTemplate) => string;
+}): ActiveMeetingTemplateInfo {
+  if (input.summaryTemplate === 'custom') {
+    const customName = input.minutesTemplate?.name.trim() ?? '';
+    if (customName.length > 0 && input.minutesTemplate) {
+      return {
+        label: customName,
+        isCustom: true,
+        sectionCount: input.minutesTemplate.sections.length,
+      };
+    }
+    return {
+      label: input.translateBuiltIn('general'),
+      isCustom: false,
+      sectionCount: 0,
+    };
+  }
+  const safeCode: BuiltInSummaryTemplate = isBuiltInSummaryTemplateCode(input.summaryTemplate)
+    ? input.summaryTemplate
+    : 'general';
+  return {
+    label: input.translateBuiltIn(safeCode),
+    isCustom: false,
+    sectionCount: SUMMARY_TEMPLATE_SECTIONS[safeCode].length,
+  };
+}
+
+export function isBuiltInTemplateActive(input: {
+  summaryTemplate: MeetingSummaryTemplate;
+  minutesTemplate: MinutesTemplateCopy | null;
+  candidate: BuiltInSummaryTemplate;
+}): boolean {
+  if (input.summaryTemplate === 'custom') {
+    const hasCustomCopy = Boolean(input.minutesTemplate && input.minutesTemplate.name.trim().length > 0);
+    return !hasCustomCopy && input.candidate === 'general';
+  }
+  return input.summaryTemplate === input.candidate;
+}
+
+/**
+ * Keeps only active (non-archived) org templates with valid UUIDs and non-empty names,
+ * deduplicated and bounded to `TEMPLATES_ACTIVE_MAX`.
+ */
+export function filterActiveOrgTemplates(
+  templates: readonly MinutesTemplateView[] | null | undefined,
+): MinutesTemplateView[] {
+  if (!Array.isArray(templates) || templates.length === 0) return [];
+  const seen = new Set<string>();
+  const out: MinutesTemplateView[] = [];
+  for (const tpl of templates) {
+    if (!tpl || tpl.archived) continue;
+    if (!isValidUuid(tpl.id)) continue;
+    const name = tpl.name.trim();
+    if (name.length === 0) continue;
+    const normalizedId = tpl.id.toLowerCase();
+    if (seen.has(normalizedId)) continue;
+    seen.add(normalizedId);
+    out.push({
+      ...tpl,
+      name,
+      sections: Array.isArray(tpl.sections) ? tpl.sections.slice(0, SECTIONS_MAX) : [],
+    });
+    if (out.length >= TEMPLATES_ACTIVE_MAX) break;
+  }
+  return out;
+}
+
+export type SetTemplatePayloadResult =
+  | { ok: true; payload: MeetingTemplateSetInput }
+  | { ok: false; reason: 'invalid-input' };
+
+/**
+ * Builds and validates the `meetings.setTemplate` payload enforcing the exact contract invariant:
+ * `templateId` is included if and only if `summaryTemplate === 'custom'`.
+ */
+export function buildSetTemplatePayload(input: {
+  meetingId: string;
+  summaryTemplate: MeetingSummaryTemplate;
+  templateId?: string | null;
+}): SetTemplatePayloadResult {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const rawTemplateId = typeof input.templateId === 'string' ? input.templateId.trim() : '';
+  if (input.summaryTemplate === 'custom') {
+    if (!isValidUuid(rawTemplateId)) {
+      return { ok: false, reason: 'invalid-input' };
+    }
+    return {
+      ok: true,
+      payload: {
+        meetingId: input.meetingId,
+        summaryTemplate: 'custom',
+        templateId: rawTemplateId,
+      },
+    };
+  }
+  if (!isBuiltInSummaryTemplateCode(input.summaryTemplate) || rawTemplateId.length > 0) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      summaryTemplate: input.summaryTemplate,
+    },
+  };
+}
+
+export function canSwitchMeetingTemplate(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export type MeetingVisibilityMode = 'org' | 'private' | 'attendees';
+
+export function resolveMeetingVisibilityMode(
+  visibility: string | null | undefined,
+): MeetingVisibilityMode {
+  if (visibility === 'org') return 'org';
+  if (visibility === 'private') return 'private';
+  return 'attendees';
+}
+
+export function isRecorderUserId(
+  userId: string | null | undefined,
+  recorderUserId: string | null | undefined,
+): boolean {
+  const a = userId?.trim().toLowerCase() ?? '';
+  const b = recorderUserId?.trim().toLowerCase() ?? '';
+  return a.length > 0 && b.length > 0 && a === b;
+}
+
+export function canManageMeetingReaders(options: {
+  visibility: string | null | undefined;
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    resolveMeetingVisibilityMode(options.visibility) === 'attendees' &&
+      options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export interface MeetingReaderEntry {
+  userId: string;
+  displayName: string;
+  isRecorder: boolean;
+  canRemove: boolean;
+}
+
+/**
+ * Builds the deduplicated readers list for an `'attendees'` meeting:
+ * the recorder is always shown first with `isRecorder: true` and `canRemove: false`,
+ * followed by non-recorder readers resolved to org member display names.
+ */
+export function buildMeetingReaderEntries(input: {
+  recorderUserId: string | null | undefined;
+  readers: readonly string[];
+  members: readonly Pick<OrgMemberSummary, 'userId' | 'displayName' | 'email'>[];
+  unknownMemberLabel: string;
+  canRemoveNonRecorder: boolean;
+}): MeetingReaderEntry[] {
+  const entries: MeetingReaderEntry[] = [];
+  const seen = new Set<string>();
+
+  if (input.recorderUserId && isValidUuid(input.recorderUserId)) {
+    const normalized = input.recorderUserId.toLowerCase();
+    seen.add(normalized);
+    entries.push({
+      userId: input.recorderUserId,
+      displayName: formatMemberDisplayLabel(
+        input.members,
+        input.recorderUserId,
+        input.unknownMemberLabel,
+      ),
+      isRecorder: true,
+      canRemove: false,
+    });
+  }
+
+  for (const readerId of input.readers) {
+    if (!isValidUuid(readerId)) continue;
+    const normalized = readerId.toLowerCase();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    entries.push({
+      userId: readerId,
+      displayName: formatMemberDisplayLabel(input.members, readerId, input.unknownMemberLabel),
+      isRecorder: false,
+      canRemove: input.canRemoveNonRecorder,
+    });
+  }
+
+  return entries;
+}
+
+export interface AddableReaderCandidate {
+  userId: string;
+  displayName: string;
+  role: OrgRole;
+}
+
+/**
+ * Lists active non-viewer org members who are neither the recorder nor already a reader.
+ */
+export function listAddableReaderCandidates(input: {
+  recorderUserId: string | null | undefined;
+  readers: readonly string[];
+  members: readonly OrgMemberSummary[];
+  unknownMemberLabel: string;
+}): AddableReaderCandidate[] {
+  const excluded = new Set<string>();
+  if (input.recorderUserId && isValidUuid(input.recorderUserId)) {
+    excluded.add(input.recorderUserId.toLowerCase());
+  }
+  for (const readerId of input.readers) {
+    if (isValidUuid(readerId)) {
+      excluded.add(readerId.toLowerCase());
+    }
+  }
+
+  const seen = new Set<string>();
+  const out: AddableReaderCandidate[] = [];
+  for (const member of input.members) {
+    if (!member || member.role === 'viewer' || !isValidUuid(member.userId)) continue;
+    const normalized = member.userId.toLowerCase();
+    if (excluded.has(normalized) || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push({
+      userId: member.userId,
+      displayName: member.displayName?.trim() || member.email?.trim() || input.unknownMemberLabel,
+      role: member.role,
+    });
+  }
+
+  return out.sort((a, b) => {
+    const cmp = a.displayName.localeCompare(b.displayName, 'vi');
+    return cmp !== 0 ? cmp : a.userId.localeCompare(b.userId);
+  });
+}
+
+export function canDeleteMeeting(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
   );
 }
 
