@@ -1470,7 +1470,7 @@ export const projectAutomationRuleCreate = defineCommand({
     const projectLevelProblem = projectAutomationProjectLevelRuleProblem(input.triggerEvent, input.conditions, input.actions);
     if (projectLevelProblem) {
       throw invalidRule(
-        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc, ngân sách) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
       );
     }
 
@@ -1649,7 +1649,7 @@ export const projectAutomationRuleUpdate = defineCommand({
     );
     if (nextProjectLevelProblem) {
       throw invalidRule(
-        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
+        'Quy tắc cấp dự án (mục tiêu, chu kỳ, cột mốc, ngân sách) chỉ chạy hành động cấp dự án (tạo việc, thông báo, webhook hoặc đánh thức agent) và chỉ hỗ trợ điều kiện trạng thái mục tiêu trên sự kiện mục tiêu',
       );
     }
     assertTriggerSupportedActions(nextTriggerEvent, nextActionsRaw);
@@ -3929,7 +3929,7 @@ async function executeProjectAutomationDispatch(
               case 'wake_mcp_agent': {
                 // No wake is sent for a meeting event yet (#7090): the wake body of an MCP agent has a fixed list of triggers.
                 if (isProjectAutomationMeetingTrigger(triggerEvent)) break;
-                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed) and Wave 23 triggers also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
+                // Project-level triggers (goal.health_changed, cycle.started, milestone.completed, budget.threshold_crossed) and Wave 23 triggers also skip MCP wake until ludy_kernel.mcp_wake_body_ok widens its trigger allowlist.
                 if (isProjectAutomationProjectLevelTrigger(triggerEvent)) break;
                 if (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed') break;
                 ruleWakes.push({
@@ -4016,7 +4016,9 @@ async function executeProjectAutomationDispatch(
         if (
           executedActions.length === 0 &&
           ruleVyActions.length === 0 &&
-          (triggerEvent === 'task.due_soon' || triggerEvent === 'custom_field.changed')
+          (triggerEvent === 'task.due_soon' ||
+            triggerEvent === 'custom_field.changed' ||
+            triggerEvent === 'budget.threshold_crossed')
         ) {
           skippedRuns += 1;
           await recordAutomationRun(ctx, {

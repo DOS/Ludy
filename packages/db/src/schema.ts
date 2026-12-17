@@ -2966,6 +2966,7 @@ export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 export type ProjectAutomationTriggerEvent = (typeof PROJECT_AUTOMATION_TRIGGER_EVENTS)[number];
 

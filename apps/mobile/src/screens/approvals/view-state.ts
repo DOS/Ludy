@@ -185,6 +185,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một dự án bạn quản lý đã chạm {pct}% dự toán',
     en: 'A project you manage has reached {pct}% of its budget',
   },
+  'projects.costBudgetWarning': {
+    vi: 'Chi phí thực của một dự án bạn quản lý đã đạt {pct}% dự toán',
+    en: 'Actual cost on a project you manage has reached {pct}% of its budget',
+  },
+  'projects.costBudgetExceeded': {
+    vi: 'Chi phí thực của một dự án bạn quản lý đã chạm {pct}% dự toán',
+    en: 'Actual cost on a project you manage has hit {pct}% of its budget',
+  },
+  'projects.marginNegative': {
+    vi: 'Một dự án bạn quản lý có biên lợi nhuận âm (chi phí đạt {pct}% dự toán)',
+    en: 'A project you manage has negative gross margin (actual cost at {pct}% of budget)',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

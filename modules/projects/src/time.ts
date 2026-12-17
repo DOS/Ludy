@@ -684,9 +684,7 @@ export const projectTimeStart = defineCommand({
         switched: true,
       });
       await ctx.activity('projects.project', runningProject.id, 'projects.time.stopped', 'Dừng bấm giờ công việc');
-      if (canManageProject(ctx.role, userId, runningProject.owner_user_id)) {
-        await syncProjectCostAlertState(ctx.trx, ctx.orgId, runningProject, ctx.now);
-      }
+      await syncProjectCostAlertState(ctx, runningProject);
     }
 
     let insertedId: string;
@@ -853,9 +851,7 @@ export const projectTimeStop = defineCommand({
 
     const updated = await fetchTimeEntryById(ctx.trx, ctx.orgId, existing.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, updated!, userId, ctx.role, project);
-    if (canManageProject(ctx.role, userId, project.owner_user_id)) {
-      await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
-    }
+    await syncProjectCostAlertState(ctx, project);
 
     await ctx.emit('projects.time.stopped', {
       projectId: project.id,
@@ -930,9 +926,7 @@ export const projectTimeLog = defineCommand({
 
     const row = await fetchTimeEntryById(ctx.trx, ctx.orgId, inserted.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, row!, userId, ctx.role, project);
-    if (canManageProject(ctx.role, userId, project.owner_user_id)) {
-      await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
-    }
+    await syncProjectCostAlertState(ctx, project);
 
     await ctx.emit('projects.time.logged', {
       projectId: project.id,
@@ -1094,9 +1088,7 @@ export const projectTimeUpdate = defineCommand({
 
     const updated = await fetchTimeEntryById(ctx.trx, ctx.orgId, existing.id, false);
     const entry = await hydrateSingleTimeEntry(ctx.trx, updated!, userId, ctx.role, project);
-    if (canManageProject(ctx.role, userId, project.owner_user_id)) {
-      await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
-    }
+    await syncProjectCostAlertState(ctx, project);
 
     await ctx.emit('projects.time.updated', {
       projectId: project.id,
@@ -1171,9 +1163,7 @@ export const projectTimeDelete = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
-    if (canManageProject(ctx.role, userId, project.owner_user_id)) {
-      await syncProjectCostAlertState(ctx.trx, ctx.orgId, project, ctx.now);
-    }
+    await syncProjectCostAlertState(ctx, project);
 
     await ctx.emit('projects.time.deleted', {
       projectId: project.id,

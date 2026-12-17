@@ -17,7 +17,12 @@ import {
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
-import { computeProjectBudgetSummaryFromTotals, effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
+import {
+  computeProjectBudgetSummaryFromTotals,
+  computeProjectMarginSummaryFromTotals,
+  effectiveProjectBudgetBurnFloorInt,
+  money,
+} from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { canManageProject } from './shared.ts';
 
@@ -38,6 +43,12 @@ export interface ProjectTodayBudgetRow {
   budgetHours: string | null;
   billableMinutes: number;
   spentAmount: string;
+  defaultHourlyCostRate?: string | null | undefined;
+  laborMinutesTotal?: number | undefined;
+  laborCostAmount?: string | undefined;
+  expenseTotalAmount?: string | undefined;
+  expenseCount?: number | undefined;
+  hasExplicitCostRate?: boolean | undefined;
 }
 
 export interface ProjectTodayRow {
@@ -107,6 +118,82 @@ export function projectsTodayItemsOf(
 
   for (const budgetRow of options.budgetRows ?? []) {
     if (!canManageProject(role, userId, budgetRow.ownerUserId)) continue;
+    const href = `/projects/${budgetRow.projectId}?view=time`;
+
+    // Manager-only internal cost & gross-margin alerts (Wave 25 Slice 2, #9541).
+    if (budgetRow.budgetAmount !== null) {
+      const marginSummary = computeProjectMarginSummaryFromTotals(
+        {
+          budgetAmount: budgetRow.budgetAmount,
+          budgetCurrency: budgetRow.budgetCurrency,
+          defaultHourlyCostRate: budgetRow.defaultHourlyCostRate ?? null,
+        },
+        {
+          laborMinutesTotal: budgetRow.laborMinutesTotal ?? 0,
+          laborCostAmount: budgetRow.laborCostAmount ?? '0',
+          expenseTotalAmount: budgetRow.expenseTotalAmount ?? '0',
+          expenseCount: budgetRow.expenseCount ?? 0,
+          hasExplicitCostRate: budgetRow.hasExplicitCostRate ?? false,
+        },
+      );
+      if (marginSummary.hasCostData && marginSummary.costBurnPct !== null) {
+        const costBurnPctInt = Math.max(1, money(marginSummary.costBurnPct).floor().toNumber());
+        const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
+        if (marginSummary.marginStatus === 'negative') {
+          prioritized.push({
+            priority: -2,
+            sortMs: -costBurnPctInt,
+            dedupeKey: `budget:${budgetRow.projectId}`,
+            taskId: '',
+            projectId: budgetRow.projectId,
+            item: {
+              kind: 'flag',
+              app: 'projects',
+              id: `margin-negative:${budgetRow.projectId}`,
+              title: { key: 'projects.marginNegative', params: { pct: costBurnPctInt } },
+              severity: 'block',
+              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+              href,
+            },
+          });
+        } else if (marginSummary.costAlertTier === 'over_100') {
+          prioritized.push({
+            priority: -1,
+            sortMs: -costBurnPctInt,
+            dedupeKey: `budget:${budgetRow.projectId}`,
+            taskId: '',
+            projectId: budgetRow.projectId,
+            item: {
+              kind: 'flag',
+              app: 'projects',
+              id: `cost-over:${budgetRow.projectId}`,
+              title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
+              severity: 'block',
+              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+              href,
+            },
+          });
+        } else if (marginSummary.costAlertTier === 'warning_80') {
+          prioritized.push({
+            priority: 1,
+            sortMs: -costBurnPctInt,
+            dedupeKey: `budget:${budgetRow.projectId}`,
+            taskId: '',
+            projectId: budgetRow.projectId,
+            item: {
+              kind: 'flag',
+              app: 'projects',
+              id: `cost-warn:${budgetRow.projectId}`,
+              title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
+              severity: 'warn',
+              ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+              href,
+            },
+          });
+        }
+      }
+    }
+
     const summary = computeProjectBudgetSummaryFromTotals(
       {
         billingMode: budgetRow.billingMode,
@@ -123,7 +210,6 @@ export function projectsTodayItemsOf(
     const pct = effectiveProjectBudgetBurnFloorInt(summary);
     if (pct === null) continue;
     const includeMoney = summary.budgetAmount !== null && TODAY_AMOUNT_RE.test(summary.spentAmount);
-    const href = `/projects/${budgetRow.projectId}?view=time`;
     if (summary.status === 'over_100') {
       prioritized.push({
         priority: -1,
@@ -457,8 +543,14 @@ export const projectsToday = defineQuery({
         budget_amount: string | null;
         budget_currency: string;
         budget_hours: string | null;
+        default_hourly_cost_rate: string | null;
         billable_minutes: number;
         spent_amount: string;
+        labor_minutes_total: number;
+        labor_cost_amount: string;
+        has_explicit_cost_rate: boolean;
+        expense_count: number;
+        expense_total_amount: string;
       }>`
         SELECT
           p.id AS project_id,
@@ -467,8 +559,14 @@ export const projectsToday = defineQuery({
           p.budget_amount::text AS budget_amount,
           p.budget_currency,
           p.budget_hours::text AS budget_hours,
+          p.default_hourly_cost_rate::text AS default_hourly_cost_rate,
           COALESCE(agg.billable_minutes, 0)::int AS billable_minutes,
-          COALESCE(agg.spent_amount, 0)::text AS spent_amount
+          COALESCE(agg.spent_amount, 0)::text AS spent_amount,
+          COALESCE(agg.labor_minutes_total, 0)::int AS labor_minutes_total,
+          COALESCE(agg.labor_cost_amount, 0)::text AS labor_cost_amount,
+          COALESCE(agg.has_explicit_cost_rate, false) AS has_explicit_cost_rate,
+          COALESCE(exp.expense_count, 0)::int AS expense_count,
+          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount
         FROM ludy_projects.project p
         LEFT JOIN LATERAL (
           SELECT
@@ -479,7 +577,19 @@ export const projectsToday = defineQuery({
                 THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
                 ELSE 0
               END
-            ) AS spent_amount
+            ) AS spent_amount,
+            pg_catalog.sum(CASE WHEN te.duration_minutes > 0 THEN te.duration_minutes ELSE 0 END) AS labor_minutes_total,
+            pg_catalog.sum(
+              CASE
+                WHEN te.duration_minutes > 0
+                THEN pg_catalog.round(
+                  (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                  4
+                )
+                ELSE 0
+              END
+            ) AS labor_cost_amount,
+            COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate
           FROM ludy_projects.time_entry te
           WHERE te.org_id = p.org_id
             AND te.project_id = p.id
@@ -495,6 +605,15 @@ export const projectsToday = defineQuery({
               )
             )
         ) agg ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(*)::int AS expense_count,
+            COALESCE(pg_catalog.sum(pe.amount), 0) AS expense_total_amount
+          FROM ludy_projects.project_expense pe
+          WHERE pe.org_id = p.org_id
+            AND pe.project_id = p.id
+            AND pe.currency = p.budget_currency
+        ) exp ON TRUE
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND NOT p.is_template
           AND p.status = 'active'
@@ -513,6 +632,12 @@ export const projectsToday = defineQuery({
       budgetHours: r.budget_hours,
       billableMinutes: Number(r.billable_minutes ?? 0),
       spentAmount: r.spent_amount ?? '0',
+      defaultHourlyCostRate: r.default_hourly_cost_rate,
+      laborMinutesTotal: Number(r.labor_minutes_total ?? 0),
+      laborCostAmount: r.labor_cost_amount ?? '0',
+      expenseTotalAmount: r.expense_total_amount ?? '0',
+      expenseCount: Number(r.expense_count ?? 0),
+      hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
 
     let totalCount: number | undefined;

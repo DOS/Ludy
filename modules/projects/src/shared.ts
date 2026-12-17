@@ -482,26 +482,63 @@ export async function loadProjectMarginSummary(
   return map.get(project.id)!;
 }
 
+function costAlertTierRank(tier: ProjectCostAlertTier): number {
+  if (tier === 'over_100') return 2;
+  if (tier === 'warning_80') return 1;
+  return 0;
+}
+
 export async function syncProjectCostAlertState(
-  trx: Trx,
-  orgId: string,
-  project: Pick<ProjectRow, 'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'>,
-  now: Date,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
 ): Promise<ProjectMarginSummary> {
-  const marginSummary = await loadProjectMarginSummary(trx, orgId, project);
-  const nextTier = marginSummary.costAlertTier;
-  const nextNegative = marginSummary.marginStatus === 'negative';
+  const [marginSummary, hiddenTasks] = await Promise.all([
+    loadProjectMarginSummary(ctx.trx, ctx.orgId, project),
+    countHiddenProjectTasks(ctx.trx, ctx.orgId, project.id),
+  ]);
+  const candidateTier = marginSummary.costAlertTier;
+  const candidateNegative = marginSummary.marginStatus === 'negative';
+
+  // When LE-restricted tasks exist in the project, visible costs are a lower bound on true cost:
+  // allow upward threshold crossings immediately, but never falsely downgrade persisted alert state.
+  const prevRank = costAlertTierRank(project.cost_alert_tier);
+  const candidateRank = costAlertTierRank(candidateTier);
+  const nextTier: ProjectCostAlertTier =
+    hiddenTasks > 0 && candidateRank < prevRank ? project.cost_alert_tier : candidateTier;
+  const nextNegative = hiddenTasks > 0 ? candidateNegative || project.margin_negative_alerted : candidateNegative;
+
   if (nextTier !== project.cost_alert_tier || nextNegative !== project.margin_negative_alerted) {
-    await trx
+    await ctx.trx
       .updateTable('ludy_projects.project')
       .set({
         cost_alert_tier: nextTier,
         margin_negative_alerted: nextNegative,
-        updated_at: now,
+        updated_at: ctx.now,
       })
-      .where('org_id', '=', orgId)
+      .where('org_id', '=', ctx.orgId)
       .where('id', '=', project.id)
       .execute();
+
+    const crossedThresholds: Array<'warning_80' | 'over_100' | 'margin_negative'> = [];
+    if (costAlertTierRank(nextTier) > prevRank) {
+      crossedThresholds.push(nextTier === 'over_100' ? 'over_100' : 'warning_80');
+    }
+    const marginNegativeCrossed = !project.margin_negative_alerted && nextNegative;
+    if (marginNegativeCrossed) {
+      crossedThresholds.push('margin_negative');
+    }
+    if (crossedThresholds.length > 0 && project.status !== 'archived') {
+      await ctx.emit('projects.budget.threshold_crossed', {
+        projectId: project.id,
+        previousTier: project.cost_alert_tier,
+        costAlertTier: nextTier,
+        marginNegativeCrossed,
+        crossedThresholds,
+      });
+    }
   }
   return marginSummary;
 }

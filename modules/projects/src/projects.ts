@@ -431,19 +431,15 @@ export const projectUpdate = defineCommand({
         nextDefaultCostRate !== prevDefaultCostRate ||
         row.visibility !== nextVisibility
       ) {
-        await syncProjectCostAlertState(
-          ctx.trx,
-          ctx.orgId,
-          {
-            id: row.id,
-            budget_amount: nextBudgetAmount,
-            budget_currency: nextBudgetCurrency,
-            default_hourly_cost_rate: nextDefaultCostRate,
-            cost_alert_tier: row.cost_alert_tier,
-            margin_negative_alerted: row.margin_negative_alerted,
-          },
-          ctx.now,
-        );
+        await syncProjectCostAlertState(ctx, {
+          id: row.id,
+          status: row.status,
+          budget_amount: nextBudgetAmount,
+          budget_currency: nextBudgetCurrency,
+          default_hourly_cost_rate: nextDefaultCostRate,
+          cost_alert_tier: row.cost_alert_tier,
+          margin_negative_alerted: row.margin_negative_alerted,
+        });
       }
     }
 

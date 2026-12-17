@@ -5907,6 +5907,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       projectIds: linkedProjectIds,
                     };
                   }
+                } else if (
+                  row.type === 'projects.budget.threshold_crossed' &&
+                  typeof row.payload.projectId === 'string'
+                ) {
+                  dispatchJob = {
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    triggerEvent: 'budget.threshold_crossed',
+                    projectId: row.payload.projectId,
+                  };
                 } else if (row.type === MINUTES_PUBLISHED_EVENT && typeof row.payload.meetingId === 'string') {
                   // The minutes of an org-visible meeting were published (#7090): the event carries the meeting's id and the instant, no word of the minutes. The rules it may start are found when the job runs.
                   dispatchJob = {

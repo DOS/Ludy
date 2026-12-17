@@ -965,4 +965,33 @@ describe('Projects 2-Tier Automation Vy helpers (#6621)', () => {
     expect(detCfGenericEn?.triggerConfig).toBeUndefined();
     expect(detCfGenericEn?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
   });
+
+  it('supports budget.threshold_crossed in AI instructions, validation, and deterministic fallback (#9541)', () => {
+    const instr = projectAutomationRuleDraftInstructions('vi');
+    expect(instr).toContain('budget.threshold_crossed');
+
+    const validBudgetRule = checkProjectAutomationRuleDraft(baseRuleFacts, {
+      name: 'Cảnh báo vượt 80% ngân sách',
+      description: null,
+      triggerEvent: 'budget.threshold_crossed',
+      triggerDaysBefore: null,
+      triggerFieldId: null,
+      conditions: [],
+      actions: [emptyRuleAction({ type: 'notify_member', notifyTarget: 'project_owner' })],
+      reason: null,
+    });
+    expect(validBudgetRule.kind).toBe('draft');
+    if (validBudgetRule.kind === 'draft') {
+      expect(validBudgetRule.draft.triggerEvent).toBe('budget.threshold_crossed');
+      expect(validBudgetRule.draft.conditions).toEqual([]);
+    }
+
+    const detBudgetVi = draftAutomationRuleDeterministic({
+      ...baseRuleFacts,
+      promptText: 'Khi chi phí vượt ngưỡng ngân sách hoặc biên lợi nhuận âm thì báo chủ dự án',
+    });
+    expect(detBudgetVi?.triggerEvent).toBe('budget.threshold_crossed');
+    expect(detBudgetVi?.conditions).toEqual([]);
+    expect(detBudgetVi?.actions).toEqual([{ type: 'notify_member', target: 'project_owner' }]);
+  });
 });

@@ -44,11 +44,13 @@ const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_EVENTS = [
   'goal.health_changed',
   'cycle.started',
   'milestone.completed',
+  'budget.threshold_crossed',
 ] as const;
 const PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES = [
   'create_task',
@@ -404,8 +406,8 @@ export function projectAutomationRuleDraftInstructions(language: 'vi' | 'en'): s
     `- triggerEvent: one of ${PROJECT_AUTOMATION_TRIGGER_EVENTS.join(', ')}.`,
     `- triggerDaysBefore: integer 1..7 ONLY when triggerEvent=task.due_soon (default 2), otherwise null.`,
     `- triggerFieldId: optional allowlisted custom field ID ONLY when triggerEvent=custom_field.changed, otherwise null.`,
-    `- conditions: at most ${PROJECT_AUTOMATION_CONDITIONS_MAX} predicates using allowlisted IDs (column_id, label_id, assignee_user_id, cycle_id, milestone_id, customFieldId), task attributes (status, priority, issue_type, overdue_days), or goal_health (on_track, at_risk, off_track; only for goal.health_changed). cycle.started and milestone.completed accept no conditions.`,
-    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId; or post_comms_message with plain-text messageTemplate using only allowlisted placeholders {{task.key}}, {{task.title}}, {{task.priority}}, {{task.status}}, {{project.name}}, {{rule.name}}, {{overdue.days}}) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
+    `- conditions: at most ${PROJECT_AUTOMATION_CONDITIONS_MAX} predicates using allowlisted IDs (column_id, label_id, assignee_user_id, cycle_id, milestone_id, customFieldId), task attributes (status, priority, issue_type, overdue_days), or goal_health (on_track, at_risk, off_track; only for goal.health_changed). cycle.started, milestone.completed, and budget.threshold_crossed accept no conditions.`,
+    `- actions: 1 to ${PROJECT_AUTOMATION_ACTIONS_MAX} actions (including create_task with taskTitle, optional priority, columnId, userId; or post_comms_message with plain-text messageTemplate using only allowlisted placeholders {{task.key}}, {{task.title}}, {{task.priority}}, {{task.status}}, {{project.name}}, {{rule.name}}, {{overdue.days}}) using allowlisted columnId, labelId, userId, fieldId, templateId, grantId. For project-level triggers (goal.health_changed, cycle.started, milestone.completed, budget.threshold_crossed), use only project-level actions (${PROJECT_AUTOMATION_PROJECT_LEVEL_TRIGGER_ACTION_TYPES.join(', ')}). Never invent any webhook URL unless the exact https:// URL appeared in promptText.`,
     'Vietnamese & English SME mapping examples (use only allowlisted IDs from the prompt):',
     '- Due soon ("nhắc trước hạn 2 ngày cho việc ưu tiên cao") -> triggerEvent=task.due_soon, triggerDaysBefore=2, conditions=[{field:priority,op:in,stringArrayValue:["urgent","high"]}], actions=[notify_member(assignee)].',
     '- Custom field changed ("khi trường tùy chỉnh thay đổi thì báo chủ dự án") -> triggerEvent=custom_field.changed, triggerFieldId=matching fieldId or null, conditions=[], actions=[notify_member(project_owner)].',
@@ -1118,6 +1120,23 @@ function detectTriggerEvent(
   }
   if (
     hasAnyPhrase(triggerTokens, [
+      'vuot ngan sach',
+      'vuot du toan',
+      'nguong ngan sach',
+      'bien loi nhuan am',
+      'loi nhuan am',
+      'vuot 80',
+      'vuot 100',
+      'budget threshold',
+      'over budget',
+      'budget burn',
+      'negative margin',
+    ])
+  ) {
+    return { triggerEvent: 'budget.threshold_crossed', matchedFieldId: null, isFallback: false };
+  }
+  if (
+    hasAnyPhrase(triggerTokens, [
       'hoan thanh cot moc',
       'cot moc xong',
       'cot moc hoan thanh',
@@ -1459,6 +1478,7 @@ function buildDeterministicRuleName(
     'goal.health_changed': 'Khi mục tiêu rủi ro',
     'cycle.started': 'Khi bắt đầu chu kỳ mới',
     'milestone.completed': 'Khi hoàn thành cột mốc',
+    'budget.threshold_crossed': 'Khi vượt ngưỡng ngân sách',
   };
   const triggerEn: Record<ProjectAutomationTriggerEvent, string> = {
     'task.created': 'On new task',
@@ -1474,6 +1494,7 @@ function buildDeterministicRuleName(
     'goal.health_changed': 'When goal is at risk',
     'cycle.started': 'On cycle start',
     'milestone.completed': 'On milestone completion',
+    'budget.threshold_crossed': 'On budget threshold alert',
   };
 
   const actionLabel = (act: DraftModelAction): string => {

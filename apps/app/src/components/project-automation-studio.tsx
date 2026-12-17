@@ -378,6 +378,8 @@ function triggerTranslation(
       return t('automations.triggers.cycle_started');
     case 'milestone.completed':
       return t('automations.triggers.milestone_completed');
+    case 'budget.threshold_crossed':
+      return t('automations.triggers.budget_threshold_crossed');
   }
 }
 
