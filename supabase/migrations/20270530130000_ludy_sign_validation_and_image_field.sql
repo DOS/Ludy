@@ -2078,13 +2078,1561 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 6. Least-privilege grants
+-- 6. Update public_direct_start and api_key_create_draft_from_template
+--    to preserve validation_json when instantiating template fields
+-- ---------------------------------------------------------------------------
+-- migration-lint: cross-module reads ludy_kernel.tenant, ludy_kernel.tenant_member, ludy_kernel.user_account, ludy_kernel.org_app_on, and enqueues ludy_kernel.outbox_event/outbox_pending to preserve direct link start (#7736).
+CREATE OR REPLACE FUNCTION ludy_sign.public_direct_start(
+  p_token_sha256 text,
+  p_name text,
+  p_email text,
+  p_claim_sha256 text,
+  p_signing_token_sha256 text,
+  p_merge_values jsonb,
+  p_ip_hash text,
+  p_user_agent text,
+  p_field_values jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_lookup record;
+  v_tpl record;
+  v_link record;
+  v_tenant record;
+  v_doc_count integer := 0;
+  v_unfixed_count integer := 0;
+  v_fixed_count integer := 0;
+  v_unfixed_order integer;
+  v_fixed_order integer;
+  v_role record;
+  v_counter_role_id uuid := NULL;
+  v_counter_role_key text := NULL;
+  v_counter_signer_role text := NULL;
+  v_counter_role_label text := NULL;
+  v_counter_routing_order integer := NULL;
+  v_counter_delivery_mode text := NULL;
+  v_counter_require_otp boolean := false;
+  v_counter_fixed_user_id uuid := NULL;
+  v_counter_user record;
+  v_counter_name text;
+  v_counter_email text;
+  v_cc_role record;
+  v_effective_otp boolean := false;
+  v_name text := pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_name, ''), '[[:cntrl:]]+', ' ', 'g'));
+  v_email text := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, ''))), '');
+  v_otp record;
+  v_otp_verified_at timestamptz := NULL;
+  v_delivery_mode text := 'link';
+  v_recent_link_starts integer := 0;
+  v_recent_email_starts integer := 0;
+  v_sig_field_count integer := 0;
+  v_ctr_sig_field_count integer := 0;
+  v_oob_field_count integer := 0;
+  v_has_merge_vars boolean := false;
+  v_merge_key_count integer := 0;
+  v_unknown_merge_count integer := 0;
+  v_missing_merge_count integer := 0;
+  v_invalid_val_count integer := 0;
+  v_total_merge_chars integer := 0;
+  v_clean_merge_values jsonb := NULL;
+  v_fv_key_count integer := 0;
+  v_unknown_fv_count integer := 0;
+  v_tf record;
+  v_fv jsonb;
+  v_raw_text text;
+  v_val_text text;
+  v_val_checked boolean;
+  v_clean_field_values jsonb := NULL;
+  v_env_expires_at timestamptz;
+  v_token_expires_at timestamptz;
+  v_env_id uuid;
+  v_env_doc_id uuid;
+  v_signer_id uuid;
+  v_counter_signer_id uuid;
+  v_signing_token_id uuid;
+  v_outbox_id uuid;
+  v_ip_hash text;
+  v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
+  v_actor_label text;
+  v_effective_routing text;
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT l.id AS direct_link_id, l.org_id, l.template_id
+  INTO v_lookup
+  FROM ludy_sign.template_direct_link l
+  WHERE l.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_ctx_org IS NOT NULL AND (ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' OR v_ctx_org IS DISTINCT FROM v_lookup.org_id) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT tpl.*
+  INTO v_tpl
+  FROM ludy_sign.template tpl
+  WHERE tpl.org_id = v_lookup.org_id
+    AND tpl.id = v_lookup.template_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT l.*
+  INTO v_link
+  FROM ludy_sign.template_direct_link l
+  WHERE l.org_id = v_lookup.org_id
+    AND l.id = v_lookup.direct_link_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT t.name, t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  SELECT pg_catalog.count(*)::integer
+  INTO v_doc_count
+  FROM ludy_sign.template_document td
+  WHERE td.org_id = v_lookup.org_id
+    AND td.template_id = v_lookup.template_id;
+
+  v_has_merge_vars := pg_catalog.jsonb_array_length(COALESCE(v_tpl.merge_variables_json, '[]'::jsonb)) > 0;
+
+  IF v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR NOT v_link.enabled
+     OR v_link.revoked_at IS NOT NULL
+     OR (v_link.expires_at IS NOT NULL AND v_link.expires_at <= v_now)
+     OR (v_link.max_uses IS NOT NULL AND v_link.uses_count >= v_link.max_uses)
+     OR v_tpl.status <> 'active'
+     OR v_tpl.inspect_status <> 'passed'
+     OR v_tpl.page_count IS NULL
+     OR v_doc_count > 1
+     OR (
+       v_has_merge_vars
+       AND (
+         v_tpl.source_docx_file_id IS NULL
+         OR v_tpl.source_docx_storage_key IS NULL
+         OR v_tpl.source_docx_generation IS NULL
+         OR v_tpl.source_docx_sha256 IS NULL
+       )
+     ) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE r.fixed_user_id IS NULL)::integer,
+    pg_catalog.count(*) FILTER (WHERE r.fixed_user_id IS NOT NULL)::integer,
+    pg_catalog.min(r.routing_order) FILTER (WHERE r.fixed_user_id IS NULL),
+    pg_catalog.min(r.routing_order) FILTER (WHERE r.fixed_user_id IS NOT NULL)
+  INTO v_unfixed_count, v_fixed_count, v_unfixed_order, v_fixed_order
+  FROM ludy_sign.template_role r
+  WHERE r.org_id = v_lookup.org_id
+    AND r.template_id = v_lookup.template_id
+    AND r.signer_role <> 'cc';
+
+  IF v_unfixed_count <> 1 OR v_fixed_count > 1 THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_fixed_count = 1 THEN
+    IF v_tpl.routing_mode <> 'sequential' OR v_unfixed_order >= v_fixed_order THEN
+      RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+    END IF;
+
+    SELECT r.id, r.role_key, r.signer_role, r.role_label, r.routing_order, r.delivery_mode, r.require_email_otp, r.fixed_user_id
+    INTO v_counter_role_id, v_counter_role_key, v_counter_signer_role, v_counter_role_label,
+         v_counter_routing_order, v_counter_delivery_mode, v_counter_require_otp, v_counter_fixed_user_id
+    FROM ludy_sign.template_role r
+    WHERE r.org_id = v_lookup.org_id
+      AND r.template_id = v_lookup.template_id
+      AND r.signer_role <> 'cc'
+      AND r.fixed_user_id IS NOT NULL
+    LIMIT 1;
+
+    -- Read live internal member name/email under lock; fail opaque not_found if member left or was disabled.
+    SELECT m.user_id, u.display_name, u.email
+    INTO v_counter_user
+    FROM ludy_kernel.tenant_member m
+    JOIN ludy_kernel.user_account u
+      ON u.id = m.user_id
+     AND u.disabled_at IS NULL
+    WHERE m.org_id = v_lookup.org_id
+      AND m.user_id = v_counter_fixed_user_id
+      AND m.role IN ('owner', 'admin', 'member')
+    FOR SHARE OF u;
+
+    IF NOT FOUND THEN
+      RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+    END IF;
+
+    v_counter_email := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(v_counter_user.email, ''))), '');
+    v_counter_name := COALESCE(
+      NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_counter_user.display_name, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+      NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_counter_role_label, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+      NULLIF(pg_catalog.split_part(COALESCE(v_counter_email, ''), '@', 1), ''),
+      'Signer'
+    );
+    v_counter_name := pg_catalog.left(v_counter_name, 200);
+  END IF;
+
+  SELECT r.id, r.role_key, r.signer_role, r.role_label, r.routing_order, r.delivery_mode, r.require_email_otp
+  INTO v_role
+  FROM ludy_sign.template_role r
+  WHERE r.org_id = v_lookup.org_id
+    AND r.template_id = v_lookup.template_id
+    AND r.signer_role <> 'cc'
+    AND r.fixed_user_id IS NULL
+  LIMIT 1;
+
+  IF p_signing_token_sha256 IS NULL OR p_signing_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Invalid signing token digest'
+    );
+  END IF;
+
+  IF pg_catalog.length(v_name) < 1 OR pg_catalog.length(v_name) > 200 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Recipient name must be between 1 and 200 characters'
+    );
+  END IF;
+
+  IF v_email IS NOT NULL AND NOT ludy_sign.is_single_mail_address(v_email) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Invalid recipient email address'
+    );
+  END IF;
+
+  -- Effective OTP reads external unfixed role only (never r2 internal countersigner).
+  -- Verify OTP before template-content checks (merge variables and PDF form fields) so unauthenticated callers cannot probe field metadata,
+  -- while deferring claim_used_at consumption until after all input/template validations succeed.
+  v_effective_otp := COALESCE(v_link.require_email_otp, false) OR COALESCE(v_role.require_email_otp, false);
+
+  IF v_effective_otp THEN
+    IF p_claim_sha256 IS NULL OR p_claim_sha256 !~ '^[0-9a-f]{64}$' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_REQUIRED',
+        'httpStatus', 403,
+        'message', 'Email OTP verification is required before starting signing'
+      );
+    END IF;
+
+    SELECT o.id, o.email, o.otp_sha256, o.verified_at, o.expires_at, o.invalidated_at, o.claim_used_at
+    INTO v_otp
+    FROM ludy_sign.signing_otp o
+    WHERE o.org_id = v_lookup.org_id
+      AND o.direct_link_id = v_link.id
+      AND o.claim_sha256 = p_claim_sha256
+    FOR UPDATE;
+
+    IF NOT FOUND
+       OR v_otp.verified_at IS NULL
+       OR v_otp.invalidated_at IS NOT NULL
+       OR v_otp.claim_used_at IS NOT NULL
+       OR v_otp.expires_at <= v_now THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_REQUIRED',
+        'httpStatus', 403,
+        'message', 'Email OTP verification is required or has expired'
+      );
+    END IF;
+
+    IF v_email IS NOT NULL AND v_email <> pg_catalog.lower(v_otp.email) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_EMAIL_MISMATCH',
+        'httpStatus', 403,
+        'message', 'Submitted email must match the OTP-verified email address'
+      );
+    END IF;
+
+    v_email := pg_catalog.lower(v_otp.email);
+    v_otp_verified_at := v_otp.verified_at;
+    v_delivery_mode := 'email';
+  ELSIF v_role.delivery_mode = 'email' AND v_email IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_EMAIL_REQUIRED',
+      'httpStatus', 422,
+      'message', 'Email address is required for this template'
+    );
+  END IF;
+
+  IF v_has_merge_vars THEN
+    IF p_merge_values IS NULL OR pg_catalog.jsonb_typeof(p_merge_values) <> 'object' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_MERGE_VARIABLE',
+        'httpStatus', 422,
+        'message', 'Merge variable values are required for this Word template'
+      );
+    END IF;
+
+    SELECT
+      pg_catalog.count(*)::integer,
+      pg_catalog.count(*) FILTER (
+        WHERE NOT EXISTS (
+          SELECT 1
+          FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
+          WHERE mv.k = e.k
+        )
+      )::integer,
+      pg_catalog.count(*) FILTER (
+        WHERE pg_catalog.jsonb_typeof(e.v) <> 'string'
+           OR pg_catalog.length(e.v #>> '{}') > 500
+      )::integer,
+      COALESCE(pg_catalog.sum(pg_catalog.length(e.v #>> '{}'))::integer, 0)
+    INTO v_merge_key_count, v_unknown_merge_count, v_invalid_val_count, v_total_merge_chars
+    FROM pg_catalog.jsonb_each(p_merge_values) e(k, v);
+
+    IF v_merge_key_count > 40
+       OR v_unknown_merge_count > 0
+       OR v_invalid_val_count > 0
+       OR v_total_merge_chars > 500000 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_MERGE_VARIABLE',
+        'httpStatus', 422,
+        'message', 'Submitted merge variables contain invalid or unknown keys or exceed size limits'
+      );
+    END IF;
+
+    SELECT pg_catalog.count(*)::integer
+    INTO v_missing_merge_count
+    FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k)
+    WHERE NOT (p_merge_values ? mv.k)
+       OR pg_catalog.jsonb_typeof(p_merge_values -> mv.k) <> 'string'
+       OR pg_catalog.length(pg_catalog.btrim(p_merge_values ->> mv.k)) < 1;
+
+    IF v_missing_merge_count > 0 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_MERGE_VARIABLE',
+        'httpStatus', 422,
+        'message', 'All template merge variables must be filled with a non-empty value'
+      );
+    END IF;
+
+    SELECT pg_catalog.jsonb_object_agg(mv.k, p_merge_values -> mv.k)
+    INTO v_clean_merge_values
+    FROM pg_catalog.jsonb_array_elements_text(v_tpl.merge_variables_json) mv(k);
+
+    IF p_field_values IS NOT NULL
+       AND (pg_catalog.jsonb_typeof(p_field_values) <> 'object' OR p_field_values <> '{}'::jsonb) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_FIELD_VALUE',
+        'httpStatus', 422,
+        'message', 'Form field pre-population is not supported on Word merge templates'
+      );
+    END IF;
+  ELSE
+    IF p_merge_values IS NOT NULL
+       AND (pg_catalog.jsonb_typeof(p_merge_values) <> 'object' OR p_merge_values <> '{}'::jsonb) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_MERGE_VARIABLE',
+        'httpStatus', 422,
+        'message', 'This template does not define Word merge variables'
+      );
+    END IF;
+
+    IF p_field_values IS NOT NULL THEN
+      IF pg_catalog.jsonb_typeof(p_field_values) <> 'object' THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'status', 'error',
+          'code', 'SIGN_INVALID_FIELD_VALUE',
+          'httpStatus', 422,
+          'message', 'Submitted form field values must be an object'
+        );
+      END IF;
+
+      SELECT
+        pg_catalog.count(*)::integer,
+        pg_catalog.count(*) FILTER (
+          WHERE NOT EXISTS (
+            SELECT 1
+            FROM ludy_sign.template_field tf
+            WHERE tf.org_id = v_lookup.org_id
+              AND tf.template_id = v_tpl.id
+              AND tf.template_role_id = v_role.id
+              AND tf.field_type IN ('text', 'date', 'number', 'checkbox', 'dropdown', 'radio')
+              AND tf.id::text = e.k
+          )
+        )::integer
+      INTO v_fv_key_count, v_unknown_fv_count
+      FROM pg_catalog.jsonb_each(p_field_values) e(k, v);
+
+      IF v_fv_key_count > 100 OR v_unknown_fv_count > 0 THEN
+        RETURN pg_catalog.jsonb_build_object(
+          'status', 'error',
+          'code', 'SIGN_INVALID_FIELD_VALUE',
+          'httpStatus', 422,
+          'message', 'Submitted form fields contain unknown or non-fillable field identifiers'
+        );
+      END IF;
+
+      v_clean_field_values := '{}'::jsonb;
+
+      FOR v_tf IN
+        SELECT tf.id, tf.field_type, tf.required, tf.options_json
+        FROM ludy_sign.template_field tf
+        WHERE tf.org_id = v_lookup.org_id
+          AND tf.template_id = v_tpl.id
+          AND tf.template_role_id = v_role.id
+          AND tf.field_type IN ('text', 'date', 'number', 'checkbox', 'dropdown', 'radio')
+        ORDER BY tf.page_number ASC, tf.y_norm ASC, tf.x_norm ASC, tf.id ASC
+      LOOP
+        v_fv := p_field_values -> (v_tf.id::text);
+        IF v_fv IS NOT NULL AND pg_catalog.jsonb_typeof(v_fv) <> 'object' THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'SIGN_INVALID_FIELD_VALUE',
+            'httpStatus', 422,
+            'message', 'Each submitted form field entry must be an object'
+          );
+        END IF;
+
+        IF v_tf.field_type = 'checkbox' THEN
+          v_val_checked := NULL;
+          IF v_fv IS NOT NULL
+             AND (v_fv ? 'valueChecked')
+             AND pg_catalog.jsonb_typeof(v_fv -> 'valueChecked') <> 'null' THEN
+            IF pg_catalog.jsonb_typeof(v_fv -> 'valueChecked') <> 'boolean' THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Checkbox field value must be a boolean'
+              );
+            END IF;
+            v_val_checked := (v_fv ->> 'valueChecked')::boolean;
+          END IF;
+
+          IF v_tf.required AND v_val_checked IS DISTINCT FROM true THEN
+            RETURN pg_catalog.jsonb_build_object(
+              'status', 'error',
+              'code', 'SIGN_INVALID_FIELD_VALUE',
+              'httpStatus', 422,
+              'message', 'Required checkbox field must be checked'
+            );
+          END IF;
+
+          IF v_val_checked IS NOT NULL THEN
+            v_clean_field_values := v_clean_field_values || pg_catalog.jsonb_build_object(
+              v_tf.id::text,
+              pg_catalog.jsonb_build_object('valueChecked', v_val_checked)
+            );
+          END IF;
+        ELSE
+          v_val_text := NULL;
+          IF v_fv IS NOT NULL
+             AND (v_fv ? 'valueText')
+             AND pg_catalog.jsonb_typeof(v_fv -> 'valueText') <> 'null' THEN
+            IF pg_catalog.jsonb_typeof(v_fv -> 'valueText') <> 'string' THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Field text value must be a string'
+              );
+            END IF;
+            v_raw_text := v_fv ->> 'valueText';
+            IF v_raw_text ~ '[[:cntrl:]]' THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Field text value must not contain control characters'
+              );
+            END IF;
+            v_val_text := NULLIF(pg_catalog.btrim(v_raw_text), '');
+            IF v_val_text IS NOT NULL AND pg_catalog.length(v_val_text) > 2000 THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Field text value exceeds 2000 character limit'
+              );
+            END IF;
+          END IF;
+
+          IF v_tf.required AND v_val_text IS NULL THEN
+            RETURN pg_catalog.jsonb_build_object(
+              'status', 'error',
+              'code', 'SIGN_INVALID_FIELD_VALUE',
+              'httpStatus', 422,
+              'message', 'All required form fields must be filled'
+            );
+          END IF;
+
+          IF v_val_text IS NOT NULL THEN
+            IF v_tf.field_type = 'number' AND v_val_text !~ '^[0-9]+(\.[0-9]+)?$' THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Number field must be a non-negative decimal number'
+              );
+            END IF;
+
+            IF v_tf.field_type IN ('dropdown', 'radio')
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM pg_catalog.jsonb_array_elements_text(COALESCE(v_tf.options_json, '[]'::jsonb)) opt(v)
+                 WHERE opt.v = v_val_text
+               ) THEN
+              RETURN pg_catalog.jsonb_build_object(
+                'status', 'error',
+                'code', 'SIGN_INVALID_FIELD_VALUE',
+                'httpStatus', 422,
+                'message', 'Selected option is not allowed for this choice field'
+              );
+            END IF;
+
+            v_clean_field_values := v_clean_field_values || pg_catalog.jsonb_build_object(
+              v_tf.id::text,
+              pg_catalog.jsonb_build_object('valueText', v_val_text)
+            );
+          END IF;
+        END IF;
+      END LOOP;
+    END IF;
+  END IF;
+
+  SELECT pg_catalog.count(*)::integer
+  INTO v_recent_link_starts
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.direct_link_id = v_link.id
+    AND e.created_at > v_now - interval '1 hour';
+
+  IF v_recent_link_starts >= 30 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_DIRECT_START_RATE_LIMITED',
+      'httpStatus', 429,
+      'message', 'Too many signing sessions started for this link; wait before trying again'
+    );
+  END IF;
+
+  IF v_email IS NOT NULL THEN
+    SELECT pg_catalog.count(*)::integer
+    INTO v_recent_email_starts
+    FROM ludy_sign.envelope e
+    JOIN ludy_sign.signer s
+      ON s.org_id = e.org_id
+     AND s.envelope_id = e.id
+    WHERE e.org_id = v_lookup.org_id
+      AND e.direct_link_id = v_link.id
+      AND e.created_at > v_now - interval '1 hour'
+      AND s.signer_role <> 'cc'
+      AND s.user_id IS NULL
+      AND pg_catalog.lower(s.email) = v_email;
+
+    IF v_recent_email_starts >= 5 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_DIRECT_START_RATE_LIMITED',
+        'httpStatus', 429,
+        'message', 'Too many signing sessions started for this email address; wait before trying again'
+      );
+    END IF;
+  END IF;
+
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE f.field_type IN ('signature', 'stamp'))::integer,
+    pg_catalog.count(*) FILTER (WHERE f.page_number > v_tpl.page_count)::integer
+  INTO v_sig_field_count, v_oob_field_count
+  FROM ludy_sign.template_field f
+  WHERE f.org_id = v_lookup.org_id
+    AND f.template_id = v_tpl.id
+    AND f.template_role_id = v_role.id;
+
+  IF v_fixed_count = 1 THEN
+    SELECT
+      pg_catalog.count(*) FILTER (WHERE f.field_type IN ('signature', 'stamp'))::integer,
+      v_oob_field_count + pg_catalog.count(*) FILTER (WHERE f.page_number > v_tpl.page_count)::integer
+    INTO v_ctr_sig_field_count, v_oob_field_count
+    FROM ludy_sign.template_field f
+    WHERE f.org_id = v_lookup.org_id
+      AND f.template_id = v_tpl.id
+      AND f.template_role_id = v_counter_role_id;
+  END IF;
+
+  IF v_oob_field_count > 0 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_FIELD_OUT_OF_BOUNDS',
+      'httpStatus', 409,
+      'message', 'Template contains fields outside the inspected PDF page bounds'
+    );
+  END IF;
+
+  IF v_role.signer_role = 'signer' AND v_sig_field_count < 1 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_SIGNATURE_FIELD_REQUIRED',
+      'httpStatus', 409,
+      'message', 'Template requires at least one signature or stamp field before signing'
+    );
+  END IF;
+
+  IF v_fixed_count = 1 AND v_counter_signer_role = 'signer' AND v_ctr_sig_field_count < 1 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_SIGNATURE_FIELD_REQUIRED',
+      'httpStatus', 409,
+      'message', 'Countersigner role requires at least one signature or stamp field before signing'
+    );
+  END IF;
+
+  UPDATE ludy_sign.template_direct_link
+  SET uses_count = uses_count + 1,
+      updated_at = v_now
+  WHERE org_id = v_lookup.org_id
+    AND id = v_link.id
+    AND enabled = true
+    AND revoked_at IS NULL
+    AND (max_uses IS NULL OR uses_count < max_uses);
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_effective_otp THEN
+    UPDATE ludy_sign.signing_otp
+    SET claim_used_at = v_now
+    WHERE org_id = v_lookup.org_id
+      AND id = v_otp.id
+      AND claim_used_at IS NULL;
+
+    IF NOT FOUND THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_OTP_REQUIRED',
+        'httpStatus', 403,
+        'message', 'Email OTP verification has already been used'
+      );
+    END IF;
+  END IF;
+
+  v_env_expires_at := CASE
+    WHEN v_tpl.expires_in_hours IS NOT NULL THEN v_now + pg_catalog.make_interval(hours => v_tpl.expires_in_hours)
+    ELSE NULL
+  END;
+  IF v_link.expires_at IS NOT NULL AND (v_env_expires_at IS NULL OR v_link.expires_at < v_env_expires_at) THEN
+    v_env_expires_at := v_link.expires_at;
+  END IF;
+
+  v_token_expires_at := LEAST(
+    COALESCE(v_env_expires_at, v_now + interval '720 hours'),
+    v_now + interval '720 hours'
+  );
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+  v_actor_label := pg_catalog.left(COALESCE(v_email, v_name), 254);
+  v_effective_routing := CASE WHEN v_fixed_count = 1 THEN 'sequential' ELSE v_tpl.routing_mode END;
+
+  INSERT INTO ludy_sign.envelope (
+    org_id, title, subject, message, status, routing_mode, allow_delegation,
+    source_kind, source_id, direct_link_id,
+    source_file_id, source_storage_key, source_generation, source_sha256,
+    pending_merge_values_json,
+    inspect_status, page_count, page_dimensions_json, detected_tags_json,
+    share_summary_with_signers, shared_summary_json,
+    expires_at, sent_at, version, created_by, created_at, updated_at
+  )
+  VALUES (
+    v_lookup.org_id, v_tpl.title, v_tpl.subject, v_tpl.message,
+    CASE WHEN v_has_merge_vars THEN 'draft' ELSE 'sent' END,
+    v_effective_routing, v_tpl.allow_delegation,
+    'standalone', NULL, v_link.id,
+    v_tpl.source_file_id, v_tpl.source_storage_key, v_tpl.source_generation, v_tpl.source_sha256,
+    v_clean_merge_values,
+    CASE WHEN v_has_merge_vars THEN 'pending' ELSE 'passed' END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.page_count END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.page_dimensions_json END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.detected_tags_json END,
+    v_tpl.share_summary_with_signers, v_tpl.shared_summary_json,
+    v_env_expires_at,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_now END,
+    CASE WHEN v_has_merge_vars THEN 1 ELSE 2 END,
+    v_link.created_by, v_now, v_now
+  )
+  RETURNING id INTO v_env_id;
+
+  INSERT INTO ludy_sign.envelope_document (
+    org_id, envelope_id, doc_index, title, file_id, storage_key, generation, source_sha256,
+    inspect_status, page_count, page_dimensions_json, detected_tags_json, created_at, updated_at
+  )
+  VALUES (
+    v_lookup.org_id, v_env_id, 1, v_tpl.title,
+    v_tpl.source_file_id, v_tpl.source_storage_key, v_tpl.source_generation, v_tpl.source_sha256,
+    CASE WHEN v_has_merge_vars THEN 'pending' ELSE 'passed' END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.page_count END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.page_dimensions_json END,
+    CASE WHEN v_has_merge_vars THEN NULL ELSE v_tpl.detected_tags_json END,
+    v_now, v_now
+  )
+  RETURNING id INTO v_env_doc_id;
+
+  INSERT INTO ludy_sign.signer (
+    org_id, envelope_id, role_key, routing_order, signer_role, role_label,
+    name, email, phone, user_id, delivery_mode, require_email_otp,
+    status, otp_verified_at, signer_ip_hash, signer_user_agent, created_at, updated_at
+  )
+  VALUES (
+    v_lookup.org_id, v_env_id, v_role.role_key, v_role.routing_order, v_role.signer_role, v_role.role_label,
+    v_name, v_email, NULL, NULL, v_delivery_mode, v_effective_otp,
+    CASE WHEN v_has_merge_vars THEN 'waiting' ELSE 'pending' END,
+    v_otp_verified_at, v_ip_hash, v_ua, v_now, v_now
+  )
+  RETURNING id INTO v_signer_id;
+
+  IF v_fixed_count = 1 THEN
+    INSERT INTO ludy_sign.signer (
+      org_id, envelope_id, role_key, routing_order, signer_role, role_label,
+      name, email, phone, user_id, delivery_mode, require_email_otp,
+      status, created_at, updated_at
+    )
+    VALUES (
+      v_lookup.org_id, v_env_id, v_counter_role_key, v_counter_routing_order,
+      v_counter_signer_role, v_counter_role_label,
+      v_counter_name, v_counter_email, NULL, v_counter_fixed_user_id,
+      v_counter_delivery_mode, COALESCE(v_counter_require_otp, false),
+      'waiting', v_now, v_now
+    )
+    RETURNING id INTO v_counter_signer_id;
+  END IF;
+
+  FOR v_cc_role IN
+    SELECT r.role_key, r.routing_order, r.role_label
+    FROM ludy_sign.template_role r
+    WHERE r.org_id = v_lookup.org_id
+      AND r.template_id = v_tpl.id
+      AND r.signer_role = 'cc'
+    ORDER BY r.routing_order ASC, r.created_at ASC, r.id ASC
+  LOOP
+    INSERT INTO ludy_sign.signer (
+      org_id, envelope_id, role_key, routing_order, signer_role, role_label,
+      name, email, phone, user_id, delivery_mode, require_email_otp,
+      status, created_at, updated_at
+    )
+    VALUES (
+      v_lookup.org_id, v_env_id, v_cc_role.role_key, v_cc_role.routing_order, 'cc', v_cc_role.role_label,
+      v_cc_role.role_label, NULL, NULL, NULL, 'link', false,
+      'waiting', v_now, v_now
+    );
+  END LOOP;
+
+  INSERT INTO ludy_sign.field (
+    org_id, envelope_id, document_id, signer_id, field_key, field_type, page_number,
+    x_norm, y_norm, w_norm, h_norm, label, required, proposed_by_ai, font_size_pt, options_json,
+    condition_json, formula_json, validation_json,
+    value_text, value_checked, filled_at,
+    created_at, updated_at
+  )
+  SELECT
+    v_lookup.org_id, v_env_id, v_env_doc_id, v_signer_id, f.field_key, f.field_type, f.page_number,
+    f.x_norm, f.y_norm, f.w_norm, f.h_norm, f.label, f.required, false, f.font_size_pt, f.options_json,
+    f.condition_json, f.formula_json, f.validation_json,
+    CASE
+      WHEN v_clean_field_values IS NOT NULL
+           AND f.field_type IN ('text', 'date', 'number', 'dropdown', 'radio')
+           AND (v_clean_field_values ? (f.id::text))
+        THEN (v_clean_field_values -> (f.id::text) ->> 'valueText')
+      ELSE NULL
+    END,
+    CASE
+      WHEN v_clean_field_values IS NOT NULL
+           AND f.field_type = 'checkbox'
+           AND (v_clean_field_values ? (f.id::text))
+        THEN ((v_clean_field_values -> (f.id::text) ->> 'valueChecked')::boolean)
+      ELSE NULL
+    END,
+    NULL,
+    v_now, v_now
+  FROM ludy_sign.template_field f
+  WHERE f.org_id = v_lookup.org_id
+    AND f.template_id = v_tpl.id
+    AND f.template_role_id = v_role.id
+  ORDER BY f.page_number ASC, f.id ASC;
+
+  IF v_fixed_count = 1 THEN
+    INSERT INTO ludy_sign.field (
+      org_id, envelope_id, document_id, signer_id, field_key, field_type, page_number,
+      x_norm, y_norm, w_norm, h_norm, label, required, proposed_by_ai, font_size_pt, options_json,
+      condition_json, formula_json, validation_json,
+      created_at, updated_at
+    )
+    SELECT
+      v_lookup.org_id, v_env_id, v_env_doc_id, v_counter_signer_id, f.field_key, f.field_type, f.page_number,
+      f.x_norm, f.y_norm, f.w_norm, f.h_norm, f.label, f.required, false, f.font_size_pt, f.options_json,
+      f.condition_json, f.formula_json, f.validation_json,
+      v_now, v_now
+    FROM ludy_sign.template_field f
+    WHERE f.org_id = v_lookup.org_id
+      AND f.template_id = v_tpl.id
+      AND f.template_role_id = v_counter_role_id
+    ORDER BY f.page_number ASC, f.id ASC;
+  END IF;
+
+  INSERT INTO ludy_sign.signing_token (
+    org_id, envelope_id, signer_id, token_sha256, expires_at, created_by, created_at
+  )
+  VALUES (
+    v_lookup.org_id, v_env_id, v_signer_id, p_signing_token_sha256, v_token_expires_at, v_link.created_by, v_now
+  )
+  RETURNING id INTO v_signing_token_id;
+
+  IF v_has_merge_vars THEN
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env_id,
+      NULL,
+      'envelope_created',
+      'system',
+      'system:sign-direct-link',
+      v_tpl.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'templateId', v_tpl.id::text,
+        'directLinkId', v_link.id::text,
+        'routingMode', v_effective_routing,
+        'sourceKind', 'standalone',
+        'documentCount', 1,
+        'requiredSignerIds', CASE
+          WHEN v_fixed_count = 1 THEN pg_catalog.jsonb_build_array(v_signer_id::text, v_counter_signer_id::text)
+          ELSE pg_catalog.jsonb_build_array(v_signer_id::text)
+        END,
+        'preMergeDetectedTags', COALESCE(v_tpl.detected_tags_json, '[]'::jsonb),
+        'pendingDocxMerge', true,
+        'pendingDocxMergeDocIds', pg_catalog.jsonb_build_array(v_env_doc_id::text),
+        'pendingDocxMergeDocs', pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object(
+            'documentId', v_env_doc_id::text,
+            'docIndex', 1,
+            'sourceDocxFileId', v_tpl.source_docx_file_id::text,
+            'sourceDocxStorageKey', v_tpl.source_docx_storage_key,
+            'sourceDocxGeneration', v_tpl.source_docx_generation,
+            'sourceDocxSha256', v_tpl.source_docx_sha256
+          )
+        )
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+
+    INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+    VALUES (
+      v_lookup.org_id,
+      'sign.docx_merge.queued',
+      pg_catalog.jsonb_build_object(
+        'envelopeId', v_env_id::text,
+        'templateId', v_tpl.id::text,
+        'documentId', v_env_doc_id::text,
+        'docIndex', 1,
+        'sourceDocxFileId', v_tpl.source_docx_file_id::text,
+        'sourceDocxStorageKey', v_tpl.source_docx_storage_key,
+        'sourceDocxGeneration', v_tpl.source_docx_generation,
+        'sourceDocxSha256', v_tpl.source_docx_sha256,
+        'createdBy', v_link.created_by::text
+      ),
+      'system'
+    )
+    RETURNING id INTO v_outbox_id;
+
+    INSERT INTO ludy_kernel.outbox_pending (org_id, event_id)
+    VALUES (v_lookup.org_id, v_outbox_id);
+
+    PERFORM pg_catalog.pg_notify('ludy_outbox', '');
+  ELSE
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env_id,
+      NULL,
+      'envelope_created',
+      'system',
+      'system:sign-direct-link',
+      v_tpl.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'templateId', v_tpl.id::text,
+        'directLinkId', v_link.id::text,
+        'routingMode', v_effective_routing,
+        'sourceKind', 'standalone',
+        'documentCount', 1,
+        'requiredSignerIds', CASE
+          WHEN v_fixed_count = 1 THEN pg_catalog.jsonb_build_array(v_signer_id::text, v_counter_signer_id::text)
+          ELSE pg_catalog.jsonb_build_array(v_signer_id::text)
+        END,
+        'preMergeDetectedTags', COALESCE(v_tpl.detected_tags_json, '[]'::jsonb)
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env_id,
+      v_signer_id,
+      'envelope_sent',
+      'system',
+      'system:sign-direct-link',
+      v_tpl.source_sha256,
+      pg_catalog.jsonb_build_object(
+        'templateId', v_tpl.id::text,
+        'directLinkId', v_link.id::text,
+        'activeSignerIds', pg_catalog.jsonb_build_array(v_signer_id::text)
+      ),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+
+    PERFORM ludy_sign.webhook_enqueue_internal(
+      v_lookup.org_id,
+      v_env_id,
+      'sign.envelope.sent',
+      'sent',
+      v_now,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      NULL
+    );
+  END IF;
+
+  IF v_effective_otp AND v_otp_verified_at IS NOT NULL THEN
+    INSERT INTO ludy_sign.signing_otp (
+      org_id, signer_id, signing_token_id, direct_link_id, email, otp_sha256,
+      expires_at, attempts, verified_at, created_at
+    )
+    VALUES (
+      v_lookup.org_id, v_signer_id, v_signing_token_id, NULL, v_email, v_otp.otp_sha256,
+      v_token_expires_at, 0, v_otp_verified_at, v_now
+    );
+
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env_id,
+      v_signer_id,
+      'signer_otp_verified',
+      'signer',
+      v_actor_label,
+      v_tpl.source_sha256,
+      pg_catalog.jsonb_build_object('otpId', v_otp.id::text, 'directLinkId', v_link.id::text),
+      v_ip_hash,
+      v_ua,
+      v_now
+    );
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'orgId', v_lookup.org_id,
+    'templateId', v_tpl.id,
+    'directLinkId', v_link.id,
+    'envelopeId', v_env_id,
+    'signerId', v_signer_id,
+    'signingTokenId', v_signing_token_id,
+    'preparing', v_has_merge_vars,
+    'expiresAt', pg_catalog.to_char(v_token_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  );
+END $$;
+
+-- migration-lint: cross-module reads ludy_kernel.tenant, ludy_kernel.tenant_member, and ludy_kernel.user_account to enforce org status, fixed signers, and default pre-send approvers (restates #5466, #6346).
+CREATE OR REPLACE FUNCTION ludy_sign.api_key_create_draft_from_template(
+  p_key_sha256 text,
+  p_template_id uuid,
+  p_title text DEFAULT NULL,
+  p_subject text DEFAULT NULL,
+  p_message text DEFAULT NULL,
+  p_expires_at timestamptz DEFAULT NULL,
+  p_allow_delegation boolean DEFAULT NULL,
+  p_recipients jsonb DEFAULT '[]'::jsonb,
+  p_text_defaults jsonb DEFAULT NULL,
+  p_ip_hash text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_ctx_org uuid := ludy_kernel.ctx_org_id();
+  v_ak record;
+  v_tpl record;
+  v_creator uuid;
+  v_title text;
+  v_subject text;
+  v_message text;
+  v_env_expires_at timestamptz;
+  v_rec jsonb;
+  v_rec_key text;
+  v_seen_keys text[] := ARRAY[]::text[];
+  v_role record;
+  v_approver record;
+  v_fixed_user record;
+  v_bound_email text;
+  v_supplied_email text;
+  v_name text;
+  v_email text;
+  v_phone text;
+  v_fixed_uid uuid;
+  v_delivery_mode text;
+  v_require_otp boolean;
+  v_env_id uuid;
+  v_signer_id uuid;
+  v_field record;
+  v_default_val text;
+  v_ip_hash text;
+  v_ua text := pg_catalog.left(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_user_agent, ''), '[[:cntrl:]]+', ' ', 'g')), ''), 500);
+BEGIN
+  IF p_key_sha256 IS NULL OR p_key_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'unauthorized');
+  END IF;
+
+  SELECT
+    ak.org_id,
+    ak.id AS key_id,
+    ak.key_prefix,
+    ak.scopes,
+    ak.created_by,
+    ak.last_used_at,
+    t.slug AS org_slug,
+    t.status AS tenant_status,
+    t.created_by AS tenant_created_by,
+    ludy_kernel.org_app_on(ak.org_id, 'sign') AS app_on
+  INTO v_ak
+  FROM ludy_sign.api_key ak
+  JOIN ludy_kernel.tenant t ON t.org_id = ak.org_id
+  WHERE ak.key_sha256 = p_key_sha256
+    AND ak.revoked_at IS NULL
+    AND (ak.expires_at IS NULL OR ak.expires_at > v_now);
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'unauthorized');
+  END IF;
+
+  IF v_ctx_org IS NOT NULL AND (ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' OR v_ctx_org IS DISTINCT FROM v_ak.org_id) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF v_ak.tenant_status IS DISTINCT FROM 'active' OR NOT v_ak.app_on THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'not_found');
+  END IF;
+
+  IF NOT ('sign:draft' = ANY (v_ak.scopes)) THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'forbidden');
+  END IF;
+
+  IF v_ak.last_used_at IS NULL OR v_ak.last_used_at < v_now - interval '30 seconds' THEN
+    UPDATE ludy_sign.api_key
+    SET last_used_at = v_now,
+        updated_at = v_now
+    WHERE org_id = v_ak.org_id AND id = v_ak.key_id;
+  END IF;
+
+  IF p_template_id IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'template_not_found');
+  END IF;
+
+  SELECT tpl.*
+  INTO v_tpl
+  FROM ludy_sign.template tpl
+  WHERE tpl.org_id = v_ak.org_id
+    AND tpl.id = p_template_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('status', 'template_not_found');
+  END IF;
+
+  IF v_tpl.status = 'archived' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_TEMPLATE_ARCHIVED',
+      'httpStatus', 409,
+      'message', 'Archived templates cannot instantiate envelopes'
+    );
+  END IF;
+
+  IF v_tpl.status IS DISTINCT FROM 'active' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_TEMPLATE_NOT_ACTIVE',
+      'httpStatus', 409,
+      'message', 'Only active templates can instantiate envelopes'
+    );
+  END IF;
+
+  IF v_tpl.inspect_status = 'failed' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_INSPECT_FAILED',
+      'httpStatus', 409,
+      'message', 'Template PDF failed inspection and cannot create envelopes'
+    );
+  END IF;
+
+  IF v_tpl.inspect_status <> 'passed' OR v_tpl.page_count IS NULL OR v_tpl.page_count < 1 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_DOCUMENT_NOT_INSPECTED',
+      'httpStatus', 409,
+      'message', 'Template PDF must pass inspection before creating envelopes'
+    );
+  END IF;
+
+  IF p_expires_at IS NOT NULL THEN
+    IF p_expires_at <= v_now OR p_expires_at > v_now + interval '720 hours' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_EXPIRY',
+        'httpStatus', 422,
+        'message', 'Envelope expiry must be in the future and at most 30 days ahead'
+      );
+    END IF;
+    v_env_expires_at := p_expires_at;
+  ELSIF v_tpl.expires_in_hours IS NOT NULL THEN
+    v_env_expires_at := v_now + pg_catalog.make_interval(hours => LEAST(v_tpl.expires_in_hours, 720));
+  ELSE
+    v_env_expires_at := NULL;
+  END IF;
+
+  IF p_recipients IS NULL OR pg_catalog.jsonb_typeof(p_recipients) <> 'array' OR pg_catalog.jsonb_array_length(p_recipients) > 20 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'recipients must be an array of at most 20 items'
+    );
+  END IF;
+
+  IF p_text_defaults IS NOT NULL AND pg_catalog.jsonb_typeof(p_text_defaults) <> 'object' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'textDefaults must be an object mapping field labels to strings'
+    );
+  END IF;
+
+  FOR v_rec IN SELECT elem FROM pg_catalog.jsonb_array_elements(p_recipients) AS elem
+  LOOP
+    IF pg_catalog.jsonb_typeof(v_rec) <> 'object' THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'VALIDATION',
+        'httpStatus', 422,
+        'message', 'Each recipient entry must be an object'
+      );
+    END IF;
+    v_rec_key := pg_catalog.btrim(COALESCE(v_rec->>'roleKey', ''));
+    IF v_rec_key = '' OR NOT EXISTS (
+      SELECT 1 FROM ludy_sign.template_role r
+      WHERE r.org_id = v_ak.org_id AND r.template_id = v_tpl.id AND r.role_key = v_rec_key
+    ) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_UNKNOWN_ROLE_KEY',
+        'httpStatus', 422,
+        'message', 'Unknown template roleKey'
+      );
+    END IF;
+    IF v_rec_key = ANY (v_seen_keys) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_DUPLICATE_ROLE_KEY',
+        'httpStatus', 422,
+        'message', 'Duplicate roleKey in recipients'
+      );
+    END IF;
+    v_seen_keys := array_append(v_seen_keys, v_rec_key);
+  END LOOP;
+
+  FOR v_role IN
+    SELECT r.role_key, r.role_label, r.fixed_user_id
+    FROM ludy_sign.template_role r
+    WHERE r.org_id = v_ak.org_id
+      AND r.template_id = v_tpl.id
+      AND r.signer_role <> 'cc'
+      AND r.fixed_user_id IS NOT NULL
+    ORDER BY r.routing_order ASC, r.created_at ASC, r.id ASC
+  LOOP
+    IF NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = v_ak.org_id
+        AND m.user_id = v_role.fixed_user_id
+        AND m.role IN ('owner', 'admin', 'member')
+    ) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_INVALID_SIGNER',
+        'httpStatus', 422,
+        'message', 'Assigned member is no longer an active writer in this organization'
+      );
+    END IF;
+  END LOOP;
+
+  FOR v_approver IN
+    SELECT ta.approver_user_id
+    FROM ludy_sign.template_approver ta
+    WHERE ta.org_id = v_ak.org_id
+      AND ta.template_id = v_tpl.id
+    ORDER BY ta.step_order ASC, ta.created_at ASC, ta.id ASC
+  LOOP
+    IF NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = v_ak.org_id
+        AND m.user_id = v_approver.approver_user_id
+        AND m.role IN ('owner', 'admin', 'member')
+    ) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_APPROVAL_INVALID_APPROVER',
+        'httpStatus', 422,
+        'message', 'Default template approver is no longer an active writer in this organization'
+      );
+    END IF;
+  END LOOP;
+
+  FOR v_role IN
+    SELECT r.role_key
+    FROM ludy_sign.template_role r
+    WHERE r.org_id = v_ak.org_id
+      AND r.template_id = v_tpl.id
+      AND r.signer_role IN ('signer', 'approver')
+      AND r.fixed_user_id IS NULL
+  LOOP
+    IF NOT (v_role.role_key = ANY (v_seen_keys)) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_RECIPIENT_REQUIRED',
+        'httpStatus', 422,
+        'message', 'Recipient is required for every unfixed signer and approver role'
+      );
+    END IF;
+  END LOOP;
+
+  v_title := COALESCE(
+    NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(p_title, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+    v_tpl.title
+  );
+  IF pg_catalog.length(v_title) < 1 OR pg_catalog.length(v_title) > 300 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Envelope title must be between 1 and 300 characters'
+    );
+  END IF;
+
+  v_subject := CASE
+    WHEN p_subject IS NOT NULL THEN NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(p_subject, '[[:cntrl:]]+', ' ', 'g')), '')
+    ELSE v_tpl.subject
+  END;
+  IF v_subject IS NOT NULL AND pg_catalog.length(v_subject) > 300 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Envelope subject must be at most 300 characters'
+    );
+  END IF;
+
+  v_message := CASE
+    WHEN p_message IS NOT NULL THEN NULLIF(pg_catalog.btrim(p_message), '')
+    ELSE v_tpl.message
+  END;
+  IF v_message IS NOT NULL AND pg_catalog.length(v_message) > 5000 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'VALIDATION',
+      'httpStatus', 422,
+      'message', 'Envelope message must be at most 5000 characters'
+    );
+  END IF;
+
+  v_creator := COALESCE(v_ak.created_by, v_tpl.created_by, v_ak.tenant_created_by);
+
+  INSERT INTO ludy_sign.envelope (
+    org_id, title, subject, message, status, routing_mode, approval_mode, allow_delegation,
+    source_kind, source_id, source_file_id, source_storage_key, source_generation, source_sha256,
+    inspect_status, inspect_error, page_count, page_dimensions_json, detected_tags_json,
+    share_summary_with_signers, shared_summary_json, expires_at, sent_at, version,
+    created_by, created_at, updated_at
+  )
+  VALUES (
+    v_ak.org_id, v_title, v_subject, v_message, 'draft', v_tpl.routing_mode, v_tpl.approval_mode,
+    COALESCE(p_allow_delegation, v_tpl.allow_delegation),
+    'standalone', NULL, v_tpl.source_file_id, v_tpl.source_storage_key, v_tpl.source_generation, v_tpl.source_sha256,
+    'passed', NULL, v_tpl.page_count, v_tpl.page_dimensions_json, v_tpl.detected_tags_json,
+    (v_tpl.share_summary_with_signers AND v_tpl.shared_summary_json IS NOT NULL),
+    CASE WHEN v_tpl.share_summary_with_signers THEN v_tpl.shared_summary_json ELSE NULL END,
+    v_env_expires_at, NULL, 1, v_creator, v_now, v_now
+  )
+  RETURNING id INTO v_env_id;
+
+  INSERT INTO ludy_sign.envelope_approval_step (
+    org_id, envelope_id, round, step_order, approver_user_id, status, created_at, updated_at
+  )
+  SELECT
+    v_ak.org_id, v_env_id, 0, ta.step_order, ta.approver_user_id, 'configured', v_now, v_now
+  FROM ludy_sign.template_approver ta
+  WHERE ta.org_id = v_ak.org_id
+    AND ta.template_id = v_tpl.id
+  ORDER BY ta.step_order ASC, ta.created_at ASC, ta.id ASC;
+
+  FOR v_role IN
+    SELECT r.id, r.role_key, r.signer_role, r.role_label, r.routing_order, r.delivery_mode, r.require_email_otp, r.fixed_user_id
+    FROM ludy_sign.template_role r
+    WHERE r.org_id = v_ak.org_id AND r.template_id = v_tpl.id
+    ORDER BY r.routing_order ASC, r.created_at ASC, r.id ASC
+  LOOP
+    SELECT elem INTO v_rec
+    FROM pg_catalog.jsonb_array_elements(p_recipients) AS elem
+    WHERE pg_catalog.btrim(COALESCE(elem->>'roleKey', '')) = v_role.role_key
+    LIMIT 1;
+
+    IF v_role.signer_role <> 'cc' AND v_role.fixed_user_id IS NOT NULL THEN
+      SELECT m.user_id, u.display_name, u.email
+      INTO v_fixed_user
+      FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u
+        ON u.id = m.user_id
+       AND u.disabled_at IS NULL
+      WHERE m.org_id = v_ak.org_id
+        AND m.user_id = v_role.fixed_user_id
+        AND m.role IN ('owner', 'admin', 'member')
+      FOR SHARE OF u;
+
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'SIGN_INVALID_SIGNER' USING ERRCODE = '22023';
+      END IF;
+
+      v_bound_email := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(v_fixed_user.email, ''))), '');
+      IF v_rec IS NOT NULL THEN
+        v_supplied_email := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(v_rec->>'email', ''))), '');
+        IF v_supplied_email IS NOT NULL AND v_bound_email IS NOT NULL AND v_supplied_email <> v_bound_email THEN
+          RAISE EXCEPTION 'SIGN_INVALID_SIGNER' USING ERRCODE = '22023';
+        END IF;
+        v_delivery_mode := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_rec->>'deliveryMode', '')), ''), v_role.delivery_mode);
+        v_require_otp := CASE
+          WHEN v_rec ? 'requireEmailOtp' AND pg_catalog.jsonb_typeof(v_rec->'requireEmailOtp') = 'boolean'
+            THEN (v_rec->>'requireEmailOtp')::boolean
+          ELSE v_role.require_email_otp
+        END;
+      ELSE
+        v_delivery_mode := v_role.delivery_mode;
+        v_require_otp := v_role.require_email_otp;
+      END IF;
+
+      IF v_delivery_mode NOT IN ('email', 'link') THEN
+        RAISE EXCEPTION 'SIGN_INVALID_DELIVERY_MODE' USING ERRCODE = '22023';
+      END IF;
+      IF (v_delivery_mode = 'email' OR v_require_otp) AND v_bound_email IS NULL THEN
+        RAISE EXCEPTION 'SIGN_EMAIL_REQUIRED' USING ERRCODE = '22023';
+      END IF;
+
+      v_name := pg_catalog.left(
+        COALESCE(
+          NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_fixed_user.display_name, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+          NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_role.role_label, ''), '[[:cntrl:]]+', ' ', 'g')), ''),
+          NULLIF(pg_catalog.split_part(COALESCE(v_bound_email, ''), '@', 1), ''),
+          'Signer'
+        ),
+        200
+      );
+      v_email := v_bound_email;
+      v_phone := NULL;
+      v_fixed_uid := v_role.fixed_user_id;
+    ELSE
+      IF v_rec IS NULL THEN
+        CONTINUE;
+      END IF;
+
+      v_name := pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_rec->>'name', ''), '[[:cntrl:]]+', ' ', 'g'));
+      IF pg_catalog.length(v_name) < 1 OR pg_catalog.length(v_name) > 200 THEN
+        RAISE EXCEPTION 'SIGN_INVALID_SIGNER_NAME' USING ERRCODE = '22023';
+      END IF;
+
+      v_email := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(v_rec->>'email', ''))), '');
+      IF v_email IS NOT NULL AND NOT ludy_sign.is_single_mail_address(v_email) THEN
+        RAISE EXCEPTION 'SIGN_INVALID_SIGNER_EMAIL' USING ERRCODE = '22023';
+      END IF;
+
+      v_phone := NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_rec->>'phone', ''), '[[:cntrl:]]+', ' ', 'g')), '');
+      IF v_phone IS NOT NULL AND NOT (pg_catalog.length(v_phone) BETWEEN 6 AND 32) THEN
+        RAISE EXCEPTION 'SIGN_INVALID_SIGNER_PHONE' USING ERRCODE = '22023';
+      END IF;
+
+      v_delivery_mode := COALESCE(NULLIF(pg_catalog.btrim(COALESCE(v_rec->>'deliveryMode', '')), ''), v_role.delivery_mode);
+      IF v_delivery_mode NOT IN ('email', 'link') THEN
+        RAISE EXCEPTION 'SIGN_INVALID_DELIVERY_MODE' USING ERRCODE = '22023';
+      END IF;
+
+      v_require_otp := CASE
+        WHEN v_rec ? 'requireEmailOtp' AND pg_catalog.jsonb_typeof(v_rec->'requireEmailOtp') = 'boolean'
+          THEN (v_rec->>'requireEmailOtp')::boolean
+        ELSE v_role.require_email_otp
+      END;
+
+      IF v_role.signer_role = 'cc' AND v_require_otp THEN
+        RAISE EXCEPTION 'SIGN_INVALID_SIGNER_OTP' USING ERRCODE = '22023';
+      END IF;
+
+      IF (v_delivery_mode = 'email' OR v_require_otp) AND v_email IS NULL THEN
+        RAISE EXCEPTION 'SIGN_EMAIL_REQUIRED' USING ERRCODE = '22023';
+      END IF;
+
+      v_fixed_uid := NULL;
+    END IF;
+
+    INSERT INTO ludy_sign.signer (
+      org_id, envelope_id, role_key, routing_order, signer_role, role_label,
+      name, email, phone, delivery_mode, require_email_otp, user_id,
+      status, created_at, updated_at
+    )
+    VALUES (
+      v_ak.org_id, v_env_id, v_role.role_key, v_role.routing_order, v_role.signer_role, v_role.role_label,
+      v_name, v_email, v_phone, v_delivery_mode, v_require_otp, v_fixed_uid,
+      'waiting', v_now, v_now
+    )
+    RETURNING id INTO v_signer_id;
+
+    FOR v_field IN
+      SELECT
+        f.id, f.field_key, f.field_type, f.page_number, f.x_norm, f.y_norm, f.w_norm, f.h_norm,
+        f.label, f.required, f.font_size_pt, f.options_json, f.condition_json, f.formula_json, f.validation_json
+      FROM ludy_sign.template_field f
+      WHERE f.org_id = v_ak.org_id
+        AND f.template_id = v_tpl.id
+        AND f.template_role_id = v_role.id
+      ORDER BY f.page_number ASC, f.id ASC
+    LOOP
+      v_default_val := NULL;
+      IF v_field.field_type = 'text' AND p_text_defaults IS NOT NULL AND v_field.label IS NOT NULL THEN
+        IF p_text_defaults ? (v_role.role_key || ':' || v_field.label)
+           AND pg_catalog.jsonb_typeof(p_text_defaults->(v_role.role_key || ':' || v_field.label)) = 'string' THEN
+          v_default_val := NULLIF(
+            pg_catalog.btrim(pg_catalog.regexp_replace(p_text_defaults->>(v_role.role_key || ':' || v_field.label), '[[:cntrl:]]+', ' ', 'g')),
+            ''
+          );
+        ELSIF p_text_defaults ? v_field.label
+              AND pg_catalog.jsonb_typeof(p_text_defaults->v_field.label) = 'string' THEN
+          v_default_val := NULLIF(
+            pg_catalog.btrim(pg_catalog.regexp_replace(p_text_defaults->>v_field.label, '[[:cntrl:]]+', ' ', 'g')),
+            ''
+          );
+        END IF;
+        IF v_default_val IS NOT NULL AND pg_catalog.length(v_default_val) > 2000 THEN
+          RAISE EXCEPTION 'SIGN_TEXT_DEFAULT_TOO_LONG' USING ERRCODE = '22023';
+        END IF;
+      END IF;
+
+      INSERT INTO ludy_sign.field (
+        org_id, envelope_id, signer_id, field_key, field_type, page_number,
+        x_norm, y_norm, w_norm, h_norm, label, required, proposed_by_ai,
+        font_size_pt, options_json, condition_json, formula_json, validation_json, value_text,
+        created_at, updated_at
+      )
+      VALUES (
+        v_ak.org_id, v_env_id, v_signer_id, v_field.field_key, v_field.field_type, v_field.page_number,
+        v_field.x_norm, v_field.y_norm, v_field.w_norm, v_field.h_norm, v_field.label, v_field.required, false,
+        v_field.font_size_pt, v_field.options_json, v_field.condition_json, v_field.formula_json, v_field.validation_json, v_default_val,
+        v_now, v_now
+      );
+    END LOOP;
+  END LOOP;
+
+  v_ip_hash := ludy_sign.public_keyed_ip_hash(v_ak.org_id, p_ip_hash);
+
+  PERFORM ludy_sign.public_append_event(
+    v_ak.org_id,
+    v_env_id,
+    NULL,
+    'envelope_created',
+    'system',
+    'api_key:' || v_ak.key_prefix,
+    v_tpl.source_sha256,
+    pg_catalog.jsonb_build_object(
+      'templateId', v_tpl.id::text,
+      'apiKeyId', v_ak.key_id::text,
+      'routingMode', v_tpl.routing_mode,
+      'sourceKind', 'standalone',
+      'templatePageCount', v_tpl.page_count,
+      'preMergeDetectedTags', COALESCE(v_tpl.detected_tags_json, '[]'::jsonb)
+    ),
+    v_ip_hash,
+    v_ua,
+    v_now
+  );
+
+  RETURN pg_catalog.jsonb_build_object(
+    'status', 'ok',
+    'id', v_env_id,
+    'orgSlug', v_ak.org_slug
+  );
+EXCEPTION
+  WHEN SQLSTATE '22023' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', SQLERRM,
+      'httpStatus', 422,
+      'message', 'Invalid draft envelope request: ' || SQLERRM
+    );
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Least-privilege grants
 -- ---------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION
   ludy_sign.is_valid_text_validation(jsonb),
   ludy_sign.public_record_view(text, text, text),
   ludy_sign.public_submit_context(text),
-  ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb)
+  ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb),
+  ludy_sign.public_direct_start(text, text, text, text, text, jsonb, text, text, jsonb),
+  ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text)
 FROM PUBLIC;
 
 DO $$
@@ -2101,7 +3649,9 @@ BEGIN
          ludy_sign.is_valid_text_validation(jsonb),
          ludy_sign.public_record_view(text, text, text),
          ludy_sign.public_submit_context(text),
-         ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb)
+         ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb),
+         ludy_sign.public_direct_start(text, text, text, text, text, jsonb, text, text, jsonb),
+         ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text)
        FROM %I',
       r.rolname
     );
@@ -2115,5 +3665,7 @@ TO ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION
   ludy_sign.public_record_view(text, text, text),
   ludy_sign.public_submit_context(text),
-  ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb)
+  ludy_sign.public_submit_evaluated(text, boolean, text, text, jsonb, text, text, text, jsonb),
+  ludy_sign.public_direct_start(text, text, text, text, text, jsonb, text, text, jsonb),
+  ludy_sign.api_key_create_draft_from_template(text, uuid, text, text, text, timestamptz, boolean, jsonb, jsonb, text, text)
 TO ludy_app;

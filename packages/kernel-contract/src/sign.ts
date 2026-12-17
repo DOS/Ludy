@@ -50,6 +50,7 @@ export const SIGN_IMAGE_PNG_MAX_BYTES = 512 * 1024;
 export const SIGN_IMAGE_PNG_MAX_WIDTH = 2000;
 export const SIGN_IMAGE_PNG_MAX_HEIGHT = 2000;
 export const SIGN_IMAGE_PNG_BASE64_MAX = 700_000;
+export const SIGN_MAX_IMAGE_FIELDS = 5;
 export const SIGN_FIELD_TEXT_MAX = 2000;
 export const SIGN_FIELD_OPTIONS_MAX = 50;
 export const SIGN_FIELD_OPTION_CHARS_MAX = 200;
@@ -2673,11 +2674,22 @@ export const zSignFieldItemInput = z
     validateSignNormBounds(item, ctx);
   });
 
-export const zSignFieldSetInput = z.strictObject({
-  envelopeId: zId,
-  fields: z.array(zSignFieldItemInput).max(SIGN_MAX_FIELDS),
-  idempotencyKey: zId.optional(),
-});
+export const zSignFieldSetInput = z
+  .strictObject({
+    envelopeId: zId,
+    fields: z.array(zSignFieldItemInput).max(SIGN_MAX_FIELDS),
+    idempotencyKey: zId.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per envelope`,
+      });
+    }
+  });
 export type ZSignFieldSetResultShape = {
     envelopeId: string;
     fieldIds: string[];
@@ -3255,11 +3267,22 @@ export const zSignTemplateFieldItemInput = z
     validateSignNormBounds(item, ctx);
   });
 
-export const zSignTemplateFieldsSetInput = z.strictObject({
-  templateId: zId,
-  fields: z.array(zSignTemplateFieldItemInput).max(SIGN_MAX_FIELDS),
-  idempotencyKey: zId.optional(),
-});
+export const zSignTemplateFieldsSetInput = z
+  .strictObject({
+    templateId: zId,
+    fields: z.array(zSignTemplateFieldItemInput).max(SIGN_MAX_FIELDS),
+    idempotencyKey: zId.optional(),
+  })
+  .superRefine((input, ctx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per template`,
+      });
+    }
+  });
 
 export type ZSignTemplateFieldsSetResultShape = {
     templateId: string;

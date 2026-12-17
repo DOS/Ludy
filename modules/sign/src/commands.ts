@@ -17,6 +17,7 @@ import {
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   SIGN_FOLLOWUP_RELATIONSHIP_KINDS,
+  SIGN_MAX_IMAGE_FIELDS,
   SIGN_MAX_PAGES,
   SIGN_PAGE_PATH,
   SIGN_REMIND_MESSAGE_MAX,
@@ -1667,10 +1668,21 @@ const zFieldItem = z
     }
   });
 
-const zFieldSet = z.strictObject({
-  envelopeId: zId,
-  fields: z.array(zFieldItem).max(EXTRACT_LIMITS.maxPdfSealFields),
-});
+const zFieldSet = z
+  .strictObject({
+    envelopeId: zId,
+    fields: z.array(zFieldItem).max(EXTRACT_LIMITS.maxPdfSealFields),
+  })
+  .superRefine((input, issueCtx) => {
+    const imageCount = input.fields.filter((f) => f.fieldType === 'image').length;
+    if (imageCount > SIGN_MAX_IMAGE_FIELDS) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['fields'],
+        message: `At most ${SIGN_MAX_IMAGE_FIELDS} inline image fields are allowed per envelope`,
+      });
+    }
+  });
 
 export const fieldSet = defineCommand({
   name: 'sign.field.set',
