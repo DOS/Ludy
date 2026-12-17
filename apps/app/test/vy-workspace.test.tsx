@@ -77,7 +77,7 @@ describe('VyWorkspacePage', () => {
     const text = container.textContent || '';
 
     expect(text).toContain('Trợ lý Vy (AI-Native Workspace)');
-    expect(text).toContain('Hỏi Vy hoặc ra lệnh công việc...');
+    expect(container.innerHTML).toContain('Hỏi Vy hoặc ra lệnh công việc...');
     expect(text).toContain('Công việc & Hoạt động');
     
     expect(text).not.toContain('Ask Ly');
