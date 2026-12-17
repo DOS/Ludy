@@ -9,9 +9,12 @@ import { describe, expect, it } from 'vitest';
 import { ENGAGE_WAKE_RULES } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, lineTypeProblem, wakeBody } from '../../src/mcp-wake-body.ts';
 
-// The events a person's decision raises for the coworker that proposed (#6817, ADR-0051 decisions 10 and 13, step 0): registered like a rule's type, in the engage namespace and under `ludy.engage.write`, but no sweep
+// The events a person's decision or request raises for a connected coworker (#6817, #9552, ADR-0051 decisions 10 and 13, step 0): registered like a rule's type, in the engage namespace and under `ludy.engage.write`, but no sweep
 // runs them, so they are not in ENGAGE_WAKE_RULES. The list lets a name in and does not require it (the registry may hold none of them yet); every check below applies to a name that is registered.
-const DECISION_EVENTS: Record<string, string> = { 'engage.proposal_decided': 'ludy.engage.write' };
+const DECISION_EVENTS: Record<string, string> = {
+  'engage.dossier_requested': 'ludy.engage.write',
+  'engage.proposal_decided': 'ludy.engage.write',
+};
 const REGISTERED: { type: string; scope: string }[] = [
   ...ENGAGE_WAKE_RULES.map((r) => ({ type: r.type, scope: r.scope })),
   ...Object.entries(DECISION_EVENTS).filter(([type]) => type in LINE_WAKE_EVENTS).map(([type, scope]) => ({ type, scope })),
