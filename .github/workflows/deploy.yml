@@ -353,12 +353,6 @@ jobs:
             src="DEPLOY_IDP_$name"
             if [ -n "${!src}" ]; then given+=("$name"); fi
           done
-          for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
-            case "$check_val" in
-              *$'
-'* | *$''*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
-            esac
-          done
           if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
             echo 'enabled=false' >> "$GITHUB_OUTPUT"
             if ((${#given[@]} > 0)); then
@@ -451,12 +445,6 @@ jobs:
           any_set=0
           for src in DEPLOY_MEETINGS_SUMMARY DEPLOY_MEETINGS_TRANSCRIBE DEPLOY_TRANSCRIBE_BASE_URL DEPLOY_TRANSCRIBE_MODEL DEPLOY_TRANSCRIBE_API_MODE DEPLOY_AI_PRICE_AUDIO_PER_MIN DEPLOY_TRANSCRIBE_API_KEY; do
             if [ -n "${!src}" ]; then any_set=1; break; fi
-          done
-          for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
-            case "$check_val" in
-              *$'
-'* | *$''*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
-            esac
           done
           if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
             echo 'enabled=false' >> "$GITHUB_OUTPUT"
@@ -599,8 +587,7 @@ jobs:
           done
           for check_val in "$DEPLOY_OAUTH_SERVER" "$DEPLOY_OAUTH_JWKS" "$DEPLOY_OAUTH_COOKIE_KEYS" "$DEPLOY_OPENAI_APPS_CHALLENGE_TOKEN"; do
             case "$check_val" in
-              *$'
-'* | *$''*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
+              *$'\n'* | *$'\r'*) echo '::error::MCP OAuth settings must be single-line values'; exit 1 ;;
             esac
           done
           if [ "$OPT_IN" != "$ENVIRONMENT" ]; then
@@ -617,6 +604,7 @@ jobs:
           file="$dir/mcp-oauth-settings.env"
           (
             umask 077
+            { set +x; } 2>/dev/null
             { set +x; } 2>/dev/null
             {
               if [ -n "$DEPLOY_OAUTH_SERVER" ]; then
