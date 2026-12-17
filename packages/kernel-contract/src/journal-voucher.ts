@@ -5,7 +5,7 @@
 // entry. The finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
 import { CIT_RATE_FIRST_YEAR } from './finance-cit-estimate.ts';
-import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zDepreciationHeldBack, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
+import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zDepreciationHeldBack, zExchangeRate, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
 export const JOURNAL_VOUCHER_KIND = 'finance.journal_voucher';
@@ -68,7 +68,11 @@ export type CarryResultProposalRequest = z.infer<typeof zCarryResultProposalRequ
 // Posting of a monthly ad invoice (#9174). Converts the foreign invoice amount to VND at the provided rate (or 1 if VND),
 // and builds a two-line entry (Dr 6421/6418, Cr 331). Reverse for credit_memo.
 export const zAdInvoicePostingRequest = z.strictObject({
-  adInvoicePosting: z.strictObject({ adInvoiceId: zId, rate: z.number().positive().optional() }),
+  adInvoicePosting: z.strictObject({
+    adInvoiceId: zId,
+    rate: zExchangeRate.optional(),
+    supplierPartyId: zId.optional(),
+  }),
 });
 export type AdInvoicePostingRequest = z.infer<typeof zAdInvoicePostingRequest>;
 

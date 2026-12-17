@@ -10,6 +10,7 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { monthLabel } from '../lib/period-lock.ts';
 import { AdInvoicePostingBadge } from './unbooked-ad-invoices-strip.tsx';
 
@@ -30,6 +31,8 @@ export function AdsPlatformInvoices({
   const t = useTranslations('ads');
   const f = useFormat();
   const headingId = useId();
+  useModulesVersion();
+  const financeOn = installedModules().includes('finance');
   const supported = INVOICE_PROVIDERS.has(account.provider) && rows.length > 0;
   const sortedMonths = rows.map((r) => r.month).sort();
   const fromMonth = sortedMonths[0];
@@ -50,15 +53,20 @@ export function AdsPlatformInvoices({
   const invoices = query.data ?? [];
   const invoiceIds = invoices.map((i) => i.id);
   const invoiceChunks: string[][] = [];
-  for (let i = 0; i < invoiceIds.length; i += 200) invoiceChunks.push(invoiceIds.slice(i, i + 200));
+  if (financeOn) {
+    for (let i = 0; i < invoiceIds.length; i += 200) invoiceChunks.push(invoiceIds.slice(i, i + 200));
+  }
   const statusQueries = useQueries({
     queries: invoiceChunks.map((adInvoiceIds) => ({
       ...orpc.adInvoicePosting.postingStatus.queryOptions({
         input: { adInvoiceIds },
       }),
+      enabled: financeOn && adInvoiceIds.length > 0,
       staleTime: 60_000,
     })),
   });
+  const statusesLoading = financeOn && statusQueries.some((q) => q.isPending);
+  const statusesReady = financeOn && statusQueries.length > 0 && statusQueries.every((q) => q.isSuccess);
   const statuses: FinanceAdInvoicePostingStatusResult = {};
   for (const q of statusQueries) {
     if (q.data) Object.assign(statuses, q.data);
@@ -121,10 +129,18 @@ export function AdsPlatformInvoices({
                               {inv.issueDate && (
                                 <span className="tabular-nums text-muted-foreground">{t('platformInvoices.issued', { date: f.date(inv.issueDate) })}</span>
                               )}
-                              <AdInvoicePostingBadge 
-                                state={statuses[inv.id]?.status ?? 'none'} 
-                                {...(voucherCode != null ? { voucherCode } : {})}
-                              />
+                              {financeOn &&
+                                (statusesLoading ? (
+                                  <span role="status" className="inline-flex items-center">
+                                    <span className="sr-only">{t('platformInvoices.checking')}</span>
+                                    <Skeleton aria-hidden="true" className="inline-block h-5 w-24 align-middle" />
+                                  </span>
+                                ) : statusesReady ? (
+                                  <AdInvoicePostingBadge
+                                    state={statuses[inv.id]?.status ?? 'unposted'}
+                                    {...(voucherCode != null ? { voucherCode } : {})}
+                                  />
+                                ) : null)}
                               {inv.fileId ? (
                                 <a
                                   href={`/api/files/${inv.fileId}`}
