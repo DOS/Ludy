@@ -19,6 +19,7 @@ import {
   formatEmployeeRecentDetail,
   type HrQuickActionRole,
 } from '../src/lib/palette-entries.ts';
+import { detailSectionKeyForPath, isRecentItemVisible } from '../src/lib/palette-recents.ts';
 
 const session = vi.hoisted(() => ({ modules: ['kernel', 'hr'] as string[], token: 'token' as string | null }));
 vi.mock('../src/lib/auth.ts', async (original) => ({
@@ -383,5 +384,19 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     ]) {
       expect(html).not.toContain(secret);
     }
+
+    // Recent employee links remain strictly manager-only after role downgrade or HR module disable.
+    const recentEmpPath = '/hr/employees?employeeId=00000000-0000-7000-8000-000000000200';
+    expect(detailSectionKeyForPath(recentEmpPath)).toBeNull();
+    expect(isRecentItemVisible({ path: recentEmpPath }, { modules: ['kernel', 'hr'], visibility: MANAGER_VIS })).toBe(
+      true,
+    );
+    expect(isRecentItemVisible({ path: recentEmpPath }, { modules: ['kernel', 'hr'], visibility: MEMBER_VIS })).toBe(
+      false,
+    );
+    expect(isRecentItemVisible({ path: recentEmpPath }, { modules: ['kernel', 'hr'], visibility: VIEWER_VIS })).toBe(
+      false,
+    );
+    expect(isRecentItemVisible({ path: recentEmpPath }, { modules: ['kernel'], visibility: MANAGER_VIS })).toBe(false);
   });
 });
