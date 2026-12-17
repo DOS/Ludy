@@ -2352,7 +2352,7 @@ export function buildSpeakerSuggestionOptions(input: {
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
- * Cleans a meeting title identically to `@ludy/kernel-contract` `cleanTemplateText`:
+ * Cleans a meeting title identically to server `cleanTemplateText`:
  * strips lone surrogates and invisible/control/bidi characters, collapses whitespace, and trims.
  */
 export function cleanMeetingTitleText(raw: string | null | undefined): string {
