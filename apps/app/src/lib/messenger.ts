@@ -92,6 +92,15 @@ export interface MessageDateGroup {
   readonly messages: MessengerMessageView[];
 }
 
+function localDateKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const y = String(d.getFullYear());
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /** Groups messages chronologically (oldest first) by local YYYY-MM-DD date divider. */
 export function groupMessagesByDate(messages: readonly MessengerMessageView[]): MessageDateGroup[] {
   const ordered = [...messages].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -99,7 +108,7 @@ export function groupMessagesByDate(messages: readonly MessengerMessageView[]): 
   let current: MessageDateGroup | null = null;
 
   for (const msg of ordered) {
-    const dateKey = msg.createdAt.slice(0, 10);
+    const dateKey = localDateKey(msg.createdAt);
     if (!current || current.dateKey !== dateKey) {
       current = { dateKey, messages: [msg] };
       groups.push(current);

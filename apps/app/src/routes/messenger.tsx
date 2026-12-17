@@ -212,30 +212,28 @@ export function MessengerPage() {
     [messages, activeThreadId],
   );
 
-  // Mark active channel read whenever it has unread messages.
+  // Mark active channel read whenever it has unread messages (retries only when a newer message arrives).
   const readMark = useMutation(
     orpc.messenger.readMark.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({ queryKey: channelsQueryOptions.queryKey });
       },
-      onError: () => {
-        lastMarkedRef.current = null;
-      },
     }),
   );
+  const { mutate: markChannelRead, isPending: readMarkPending } = readMark;
 
   const lastMarkedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!activeChannel || activeChannel.unreadCount <= 0) return;
     const latestReal = messages.find((m) => !isOptimisticMessageId(m.id));
     const markKey = `${activeChannel.id}:${latestReal?.id ?? activeChannel.lastMessageAt}`;
-    if (lastMarkedRef.current === markKey || readMark.isPending) return;
+    if (lastMarkedRef.current === markKey || readMarkPending) return;
     lastMarkedRef.current = markKey;
-    readMark.mutate({
+    markChannelRead({
       channelId: activeChannel.id,
       ...(latestReal ? { lastReadMessageId: latestReal.id } : {}),
     });
-  }, [activeChannel, messages, readMark]);
+  }, [activeChannel, messages, markChannelRead, readMarkPending]);
 
   const sendMessage = useMutation(
     orpc.messenger.messageSend.mutationOptions({

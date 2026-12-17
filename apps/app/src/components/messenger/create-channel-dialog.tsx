@@ -42,7 +42,9 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
         setKind('public');
         setDescription('');
         onOpenChange(false);
-        await queryClient.invalidateQueries({ queryKey: orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }).queryKey });
+        await queryClient.invalidateQueries({
+          predicate: (q) => Array.isArray(q.queryKey[0]) && q.queryKey[0].join('.') === 'messenger.channelList',
+        });
         onCreated(created);
       },
     }),
