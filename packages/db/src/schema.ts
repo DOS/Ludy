@@ -887,7 +887,7 @@ export const PAYMENT_COLLECTION_REFERENCE_KINDS = ['invoice', 'quote', 'deposit'
 export type PaymentCollectionReferenceKind = (typeof PAYMENT_COLLECTION_REFERENCE_KINDS)[number];
 export const PAYMENT_COLLECTION_CURRENCIES = ['VND'] as const;
 export type PaymentCollectionCurrencyDb = (typeof PAYMENT_COLLECTION_CURRENCIES)[number];
-export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'paid', 'cancelled', 'expired'] as const;
+export const PAYMENT_COLLECTION_INTENT_STATUSES = ['pending', 'partial', 'paid', 'cancelled', 'expired'] as const;
 export type PaymentCollectionIntentStatus = (typeof PAYMENT_COLLECTION_INTENT_STATUSES)[number];
 export const VIRTUAL_ACCOUNT_SCOPE_KINDS = ['partner', 'invoice'] as const;
 export type VirtualAccountScopeKindDb = (typeof VIRTUAL_ACCOUNT_SCOPE_KINDS)[number];
@@ -899,30 +899,36 @@ export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_
 export type PaymentCollectionIntentTable = Refine<
   G.FinancePaymentCollectionIntentTable,
   {
+    legal_entity_id: LegalEntityColumn;
     provider: PaymentCollectionProviderDb;
     reference_kind: PaymentCollectionReferenceKind;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<PaymentCollectionIntentStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 
 export type VirtualAccountAssignmentTable = Refine<
   G.FinanceVirtualAccountAssignmentTable,
   {
+    legal_entity_id: LegalEntityColumn;
     provider: PaymentCollectionProviderDb;
     scope_kind: VirtualAccountScopeKindDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<VirtualAccountStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 
 export type PaymentCollectionWebhookEventTable = Refine<
   G.FinancePaymentCollectionWebhookEventTable,
   {
+    legal_entity_id: ColumnType<string, string | undefined, string>;
     provider: PaymentCollectionProviderDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     processing_status: Generated<PaymentCollectionWebhookStatus>;
-  }
+  },
+  'legal_entity_id'
 >;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
