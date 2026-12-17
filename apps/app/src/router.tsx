@@ -1054,7 +1054,12 @@ const hrMyRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'hr/my',
   validateSearch: parseHrMySearch,
-  remountDeps: ({ params }) => params,
+  remountDeps: ({ params, search }) => ({
+    ...params,
+    tab: search.tab,
+    runId: search.runId,
+    timesheetPeriodId: search.timesheetPeriodId,
+  }),
   component: HrSelfServicePage,
 });
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });

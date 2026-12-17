@@ -281,6 +281,14 @@ describe('HR Stage 34 S34-2 global Cmd+K quick actions & salary-safe search (#95
     });
     expect(builtMy.pathname).toBe('/acme/hr/my');
     expect(builtMy.searchStr).toBe('?tab=attendance');
+
+    const hrMyRouteObj = router.routesById['/$slug/hr/my'];
+    const remountDeps = hrMyRouteObj?.options.remountDeps as
+      | ((ctx: { params: { slug: string }; search: Record<string, unknown> }) => unknown)
+      | undefined;
+    expect(remountDeps?.({ params: { slug: 'acme' }, search: { tab: 'attendance' } })).not.toEqual(
+      remountDeps?.({ params: { slug: 'acme' }, search: { tab: 'pay' } }),
+    );
   });
 
   it('gates HR quick actions strictly between manager, member, and viewer', () => {
