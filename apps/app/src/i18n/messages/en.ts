@@ -26071,6 +26071,8 @@ export const en = {
         healthAll: 'All health states',
         ownerLabel: 'Filter by owner',
         ownerAll: 'All owners',
+        companyOkrLabel: 'Filter by Company OKR',
+        companyOkrAll: 'All Company OKRs',
         searchPlaceholder: 'Search projects...',
         includeArchived: 'Include archived',
       },
@@ -26089,6 +26091,7 @@ export const en = {
       },
       columns: {
         project: 'Project',
+        companyOkr: 'Company OKR',
         health: 'Health',
         schedule: 'Schedule',
         progress: 'Progress',
@@ -26278,6 +26281,8 @@ export const en = {
       budgetOpenTimeBtn: 'Open Time & Budget',
       budgetUnsetHint: 'No budget or retainer configured yet.',
       goalsHeading: 'Aligned goals',
+      companyOkrHeading: 'Linked Company OKR',
+      companyOkrEditBtn: 'Change OKR',
       meetingsHeading: 'Linked meetings',
       linksHeading: 'Integrations',
       actionsHeading: 'Quick actions',
@@ -29930,6 +29935,19 @@ export const en = {
           forbidden: 'Viewers cannot invoke AI insights. Read-only analytics and CSV export remain available.',
         },
       },
+    },
+    hrOkr: {
+      sectionTitle: 'Company OKR (HR)',
+      sectionHint: 'Link this project directly to a company Objective or Key Result.',
+      objectiveLabel: 'Company OKR Objective',
+      objectiveNone: 'No Company OKR',
+      krLabel: 'Key Result (KR)',
+      krNone: 'Link at Objective level',
+      restrictedBadge: 'Company OKR (restricted access)',
+      hrOffHint: 'HR module is turned off; you can keep this link or unlink it cleanly.',
+      unlinkBtn: 'Unlink',
+      filterLabel: 'Filter by Company OKR',
+      filterAll: 'All Company OKRs',
     },
     goals: {
       toggleLabel: 'Goals',
@@ -40604,6 +40622,9 @@ export const en = {
       settings: {
         get: 'Read organization Projects Goals toggle setting',
         goals_toggle: 'Enable or disable Projects Goals for the organization',
+      },
+      okr: {
+        linked_projects: 'List caller-visible projects linked directly or via goals to Company OKRs',
       },
       task: {
         add: 'Add an existing task to a project',
