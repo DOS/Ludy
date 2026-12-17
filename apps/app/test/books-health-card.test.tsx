@@ -9,7 +9,7 @@ import type { FinanceBooksHealthResult } from '@ludy/kernel-contract';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
 const capturedLinks = vi.hoisted(
-  () => [] as Array<{ to: string; params?: Record<string, unknown>; search?: Record<string, unknown>; className?: string }>,
+  () => [] as Array<{ to: string; params?: Record<string, unknown> | undefined; search?: Record<string, unknown> | undefined; className?: string | undefined }>,
 );
 
 vi.mock('@tanstack/react-router', () => ({
