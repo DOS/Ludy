@@ -29,6 +29,7 @@ import { HomeCustomizePanel } from '../components/home-customize-panel.tsx';
 import { HomeVyBar } from '../components/home-vy-bar.tsx';
 import { MoneyTiles } from '../components/money-tiles.tsx';
 import { OrgNotesPanel } from '../components/notes-panel.tsx';
+import { OverviewOkrCard } from '../components/projects/overview-okr-card.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
 import { HomeStockExpiryCard } from '../components/stock-lots.tsx';
 import { SinceYesterday, useSinceYesterday } from '../components/since-yesterday.tsx';
@@ -785,6 +786,9 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
       {/* Concise lot expiry warning strip on Home when expired or expiring-soon lots exist (#7042; hidden when 0). */}
       <HomeStockExpiryCard slug={slug} legalEntityId={entity.legalEntityId} enabled={financeOn && entity.ready && bootstrapSettled} />
+
+      {/* OKR & weekly check-in nudge card when Projects OKRs are enabled and active goals exist (#9478; hidden otherwise). */}
+      <OverviewOkrCard slug={slug} bootstrapSettled={bootstrapSettled} />
 
       {/* Row 3: Role x Enabled-App modular summary blocks in persisted order (#4928). */}
       {awaitingServerLayout ? (

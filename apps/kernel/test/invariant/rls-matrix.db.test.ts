@@ -216,6 +216,9 @@ const PENDING_TABLES = new Set<string>([
   // #8340 (Wave 17D Slice 2): ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark graduated to active RLS checks.
   // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
+  // #9476 (Wave 24 Slice 1, Step 0; Refs #9475): org-wide project meta field definitions and per-project typed values. Land before their tables.
+  'ludy_projects.project_meta_field',
+  'ludy_projects.project_meta_field_value',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -444,6 +447,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_meta_field', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_meta_field_value', () => 'false'], // Projects Wave 24 Slice 1 (#9476 / #9475); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
@@ -825,6 +830,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
+  'ludy_projects.project_meta_field',
+  'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
   'ludy_projects.project_saved_view',
   'ludy_projects.project_task_field_value',
@@ -838,12 +845,17 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_custom_field',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_issue_template',
+  'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose shared rows are readable across project members, while UPDATE/DELETE are owned by user_id (or org owner/admin).
 const USER_OWNED_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_comms_read',
   'ludy_projects.project_saved_view',
+]);
+// Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
+const ORG_ADMIN_WRITE_TABLES = new Set<string>([
+  'ludy_projects.project_meta_field',
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
@@ -857,6 +869,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_meta_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_meta_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1379,6 +1393,15 @@ const projectsCustomFieldRow = (o: { id: string }, projectId: string) => ({
   show_on_card: 'false',
   show_in_portal: 'false',
   position: 0,
+});
+const projectsMetaFieldRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  key: `pmf_${tag()}`,
+  label: `RLS meta field ${tag()}`,
+  field_type: 'text',
+  position: 0,
+  created_by: o.owner,
 });
 const projectsAutomationRuleRow = (o: { id: string; owner: string }, projectId: string) => ({
   org_id: o.id,
@@ -8121,6 +8144,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Wave 24 Slice 1 (#9476, Refs #9475): org-wide project metadata field definitions (owner/admin write, user/system read); lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_meta_field': {
+    update: { set: 'position = position', blindSet: 'position = 1' },
+    make: (o) => ({ row: projectsMetaFieldRow(o) }),
+  },
+  // Wave 24 Slice 1 (#9476, Refs #9475): per-project typed metadata field values under #2604 project_visibility + project_owner_write_allowed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_meta_field_value': {
+    update: { set: 'value_text = value_text', blindSet: "value_text = 'RLS matrix value'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const field = projectsMetaFieldRow(o);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_meta_field', values: field },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          field_id: field.id,
+          value_text: 'RLS matrix value',
+        },
+      };
+    },
+  },
   // Projects Software Core Slice 1 (#6290 / #6338 Step 0 / #6339, ADR-0064): per-project deliverable milestone; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_milestone': {
     update: { set: 'description = description', blindSet: "description = 'RLS matrix milestone'" },
@@ -9671,9 +9720,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
   // Plain people of org A with no branch scope and no assigned role: an admin, a member and a viewer. The ludy_hr tables are owner and admin only, so only the admin
   // reaches them (the check below, #2715).
   let adminPerson: Actor;
+  let adminPersonUser = '';
   let plainMember: Actor;
   let plainMemberUser = '';
   let viewerPerson: Actor;
+  let viewerPersonUser = '';
   let invitedProjectMember: Actor;
   let invitedProjectMemberUser = '';
   // privileges[table][role] = the table privileges the role holds.
@@ -10062,12 +10113,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         },
       };
     };
-    const person = async (role: 'admin' | 'member' | 'viewer', label: string): Promise<Actor> => (await personWithId(role, label)).actor;
-    adminPerson = await person('admin', 'an admin');
+    const adminActor = await personWithId('admin', 'an admin');
+    adminPerson = adminActor.actor;
+    adminPersonUser = adminActor.userId;
     const plain = await personWithId('member', 'a plain member (no assigned role, no branch scope)');
     plainMember = plain.actor;
     plainMemberUser = plain.userId;
-    viewerPerson = await person('viewer', 'a viewer');
+    const viewer = await personWithId('viewer', 'a viewer');
+    viewerPerson = viewer.actor;
+    viewerPersonUser = viewer.userId;
     const invited = await personWithId('member', 'a plain member invited to a private project');
     invitedProjectMember = invited.actor;
     invitedProjectMemberUser = invited.userId;
@@ -11526,93 +11580,45 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
 
           const factory = factoryFor(table);
           const orgBuilt = factory.make(orgs.A);
-          const asPrivate = (built: Built, ownerUserId?: string) => {
-            const setup = [...(built.setup ?? [])];
-            expect(setup[0]?.table, `${table} factory setup[0] must be ludy_projects.project`).toBe('ludy_projects.project');
-            setup[0] = {
-              ...setup[0]!,
-              values: {
-                ...setup[0]!.values,
-                visibility: 'private',
-                ...(ownerUserId ? { owner_user_id: ownerUserId } : {}),
-              },
-            };
-            return { projectId: String(setup[0]!.values.id), setup, rowId: String(built.row.id), row: built.row };
-          };
-          const priv = asPrivate(factory.make(orgs.A));
-          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table)
-            ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser)
-            : USER_OWNED_WRITE_TABLES.has(table)
-              ? (() => {
-                  const built = factory.make(orgs.A);
-                  return asPrivate({ ...built, row: { ...built.row, user_id: invitedProjectMemberUser } });
-                })()
-              : undefined;
-          const otherPriv = asPrivate(factory.make(orgs.A));
-          const writePriv = ownedPriv ?? priv;
           const probeBuilt = factory.make(orgs.A);
           const orgSetup = orgBuilt.setup ?? [];
-          const extraLabelFor = (projectId: string) =>
-            table === 'ludy_projects.project_task_label' ? projectsLabelRow(orgs.A, projectId) : undefined;
-          const extraFieldFor = (projectId: string) =>
-            table === 'ludy_projects.project_task_field_value' ? projectsCustomFieldRow(orgs.A, projectId) : undefined;
-          const extraGoalFor = () => (table === 'ludy_projects.project_goal_link' ? projectsGoalRow(orgs.A) : undefined);
-          const extraThreadFor = (target: typeof priv | undefined) => {
-            if (!target || table !== 'ludy_projects.project_comms_read') return undefined;
-            const channelRow = target.setup.find((r) => r.table === 'ludy_projects.project_comms_channel');
-            return channelRow ? projectsCommsThreadRow(orgs.A, target.projectId, String(channelRow.values.id)) : undefined;
-          };
-          const extraPrivLabel = extraLabelFor(priv.projectId);
-          const extraOtherPrivLabel = extraLabelFor(otherPriv.projectId);
-          const extraPrivField = extraFieldFor(priv.projectId);
-          const extraOtherPrivField = extraFieldFor(otherPriv.projectId);
-          const extraWriteGoal = extraGoalFor();
-          const extraOtherGoal = extraGoalFor();
-          const extraPrivThread = extraThreadFor(priv);
-          const extraOwnedPrivThread = extraThreadFor(ownedPriv);
-          const extraOtherPrivThread = extraThreadFor(otherPriv);
-          const privMemberRow: Row = {
-            table: 'ludy_projects.project_member',
-            values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
-          };
-          const ownedPrivMemberRows: Row[] = ownedPriv
-            ? USER_OWNED_WRITE_TABLES.has(table)
-              ? [
-                  ownedPriv.setup[0]!,
-                  {
-                    table: 'ludy_projects.project_member',
-                    values: { org_id: orgs.A.id, id: randomUUID(), project_id: ownedPriv.projectId, user_id: invitedProjectMemberUser },
-                  },
-                  ...ownedPriv.setup.slice(1),
-                  ...(extraOwnedPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraOwnedPrivThread }] : []),
-                  { table, values: ownedPriv.row },
-                ]
-              : [...ownedPriv.setup, { table, values: ownedPriv.row }]
-            : [];
           const probeSetup = probeBuilt.setup ?? [];
           const orgRowId = String(orgBuilt.row.id);
-          const seededRows: Row[] = [
-            ...orgSetup,
-            { table, values: orgBuilt.row },
-            ...priv.setup.slice(0, 1),
-            privMemberRow,
-            ...priv.setup.slice(1),
-            ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
-            ...(extraPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraPrivField }] : []),
-            ...(extraPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraPrivThread }] : []),
-            { table, values: priv.row },
-            ...ownedPrivMemberRows,
-            ...(extraWriteGoal ? [{ table: 'ludy_projects.project_goal', values: extraWriteGoal }] : []),
-            ...otherPriv.setup,
-            ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
-            ...(extraOtherPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraOtherPrivField }] : []),
-            ...(extraOtherGoal ? [{ table: 'ludy_projects.project_goal', values: extraOtherGoal }] : []),
-            ...(extraOtherPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraOtherPrivThread }] : []),
-            { table, values: otherPriv.row },
-            ...probeSetup,
-          ];
-          const nextPrivRow = (
-            target: typeof priv,
+          const systemActor = actors.find((a) => a.system);
+          expect(systemActor, 'system actor in actors').toBeTruthy();
+          const appCols = columnsToUpdate(table, 'ludy_app');
+          const requiredAppOps = USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.get(table);
+          expect(requiredAppOps, `${table} must declare required ludy_app operations`).toBeDefined();
+          for (const op of requiredAppOps!) {
+            const held =
+              op === 'UPDATE' && USER_OWNED_WRITE_TABLES.has(table)
+                ? can(table, 'ludy_app', op) || appCols.length > 0
+                : can(table, 'ludy_app', op);
+            expect(held, `ludy_app must hold ${op} on ${table}`).toBe(true);
+          }
+          if (requiredAppOps!.includes('UPDATE')) {
+            expect(appCols.length, `ludy_app must have updatable columns on ${table}`).toBeGreaterThan(0);
+          }
+          const appBlind = appCols.length > 0 ? blindUpdateFor(table, appCols, factory.update?.blindSet) : undefined;
+          const appSet =
+            appCols.length > 0
+              ? appCols.includes('org_id')
+                ? 'org_id = org_id'
+                : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`)
+              : undefined;
+
+          const readIds = async (actor: Actor, targetIds: readonly string[], label: string) =>
+            expectRows(
+              await probe(actor, (c) =>
+                c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
+              ),
+              label,
+            )
+              .rows.map((r) => r.org)
+              .sort();
+
+          const freshRowValues = (
+            baseRow: Values,
             actorUserId: string,
             extra?: {
               labelId?: string | undefined;
@@ -11623,214 +11629,34 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           ): Values => {
             const nextId = randomUUID();
             return {
-              ...target.row,
+              ...baseRow,
               id: nextId,
-              ...('name' in target.row ? { name: `RLS priv ${tag()}` } : {}),
-              ...('key' in target.row ? { key: `cf_${tag()}` } : {}),
-              ...('slug' in target.row ? { slug: `ch-${tag()}` } : {}),
-              ...('user_id' in target.row ? { user_id: actorUserId } : {}),
-              ...('author_user_id' in target.row ? { author_user_id: actorUserId } : {}),
-              ...('created_by' in target.row ? { created_by: actorUserId } : {}),
-              ...('uploaded_by' in target.row ? { uploaded_by: actorUserId } : {}),
-              ...('storage_key' in target.row ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
+              ...('name' in baseRow ? { name: `RLS priv ${tag()}` } : {}),
+              ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
+              ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
+              ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
+              ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),
+              ...('created_by' in baseRow ? { created_by: actorUserId } : {}),
+              ...('uploaded_by' in baseRow ? { uploaded_by: actorUserId } : {}),
+              ...('storage_key' in baseRow ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
               ...(extra?.goalId ? { goal_id: extra.goalId } : {}),
               ...(extra?.threadId ? { thread_id: extra.threadId } : {}),
             };
           };
-          const systemActor = actors.find((a) => a.system);
-          expect(systemActor, 'system actor in actors').toBeTruthy();
-          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor(`RLS matrix ${table} org-agent guard`);
-          await adminTx([...seededRows, ...agentSetupRows]);
-          try {
-            const privateIds = [priv.rowId, otherPriv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
-            const targetIds = [orgRowId, ...privateIds];
-            const readIds = async (actor: Actor, label: string) =>
-              expectRows(
-                await probe(actor, (c) =>
-                  c.query(`SELECT id::text AS org FROM ${table} WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgs.A.id, targetIds]),
-                ),
-                label,
-              )
-                .rows.map((r) => r.org)
-                .sort();
 
-            const expectedAll = [...targetIds].sort();
-            const expectedInvited = [orgRowId, priv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
-            expect(await readIds(member, `owner reading ${table}`), `owner reads org and all private rows of ${table}`).toEqual(expectedAll);
-            expect(await readIds(systemActor!, `system reading ${table}`), `system reads org and all private rows of ${table}`).toEqual(expectedAll);
-            expect(
-              await readIds(invitedProjectMember, `invited member reading ${table}`),
-              `invited plain member reads org-visible and invited/owned private project rows of ${table} (hiding other private project row)`,
-            ).toEqual(expectedInvited);
-            expect(
-              await readIds(plainMember, `plain member reading ${table}`),
-              `uninvited plain member reads only org-visible row of ${table} (hiding all private project rows)`,
-            ).toEqual([orgRowId]);
-
-            const appCols = columnsToUpdate(table, 'ludy_app');
-            const requiredAppOps = USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS.get(table);
-            expect(requiredAppOps, `${table} must declare required ludy_app operations`).toBeDefined();
-            for (const op of requiredAppOps!) {
-              const held =
-                op === 'UPDATE' && USER_OWNED_WRITE_TABLES.has(table)
-                  ? can(table, 'ludy_app', op) || appCols.length > 0
-                  : can(table, 'ludy_app', op);
-              expect(held, `ludy_app must hold ${op} on ${table}`).toBe(true);
-            }
-
-            const writeExtra = {
-              labelId: ownedPriv ? undefined : extraPrivLabel?.id,
-              fieldId: ownedPriv ? undefined : extraPrivField?.id,
-              goalId: extraWriteGoal?.id,
-              threadId: ownedPriv ? extraOwnedPrivThread?.id : extraPrivThread?.id,
-            };
-            const deniedPlainInsert = insertSql({ table, values: nextPrivRow(writePriv, plainMemberUser, writeExtra) });
-            expectDenied(
-              await probe(plainMember, (c) => c.query(deniedPlainInsert.text, deniedPlainInsert.values)),
-              RLS_DENIED,
-              `uninvited plain member inserting into private project on ${table}`,
-            );
-            const deniedOtherInsert = insertSql({
-              table,
-              values: nextPrivRow(otherPriv, invitedProjectMemberUser, {
-                labelId: extraOtherPrivLabel?.id,
-                fieldId: extraOtherPrivField?.id,
-                goalId: extraOtherGoal?.id,
-                threadId: extraOtherPrivThread?.id,
-              }),
-            });
-            expectDenied(
-              await probe(invitedProjectMember, (c) => c.query(deniedOtherInsert.text, deniedOtherInsert.values)),
-              RLS_DENIED,
-              `invited plain member inserting into uninvited private project on ${table}`,
-            );
-            if (USER_OWNED_WRITE_TABLES.has(table)) {
-              const spoofedInsert = insertSql({
-                table,
-                values: { ...nextPrivRow(priv, invitedProjectMemberUser, { ...writeExtra, threadId: extraPrivThread?.id }), user_id: orgs.A.owner },
-              });
-              expectDenied(
-                await probe(invitedProjectMember, (c) => c.query(spoofedInsert.text, spoofedInsert.values)),
-                RLS_DENIED,
-                `invited plain member spoofing another user_id when inserting into ${table}`,
-              );
-            }
-            const allowedPrivInsert = insertSql({ table, values: nextPrivRow(writePriv, invitedProjectMemberUser, writeExtra) });
-            expect(
-              await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
-              `authorized project writer inserting into private project on ${table}`,
-            ).toMatchObject({ ok: true, rowCount: 1 });
-
-            if (requiredAppOps!.includes('UPDATE')) {
-              expect(appCols.length, `ludy_app must have updatable columns on ${table}`).toBeGreaterThan(0);
-            }
-            if (appCols.length > 0) {
-              const appBlind = blindUpdateFor(table, appCols, factory.update?.blindSet);
-              expect(
-                await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, privateIds),
-                `uninvited plain member blind-updating ${table} without WHERE leaves all private project rows untouched`,
-              ).toEqual(privateIds);
-              expect(
-                await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [writePriv.rowId, otherPriv.rowId]),
-                `authorized project writer blind-updating ${table} without WHERE updates permitted private row and leaves other private project untouched`,
-              ).toEqual([otherPriv.rowId]);
-              const appSet = appCols.includes('org_id') ? 'org_id = org_id' : (factory.update?.set ?? `"${appCols[0]}" = "${appCols[0]}"`);
-              expect(
-                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
-                `uninvited plain member updating private project row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 0 });
-              expect(
-                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
-                `authorized project writer updating permitted private project row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 1 });
-              expect(
-                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
-                `invited plain member updating uninvited private project row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 0 });
-              if (USER_OWNED_WRITE_TABLES.has(table)) {
-                expect(
-                  await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, [orgRowId, ...privateIds]),
-                  `plain member blind-updating ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
-                ).toEqual([orgRowId, ...privateIds].sort());
-                expect(
-                  await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
-                  `invited plain member blind-updating ${table} without WHERE updates only own row and leaves other owners' shared rows untouched`,
-                ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
-                expect(
-                  await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
-                  `plain member updating another owner's org-visible shared row on ${table}`,
-                ).toMatchObject({ ok: true, rowCount: 0 });
-                expect(
-                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
-                  `invited plain member updating another owner's org-visible shared row on ${table}`,
-                ).toMatchObject({ ok: true, rowCount: 0 });
-                expect(
-                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
-                  `invited plain member updating another owner's invited private shared row on ${table}`,
-                ).toMatchObject({ ok: true, rowCount: 0 });
-              }
-            } else {
-              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
-              expectDenied(
-                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
-                PRIVILEGE_DENIED,
-                `ludy_app updating ${table} when UPDATE is revoked`,
-              );
-            }
-
-            expect(
-              await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], privateIds),
-              `uninvited plain member blind-deleting ${table} without WHERE leaves all private project rows untouched`,
-            ).toEqual(privateIds);
-            expect(
-              await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, otherPriv.rowId]),
-              `authorized project writer blind-deleting ${table} without WHERE deletes permitted private row and leaves other private project untouched`,
-            ).toEqual([otherPriv.rowId]);
-            if (USER_OWNED_WRITE_TABLES.has(table)) {
-              expect(
-                await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], [orgRowId, ...privateIds]),
-                `plain member blind-deleting ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
-              ).toEqual([orgRowId, ...privateIds].sort());
-              expect(
-                await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
-                `invited plain member blind-deleting ${table} without WHERE deletes only own row and leaves other owners' shared rows untouched`,
-              ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
-            }
-            expect(
-              await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
-              `uninvited plain member deleting private project row on ${table}`,
-            ).toMatchObject({ ok: true, rowCount: 0 });
-            expect(
-              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
-              `authorized project writer deleting permitted private project row on ${table}`,
-            ).toMatchObject({ ok: true, rowCount: 1 });
-            expect(
-              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
-              `invited plain member deleting uninvited private project row on ${table}`,
-            ).toMatchObject({ ok: true, rowCount: 0 });
-            if (USER_OWNED_WRITE_TABLES.has(table)) {
-              expect(
-                await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
-                `plain member deleting another owner's org-visible shared row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 0 });
-              expect(
-                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
-                `invited plain member deleting another owner's org-visible shared row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 0 });
-              expect(
-                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
-                `invited plain member deleting another owner's invited private shared row on ${table}`,
-              ).toMatchObject({ ok: true, rowCount: 0 });
-            }
-
+          const verifyOrgAgentGuards = async (orgAgentActor: Actor, targetIds: readonly string[]) => {
             const agentReadAll = expectRows(
               await probe(orgAgentActor, (c) => c.query(`SELECT id::text AS org FROM ${table}`)),
               `org-chart agent reading ${table}`,
             );
             expect(agentReadAll.rows, `org-chart agent reads 0 rows from ${table}`).toEqual([]);
-            expect(await readIds(orgAgentActor, `org-chart agent reading ${table} by id`), `org-chart agent reads 0 seeded rows of ${table}`).toEqual([]);
+            expect(
+              await readIds(orgAgentActor, targetIds, `org-chart agent reading ${table} by id`),
+              `org-chart agent reads 0 seeded rows of ${table}`,
+            ).toEqual([]);
 
             if (can(table, 'ludy_worker', 'INSERT')) {
               const q = insertSql({ table, values: probeBuilt.row });
@@ -11880,6 +11706,374 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 `org-chart agent deleting from ${table}`,
               );
             }
+          };
+
+          const { actor: orgAgentActor, setupRows: agentSetupRows } = makeOrgAgentActor(`RLS matrix ${table} org-agent guard`);
+          if (ORG_ADMIN_WRITE_TABLES.has(table)) {
+            const seededRows: Row[] = [...orgSetup, { table, values: orgBuilt.row }, ...probeSetup];
+            const targetIds = [orgRowId];
+            await adminTx([...seededRows, ...agentSetupRows]);
+            try {
+              for (const reader of [member, adminPerson, plainMember, viewerPerson, systemActor!]) {
+                expect(
+                  await readIds(reader, targetIds, `${reader.name} reading ${table}`),
+                  `${reader.name} reads org-scoped rows of ${table}`,
+                ).toEqual([orgRowId]);
+              }
+
+              for (const [deniedActor, deniedUserId, roleLabel] of [
+                [plainMember, plainMemberUser, 'plain member'],
+                [viewerPerson, viewerPersonUser, 'viewer'],
+              ] as const) {
+                const deniedInsert = insertSql({ table, values: freshRowValues(orgBuilt.row, deniedUserId) });
+                expectDenied(
+                  await probe(deniedActor, (c) => c.query(deniedInsert.text, deniedInsert.values)),
+                  RLS_DENIED,
+                  `${roleLabel} inserting into org-admin-only ${table}`,
+                );
+                if (appBlind && appSet) {
+                  expect(
+                    await blindUntouchedIds(deniedActor, table, appBlind.sql, appBlind.params, [orgRowId]),
+                    `${roleLabel} blind-updating ${table} without WHERE leaves org rows untouched`,
+                  ).toEqual([orgRowId]);
+                  expect(
+                    await probe(deniedActor, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                    `${roleLabel} updating ${table}`,
+                  ).toMatchObject({ ok: true, rowCount: 0 });
+                }
+                expect(
+                  await blindUntouchedIds(deniedActor, table, `DELETE FROM ${table}`, [], [orgRowId]),
+                  `${roleLabel} blind-deleting ${table} without WHERE leaves org rows untouched`,
+                ).toEqual([orgRowId]);
+                expect(
+                  await probe(deniedActor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `${roleLabel} deleting from ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+              }
+
+              for (const [allowedActor, allowedUserId, roleLabel] of [
+                [member, orgs.A.owner, 'org owner'],
+                [adminPerson, adminPersonUser, 'org admin'],
+              ] as const) {
+                const allowedInsert = insertSql({ table, values: freshRowValues(orgBuilt.row, allowedUserId) });
+                expect(
+                  await probe(allowedActor, (c) => c.query(allowedInsert.text, allowedInsert.values)),
+                  `${roleLabel} inserting into ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 1 });
+                if (appBlind && appSet) {
+                  expect(
+                    await blindUntouchedIds(allowedActor, table, appBlind.sql, appBlind.params, [orgRowId]),
+                    `${roleLabel} blind-updating ${table} updates org row`,
+                  ).toEqual([]);
+                  expect(
+                    await probe(allowedActor, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                    `${roleLabel} updating ${table}`,
+                  ).toMatchObject({ ok: true, rowCount: 1 });
+                }
+                expect(
+                  await blindUntouchedIds(allowedActor, table, `DELETE FROM ${table}`, [], [orgRowId]),
+                  `${roleLabel} blind-deleting ${table} deletes org row`,
+                ).toEqual([]);
+                expect(
+                  await probe(allowedActor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `${roleLabel} deleting from ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 1 });
+              }
+
+              await verifyOrgAgentGuards(orgAgentActor, targetIds);
+            } finally {
+              await replicaDeleteRows([...seededRows, ...agentSetupRows], `${table} org-admin org-agent guard`);
+            }
+            return;
+          }
+
+          const asPrivate = (built: Built, ownerUserId?: string) => {
+            const setup = [...(built.setup ?? [])];
+            expect(setup[0]?.table, `${table} factory setup[0] must be ludy_projects.project`).toBe('ludy_projects.project');
+            setup[0] = {
+              ...setup[0]!,
+              values: {
+                ...setup[0]!.values,
+                visibility: 'private',
+                ...(ownerUserId ? { owner_user_id: ownerUserId } : {}),
+              },
+            };
+            return { projectId: String(setup[0]!.values.id), setup, rowId: String(built.row.id), row: built.row };
+          };
+          const priv = asPrivate(factory.make(orgs.A));
+          const ownedPriv = PROJECT_OWNER_WRITE_TABLES.has(table)
+            ? asPrivate(factory.make(orgs.A), invitedProjectMemberUser)
+            : USER_OWNED_WRITE_TABLES.has(table)
+              ? (() => {
+                  const built = factory.make(orgs.A);
+                  return asPrivate({ ...built, row: { ...built.row, user_id: invitedProjectMemberUser } });
+                })()
+              : undefined;
+          const otherPriv = asPrivate(factory.make(orgs.A));
+          const writePriv = ownedPriv ?? priv;
+          const extraLabelFor = (projectId: string) =>
+            table === 'ludy_projects.project_task_label' ? projectsLabelRow(orgs.A, projectId) : undefined;
+          const extraFieldFor = (projectId: string) =>
+            table === 'ludy_projects.project_task_field_value' ? projectsCustomFieldRow(orgs.A, projectId) : undefined;
+          const extraGoalFor = () => (table === 'ludy_projects.project_goal_link' ? projectsGoalRow(orgs.A) : undefined);
+          const extraMetaFieldFor = () => (table === 'ludy_projects.project_meta_field_value' ? projectsMetaFieldRow(orgs.A) : undefined);
+          const extraThreadFor = (target: typeof priv | undefined) => {
+            if (!target || table !== 'ludy_projects.project_comms_read') return undefined;
+            const channelRow = target.setup.find((r) => r.table === 'ludy_projects.project_comms_channel');
+            return channelRow ? projectsCommsThreadRow(orgs.A, target.projectId, String(channelRow.values.id)) : undefined;
+          };
+          const extraPrivLabel = extraLabelFor(priv.projectId);
+          const extraOtherPrivLabel = extraLabelFor(otherPriv.projectId);
+          const extraPrivField = extraFieldFor(priv.projectId);
+          const extraOtherPrivField = extraFieldFor(otherPriv.projectId);
+          const extraPrivGoal = PROJECT_OWNER_WRITE_TABLES.has(table) ? extraGoalFor() : undefined;
+          const extraWriteGoal = extraGoalFor();
+          const extraOtherGoal = extraGoalFor();
+          const extraPrivMetaField = PROJECT_OWNER_WRITE_TABLES.has(table) ? extraMetaFieldFor() : undefined;
+          const extraWriteMetaField = extraMetaFieldFor();
+          const extraOtherMetaField = extraMetaFieldFor();
+          const extraPrivThread = extraThreadFor(priv);
+          const extraOwnedPrivThread = extraThreadFor(ownedPriv);
+          const extraOtherPrivThread = extraThreadFor(otherPriv);
+          const privMemberRow: Row = {
+            table: 'ludy_projects.project_member',
+            values: { org_id: orgs.A.id, id: randomUUID(), project_id: priv.projectId, user_id: invitedProjectMemberUser },
+          };
+          const ownedPrivMemberRows: Row[] = ownedPriv
+            ? USER_OWNED_WRITE_TABLES.has(table)
+              ? [
+                  ownedPriv.setup[0]!,
+                  {
+                    table: 'ludy_projects.project_member',
+                    values: { org_id: orgs.A.id, id: randomUUID(), project_id: ownedPriv.projectId, user_id: invitedProjectMemberUser },
+                  },
+                  ...ownedPriv.setup.slice(1),
+                  ...(extraOwnedPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraOwnedPrivThread }] : []),
+                  { table, values: ownedPriv.row },
+                ]
+              : [...ownedPriv.setup, { table, values: ownedPriv.row }]
+            : [];
+          const seededRows: Row[] = [
+            ...orgSetup,
+            { table, values: orgBuilt.row },
+            ...priv.setup.slice(0, 1),
+            privMemberRow,
+            ...priv.setup.slice(1),
+            ...(extraPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraPrivLabel }] : []),
+            ...(extraPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraPrivField }] : []),
+            ...(extraPrivGoal ? [{ table: 'ludy_projects.project_goal', values: extraPrivGoal }] : []),
+            ...(extraPrivMetaField ? [{ table: 'ludy_projects.project_meta_field', values: extraPrivMetaField }] : []),
+            ...(extraPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraPrivThread }] : []),
+            { table, values: priv.row },
+            ...ownedPrivMemberRows,
+            ...(extraWriteGoal ? [{ table: 'ludy_projects.project_goal', values: extraWriteGoal }] : []),
+            ...(extraWriteMetaField ? [{ table: 'ludy_projects.project_meta_field', values: extraWriteMetaField }] : []),
+            ...otherPriv.setup,
+            ...(extraOtherPrivLabel ? [{ table: 'ludy_projects.project_label', values: extraOtherPrivLabel }] : []),
+            ...(extraOtherPrivField ? [{ table: 'ludy_projects.project_custom_field', values: extraOtherPrivField }] : []),
+            ...(extraOtherGoal ? [{ table: 'ludy_projects.project_goal', values: extraOtherGoal }] : []),
+            ...(extraOtherMetaField ? [{ table: 'ludy_projects.project_meta_field', values: extraOtherMetaField }] : []),
+            ...(extraOtherPrivThread ? [{ table: 'ludy_projects.project_comms_thread', values: extraOtherPrivThread }] : []),
+            { table, values: otherPriv.row },
+            ...probeSetup,
+          ];
+          await adminTx([...seededRows, ...agentSetupRows]);
+          try {
+            const privateIds = [priv.rowId, otherPriv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            const targetIds = [orgRowId, ...privateIds];
+
+            const expectedAll = [...targetIds].sort();
+            const expectedInvited = [orgRowId, priv.rowId, ...(ownedPriv ? [ownedPriv.rowId] : [])].sort();
+            expect(await readIds(member, targetIds, `owner reading ${table}`), `owner reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(await readIds(systemActor!, targetIds, `system reading ${table}`), `system reads org and all private rows of ${table}`).toEqual(expectedAll);
+            expect(
+              await readIds(invitedProjectMember, targetIds, `invited member reading ${table}`),
+              `invited plain member reads org-visible and invited/owned private project rows of ${table} (hiding other private project row)`,
+            ).toEqual(expectedInvited);
+            expect(
+              await readIds(plainMember, targetIds, `plain member reading ${table}`),
+              `uninvited plain member reads only org-visible row of ${table} (hiding all private project rows)`,
+            ).toEqual([orgRowId]);
+
+            const writeExtra = {
+              labelId: ownedPriv ? undefined : extraPrivLabel?.id,
+              fieldId: ownedPriv ? extraWriteMetaField?.id : extraPrivField?.id,
+              goalId: extraWriteGoal?.id,
+              threadId: ownedPriv ? extraOwnedPrivThread?.id : extraPrivThread?.id,
+            };
+            const deniedPlainInsert = insertSql({ table, values: freshRowValues(writePriv.row, plainMemberUser, writeExtra) });
+            expectDenied(
+              await probe(plainMember, (c) => c.query(deniedPlainInsert.text, deniedPlainInsert.values)),
+              RLS_DENIED,
+              `uninvited plain member inserting into private project on ${table}`,
+            );
+            const deniedOtherInsert = insertSql({
+              table,
+              values: freshRowValues(otherPriv.row, invitedProjectMemberUser, {
+                labelId: extraOtherPrivLabel?.id,
+                fieldId: extraOtherMetaField?.id ?? extraOtherPrivField?.id,
+                goalId: extraOtherGoal?.id,
+                threadId: extraOtherPrivThread?.id,
+              }),
+            });
+            expectDenied(
+              await probe(invitedProjectMember, (c) => c.query(deniedOtherInsert.text, deniedOtherInsert.values)),
+              RLS_DENIED,
+              `invited plain member inserting into uninvited private project on ${table}`,
+            );
+            if (PROJECT_OWNER_WRITE_TABLES.has(table)) {
+              const deniedOwnerPrivInsert = insertSql({
+                table,
+                values: freshRowValues(priv.row, invitedProjectMemberUser, {
+                  labelId: extraPrivLabel?.id,
+                  fieldId: extraPrivMetaField?.id ?? extraPrivField?.id,
+                  goalId: extraPrivGoal?.id,
+                  threadId: extraPrivThread?.id,
+                }),
+              });
+              expectDenied(
+                await probe(invitedProjectMember, (c) => c.query(deniedOwnerPrivInsert.text, deniedOwnerPrivInsert.values)),
+                RLS_DENIED,
+                `invited non-owner plain member inserting into private project on ${table}`,
+              );
+            }
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              const spoofedInsert = insertSql({
+                table,
+                values: { ...freshRowValues(priv.row, invitedProjectMemberUser, { ...writeExtra, threadId: extraPrivThread?.id }), user_id: orgs.A.owner },
+              });
+              expectDenied(
+                await probe(invitedProjectMember, (c) => c.query(spoofedInsert.text, spoofedInsert.values)),
+                RLS_DENIED,
+                `invited plain member spoofing another user_id when inserting into ${table}`,
+              );
+            }
+            const allowedPrivInsert = insertSql({ table, values: freshRowValues(writePriv.row, invitedProjectMemberUser, writeExtra) });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(allowedPrivInsert.text, allowedPrivInsert.values)),
+              `authorized project writer inserting into private project on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+
+            if (appBlind && appSet) {
+              expect(
+                await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, privateIds),
+                `uninvited plain member blind-updating ${table} without WHERE leaves all private project rows untouched`,
+              ).toEqual(privateIds);
+              if (PROJECT_OWNER_WRITE_TABLES.has(table)) {
+                expect(
+                  await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                  `project owner blind-updating ${table} without WHERE updates owned private row and leaves invited non-owner and uninvited private projects untouched`,
+                ).toEqual([priv.rowId, otherPriv.rowId].sort());
+                expect(
+                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                  `invited non-owner plain member updating private project row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+              } else {
+                expect(
+                  await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [writePriv.rowId, otherPriv.rowId]),
+                  `authorized project writer blind-updating ${table} without WHERE updates permitted private row and leaves other private project untouched`,
+                ).toEqual([otherPriv.rowId]);
+              }
+              expect(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `uninvited plain member updating private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+                `authorized project writer updating permitted private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 1 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+                `invited plain member updating uninvited private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              if (USER_OWNED_WRITE_TABLES.has(table)) {
+                expect(
+                  await blindUntouchedIds(plainMember, table, appBlind.sql, appBlind.params, [orgRowId, ...privateIds]),
+                  `plain member blind-updating ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
+                ).toEqual([orgRowId, ...privateIds].sort());
+                expect(
+                  await blindUntouchedIds(invitedProjectMember, table, appBlind.sql, appBlind.params, [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                  `invited plain member blind-updating ${table} without WHERE updates only own row and leaves other owners' shared rows untouched`,
+                ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
+                expect(
+                  await probe(plainMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `plain member updating another owner's org-visible shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+                expect(
+                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                  `invited plain member updating another owner's org-visible shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+                expect(
+                  await probe(invitedProjectMember, (c) => c.query(`UPDATE ${table} SET ${appSet} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                  `invited plain member updating another owner's invited private shared row on ${table}`,
+                ).toMatchObject({ ok: true, rowCount: 0 });
+              }
+            } else {
+              expect(can(table, 'ludy_app', 'UPDATE'), `ludy_app must not hold table UPDATE on ${table} without updatable columns`).toBe(false);
+              expectDenied(
+                await probe(plainMember, (c) => c.query(`UPDATE ${table} SET org_id = $1`, [orgs.A.id])),
+                PRIVILEGE_DENIED,
+                `ludy_app updating ${table} when UPDATE is revoked`,
+              );
+            }
+
+            expect(
+              await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], privateIds),
+              `uninvited plain member blind-deleting ${table} without WHERE leaves all private project rows untouched`,
+            ).toEqual(privateIds);
+            if (PROJECT_OWNER_WRITE_TABLES.has(table)) {
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                `project owner blind-deleting ${table} without WHERE deletes owned private row and leaves invited non-owner and uninvited private projects untouched`,
+              ).toEqual([priv.rowId, otherPriv.rowId].sort());
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                `invited non-owner plain member deleting private project row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+            } else {
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [writePriv.rowId, otherPriv.rowId]),
+                `authorized project writer blind-deleting ${table} without WHERE deletes permitted private row and leaves other private project untouched`,
+              ).toEqual([otherPriv.rowId]);
+            }
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              expect(
+                await blindUntouchedIds(plainMember, table, `DELETE FROM ${table}`, [], [orgRowId, ...privateIds]),
+                `plain member blind-deleting ${table} without WHERE leaves another owner's org-visible and private rows untouched`,
+              ).toEqual([orgRowId, ...privateIds].sort());
+              expect(
+                await blindUntouchedIds(invitedProjectMember, table, `DELETE FROM ${table}`, [], [orgRowId, writePriv.rowId, priv.rowId, otherPriv.rowId]),
+                `invited plain member blind-deleting ${table} without WHERE deletes only own row and leaves other owners' shared rows untouched`,
+              ).toEqual([orgRowId, priv.rowId, otherPriv.rowId].sort());
+            }
+            expect(
+              await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `uninvited plain member deleting private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, writePriv.rowId])),
+              `authorized project writer deleting permitted private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 1 });
+            expect(
+              await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, otherPriv.rowId])),
+              `invited plain member deleting uninvited private project row on ${table}`,
+            ).toMatchObject({ ok: true, rowCount: 0 });
+            if (USER_OWNED_WRITE_TABLES.has(table)) {
+              expect(
+                await probe(plainMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                `plain member deleting another owner's org-visible shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, orgRowId])),
+                `invited plain member deleting another owner's org-visible shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+              expect(
+                await probe(invitedProjectMember, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, priv.rowId])),
+                `invited plain member deleting another owner's invited private shared row on ${table}`,
+              ).toMatchObject({ ok: true, rowCount: 0 });
+            }
+
+            await verifyOrgAgentGuards(orgAgentActor, targetIds);
           } finally {
             await replicaDeleteRows([...seededRows, ...agentSetupRows], `${table} org-agent guard`);
           }

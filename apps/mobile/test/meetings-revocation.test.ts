@@ -278,6 +278,8 @@ describe('mobile MeetingsListScreen access & Open Actions gating (#9217)', () =>
     const listSource = readFileSync(join(meetingsDir, 'MeetingsListScreen.tsx'), 'utf8');
     const openActionsSource = readFileSync(join(meetingsDir, 'OpenActionsView.tsx'), 'utf8');
     const detailSource = readFileSync(join(meetingsDir, 'MeetingDetailScreen.tsx'), 'utf8');
+    const askCardSource = readFileSync(join(meetingsDir, 'AskVyMeetingCard.tsx'), 'utf8');
+    const renameModalSource = readFileSync(join(meetingsDir, 'SpeakerRenameModal.tsx'), 'utf8');
     const cardSource = readFileSync(join(meetingsDir, 'MinutesLinkCard.tsx'), 'utf8');
     const modelSource = readFileSync(join(meetingsDir, 'model.ts'), 'utf8');
 
@@ -292,7 +294,7 @@ describe('mobile MeetingsListScreen access & Open Actions gating (#9217)', () =>
     expect(openActionsSource).toContain('onScopeRevoked?.(outcome.reason)');
     expect(detailSource).toContain('clearRevokedMeetingsQueries');
 
-    for (const src of [listSource, openActionsSource, detailSource, cardSource, modelSource]) {
+    for (const src of [listSource, openActionsSource, detailSource, askCardSource, renameModalSource, cardSource, modelSource]) {
       expect(src).not.toContain('@ludy/kernel-contract');
     }
   });
@@ -312,11 +314,15 @@ describe('mobile Meetings not-found React Query and snapshot eviction (#9329)', 
     const detail1Key = ['meetings', 'detail', SERVER, ORG_A, USER_1, MEETING_1] as const;
     const transcript1Key = ['meetings', 'transcript', SERVER, ORG_A, USER_1, MEETING_1] as const;
     const minutesLink1Key = ['meetings', 'minutes-link', SERVER, ORG_A, USER_1, MEETING_1] as const;
+    const speakerSuggestions1Key = ['meetings', 'speaker-suggestions', SERVER, ORG_A, USER_1, MEETING_1, 'run-1'] as const;
+    const speakerLinks1Key = ['meetings', 'speaker-links', SERVER, ORG_A, USER_1, MEETING_1] as const;
     const shorthandDetail1Key = ['meetings', 'detail', SERVER, ORG_A, MEETING_1] as const;
 
     const detail2Key = ['meetings', 'detail', SERVER, ORG_A, USER_1, MEETING_2] as const;
     const transcript2Key = ['meetings', 'transcript', SERVER, ORG_A, USER_1, MEETING_2] as const;
     const minutesLink2Key = ['meetings', 'minutes-link', SERVER, ORG_A, USER_1, MEETING_2] as const;
+    const speakerSuggestions2Key = ['meetings', 'speaker-suggestions', SERVER, ORG_A, USER_1, MEETING_2, 'run-2'] as const;
+    const speakerLinks2Key = ['meetings', 'speaker-links', SERVER, ORG_A, USER_1, MEETING_2] as const;
     const consentPolicyKey = ['meetings', 'consent-policy', SERVER, ORG_A] as const;
     const linkTargetsKey = ['meetings', 'link-targets', SERVER, ORG_A, USER_1] as const;
 
@@ -336,10 +342,14 @@ describe('mobile Meetings not-found React Query and snapshot eviction (#9329)', 
       detail1Key,
       transcript1Key,
       minutesLink1Key,
+      speakerSuggestions1Key,
+      speakerLinks1Key,
       shorthandDetail1Key,
       detail2Key,
       transcript2Key,
       minutesLink2Key,
+      speakerSuggestions2Key,
+      speakerLinks2Key,
       consentPolicyKey,
       linkTargetsKey,
       otherOrgListKey,
@@ -369,6 +379,8 @@ describe('mobile Meetings not-found React Query and snapshot eviction (#9329)', 
     expect(qc.getQueryData(prepKey)).toBeUndefined();
     expect(qc.getQueryData(transcript1Key)).toBeUndefined();
     expect(qc.getQueryData(minutesLink1Key)).toBeUndefined();
+    expect(qc.getQueryData(speakerSuggestions1Key)).toBeUndefined();
+    expect(qc.getQueryData(speakerLinks1Key)).toBeUndefined();
     expect(qc.getQueryData(shorthandDetail1Key)).toBeUndefined();
 
     // Failing query key, sibling meeting in same org, scope settings, and other orgs/servers remain intact.
@@ -376,6 +388,8 @@ describe('mobile Meetings not-found React Query and snapshot eviction (#9329)', 
     expect(qc.getQueryData(detail2Key)).toBeDefined();
     expect(qc.getQueryData(transcript2Key)).toBeDefined();
     expect(qc.getQueryData(minutesLink2Key)).toBeDefined();
+    expect(qc.getQueryData(speakerSuggestions2Key)).toBeDefined();
+    expect(qc.getQueryData(speakerLinks2Key)).toBeDefined();
     expect(qc.getQueryData(consentPolicyKey)).toBeDefined();
     expect(qc.getQueryData(linkTargetsKey)).toBeDefined();
     expect(qc.getQueryData(otherOrgListKey)).toBeDefined();

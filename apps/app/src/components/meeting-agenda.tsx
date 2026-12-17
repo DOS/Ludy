@@ -8,7 +8,16 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { joinServiceFromUrl, safeJoinUrl, type AgendaEvent } from '@ludy/kernel-contract';
+import {
+  AGENDA_PREP_ACTIONS_MAX,
+  AGENDA_PREP_DECISIONS_MAX,
+  joinServiceFromUrl,
+  safeJoinUrl,
+  vnDateOf,
+  type AgendaEvent,
+  type AgendaPrep,
+  type AgendaPrepItem,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
@@ -36,6 +45,7 @@ function localDayOf(iso: string): string {
 
 const refreshAgenda = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.agenda.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.agenda.prep.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.today.key() });
 };
 
@@ -224,6 +234,150 @@ export function TodayAgenda({ slug, showUnconfiguredHint = false }: { slug: stri
   );
 }
 
+function safeRouteId(id: string): boolean {
+  const trimmed = id.trim();
+  return trimmed !== '' && !/[/?#\\]/.test(trimmed) && trimmed !== '.' && trimmed !== '..';
+}
+
+function formatPrepDate(raw: string, formatDate: (day: string) => string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return formatDate(trimmed);
+  if (Number.isNaN(Date.parse(trimmed))) return '';
+  return formatDate(vnDateOf(trimmed));
+}
+
+function indexAgendaPrep(prep: AgendaPrep | undefined): ReadonlyMap<string, AgendaPrepItem> {
+  const byAgendaId = new Map<string, AgendaPrepItem>();
+  if (!prep || !prep.enabled || !Array.isArray(prep.items)) return byAgendaId;
+  for (const item of prep.items) {
+    if (!item || typeof item.agendaId !== 'string') continue;
+    const agendaKey = item.agendaId.trim().toLowerCase();
+    if (!agendaKey || byAgendaId.has(agendaKey)) continue;
+    const decisions = (Array.isArray(item.decisions) ? item.decisions : [])
+      .filter((d): d is string => typeof d === 'string')
+      .map((d) => d.trim())
+      .filter((d) => d !== '')
+      .slice(0, AGENDA_PREP_DECISIONS_MAX);
+    const openActions = (Array.isArray(item.openActions) ? item.openActions : [])
+      .flatMap((a) => {
+        if (!a || typeof a.title !== 'string') return [];
+        const title = a.title.trim();
+        if (title === '') return [];
+        const dueDate = typeof a.dueDate === 'string' && a.dueDate.trim() !== '' ? a.dueDate.trim() : null;
+        return [{ title, dueDate }];
+      })
+      .slice(0, AGENDA_PREP_ACTIONS_MAX);
+    if (decisions.length === 0 && openActions.length === 0) continue;
+    byAgendaId.set(agendaKey, {
+      agendaId: item.agendaId,
+      previousMeetingId: typeof item.previousMeetingId === 'string' ? item.previousMeetingId : '',
+      previousMeetingTitle: typeof item.previousMeetingTitle === 'string' ? item.previousMeetingTitle : '',
+      previousMeetingDate: typeof item.previousMeetingDate === 'string' ? item.previousMeetingDate : '',
+      decisions,
+      openActions,
+    });
+  }
+  return byAgendaId;
+}
+
+// Deterministic pre-meeting prep summary from the previous series meeting (#9487): prior meeting link, open actions, and published decisions.
+function UpcomingPrepSummary({
+  slug,
+  item,
+  describedBy,
+}: {
+  slug: string;
+  item: AgendaPrepItem;
+  describedBy: string;
+}) {
+  const t = useTranslations('meetings.agenda');
+  const tBrief = useTranslations('meetings.brief');
+  const tSeries = useTranslations('meetings.series');
+  const tContext = useTranslations('meetings.contextHistory');
+  const f = useFormat();
+
+  const previousTitle = item.previousMeetingTitle.trim() || t('untitled');
+  const previousDate = formatPrepDate(item.previousMeetingDate, f.date);
+  const canOpenPrevious = slug.trim() !== '' && safeRouteId(item.previousMeetingId);
+
+  return (
+    <div className="mt-2 w-full max-w-md min-w-0" data-testid="meeting-upcoming-prep">
+      <SmoothDisclosure
+        defaultOpen
+        openLabel={tBrief('title')}
+        closedLabel={tBrief('title')}
+        describedBy={describedBy}
+        toggleTestId="meeting-upcoming-prep-toggle"
+        contentTestId="meeting-upcoming-prep-panel"
+      >
+        <div className="mt-1 space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="meeting-upcoming-prep-counts">
+            {item.openActions.length > 0 && (
+              <Badge variant="secondary" className="tabular-nums" data-testid="meeting-upcoming-prep-actions-count">
+                {tContext('openItemsCount', { count: item.openActions.length })}
+              </Badge>
+            )}
+            {item.decisions.length > 0 && (
+              <Badge variant="outline" className="tabular-nums" data-testid="meeting-upcoming-prep-decisions-count">
+                {tContext('decisionsCount', { count: item.decisions.length })}
+              </Badge>
+            )}
+          </div>
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-testid="meeting-upcoming-prep-source">
+            <span className="min-w-0 break-words">
+              {previousDate ? tBrief('from', { title: previousTitle, date: previousDate }) : previousTitle}
+            </span>
+            {canOpenPrevious && (
+              <Link
+                to="/$slug/meetings/$id"
+                params={{ slug, id: item.previousMeetingId.trim() }}
+                aria-describedby={describedBy}
+                className={`font-medium text-link underline underline-offset-4 ${PHONE_TARGET}`}
+                data-testid="meeting-upcoming-prep-previous"
+              >
+                {tBrief('openPrevious')}
+              </Link>
+            )}
+          </p>
+          {item.openActions.length > 0 && (
+            <section className="space-y-1" data-testid="meeting-upcoming-prep-actions">
+              <h3 className="text-xs font-medium text-foreground">{tBrief('items')}</h3>
+              <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
+                {item.openActions.map((action, index) => {
+                  const due = action.dueDate ? formatPrepDate(action.dueDate, f.date) : '';
+                  return (
+                    <li key={`${item.agendaId}-action-${index}`} className="min-w-0 break-words" data-testid="meeting-upcoming-prep-action">
+                      <span>{action.title}</span>
+                      {due !== '' && (
+                        <span className="ml-1.5 text-muted-foreground tabular-nums">
+                          {tSeries('due', { date: due })}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {item.decisions.length > 0 && (
+            <section className="space-y-1" data-testid="meeting-upcoming-prep-decisions">
+              <h3 className="text-xs font-medium text-foreground">{tBrief('decisions')}</h3>
+              <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
+                {item.decisions.map((decision, index) => (
+                  <li key={`${item.agendaId}-decision-${index}`} className="min-w-0 break-words" data-testid="meeting-upcoming-prep-decision">
+                    {decision}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      </SmoothDisclosure>
+    </div>
+  );
+}
+
 // Next 7 days of calendar events for the caller alone (#4477); uses DataTable stacked for responsive mobile cards.
 export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: string; showUnconfiguredHint?: boolean }) {
   const t = useTranslations('meetings.agenda');
@@ -231,6 +385,15 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
   const on = meetingsInstalled();
   const agenda = useQuery({ ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }), enabled: on, staleTime: 60_000, refetchOnWindowFocus: false });
   const providers = useQuery({ ...orpc.calendar.providers.queryOptions(), enabled: on, staleTime: 5 * 60_000 });
+  const events = agenda.data?.enabled ? agenda.data.events : [];
+  const hasUnrecordedEvent = events.some((event) => !event.meetingId);
+  const prep = useQuery({
+    ...orpc.meetings.agenda.prep.queryOptions({ input: {} }),
+    enabled: on && Boolean(agenda.data?.enabled) && hasUnrecordedEvent,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
   if (!on) return null;
   if (agenda.error) return <ErrorText>{errorMessage(agenda.error)}</ErrorText>;
   if (!agenda.data) return null;
@@ -247,7 +410,7 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
       />
     );
   }
-  const events = agenda.data.events;
+  const prepByAgendaId = prep.error ? new Map<string, AgendaPrepItem>() : indexAgendaPrep(prep.data);
   return (
     <section className="meetings-agenda-root space-y-3" aria-labelledby="meeting-upcoming-title" data-testid="meeting-upcoming">
       <h2 id="meeting-upcoming-title" className="text-sm font-semibold">
@@ -266,6 +429,7 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
             const titleId = `upcoming-event-${event.id}`;
             const service = joinService(event.joinUrl);
             const safeUrl = safeJoinUrl(event.joinUrl);
+            const prepItem = !event.meetingId ? prepByAgendaId.get(event.id.trim().toLowerCase()) : undefined;
             return (
               <TableRow key={event.id} data-testid="meeting-upcoming-event">
                 <TableCell data-label={t('upcoming.colWhen')} className="text-xs text-muted-foreground tabular-nums">
@@ -322,6 +486,9 @@ export function UpcomingAgenda({ slug, showUnconfiguredHint = false }: { slug: s
                       </Link>
                     )}
                   </div>
+                  {prepItem && (
+                    <UpcomingPrepSummary slug={slug} item={prepItem} describedBy={titleId} />
+                  )}
                   {/* The brief of an event not recorded yet opens on a click (nothing is read before it, #7314): a recorded one has it on the page of its meeting. */}
                   {!event.meetingId && <AgendaBrief slug={slug} agendaId={event.id} describedBy={titleId} />}
                   <ContactMeetingFacts
