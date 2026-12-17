@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The pipeline's stages for owners and admins (#2226, docs/plan/crm.md step K2): rename any stage, add, move up or down
 // and remove the open ones. Won and Lost stay last and cannot be removed. A stage that still holds deals cannot be
-// removed; the server says so and the message shows here.
+// removed; the server says so and the message shows here. Each open stage also carries its win probability, a whole
+// percent the weighted forecast of the board counts (#9551); Won is always 100% and Lost 0%.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { PIPELINE_STAGE_MAX, PIPELINE_STAGE_NAME_MAX, type PipelineStage } from '@ludy/kernel-contract';
+import { PIPELINE_STAGE_MAX, PIPELINE_STAGE_NAME_MAX, STAGE_WIN_PROBABILITY_MAX, type PipelineStage } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -34,13 +35,23 @@ function StageRow({
 }) {
   const t = useTranslations('deals.pipeline');
   const [name, setName] = useState(stage.name);
+  const [probability, setProbability] = useState(String(stage.winProbability));
   // The row keeps its place while stages move, so the name is read again when the server's one changes.
   useEffect(() => setName(stage.name), [stage.name]);
+  useEffect(() => setProbability(String(stage.winProbability)), [stage.winProbability]);
   const done = { onSuccess: onChange, onError };
   const rename = useMutation(orpc.crm.pipeline.renameStage.mutationOptions(done));
   // One reorder at a time across the rows: the next order is built from the list as it is now.
   const reorder = useMutation(orpc.crm.pipeline.reorderStages.mutationOptions({ ...done, onMutate: () => setBusy(true), onSettled: () => setBusy(false) }));
   const remove = useMutation(orpc.crm.pipeline.removeStage.mutationOptions(done));
+  const setStageProbability = useMutation(orpc.crm.pipeline.setStageProbability.mutationOptions(done));
+  // A whole percent from 0 to 100, or nothing to save.
+  const wanted = /^\d{1,3}$/.test(probability.trim()) ? Number(probability.trim()) : null;
+  const probabilityValid = wanted !== null && wanted <= STAGE_WIN_PROBABILITY_MAX;
+  const saveProbability = (e: FormEvent) => {
+    e.preventDefault();
+    if (probabilityValid && wanted !== stage.winProbability) setStageProbability.mutate({ stageId: stage.id, winProbability: wanted });
+  };
   const isOpen = stage.kind === 'open';
   const shift = (by: -1 | 1) => {
     const ids = open.map((s) => s.id);
@@ -65,6 +76,26 @@ function StageRow({
           {t('rename')}
         </Button>
       </form>
+      {isOpen && (
+        <form onSubmit={saveProbability} className="flex items-end gap-2">
+          <Field label={t('probability')}>
+            {(c) => (
+              <Input
+                {...c}
+                className="w-20 tabular-nums"
+                inputMode="numeric"
+                aria-invalid={!probabilityValid || undefined}
+                maxLength={3}
+                value={probability}
+                onChange={(e) => setProbability(e.target.value.replace(/[^\d]/g, ''))}
+              />
+            )}
+          </Field>
+          <Button type="submit" size="sm" variant="outline" loading={setStageProbability.isPending} disabled={!probabilityValid || wanted === stage.winProbability}>
+            {t('saveProbability')}
+          </Button>
+        </form>
+      )}
       {isOpen && (
         <>
           <Button type="button" size="sm" variant="ghost" disabled={at <= 0 || busy} aria-label={t('moveUp', { name: stage.name })} onClick={() => shift(-1)}>
@@ -120,6 +151,7 @@ export function PipelineSettings() {
       <div>
         <p className="text-sm font-semibold text-foreground">{t('title')}</p>
         <p className="text-xs text-muted-foreground">{t('hint', { max: String(PIPELINE_STAGE_MAX) })}</p>
+        <p className="text-xs text-muted-foreground">{t('probabilityFixed')}</p>
       </div>
       <ul className="space-y-3">
         {list.map((s, i) => (

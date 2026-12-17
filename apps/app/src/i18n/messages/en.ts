@@ -17317,6 +17317,9 @@ export const en = {
       showAll: 'Show all',
       showAllLabel: 'Show all deals of the stage {stage} in the list',
       truncated: 'There are more deals than the cards shown; the list view shows them all.',
+      forecastTitle: 'Weighted revenue forecast',
+      forecastHint: 'The open deals of each stage times the stage win probability.',
+      columnForecast: 'Forecast at {probability}%: {amount}',
     },
     view: {
       label: 'View',
@@ -17452,6 +17455,9 @@ export const en = {
       removeYes: 'Remove stage',
       addLabel: 'Name of the new stage',
       add: 'Add stage',
+      probability: 'Win probability (%)',
+      saveProbability: 'Save probability',
+      probabilityFixed: 'The won stage counts as 100%, the lost stage as 0%.',
     },
     columns: {
       title: 'Deal',

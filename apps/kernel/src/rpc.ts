@@ -4910,6 +4910,7 @@ export function createRpcHandler(
         renameStage: os.crm.pipeline.renameStage.handler(crmCommand('crm.stage.rename')),
         reorderStages: os.crm.pipeline.reorderStages.handler(crmCommand('crm.stage.reorder')),
         removeStage: os.crm.pipeline.removeStage.handler(crmCommand('crm.stage.remove')),
+        setStageProbability: os.crm.pipeline.setStageProbability.handler(crmCommand('crm.stage.set_probability')),
       },
       parties: { search: os.crm.parties.search.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.party.search', input, { actor, orgId }))) },
       deals: {

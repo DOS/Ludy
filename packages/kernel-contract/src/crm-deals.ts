@@ -16,15 +16,18 @@ export const PIPELINE_STAGE_MAX = 12;
 export const DEAL_TITLE_MAX = 200;
 export const DEAL_LOST_REASON_MAX = 200;
 export const DEAL_PAGE_SIZE = 50;
-// The stages a fresh org gets (plan CRM-3): the open ones, then Won and Lost.
-export const DEFAULT_PIPELINE_STAGES: readonly { name: string; kind: DealStageKind }[] = [
-  { name: 'Mới', kind: 'open' },
-  { name: 'Đã liên hệ', kind: 'open' },
-  { name: 'Báo giá', kind: 'open' },
-  { name: 'Thương lượng', kind: 'open' },
-  { name: 'Thắng', kind: 'won' },
-  { name: 'Thua', kind: 'lost' },
+// The stages a fresh org gets (plan CRM-3): the open ones, then Won and Lost, each with its default win probability (#9551).
+export const DEFAULT_PIPELINE_STAGES: readonly { name: string; kind: DealStageKind; winProbability: number }[] = [
+  { name: 'Mới', kind: 'open', winProbability: 10 },
+  { name: 'Đã liên hệ', kind: 'open', winProbability: 25 },
+  { name: 'Báo giá', kind: 'open', winProbability: 50 },
+  { name: 'Thương lượng', kind: 'open', winProbability: 75 },
+  { name: 'Thắng', kind: 'won', winProbability: 100 },
+  { name: 'Thua', kind: 'lost', winProbability: 0 },
 ];
+// A stage's win probability, a whole percent (#9551). Owners and admins set it on the open stages; Won is always 100 and Lost 0.
+export const STAGE_WIN_PROBABILITY_MAX = 100;
+export const zWinProbability = z.number().int().min(0).max(STAGE_WIN_PROBABILITY_MAX);
 
 // A VND amount with at most two decimals (the column is numeric(20,2)).
 export const zDealAmount = z.string().regex(/^\d{1,18}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
@@ -35,6 +38,8 @@ export interface PipelineStage {
   name: string;
   kind: DealStageKind;
   position: number;
+  // A whole percent from 0 to 100: what the weighted forecast counts of the stage's open deals (#9551).
+  winProbability: number;
 }
 
 // The next step an open deal raises when nobody touched it for a while, or when its expected close has passed (#2381, the
@@ -216,7 +221,7 @@ export const zPartySearchQuery = z.strictObject({ q: z.string().trim().max(100),
 export const zPartyChoice = z.object({ id: zId, name: z.string(), kind: z.enum(['organization', 'person']), taxCode: z.string().nullable() });
 export type PartyChoice = z.infer<typeof zPartyChoice>;
 
-export const zPipelineStage = z.object({ id: zId, name: z.string(), kind: z.enum(DEAL_STAGE_KINDS), position: z.number().int() });
+export const zPipelineStage = z.object({ id: zId, name: z.string(), kind: z.enum(DEAL_STAGE_KINDS), position: z.number().int(), winProbability: zWinProbability });
 export const zDeal = z.object({
   id: zId,
   partyId: zId,
@@ -254,6 +259,8 @@ export const zStageRename = z.strictObject({ stageId: zId, name: zStageName });
 // Every open stage once, in the order wanted; Won and Lost stay last.
 export const zStageReorder = z.strictObject({ stageIds: z.array(zId).min(1).max(PIPELINE_STAGE_MAX) });
 export const zStageRemove = z.strictObject({ stageId: zId });
+// An open stage's win probability (#9551); Won and Lost keep 100 and 0.
+export const zStageSetProbability = z.strictObject({ stageId: zId, winProbability: zWinProbability });
 
 // The board (#2226): a column per stage in order, with how many deals the stage holds and what they add up to. An open
 // stage lists every deal in it (up to BOARD_CARD_LIMIT); Won and Lost list the deals closed in the last

@@ -256,6 +256,7 @@ import {
   zStageAdd,
   zStageRemove,
   zStageRename,
+  zStageSetProbability,
   zStageReorder,
 } from './crm-deals.ts';
 import {
@@ -1172,6 +1173,8 @@ export const crmContract = {
     renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
     reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),
     removeStage: oc.input(zStageRemove).output(z.array(zPipelineStage)),
+    // An open stage's win probability for the weighted forecast (#9551).
+    setStageProbability: oc.input(zStageSetProbability).output(z.array(zPipelineStage)),
   },
   parties: { search: oc.input(zPartySearchQuery).output(z.array(zPartyChoice)) },
   deals: {

@@ -264,9 +264,9 @@ describe('CRM UX overhaul (#9225)', () => {
   beforeEach(() => {
     setActiveLocale('vi');
     testState.stages = [
-      { id: 'new', name: 'Mới', kind: 'open', position: 1 },
-      { id: 'won', name: 'Thắng', kind: 'won', position: 2 },
-      { id: 'lost', name: 'Thua', kind: 'lost', position: 3 },
+      { id: 'new', name: 'Mới', kind: 'open', position: 1, winProbability: 0 },
+      { id: 'won', name: 'Thắng', kind: 'won', position: 2, winProbability: 100 },
+      { id: 'lost', name: 'Thua', kind: 'lost', position: 3, winProbability: 0 },
     ];
     testState.board = {
       columns: [

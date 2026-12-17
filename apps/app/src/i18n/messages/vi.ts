@@ -17338,6 +17338,9 @@ export const vi = {
       showAll: 'Xem tất cả',
       showAllLabel: 'Xem tất cả cơ hội ở giai đoạn {stage} trong danh sách',
       truncated: 'Còn nhiều cơ hội hơn số thẻ hiển thị; xem đủ ở dạng danh sách.',
+      forecastTitle: 'Dự báo doanh thu có trọng số',
+      forecastHint: 'Tổng số tiền các cơ hội đang mở nhân với xác suất thắng của giai đoạn.',
+      columnForecast: 'Dự báo {probability}%: {amount}',
     },
     view: {
       label: 'Cách xem',
@@ -17473,6 +17476,9 @@ export const vi = {
       removeYes: 'Xóa giai đoạn',
       addLabel: 'Tên giai đoạn mới',
       add: 'Thêm giai đoạn',
+      probability: 'Xác suất thắng (%)',
+      saveProbability: 'Lưu xác suất',
+      probabilityFixed: 'Giai đoạn thắng tính 100%, giai đoạn thua tính 0%.',
     },
     columns: {
       title: 'Cơ hội',

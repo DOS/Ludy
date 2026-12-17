@@ -68,8 +68,16 @@ const day = (value: Date | string | null): string | null => (value === null ? nu
 // ---------------------------------------------------------------------------------------------------------------
 
 export async function loadStages(ctx: Reader): Promise<PipelineStage[]> {
-  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
-  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position }));
+  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position', 'win_probability']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
+  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position, winProbability: stageWinProbability(r.kind as DealStageKind, r.win_probability) }));
+}
+
+// What the weighted forecast counts of a stage (#9551): Won is always 100 and Lost 0, whatever the column holds; an open
+// stage its own whole percent, clamped in case a row predates the check.
+export function stageWinProbability(kind: DealStageKind, stored: number): number {
+  if (kind === 'won') return 100;
+  if (kind === 'lost') return 0;
+  return Math.min(100, Math.max(0, Math.trunc(stored)));
 }
 
 // One lock per org for everything that places a deal or touches the pipeline (creating the defaults, creating a deal,
@@ -87,7 +95,7 @@ export async function ensureStages(ctx: CommandContext): Promise<PipelineStage[]
   if (existing.length > 0) return existing;
   await ctx.trx
     .insertInto('ludy_crm.pipeline_stage')
-    .values(DEFAULT_PIPELINE_STAGES.map((s, i) => ({ org_id: ctx.orgId, name: s.name, kind: s.kind, position: i + 1 })))
+    .values(DEFAULT_PIPELINE_STAGES.map((s, i) => ({ org_id: ctx.orgId, name: s.name, kind: s.kind, position: i + 1, win_probability: s.winProbability })))
     .execute();
   const stages = await loadStages(ctx);
   ctx.audit({ stages: stages.length });

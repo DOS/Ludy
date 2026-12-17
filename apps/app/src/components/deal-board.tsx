@@ -22,7 +22,7 @@ import { DealPartyDuplicate, refreshDeals, type Member } from './deal-form.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
+import { boardForecast, columnForecast, isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { AiWrittenBadge, isAiWritten } from './ai-written-badge.tsx';
 
@@ -361,6 +361,13 @@ export function DealBoard({
         </DialogContent>
       </Dialog>
       {failure !== null && <ErrorText>{errorMessage(failure)}</ErrorText>}
+      {board.data && (
+        <p className="flex flex-wrap items-baseline gap-x-2 text-sm" data-testid="deal-board-forecast">
+          <span className="text-muted-foreground">{t('board.forecastTitle')}</span>
+          <MoneyText className="font-semibold text-foreground">{formatMoney(boardForecast(board.data), locale)}</MoneyText>
+          <span className="text-xs text-muted-foreground">{t('board.forecastHint')}</span>
+        </p>
+      )}
       <div ref={scroller} className={cn('scroll-fade-x grid auto-cols-[minmax(10rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-3', !dragging && 'snap-x')} data-testid="deal-board" onDragOver={(e) => scrollNearEdge(e.clientX)}>
         {cells.map((cell) => {
           const sections = cell.map((column) => (
@@ -396,6 +403,11 @@ export function DealBoard({
             <p className="mb-2 px-1 text-xs text-muted-foreground">
               <MoneyText>{formatMoney(column.total, locale)}</MoneyText>
             </p>
+            {column.stage.kind === 'open' && (
+              <p className="-mt-1 mb-2 px-1 text-xs text-muted-foreground tabular-nums" data-testid="deal-column-forecast">
+                {t('board.columnForecast', { probability: String(column.stage.winProbability), amount: formatMoney(columnForecast(column), locale) })}
+              </p>
+            )}
             {column.stage.kind !== 'open' && (
               <p className="mb-2 flex flex-wrap items-baseline gap-x-2 px-1 text-xs text-muted-foreground">
                 <span>{t('board.lastDays', { days: String(BOARD_CLOSED_DAYS) })}</span>
