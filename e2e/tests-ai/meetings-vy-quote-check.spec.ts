@@ -21,7 +21,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   publishOutcome(meetingId, ['Chốt giảm giá 10% cho Gói CRM tiêu chuẩn.'], []);
 
   const nav = page.getByRole('navigation');
-  await nav.getByRole('link', { name: 'CRM', exact: true }).click();
+  await openApp(page, 'CRM');
   await nav.getByRole('link', { name: 'Cơ hội' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
