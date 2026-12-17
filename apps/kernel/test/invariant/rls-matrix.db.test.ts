@@ -168,9 +168,7 @@ const PENDING_TABLES = new Set<string>([
   // #9546 (Step 0): CRM batch company enrichment run history and recurring schedule (org_id scoped, REVOKE DELETE, worker/admin write gates). Lands before their tables.
   'ludy_crm.enrichment_run',
   'ludy_crm.enrichment_schedule',
-  // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, REVOKE DELETE, owner/admin/member write) and monthly/quarterly Sales Revenue Targets (owner/admin write, org/member scope). Land before their tables.
-  'ludy_crm.party_profile',
-  'ludy_crm.sales_target',
+  // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

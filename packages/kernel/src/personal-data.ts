@@ -3737,7 +3737,6 @@ async function findPersonalData(
       row: r.row,
     });
   }
-<<<<<<< HEAD
   const seenActivityIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.activity_log.') && m.rowId !== null).map((m) => m.rowId!));
   const activityEntry = PERSONAL_DATA_COLUMNS['ludy_crm.activity_log.title'];
   const linkedActivities = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -3784,7 +3783,10 @@ async function findPersonalData(
       column: 'ludy_kernel.task.title',
       handling: activityTaskEntry.handling,
       reason: 'A follow-up task linked from a CRM activity log entry of a matched person: its title and description are cleared with the person, by the link',
-=======
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // CRM Target Account & Contact Lifecycle Stage notes (#9551 Slice 2): match free-text mentions or notes attached to a matched person party.
   const partyProfileNotesEntry = PERSONAL_DATA_COLUMNS['ludy_crm.party_profile.target_notes'];
   const partyProfileNotes = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -3812,7 +3814,6 @@ async function findPersonalData(
       column: 'ludy_crm.party_profile.target_notes',
       handling: partyProfileNotesEntry.handling,
       reason: partyProfileNotesEntry.reason,
->>>>>>> 9454195269 (fix(crm): address pre-PR review findings for schema unions, PDPL notes, money input, and snapshot consistency (Refs #9551))
       rowId: r.id,
       row: r.row,
     });
