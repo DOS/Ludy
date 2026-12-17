@@ -17,7 +17,7 @@ export function AdInvoicePostingBadge({
   voucherCode,
 }: {
   state: 'none' | 'unposted' | 'proposing' | 'posted';
-  voucherCode?: string;
+  voucherCode?: string | undefined;
 }) {
   const t = useTranslations('adInvoicePosting');
   if (state === 'posted') {
@@ -46,9 +46,23 @@ function InvoiceItem({ invoice, account }: { invoice: AdInvoiceView; account: Ad
   const isForeign = invoice.currency !== 'VND';
   
   const handlePrepare = async () => {
+    let parsedRate: number | undefined;
+    if (isForeign && rate.trim()) {
+      parsedRate = Number(rate.trim().replace(',', '.'));
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        toast(t('invalidRate'), 'error');
+        return;
+      }
+    }
+    
     try {
       setPreparing(true);
-      const req = await prepareMut.mutateAsync({ adInvoicePosting: { adInvoiceId: invoice.id, rate: isForeign && rate ? Number(rate) : undefined } });
+      const req = await prepareMut.mutateAsync({ 
+        adInvoicePosting: { 
+          adInvoiceId: invoice.id, 
+          ...(parsedRate !== undefined ? { rate: parsedRate } : {}) 
+        } 
+      });
       setPrepared(req);
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -160,15 +174,15 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
   
   const invoicesQuery = useQueries({
     queries: accounts.map((acc) => ({
-      queryKey: ['orpc', 'ads', 'invoices', { adAccountId: acc.id }],
-      queryFn: () => orpc.ads.invoices({ adAccountId: acc.id }),
+      ...orpc.ads.invoices.queryOptions({ input: { adAccountId: acc.id } }),
       retry: false,
-    }))
+    })),
   });
 
   const allInvoices = invoicesQuery.flatMap((q, i) => {
-    if (!q.data) return [];
-    return q.data.map(inv => ({ invoice: inv, account: accounts[i] }));
+    const account = accounts[i];
+    if (!account || !q.data) return [];
+    return q.data.map(inv => ({ invoice: inv, account }));
   });
 
   const invoiceIds = allInvoices.map(x => x.invoice.id);
@@ -183,6 +197,8 @@ export function UnbookedAdInvoicesStrip({ slug: _slug }: { slug: string }) {
 
   const statuses = statusQuery.data ?? {};
   
+  if (!statusQuery.isSuccess) return null;
+
   const unbooked = allInvoices.filter(x => {
     const s = statuses[x.invoice.id]?.status ?? 'unposted';
     return s === 'unposted';

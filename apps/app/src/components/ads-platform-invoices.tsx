@@ -114,7 +114,7 @@ export function AdsPlatformInvoices({
                             )}
                             <AdInvoicePostingBadge 
                               state={statuses[inv.id]?.status ?? 'none'} 
-                              voucherCode={statuses[inv.id]?.voucherCode ?? undefined}
+                              {...(statuses[inv.id]?.voucherCode !== undefined ? { voucherCode: statuses[inv.id]?.voucherCode! } : {})}
                             />
                             {inv.fileId ? (
                               <a

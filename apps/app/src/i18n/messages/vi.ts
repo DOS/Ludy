@@ -47362,6 +47362,7 @@ export const vi = {
     mismatchBadge: 'Chênh lệch >5%',
     actionSubmit: 'Đề xuất phiếu',
     submitSuccess: 'Đã đề xuất phiếu hạch toán',
+    invalidRate: 'Tỷ giá không hợp lệ',
   },
 } as const;
 

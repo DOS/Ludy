@@ -47358,6 +47358,7 @@ export const en = {
     mismatchBadge: 'Variance >5%',
     actionSubmit: 'Propose voucher',
     submitSuccess: 'Voucher proposed successfully',
+    invalidRate: 'Invalid exchange rate',
   },
 } as const satisfies CatalogShape<Messages>;
 
