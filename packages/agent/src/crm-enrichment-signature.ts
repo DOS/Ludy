@@ -349,7 +349,8 @@ const SAFE_NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
   hellip: '...',
 };
 
-const SIGNATURE_HIDDEN_BLOCKS = ['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'embed', 'head', 'title'] as const;
+const SIGNATURE_RAW_HIDDEN_TAGS = new Set(['script', 'style', 'noscript', 'iframe', 'object', 'title']);
+const SIGNATURE_NESTED_HIDDEN_TAGS = new Set(['template', 'svg', 'head']);
 const SIGNATURE_INLINE_TAGS = new Set([
   'a',
   'abbr',
@@ -386,103 +387,297 @@ const SIGNATURE_INLINE_TAGS = new Set([
   'wbr',
 ]);
 
-function stripHtmlCommentsAndHidden(html: string): string {
-  let current = '';
-  let i = 0;
-  while (i < html.length) {
-    const start = html.indexOf('<!--', i);
-    if (start < 0) {
-      current += html.slice(i);
-      break;
-    }
-    current += html.slice(i, start);
-    const end = html.indexOf('-->', start + 4);
-    i = end < 0 ? html.length : end + 3;
+type SignatureHtmlTagToken = {
+  end: number;
+  isClosing: boolean;
+  isDecl: boolean;
+  tagName: string;
+  selfClosing: boolean;
+};
+
+type SignatureHtmlTagState =
+  | 'beforeAttrName'
+  | 'attrName'
+  | 'afterAttrName'
+  | 'beforeAttrValue'
+  | 'doubleQuoted'
+  | 'singleQuoted'
+  | 'unquoted'
+  | 'afterAttrValueQuoted'
+  | 'selfClosingStart';
+
+function isAsciiAlphaChar(ch: string): boolean {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+function isHtmlSpaceChar(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function advancePastSignatureHtmlComment(input: string, lt: number): number {
+  if (input.startsWith('<!-->', lt)) return lt + 5;
+  if (input.startsWith('<!--->', lt)) return lt + 6;
+  const endStd = input.indexOf('-->', lt + 4);
+  const endAbrupt = input.indexOf('--!>', lt + 4);
+  if (endStd >= 0 && (endAbrupt < 0 || endStd <= endAbrupt)) return endStd + 3;
+  if (endAbrupt >= 0) return endAbrupt + 4;
+  return input.length;
+}
+
+// WHATWG HTML5 quote-aware tag boundary & attribute scanner.
+function parseSignatureHtmlTagToken(input: string, lt: number): SignatureHtmlTagToken | 'not-a-tag' | null {
+  const next = input[lt + 1] ?? '';
+  if (next === '!' || next === '?') {
+    const gt = input.indexOf('>', lt + 2);
+    if (gt < 0) return null;
+    return { end: gt, isClosing: false, isDecl: true, tagName: '', selfClosing: true };
   }
 
-  for (const tag of SIGNATURE_HIDDEN_BLOCKS) {
-    const lower = current.toLowerCase();
-    const openPrefix = `<${tag}`;
-    const closeNeedle = `</${tag}`;
-    let out = '';
-    let pos = 0;
-    while (pos < current.length) {
-      const idx = lower.indexOf(openPrefix, pos);
-      if (idx < 0) {
-        out += current.slice(pos);
-        break;
-      }
-      const nextCh = lower[idx + openPrefix.length] ?? '';
-      if (nextCh !== '>' && !/\s/.test(nextCh)) {
-        out += current.slice(pos, idx + openPrefix.length);
-        pos = idx + openPrefix.length;
-        continue;
-      }
-      out += current.slice(pos, idx) + ' ';
-      const openEnd = lower.indexOf('>', idx + openPrefix.length);
-      if (openEnd < 0) {
-        pos = current.length;
-        break;
-      }
-      if (current[openEnd - 1] === '/') {
-        pos = openEnd + 1;
-        continue;
-      }
-      const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
-      if (closeStart < 0) {
-        pos = current.length;
-        break;
-      }
-      const closeEnd = lower.indexOf('>', closeStart + closeNeedle.length);
-      pos = closeEnd < 0 ? current.length : closeEnd + 1;
+  let isClosing = false;
+  let i = lt + 1;
+  if (next === '/') {
+    const afterSlash = input[lt + 2] ?? '';
+    if (!isAsciiAlphaChar(afterSlash)) {
+      const gt = input.indexOf('>', lt + 2);
+      if (gt < 0) return null;
+      return { end: gt, isClosing: true, isDecl: true, tagName: '', selfClosing: false };
     }
-    current = out;
+    isClosing = true;
+    i = lt + 2;
+  } else if (!isAsciiAlphaChar(next)) {
+    return 'not-a-tag';
   }
-  return current;
+
+  const nameStart = i;
+  let tagName = '';
+  let state: SignatureHtmlTagState = 'beforeAttrName';
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (ch === '>') {
+      return {
+        end: i,
+        isClosing,
+        isDecl: false,
+        tagName: input.slice(nameStart, i).toLowerCase(),
+        selfClosing: false,
+      };
+    }
+    if (ch === '/') {
+      tagName = input.slice(nameStart, i).toLowerCase();
+      state = 'selfClosingStart';
+      i += 1;
+      break;
+    }
+    if (isHtmlSpaceChar(ch)) {
+      tagName = input.slice(nameStart, i).toLowerCase();
+      state = 'beforeAttrName';
+      i += 1;
+      break;
+    }
+    i += 1;
+  }
+  if (!tagName) return null;
+
+  while (i < input.length) {
+    const ch = input[i]!;
+    if (state === 'beforeAttrName') {
+      if (isHtmlSpaceChar(ch)) {
+        i += 1;
+      } else if (ch === '/') {
+        state = 'selfClosingStart';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        state = 'attrName';
+        i += 1;
+      }
+    } else if (state === 'selfClosingStart') {
+      if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: true };
+      }
+      state = 'beforeAttrName';
+    } else if (state === 'attrName') {
+      if (isHtmlSpaceChar(ch)) {
+        state = 'afterAttrName';
+        i += 1;
+      } else if (ch === '/') {
+        state = 'selfClosingStart';
+        i += 1;
+      } else if (ch === '=') {
+        state = 'beforeAttrValue';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        i += 1;
+      }
+    } else if (state === 'afterAttrName') {
+      if (isHtmlSpaceChar(ch)) {
+        i += 1;
+      } else if (ch === '/') {
+        state = 'selfClosingStart';
+        i += 1;
+      } else if (ch === '=') {
+        state = 'beforeAttrValue';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        state = 'attrName';
+      }
+    } else if (state === 'beforeAttrValue') {
+      if (isHtmlSpaceChar(ch)) {
+        i += 1;
+      } else if (ch === '"') {
+        state = 'doubleQuoted';
+        i += 1;
+      } else if (ch === "'") {
+        state = 'singleQuoted';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        state = 'unquoted';
+        i += 1;
+      }
+    } else if (state === 'doubleQuoted') {
+      if (ch === '"') {
+        state = 'afterAttrValueQuoted';
+      }
+      i += 1;
+    } else if (state === 'singleQuoted') {
+      if (ch === "'") {
+        state = 'afterAttrValueQuoted';
+      }
+      i += 1;
+    } else if (state === 'unquoted') {
+      if (isHtmlSpaceChar(ch)) {
+        state = 'beforeAttrName';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        i += 1;
+      }
+    } else {
+      if (isHtmlSpaceChar(ch)) {
+        state = 'beforeAttrName';
+        i += 1;
+      } else if (ch === '/') {
+        state = 'selfClosingStart';
+        i += 1;
+      } else if (ch === '>') {
+        return { end: i, isClosing, isDecl: false, tagName, selfClosing: false };
+      } else {
+        state = 'beforeAttrName';
+      }
+    }
+  }
+  return null;
+}
+
+function advancePastSignatureRawEndTag(input: string, fromPos: number, tagName: string): number {
+  let scan = fromPos;
+  while (scan < input.length) {
+    const closeIdx = input.indexOf('</', scan);
+    if (closeIdx < 0) return input.length;
+    const candidate = input.slice(closeIdx + 2, closeIdx + 2 + tagName.length).toLowerCase();
+    const after = input[closeIdx + 2 + tagName.length] ?? '';
+    if (candidate === tagName && (after === '>' || after === '/' || isHtmlSpaceChar(after))) {
+      const token = parseSignatureHtmlTagToken(input, closeIdx);
+      if (token && token !== 'not-a-tag') return token.end + 1;
+      return input.length;
+    }
+    scan = closeIdx + 2;
+  }
+  return input.length;
 }
 
 function stripSignatureHtmlTagsInlineSafe(input: string): string {
   let out = '';
   let pos = 0;
+  const skipStack: string[] = [];
+
   while (pos < input.length) {
     const lt = input.indexOf('<', pos);
     if (lt < 0) {
-      out += input.slice(pos);
+      if (skipStack.length === 0) out += input.slice(pos);
       break;
     }
-    const gt = input.indexOf('>', lt + 1);
-    if (gt < 0) {
-      out += input.slice(pos);
-      break;
+    if (lt > pos && skipStack.length === 0) {
+      out += input.slice(pos, lt);
     }
-    const next = input[lt + 1] ?? '';
-    const isTagStart =
-      next === '/' ||
-      next === '!' ||
-      next === '?' ||
-      (next >= 'a' && next <= 'z') ||
-      (next >= 'A' && next <= 'Z');
-    if (!isTagStart) {
-      out += input.slice(pos, lt + 1);
+
+    if (input.startsWith('<!--', lt)) {
+      pos = advancePastSignatureHtmlComment(input, lt);
+      continue;
+    }
+
+    const token = parseSignatureHtmlTagToken(input, lt);
+    if (token === 'not-a-tag') {
+      if (skipStack.length === 0) out += '<';
       pos = lt + 1;
       continue;
     }
-    out += input.slice(pos, lt);
-    const tagHead = input.slice(lt + 1, Math.min(gt, lt + 24)).toLowerCase();
-    const bareName = tagHead.replace(/^\//, '').split(/[\s/>]/, 1)[0] ?? '';
-    if (
-      tagHead.startsWith('br') ||
-      tagHead.startsWith('/p') ||
-      tagHead.startsWith('/div') ||
-      tagHead.startsWith('/li') ||
-      tagHead.startsWith('/tr') ||
-      tagHead.startsWith('hr')
-    ) {
-      out += '\n';
-    } else if (!SIGNATURE_INLINE_TAGS.has(bareName)) {
-      out += ' ';
+    if (token === null) {
+      if (skipStack.length === 0) out += input.slice(lt);
+      break;
     }
-    pos = gt + 1;
+
+    const nextPos = token.end + 1;
+
+    if (!token.isDecl && !token.isClosing && !token.selfClosing && SIGNATURE_RAW_HIDDEN_TAGS.has(token.tagName)) {
+      if (skipStack.length === 0) out += ' ';
+      pos = advancePastSignatureRawEndTag(input, nextPos, token.tagName);
+      continue;
+    }
+
+    if (!token.isDecl && SIGNATURE_NESTED_HIDDEN_TAGS.has(token.tagName)) {
+      if (token.isClosing) {
+        const stackIdx = skipStack.lastIndexOf(token.tagName);
+        if (stackIdx >= 0) {
+          skipStack.length = stackIdx;
+          if (skipStack.length === 0) out += ' ';
+        }
+        pos = nextPos;
+        continue;
+      }
+      if (!token.selfClosing) {
+        if (skipStack.length === 0) out += ' ';
+        skipStack.push(token.tagName);
+        pos = nextPos;
+        continue;
+      }
+      if (skipStack.length === 0) out += ' ';
+      pos = nextPos;
+      continue;
+    }
+
+    if (!token.isDecl && !token.isClosing && token.tagName === 'body' && skipStack.length > 0) {
+      const headIdx = skipStack.lastIndexOf('head');
+      if (headIdx >= 0) {
+        skipStack.length = headIdx;
+        if (skipStack.length === 0) out += ' ';
+      }
+    }
+
+    if (skipStack.length === 0 && !token.isDecl) {
+      if (
+        token.tagName === 'br' ||
+        token.tagName === 'hr' ||
+        (token.isClosing &&
+          (token.tagName === 'p' ||
+            token.tagName === 'div' ||
+            token.tagName === 'li' ||
+            token.tagName === 'tr'))
+      ) {
+        out += '\n';
+      } else if (!SIGNATURE_INLINE_TAGS.has(token.tagName)) {
+        out += ' ';
+      }
+    }
+    pos = nextPos;
   }
   return out;
 }
@@ -508,8 +703,7 @@ function decodeSignatureEntities(text: string): string {
 }
 
 function stripSignatureHtmlPreserveInline(rawBody: string): string {
-  const withoutHidden = stripHtmlCommentsAndHidden(rawBody);
-  const withoutTags = stripSignatureHtmlTagsInlineSafe(withoutHidden);
+  const withoutTags = stripSignatureHtmlTagsInlineSafe(rawBody);
   const decoded = decodeSignatureEntities(withoutTags);
   const stripped = stripInvisibleFormat(decoded).replace(/\r\n?/g, '\n');
   return stripped
@@ -520,10 +714,13 @@ function stripSignatureHtmlPreserveInline(rawBody: string): string {
     .trim();
 }
 
-export function prepareSignatureSnippetText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
+function prepareCleanSignatureText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
   const cleanHtml = stripSignatureHtmlPreserveInline(rawText);
   if (cleanHtml === '') return '';
-  const candidate = sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
+  return sourceKind === 'email_signature' ? stripQuotedReplyTail(cleanHtml) : cleanHtml;
+}
+
+function boundSignatureSnippetText(candidate: string, sourceKind: EnrichmentSignatureSourceKind): string {
   if (candidate === '') return '';
   const codePoints = Array.from(candidate);
   if (codePoints.length <= ENRICHMENT_SIGNATURE_SNIPPET_CHARS) return candidate;
@@ -531,6 +728,10 @@ export function prepareSignatureSnippetText(rawText: string, sourceKind: Enrichm
     return codePoints.slice(-ENRICHMENT_SIGNATURE_SNIPPET_CHARS).join('').trim();
   }
   return codePoints.slice(0, ENRICHMENT_SIGNATURE_SNIPPET_CHARS).join('').trim();
+}
+
+export function prepareSignatureSnippetText(rawText: string, sourceKind: EnrichmentSignatureSourceKind): string {
+  return boundSignatureSnippetText(prepareCleanSignatureText(rawText, sourceKind), sourceKind);
 }
 
 function redactExcludedEmailsFromText(
@@ -591,9 +792,11 @@ export function prepareEnrichmentSignatureInput(
     const snippets: PreparedSignatureSnippet[] = [];
     for (const snip of party.snippets) {
       if (snippets.length >= ENRICHMENT_SIGNATURE_SNIPPETS_PER_PARTY_MAX) break;
-      const preparedText = prepareSignatureSnippetText(snip.text, snip.sourceKind);
-      if (!preparedText) continue;
-      const text = redactExcludedEmailsFromText(preparedText, excludedEmailSet, excludedDomainSet, excludedLocalTokens);
+      const cleanText = prepareCleanSignatureText(snip.text, snip.sourceKind);
+      if (!cleanText) continue;
+      const redactedText = redactExcludedEmailsFromText(cleanText, excludedEmailSet, excludedDomainSet, excludedLocalTokens);
+      const text = boundSignatureSnippetText(redactedText, snip.sourceKind);
+      if (!text) continue;
       snippets.push({
         id: snip.id,
         sourceKind: snip.sourceKind,

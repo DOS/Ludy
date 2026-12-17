@@ -282,14 +282,37 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
     });
   });
 
-  it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named and semicolonless HTML entities', () => {
+  it('uses an already-taken company MST as a matching hint in bookings/signatures without duplicating the company, and decodes named, semicolonless, and quote-attributed HTML', () => {
     expect(
       stripSignatureHtml(
-        '<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test | Inline: <span>erased</span><span>@</span><b>cluster</b>.test | Comment: erased<!-- s -->@cluster.test</p>',
+        '<p>Email: erased&commat;cluster&period;test | Bare: erased&#64cluster.test | Inline: <span>erased</span><span>@</span><b>cluster</b>.test | Comment: erased<!-- s -->@cluster.test | ShortComment: erased<!-->@cluster.test | DblAttr: erased<span title=">">@</span>cluster.test | SglAttr: erased<b data-q=\'>\'>@</b>cluster.test | CommentAttr: erased<span title="<!--" data-end="</blockquote>">@</span>cluster.test</p><blockquote data-x=">"><p>Quoted secret: skip@bad.test</p></blockquote><script>var q="</notscript><div title=\'>\'>";</script>',
       ),
     ).toBe(
-      'Email: erased@cluster.test | Bare: erased@cluster.test | Inline: erased@cluster.test | Comment: erased@cluster.test',
+      'Email: erased@cluster.test | Bare: erased@cluster.test | Inline: erased@cluster.test | Comment: erased@cluster.test | ShortComment: erased@cluster.test | DblAttr: erased@cluster.test | SglAttr: erased@cluster.test | CommentAttr: erased@cluster.test',
     );
+
+    const attrSuppressedDrafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-attr-sup', name: 'Vo Thi Thu' }),
+      messages: [
+        {
+          id: 'm-attr-sup',
+          conversationId: 'c-attr-sup',
+          conversationKind: 'email',
+          senderUnverified: false,
+          externalUserId: 'public@cluster.test',
+          body: '<p>Tran trong,<br>Email: erased<span title=">">@</span><b data-q=\'>\'>cluster</b>.test<br>Hotline: 0900000006</p>',
+        },
+      ],
+      quotes: [],
+      bookings: [],
+      orgCompanies: [],
+      takenTaxCodes: new Set(),
+      excludedEmails: ['erased@cluster.test', 'public@cluster.test'],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+    expect(attrSuppressedDrafts.some((d) => d.field === 'email')).toBe(false);
+    expect(attrSuppressedDrafts.find((d) => d.field === 'phone')?.proposedValue).toBe('0900000006');
 
     const existingOrg = {
       id: 'co-acme',

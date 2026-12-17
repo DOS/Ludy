@@ -333,12 +333,25 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
                 id: 'm-redact',
                 sourceKind: 'email_signature',
                 label: 'Sig',
-                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Inline: <span>inline</span><span>@</span><b>hoamai</b><!-- s -->.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+                text: 'Trưởng phòng Kỹ thuật\nEmail: suppressed@hoamai.test | Entity: erased&commat;hoamai&period;test | Bare: nosemi&#64hoamai.test | Inline: <span>inline</span><span>@</span><b>hoamai</b><!-- s -->.test | Attr: attr<span title=">">@</span><b data-a=\'>\'>hoamai</b>.test | AttrComment: <span title="<!--" data-b="</head>">attr2</span><a href="https://hoamai.test/c?x=1>2" title=">">@</a>hoamai.test | Team: our@ourorg.test | Alt: public@hoamai.test',
+              },
+              {
+                id: 'q-boundary',
+                sourceKind: 'quote',
+                label: 'BG Boundary',
+                text: `${'x '.repeat(1196)}attr@hoamai.test`,
               },
             ],
           },
         ],
-        excludedEmails: ['suppressed@hoamai.test', 'erased@hoamai.test', 'nosemi@hoamai.test', 'inline@hoamai.test'],
+        excludedEmails: [
+          'suppressed@hoamai.test',
+          'erased@hoamai.test',
+          'nosemi@hoamai.test',
+          'inline@hoamai.test',
+          'attr@hoamai.test',
+          'attr2@hoamai.test',
+        ],
         excludedDomains: ['ourorg.test'],
       }),
     );
@@ -350,7 +363,11 @@ describe('enrichmentSignature extraction & ADR-0018 verifier (#9547)', () => {
     expect(wire).not.toContain('erased@hoamai.test');
     expect(wire).not.toContain('nosemi@hoamai.test');
     expect(wire).not.toContain('inline@hoamai.test');
+    expect(wire).not.toContain('attr@hoamai.test');
+    expect(wire).not.toContain('attr@');
+    expect(wire).not.toContain('attr2@hoamai.test');
     expect(wire).not.toContain('inline<span>');
+    expect(wire).not.toContain('title=');
     expect(wire).not.toContain('our@ourorg.test');
     expect(wire).toContain('public@hoamai.test');
     expect(wire).toContain('[redacted-email]');
