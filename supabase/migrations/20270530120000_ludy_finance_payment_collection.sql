@@ -24,8 +24,8 @@ CREATE TABLE ludy_finance.virtual_account_assignment (
   PRIMARY KEY (org_id, id)
 );
 
-SELECT ludy_kernel.apply_tenant_rls('ludy_finance', 'payment_collection_intent');
-SELECT ludy_kernel.apply_tenant_rls('ludy_finance', 'virtual_account_assignment');
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.payment_collection_intent');
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.virtual_account_assignment');
 
 -- migration-lint: cross-module waiver for ludy_kernel: org_purge restates the full cross-module table list to include payment_collection_intent and virtual_account_assignment
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)

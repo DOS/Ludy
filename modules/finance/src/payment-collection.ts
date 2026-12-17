@@ -5,6 +5,7 @@ import { CreatePaymentIntentSchema, AssignVirtualAccountSchema, PaymentWebhookUp
 export const createIntent = defineCommand({
   name: 'finance.payment_collection.create_intent',
   input: CreatePaymentIntentSchema,
+  risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (_ctx, _payload) => {
@@ -15,6 +16,7 @@ export const createIntent = defineCommand({
 export const assignVa = defineCommand({
   name: 'finance.payment_collection.assign_va',
   input: AssignVirtualAccountSchema,
+  risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (_ctx, _payload) => {
@@ -25,6 +27,7 @@ export const assignVa = defineCommand({
 export const webhookUpdate = defineCommand({
   name: 'finance.payment_collection.webhook_update',
   input: PaymentWebhookUpdateSchema,
+  risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin'],
   handler: async (_ctx, _payload) => {
