@@ -126,6 +126,10 @@ export function computeCoverageRiskLevel(
   return 'normal';
 }
 
+function delegationScopeKey(delegatorUserId: string, legalEntityId: string): string {
+  return `${delegatorUserId}:${legalEntityId}`;
+}
+
 function emptyConsoleResult(asOfDate: string): HrTeamManagerConsoleResult {
   return {
     managesTeam: false,
@@ -180,13 +184,14 @@ async function resolveManagerConsoleScope(
   const delegatorProfiles =
     delegatorIds.length > 0 ? await memberProfiles(ctx.trx, delegatorIds) : new Map();
 
-  const delegationByDelegator = new Map<
+  const delegationByScope = new Map<
     string,
     { delegatorUserId: string; delegatorName: string | null; legalEntityId: string }
   >();
   for (const d of activeDelegations) {
-    if (!delegationByDelegator.has(d.delegator_user_id)) {
-      delegationByDelegator.set(d.delegator_user_id, {
+    const scopeKey = delegationScopeKey(d.delegator_user_id, d.legal_entity_id);
+    if (!delegationByScope.has(scopeKey)) {
+      delegationByScope.set(scopeKey, {
         delegatorUserId: d.delegator_user_id,
         delegatorName: memberLabel(delegatorProfiles.get(d.delegator_user_id)) ?? null,
         legalEntityId: d.legal_entity_id,
@@ -252,8 +257,9 @@ async function resolveManagerConsoleScope(
         delegatorUserId: null,
         delegatorName: null,
       });
-    } else if (dept.managerUserId && delegationByDelegator.has(dept.managerUserId)) {
-      const del = delegationByDelegator.get(dept.managerUserId)!;
+    } else if (dept.managerUserId) {
+      const del = delegationByScope.get(delegationScopeKey(dept.managerUserId, dept.legalEntityId));
+      if (!del || del.legalEntityId !== dept.legalEntityId) continue;
       seenDeptIds.add(dept.id);
       scopedDepartments.push({
         id: dept.id,
@@ -266,27 +272,44 @@ async function resolveManagerConsoleScope(
     }
   }
 
-  // Fallback for an unlinked member holding an active L1 delegation: shift_visible_employees
-  // authorizes via is_active_operational_l1_delegate even when has_team_visibility is false.
-  if (scopedDepartments.length === 0 && activeDelegations.length > 0) {
+  // Fallback for an unlinked non-manager member holding an active L1 delegation:
+  // shift_visible_employees authorizes via is_active_operational_l1_delegate even when
+  // has_team_visibility is false. Never run when caller has active linked-employee or
+  // owner/admin visibility, where shift_visible_employees returns the entire entity roster.
+  const isActiveLinkedCaller = Boolean(
+    callerEmp && callerEmp.status === 'active' && callerEmp.erased_at === null,
+  );
+  if (
+    role === 'member' &&
+    !isActiveLinkedCaller &&
+    rawDeptMap.size === 0 &&
+    scopedDepartments.length === 0 &&
+    activeDelegations.length > 0
+  ) {
     const delegationLeIds = [...new Set(activeDelegations.map((d) => d.legal_entity_id))];
     for (const leId of delegationLeIds) {
+      const matchingDel = activeDelegations.find((d) => d.legal_entity_id === leId);
+      if (!matchingDel) continue;
+      const delInfo = delegationByScope.get(
+        delegationScopeKey(matchingDel.delegator_user_id, leId),
+      );
+      if (!delInfo || delInfo.legalEntityId !== leId) continue;
       const { rows: visibleRows } = await sql<VisibleEmployeeRow>`
         SELECT id, legal_entity_id, department_id, display_name, status
           FROM ludy_hr.shift_visible_employees(${ctx.orgId}::uuid, ${leId}::uuid)
       `.execute(ctx.trx);
-      const matchingDel = activeDelegations.find((d) => d.legal_entity_id === leId) ?? activeDelegations[0]!;
-      const delInfo = delegationByDelegator.get(matchingDel.delegator_user_id);
       for (const emp of visibleRows) {
-        if (!emp.department_id || seenDeptIds.has(emp.department_id)) continue;
+        if (!emp.department_id || emp.legal_entity_id !== leId || seenDeptIds.has(emp.department_id)) {
+          continue;
+        }
         seenDeptIds.add(emp.department_id);
         scopedDepartments.push({
           id: emp.department_id,
           legalEntityId: emp.legal_entity_id,
           name: 'Phòng ban được ủy quyền',
           viaDelegation: true,
-          delegatorUserId: delInfo?.delegatorUserId ?? matchingDel.delegator_user_id,
-          delegatorName: delInfo?.delegatorName ?? null,
+          delegatorUserId: delInfo.delegatorUserId,
+          delegatorName: delInfo.delegatorName,
         });
       }
     }
@@ -372,25 +395,26 @@ export async function computeTeamManagerConsole(
     `.execute(ctx.trx);
     for (const row of visibleRows) {
       rosterNameById.set(row.id, row.display_name);
-      if (!row.department_id || !scope.deptById.has(row.department_id)) continue;
-      const list = rosterByDept.get(row.department_id) ?? [];
+      const scopedDept = row.department_id ? scope.deptById.get(row.department_id) : undefined;
+      if (!scopedDept || scopedDept.legalEntityId !== row.legal_entity_id) continue;
+      const list = rosterByDept.get(scopedDept.id) ?? [];
       const emp = {
         id: row.id,
         displayName: row.display_name,
-        departmentId: row.department_id,
+        departmentId: scopedDept.id,
         legalEntityId: row.legal_entity_id,
       };
       list.push(emp);
-      rosterByDept.set(row.department_id, list);
+      rosterByDept.set(scopedDept.id, list);
 
-      let idSet = activeEmpIdsByDept.get(row.department_id);
+      let idSet = activeEmpIdsByDept.get(scopedDept.id);
       if (!idSet) {
         idSet = new Set<string>();
-        activeEmpIdsByDept.set(row.department_id, idSet);
+        activeEmpIdsByDept.set(scopedDept.id, idSet);
       }
       idSet.add(row.id);
 
-      if (targetDeptIdSet.has(row.department_id)) {
+      if (targetDeptIdSet.has(scopedDept.id)) {
         activeTargetEmpById.set(row.id, emp);
       }
     }
@@ -481,30 +505,33 @@ export async function computeTeamManagerConsole(
     .execute();
 
   // Compute pendingCount across all caller departments (matching visible items only).
+  const isScopedRequestRow = (deptId: string | null, legalEntityId: string): deptId is string => {
+    if (!deptId) return false;
+    const dept = scope.deptById.get(deptId);
+    return dept !== undefined && dept.legalEntityId === legalEntityId;
+  };
   const pendingCountByDept = new Map<string, number>();
-  const bumpPending = (deptId: string | null) => {
-    if (!deptId) return;
+  const bumpPending = (deptId: string) => {
     pendingCountByDept.set(deptId, (pendingCountByDept.get(deptId) ?? 0) + 1);
   };
   for (const r of leaveRows) {
-    if (r.employee_name && r.department_id && scope.deptById.has(r.department_id)) {
+    if (r.employee_name && isScopedRequestRow(r.department_id, r.legal_entity_id)) {
       bumpPending(r.department_id);
     }
   }
   for (const r of otRows) {
-    if (r.employee_name && r.department_id && scope.deptById.has(r.department_id)) {
+    if (r.employee_name && isScopedRequestRow(r.department_id, r.legal_entity_id)) {
       bumpPending(r.department_id);
     }
   }
   for (const r of correctionRows) {
-    if (r.employee_name && r.department_id && scope.deptById.has(r.department_id)) {
+    if (r.employee_name && isScopedRequestRow(r.department_id, r.legal_entity_id)) {
       bumpPending(r.department_id);
     }
   }
   for (const r of swapRows) {
     if (
-      r.department_id &&
-      scope.deptById.has(r.department_id) &&
+      isScopedRequestRow(r.department_id, r.legal_entity_id) &&
       rosterNameById.has(r.requester_employee_id) &&
       rosterNameById.has(r.target_employee_id)
     ) {
@@ -525,17 +552,26 @@ export async function computeTeamManagerConsole(
 
   // Restrict pending rows to targetDeptIds for queue, coverage, and OT calculations.
   const targetLeaves = leaveRows.filter(
-    (r) => r.employee_name !== null && r.department_id !== null && targetDeptIdSet.has(r.department_id),
+    (r) =>
+      r.employee_name !== null &&
+      isScopedRequestRow(r.department_id, r.legal_entity_id) &&
+      targetDeptIdSet.has(r.department_id),
   );
   const targetOts = otRows.filter(
-    (r) => r.employee_name !== null && r.department_id !== null && targetDeptIdSet.has(r.department_id),
+    (r) =>
+      r.employee_name !== null &&
+      isScopedRequestRow(r.department_id, r.legal_entity_id) &&
+      targetDeptIdSet.has(r.department_id),
   );
   const targetCorrections = correctionRows.filter(
-    (r) => r.employee_name !== null && r.department_id !== null && targetDeptIdSet.has(r.department_id),
+    (r) =>
+      r.employee_name !== null &&
+      isScopedRequestRow(r.department_id, r.legal_entity_id) &&
+      targetDeptIdSet.has(r.department_id),
   );
   const targetSwaps = swapRows.filter(
     (r) =>
-      r.department_id !== null &&
+      isScopedRequestRow(r.department_id, r.legal_entity_id) &&
       targetDeptIdSet.has(r.department_id) &&
       rosterNameById.has(r.requester_employee_id) &&
       rosterNameById.has(r.target_employee_id),

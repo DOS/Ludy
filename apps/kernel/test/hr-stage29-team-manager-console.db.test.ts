@@ -1081,4 +1081,313 @@ suite('HR Stage 29 S29-1 L1 Team Manager Console & Ly Coverage Advisor (#9076)',
       expect(dStr).not.toContain(RAW_BANK_A1);
     }
   }, 120_000);
+
+  it('isolates hr_operational delegations strictly by (delegator_user_id, legal_entity_id) across legal entities (#9245)', async () => {
+    const o = await setupOrg();
+    const todayVn = vietnamToday(new Date());
+    const tomorrowVn = addDaysIso(todayVn, 1);
+    const otYear = todayVn.slice(0, 4);
+
+    const leARes = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+      [o.orgId],
+    );
+    const leA = leARes.rows[0]!.id;
+    const branch = await o.exec<{ id: string }>(o.owner, 'kernel.legal_entity.create', {
+      name: 'Chi nhanh Entity B',
+      kind: 'branch',
+      taxCode: null,
+      parentId: leA,
+    });
+    const leB = branch.id;
+
+    const deptEntityA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: leA,
+      name: 'Phong Entity A',
+      code: 'ENT_A',
+      payFunction: 'sales',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptEntityA.departmentId,
+      managerUserId: o.mgrA,
+    });
+
+    const deptOtherA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: leA,
+      name: 'Phong Khac Entity A',
+      code: 'OTH_A',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptOtherA.departmentId,
+      managerUserId: o.mgrB,
+    });
+
+    const deptEntityB = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      legalEntityId: leB,
+      name: 'Phong Entity B',
+      code: 'ENT_B',
+      payFunction: 'admin',
+    });
+
+    const addEntityEmp = async (
+      displayName: string,
+      userId: string,
+      departmentId: string,
+      legalEntityId: string,
+    ) => {
+      const { employeeId } = await o.exec<HrWritten>(
+        o.owner,
+        'hr.payroll.employee.add',
+        {
+          displayName,
+          departmentId,
+          legalEntityId,
+          employment: {
+            effectiveFrom: `${Number(otYear) - 1}-01-01`,
+            contractType: 'indefinite',
+            region: 'I',
+            baseWage: '18000000',
+            payFunction: 'admin',
+          },
+        },
+        asMfa(o.owner),
+      );
+      await o.exec(
+        o.owner,
+        'hr.payroll.employee.link_member',
+        { employeeId, userId },
+        asMfa(o.owner),
+      );
+      return employeeId!;
+    };
+
+    await addEntityEmp('Nhan Vien Entity A', o.staffA1, deptEntityA.departmentId, leA);
+    // Link crossDelegate in deptOtherA (leA) and plainMember in deptEntityB (leB) so
+    // team_org_chart_departments sees departments across all legal entities in the org.
+    await addEntityEmp('Uy Quyen Lien Ket', o.crossDelegate, deptOtherA.departmentId, leA);
+    await addEntityEmp('Uy Quyen Sai Phap Nhan', o.delegateA, deptOtherA.departmentId, leA);
+    await addEntityEmp('Nhan Vien Entity B Thuong', o.plainMember, deptEntityB.departmentId, leB);
+    await addEntityEmp('Nhan Vien Entity B', o.staffB1, deptEntityB.departmentId, leB);
+
+    const leaveA = await o.exec<HrSelfLeaveSubmitResult>(o.staffA1, 'hr.self.leave.request_submit', {
+      startOn: todayVn,
+      endOn: todayVn,
+      kind: 'unpaid_leave',
+      days: '1',
+      reason: 'Don nghi phep Entity A',
+    });
+    const leaveB = await o.exec<HrSelfLeaveSubmitResult>(o.staffB1, 'hr.self.leave.request_submit', {
+      startOn: todayVn,
+      endOn: todayVn,
+      kind: 'unpaid_leave',
+      days: '1',
+      reason: 'Don nghi phep Entity B',
+    });
+
+    // Create active hr_operational delegations for mgrA strictly in Entity A before assigning
+    // mgrA as manager of deptEntityB so delegation.legalEntityId is deterministically leA.
+    const delA = await o.exec<HrApprovalDelegationView>(o.mgrA, 'hr.approvals.delegation.create', {
+      delegateUserId: o.crossDelegate,
+      startsOn: todayVn,
+      endsOn: tomorrowVn,
+      note: 'Uy quyen cho Entity A',
+    });
+    expect(delA.legalEntityId).toBe(leA);
+
+    const delUnlinkedA = await o.exec<HrApprovalDelegationView>(
+      o.mgrA,
+      'hr.approvals.delegation.create',
+      {
+        delegateUserId: o.unlinkedDelegate,
+        startsOn: todayVn,
+        endsOn: tomorrowVn,
+        note: 'Uy quyen khong lien ket cho Entity A',
+      },
+    );
+    expect(delUnlinkedA.legalEntityId).toBe(leA);
+
+    // Manager M now manages both deptEntityA (leA) and deptEntityB (leB).
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptEntityB.departmentId,
+      managerUserId: o.mgrA,
+    });
+
+    // 1. Linked delegate sees ONLY deptEntityA and leaveA; deptEntityB / leaveB are excluded and 403.
+    const linkedConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.crossDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(linkedConsole.managesTeam).toBe(true);
+    expect(linkedConsole.departments).toHaveLength(1);
+    expect(linkedConsole.departments[0]).toMatchObject({
+      id: deptEntityA.departmentId,
+      legalEntityId: leA,
+      viaDelegation: true,
+      delegatorUserId: o.mgrA,
+    });
+    expect(linkedConsole.pendingQueue.map((i) => i.id)).toEqual([leaveA.requestId]);
+    const linkedSerialized = JSON.stringify(linkedConsole);
+    expect(linkedSerialized).not.toContain(deptEntityB.departmentId);
+    expect(linkedSerialized).not.toContain(leaveB.requestId);
+    expect(linkedSerialized).not.toContain('Phong Entity B');
+    expect(linkedSerialized).not.toContain('Nhan Vien Entity B');
+
+    await expect(
+      o.query(o.crossDelegate, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.query(o.crossDelegate, 'hr.team.manager_console.ai_status', {
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const linkedEntityARead = await o.query<HrTeamManagerConsoleResult>(
+      o.crossDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn, departmentId: deptEntityA.departmentId },
+    );
+    expect(linkedEntityARead.selectedDepartmentId).toBe(deptEntityA.departmentId);
+    const linkedEntityAAi = await o.query<HrTeamManagerConsoleAiStatusResult>(
+      o.crossDelegate,
+      'hr.team.manager_console.ai_status',
+      { departmentId: deptEntityA.departmentId },
+    );
+    expect(linkedEntityAAi.aiStopped).toBe(false);
+
+    // 2. Unlinked delegate (shift_visible_employees fallback) also sees ONLY deptEntityA.
+    const unlinkedConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.unlinkedDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(unlinkedConsole.managesTeam).toBe(true);
+    expect(unlinkedConsole.departments).toHaveLength(1);
+    expect(unlinkedConsole.departments[0]).toMatchObject({
+      id: deptEntityA.departmentId,
+      legalEntityId: leA,
+      viaDelegation: true,
+      delegatorUserId: o.mgrA,
+    });
+    expect(unlinkedConsole.pendingQueue.map((i) => i.id)).toEqual([leaveA.requestId]);
+    await expect(
+      o.query(o.unlinkedDelegate, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.query(o.unlinkedDelegate, 'hr.team.manager_console.ai_status', {
+        departmentId: deptEntityB.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delUnlinkedA.id });
+
+    // Delegate can act on Entity A's surfaced approvalPayload via batch_decide.
+    const batchA = await o.exec<HrApprovalsBatchDecideResult>(
+      o.crossDelegate,
+      'hr.approvals.batch_decide',
+      {
+        items: [linkedConsole.pendingQueue[0]!.approvalPayload],
+        decision: 'approve',
+        note: 'Duyet don thuoc Entity A duoc uy quyen',
+      },
+    );
+    expect(batchA.processedCount).toBe(1);
+    expect(batchA.results[0]).toMatchObject({
+      kind: 'leave_request',
+      id: leaveA.requestId,
+      status: 'pending_final',
+      viaDelegation: true,
+    });
+
+    // 3. Entity-mismatched delegation (mgrB manages deptOtherA in leA, delegation is in leB) grants zero access,
+    // including when the delegate is linked in leB (must never trigger the unlinked fallback via v_linked).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.approval_delegation (
+         org_id, legal_entity_id, delegator_user_id, delegate_user_id,
+         starts_on, ends_on, scope, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, $5::date, $6::date, 'hr_operational', 'active', $7),
+              ($1, $2, $3, $8, $5::date, $6::date, 'hr_operational', 'active', $7)`,
+      [o.orgId, leB, o.mgrB, o.delegateA, todayVn, tomorrowVn, o.owner, o.plainMember],
+    );
+    const mismatchConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.delegateA,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(mismatchConsole.managesTeam).toBe(false);
+    expect(mismatchConsole.departments).toEqual([]);
+    expect(mismatchConsole.pendingQueue).toEqual([]);
+    const linkedEntityBMismatchConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.plainMember,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(linkedEntityBMismatchConsole.managesTeam).toBe(false);
+    expect(linkedEntityBMismatchConsole.departments).toEqual([]);
+    expect(linkedEntityBMismatchConsole.pendingQueue).toEqual([]);
+    await expect(
+      o.query(o.delegateA, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptOtherA.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      o.exec(o.delegateA, 'hr.team.manager_console.ai_audit', {
+        asOfDate: todayVn,
+        departmentCount: 1,
+        pendingCount: 0,
+        highRiskDaysCount: 0,
+        otCapWatchCount: 0,
+        aiMode: 'off',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 4. Dual-entity delegations from the same delegator (leA + leB) stay distinct in delegationByScope.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.approval_delegation (
+         org_id, legal_entity_id, delegator_user_id, delegate_user_id,
+         starts_on, ends_on, scope, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, $5::date, $6::date, 'hr_operational', 'active', $7)`,
+      [o.orgId, leB, o.mgrA, o.crossDelegate, todayVn, tomorrowVn, o.owner],
+    );
+    const dualConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.crossDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(dualConsole.departments.map((d) => d.id)).toEqual(
+      expect.arrayContaining([deptEntityA.departmentId, deptEntityB.departmentId]),
+    );
+    expect(dualConsole.departments).toHaveLength(2);
+    expect(dualConsole.pendingQueue.map((i) => i.id)).toEqual([leaveB.requestId]);
+
+    // Revoking leA delegation immediately removes deptEntityA while preserving deptEntityB.
+    await o.exec(o.mgrA, 'hr.approvals.delegation.revoke', { delegationId: delA.id });
+    const afterRevokeAConsole = await o.query<HrTeamManagerConsoleResult>(
+      o.crossDelegate,
+      'hr.team.manager_console.read',
+      { asOfDate: todayVn },
+    );
+    expect(afterRevokeAConsole.departments).toHaveLength(1);
+    expect(afterRevokeAConsole.departments[0]).toMatchObject({
+      id: deptEntityB.departmentId,
+      legalEntityId: leB,
+      viaDelegation: true,
+      delegatorUserId: o.mgrA,
+    });
+    await expect(
+      o.query(o.crossDelegate, 'hr.team.manager_console.read', {
+        asOfDate: todayVn,
+        departmentId: deptEntityA.departmentId,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+  }, 120_000);
 });
