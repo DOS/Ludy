@@ -911,20 +911,33 @@ export async function runSignSubmit(
         serverEval: ServerEvalPayload | null;
       }
     | { ok: false; message: string } => {
-    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id, f]));
+    const ctxFieldById = new Map(submitCtx.fields.map((f) => [f.id.toLowerCase(), f]));
+    const seenFieldIds = new Set<string>();
+    for (const field of rawFields) {
+      const normId = field.fieldId.toLowerCase();
+      if (seenFieldIds.has(normId)) {
+        throw new DomainError('SIGN_DUPLICATE_FIELD', 422, 'Duplicate submission for the same field');
+      }
+      seenFieldIds.add(normId);
+      if (!ctxFieldById.has(normId)) {
+        throw new DomainError('SIGN_INVALID_FIELD', 422, 'Submitted field is not assigned to this signer');
+      }
+    }
     const cleanFields = rawFields.map((field) => {
-      if (field.signaturePngBase64 === undefined) return field;
-      const meta = ctxFieldById.get(field.fieldId);
+      const normId = field.fieldId.toLowerCase();
+      const normalizedField = normId === field.fieldId ? field : { ...field, fieldId: normId };
+      if (normalizedField.signaturePngBase64 === undefined) return normalizedField;
+      const meta = ctxFieldById.get(normId);
       const validated =
         meta?.fieldType === 'image'
-          ? validatePngBase64(field.signaturePngBase64, {
+          ? validatePngBase64(normalizedField.signaturePngBase64, {
               maxBytes: SIGN_IMAGE_PNG_MAX_BYTES,
               maxBase64Chars: SIGN_IMAGE_PNG_BASE64_MAX,
               maxWidth: SIGN_IMAGE_PNG_MAX_WIDTH,
               maxHeight: SIGN_IMAGE_PNG_MAX_HEIGHT,
             })
-          : validateSignaturePngBase64(field.signaturePngBase64);
-      return { ...field, signaturePngBase64: validated.base64 };
+          : validateSignaturePngBase64(normalizedField.signaturePngBase64);
+      return { ...normalizedField, signaturePngBase64: validated.base64 };
     });
     const submittedById = new Map(cleanFields.map((f) => [f.fieldId, f]));
 

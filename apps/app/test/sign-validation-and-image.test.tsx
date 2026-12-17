@@ -7,6 +7,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  API_BASE: 'http://localhost:3000',
+  serverOrigin: () => 'http://localhost:3000',
+  apiUrl: (path: string) => `http://localhost:3000${path}`,
+}));
+
 import { catalog } from '../src/i18n/runtime.ts';
 import { FieldValidationEditor } from '../src/components/sign/field-validation-editor.tsx';
 import {
