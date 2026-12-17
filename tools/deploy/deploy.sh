@@ -4430,7 +4430,7 @@ mcp_oauth_settings_load() {
   fi
   ((bad == 0)) || return 1
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" != off ]; then
     err 'OAUTH_SERVER must be on or off'
     bad=1
   fi
@@ -5791,13 +5791,12 @@ main() {
       modules_validate "$1" || die "$EXIT_USAGE" 'the module list is not valid (see above)'
       log "module settings ok: LUDY_MODULES=$1"
       ;;
-  check-mcp-oauth)
-    (($# == 2)) || die "$EXIT_USAGE" "Usage: $0 check-mcp-oauth <file>"
-    file="$2"
-    valid_path "$file" || die "$EXIT_USAGE" "check-mcp-oauth file must be an absolute path without spaces: '$file'"
-    mcp_oauth_settings_load "$file" || die "$EXIT_USAGE" 'the MCP OAuth settings are not valid (see above)'
-    log "MCP OAuth settings ok; they set: $(mcp_oauth_settings_summary)"
-    ;;
+    check-mcp-oauth)
+      (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-mcp-oauth <file>'
+      valid_path "$1" || die "$EXIT_USAGE" "check-mcp-oauth file must be an absolute path without spaces: '$1'"
+      mcp_oauth_settings_load "$1" || die "$EXIT_USAGE" 'the MCP OAuth settings are not valid (see above)'
+      log "MCP OAuth settings ok; they set: $(mcp_oauth_settings_summary)"
+      ;;
 
     check-meetings-ai)
       (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-meetings-ai <file>'
