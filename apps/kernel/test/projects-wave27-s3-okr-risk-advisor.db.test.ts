@@ -24,8 +24,10 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   zProjectOkrRiskBriefResult,
+  type HrDepartmentWritten,
   type HrOkrKeyResultMutationResult,
   type HrOkrObjectiveMutationResult,
+  type HrWritten,
   type TodayItem,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
@@ -130,6 +132,45 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
       rt.execute<O>(cmd, input, { actor, orgId: targetOrgId, idempotencyKey: randomUUID() });
     const query = <O>(uid: string, q: string, input: unknown = {}, targetOrgId = orgId) =>
       rt.query<O>(q, input, { actor: asUser(uid), orgId: targetOrgId });
+
+    // Link member users to HR employees so ludy_hr.okr_objective RLS permits viewing active Company OKRs
+    // while project visibility RLS still hides private projects they are not members of.
+    const { departmentId: deptEng } = await exec<HrDepartmentWritten>(owner, 'hr.department.add', {
+      name: 'Engineering',
+      payFunction: 'production',
+    });
+    const outsiderEmp = await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Outsider Employee',
+        departmentId: deptEng,
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '20000000' },
+      },
+      asMfa(owner),
+    );
+    await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.link_member',
+      { employeeId: outsiderEmp.employeeId as string, userId: outsiderMember },
+      asMfa(owner),
+    );
+    const memberOwnerEmp = await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Project Owner Employee',
+        departmentId: deptEng,
+        employment: { effectiveFrom: '2026-01-01', contractType: 'indefinite', region: 'I', baseWage: '20000000' },
+      },
+      asMfa(owner),
+    );
+    await exec<HrWritten>(
+      owner,
+      'hr.payroll.employee.link_member',
+      { employeeId: memberOwnerEmp.employeeId as string, userId: memberOwner },
+      asMfa(owner),
+    );
 
     // Create two Company OKRs: one with both org + private slipping projects, one with ONLY a private slipping project
     const { objectiveId: sharedObjId } = await exec<HrOkrObjectiveMutationResult>(owner, 'hr.okr.objective.create', {
@@ -362,7 +403,7 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
     // AI-on metered path via InboxReader + withAiScope under 'projects.okr_delivery_brief' (zero PII in meter)
     const meteredFeatures: string[] = [];
     const meter: AiMeter = {
-      check: async () => {},
+      admit: async () => {},
       record: async (entry) => {
         meteredFeatures.push(entry.feature);
         expect(JSON.stringify(entry)).not.toContain('Scale Vietnam SME Onboarding');
@@ -402,7 +443,7 @@ suite('Projects Wave 27 Slice 3: Slipping-OKR Today Alerts & @Vy Company OKR Del
 
     // Budget exhaustion falls back deterministically with aiState='budget'
     const budgetMeter: AiMeter = {
-      check: async () => {
+      admit: async () => {
         throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
