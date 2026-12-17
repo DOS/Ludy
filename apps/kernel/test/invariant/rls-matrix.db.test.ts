@@ -163,6 +163,9 @@ const PENDING_TABLES = new Set<string>([
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
   // #9548 Step 0 -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
+  // #9546 (Step 0): CRM batch company enrichment run history and recurring schedule (org_id scoped, REVOKE DELETE, worker/admin write gates). Lands before their tables.
+  'ludy_crm.enrichment_run',
+  'ludy_crm.enrichment_schedule',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -493,6 +496,8 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_crm.activity_log', ['update']],
   ['ludy_crm.deal_next_step', ['update', 'delete']],
   ['ludy_crm.deal_setting', ['update', 'delete']],
+  ['ludy_crm.enrichment_run', ['update']],
+  ['ludy_crm.enrichment_schedule', ['update']],
   ['ludy_crm.quote', ['update', 'delete']],
   ['ludy_crm.quote_line', ['update', 'delete']],
   ['ludy_crm.quote_link', ['update']],
@@ -2292,6 +2297,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'updated_at = updated_at' },
+  },
+  // #9546 (Step 0): CRM batch company enrichment run log (owner/admin/member or system inserts; only system worker settles status/counts/results via crm.enrichment.batch_scan.record; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_run': {
+    updatesBySystemOnly: 'only the system worker settles batch enrichment runs via crm.enrichment.batch_scan.record; a user context updates no row',
+    update: { set: 'scanned_count = scanned_count' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        trigger_kind: 'manual',
+        status: 'queued',
+        requested_limit: 25,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #9546 (Step 0): CRM recurring B2B company enrichment schedule per org (UNIQUE (org_id); owner/admin or system writes cadence; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.enrichment_schedule': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner, admin, or system writes it, through crm.enrichment.batch_schedule.set',
+    update: { set: 'cadence = cadence' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        cadence: 'off',
+        updated_by: o.owner,
+      },
+    }),
   },
   // #1314: a booking page's event type, hosted by a member; slugs are unique per org.
   'ludy_crm.event_type': {
