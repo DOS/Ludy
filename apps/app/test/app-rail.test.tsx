@@ -60,6 +60,6 @@ describe('AppRail', () => {
     expect(html).toContain('2'); // finance badge
     
     // mobile 44px
-    expect(html).toContain('minHeight:44px');
+    expect(html).toContain('min-height:44px');
   });
 });
