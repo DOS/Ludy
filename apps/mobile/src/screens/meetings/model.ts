@@ -40,8 +40,20 @@ export type UpcomingAgendaEvent = AgendaListResult['events'][number];
 export type OpenActionItemsInput = Parameters<LudyClient['meetings']['actionItems']['openList']>[0];
 export type OpenActionItemsResult = Awaited<ReturnType<LudyClient['meetings']['actionItems']['openList']>>;
 export type OpenActionItemRow = OpenActionItemsResult['rows'][number];
+export type OpenActionFilterOption = OpenActionItemsResult['partyOptions'][number];
 export type OpenActionOwnerScope = NonNullable<OpenActionItemsInput['ownerScope']>;
 export type OpenActionItemDismissed = Awaited<ReturnType<LudyClient['meetings']['actionItems']['dismiss']>>;
+export type OpenFocusAsk = Parameters<LudyClient['meetings']['openFocus']['pick']>[0];
+export type OpenFocusAnswer = Awaited<ReturnType<LudyClient['meetings']['openFocus']['pick']>>;
+export type OpenFocusPick = OpenFocusAnswer['picks'][number];
+export type OpenFocusWhy = NonNullable<OpenFocusAnswer['why']>;
+export type DigestAsk = Parameters<LudyClient['meetings']['digest']['facts']>[0];
+export type DigestDays = NonNullable<DigestAsk['days']>;
+export type DigestFacts = Awaited<ReturnType<LudyClient['meetings']['digest']['facts']>>;
+export type DigestMeeting = DigestFacts['meetings'][number];
+export type DigestStatus = Awaited<ReturnType<LudyClient['meetings']['digest']['status']>>;
+export type DigestAnswer = Awaited<ReturnType<LudyClient['meetings']['digest']['recap']>>;
+export type DigestSentence = DigestAnswer['sentences'][number];
 export type MeetingSearchInput = Parameters<LudyClient['meetings']['search']>[0];
 export type MeetingSearchResult = Awaited<ReturnType<LudyClient['meetings']['search']>>;
 export type MeetingSearchHit = MeetingSearchResult['hits'][number];
@@ -170,6 +182,25 @@ export const MEETING_LABEL_LENGTH_MAX = 40;
 export const MAX_ORG_LABEL_SUGGESTIONS = 12;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
+export const OPEN_ACTIONS_SEARCH_MAX = 200;
+export const OPEN_ACTIONS_WORDS_MAX = 8;
+export const OPEN_ACTION_OWNER_SCOPES: readonly OpenActionOwnerScope[] = ['all', 'mine', 'unassigned'] as const;
+export const OPEN_FOCUS_ROWS_MAX = 50;
+export const OPEN_FOCUS_PICKS_MAX = 5;
+export const OPEN_FOCUS_WHY: readonly OpenFocusWhy[] = [
+  'off',
+  'forbidden',
+  'paused',
+  'budget',
+  'busy',
+  'failed',
+  'unusable',
+] as const;
+export const DIGEST_DAYS: readonly DigestDays[] = [7, 14, 30] as const;
+export const DIGEST_MEETINGS_MAX = 50;
+export const DIGEST_DECISIONS_MAX = 30;
+export const DIGEST_ITEMS_MAX = 30;
+export const DIGEST_LINES_MAX = DIGEST_DECISIONS_MAX + DIGEST_ITEMS_MAX;
 export const RESULT_SUMMARY_MAX = 8000;
 export const RESULT_DECISION_MAX = 500;
 export const RESULT_DECISIONS_MAX = 50;
@@ -1282,17 +1313,57 @@ export function buildUpcomingPrepCards(
   });
 }
 
+export function normalizeOpenActionsSearchQuery(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replaceAll('\u0000', '').trim();
+  return sliceSurrogateSafe(cleaned, OPEN_ACTIONS_SEARCH_MAX).trim();
+}
+
+export function buildOpenFocusAskInput(options?: {
+  ownerScope?: OpenActionOwnerScope;
+  overdueOnly?: boolean;
+  partyId?: string | null;
+  dealId?: string | null;
+  projectId?: string | null;
+  q?: string | null;
+}): OpenFocusAsk {
+  const ownerScope =
+    options?.ownerScope === 'mine' || options?.ownerScope === 'unassigned'
+      ? options.ownerScope
+      : 'all';
+  const q = normalizeOpenActionsSearchQuery(options?.q);
+  return {
+    ...(ownerScope !== 'all' ? { ownerScope } : {}),
+    ...(options?.overdueOnly === true ? { overdueOnly: true } : {}),
+    ...(typeof options?.partyId === 'string' && isValidUuid(options.partyId)
+      ? { partyId: options.partyId }
+      : {}),
+    ...(typeof options?.dealId === 'string' && isValidUuid(options.dealId)
+      ? { dealId: options.dealId }
+      : {}),
+    ...(typeof options?.projectId === 'string' && isValidUuid(options.projectId)
+      ? { projectId: options.projectId }
+      : {}),
+    ...(q.length > 0 ? { q } : {}),
+  };
+}
+
 export function buildOpenActionsInput(options?: {
-  ownerScope?: 'all' | 'mine';
+  ownerScope?: OpenActionOwnerScope;
+  overdueOnly?: boolean;
+  partyId?: string | null;
+  dealId?: string | null;
+  projectId?: string | null;
+  q?: string | null;
   limit?: number;
   offset?: number;
 }): OpenActionItemsInput {
-  const ownerScope = options?.ownerScope ?? 'all';
+  const filterPart = buildOpenFocusAskInput(options);
   const limit = Math.min(Math.max(1, Math.trunc(options?.limit ?? OPEN_ACTIONS_PAGE_LIMIT)), 100);
   const rawOffset = Math.trunc(options?.offset ?? 0);
   const offset = Math.min(Math.max(0, rawOffset), OPEN_ACTIONS_OFFSET_MAX);
   return {
-    ...(ownerScope !== 'all' ? { ownerScope } : {}),
+    ...filterPart,
     limit,
     ...(offset > 0 ? { offset } : {}),
   };
@@ -1424,6 +1495,9 @@ export type MeetingFailureReasonKey =
   | 'summary-busy'
   | 'ask-off'
   | 'ask-busy'
+  | 'digest-off'
+  | 'digest-busy'
+  | 'open-focus-off'
   | 'speaker-label-gone'
   | 'speaker-name-invalid'
   | 'speaker-name-taken'
@@ -1520,6 +1594,9 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.vy.error.busy'
   | 'meetings.detail.ask.error.off'
   | 'meetings.detail.ask.error.busy'
+  | 'meetings.digest.error.off'
+  | 'meetings.digest.error.busy'
+  | 'meetings.openActions.focus.why.off'
   | 'meetings.detail.speaker.error.labelGone'
   | 'meetings.detail.speaker.error.invalidName'
   | 'meetings.detail.speaker.error.nameTaken'
@@ -1628,6 +1705,12 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.ask.error.off';
     case 'ask-busy':
       return 'meetings.detail.ask.error.busy';
+    case 'digest-off':
+      return 'meetings.digest.error.off';
+    case 'digest-busy':
+      return 'meetings.digest.error.busy';
+    case 'open-focus-off':
+      return 'meetings.openActions.focus.why.off';
     case 'speaker-label-gone':
       return 'meetings.detail.speaker.error.labelGone';
     case 'speaker-name-invalid':
@@ -1786,7 +1869,7 @@ export interface MeetingsListAccessState {
   showPrepCard: boolean;
 }
 
-export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions';
+export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions' | 'digest';
 
 /**
  * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
@@ -1856,6 +1939,8 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'prep',
   'agenda',
   'decisions',
+  'digest',
+  'digest-status',
   'context-history',
 ]);
 
@@ -6173,6 +6258,9 @@ export async function invalidateMeetingQueriesAfterRedaction(
       queryKey: ['meetings', 'decisions', scope.serverUrl, scope.orgSlug],
     }),
     qc.invalidateQueries({
+      queryKey: ['meetings', 'digest', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
       queryKey: ['meetings', 'context-history', scope.serverUrl, scope.orgSlug],
     }),
     qc.invalidateQueries({
@@ -6180,6 +6268,394 @@ export async function invalidateMeetingQueriesAfterRedaction(
       exact: true,
     }),
   ]);
+}
+
+/** Shows the Weekly Digest sub-tab view only when selected and tenant access is not blocked. */
+export function canShowDigestSubTabView(input: {
+  subTab: MeetingsListSubTab;
+  isBlocked: boolean;
+}): boolean {
+  return input.subTab === 'digest' && !input.isBlocked;
+}
+
+/** Weekly Digest requires non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewWeeklyDigest(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/** Validates a Weekly Digest window size, defaulting safely to 7 days. */
+export function normalizeDigestDays(raw: unknown): DigestDays {
+  if (raw === 7 || raw === 14 || raw === 30) return raw;
+  return 7;
+}
+
+const VN_UTC_OFFSET_MS = 7 * 3_600_000;
+const DIGEST_LINE_TEXT_MAX = 300;
+const DIGEST_MEETING_TITLE_MAX = 120;
+const DIGEST_OWNER_MAX = 100;
+const DIGEST_STATUS_TEXT: Readonly<Record<string, string>> = Object.freeze({
+  todo: 'to do',
+  in_progress: 'in progress',
+  waiting: 'waiting',
+  in_review: 'in review',
+});
+
+/**
+ * Converts an ISO timestamp to the Vietnam calendar day (`YYYY-MM-DD`, Asia/Ho_Chi_Minh UTC+7),
+ * matching `packages/kernel-contract` `vnDateOf` deterministically across Node and Hermes.
+ */
+export function vnDateOfInstant(iso: unknown): string {
+  if (typeof iso !== 'string') return '';
+  const trimmed = iso.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms + VN_UTC_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function flattenDigestText(value: unknown, maxCodePoints: number): string {
+  if (typeof value !== 'string') return '';
+  const collapsed = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
+  return Array.from(collapsed).slice(0, maxCodePoints).join('');
+}
+
+/**
+ * Resolves the displayed owner for a Weekly Digest open item, mirroring `briefItemOwner` in
+ * `packages/kernel-contract` so numbered fact keys match server `factsKey` byte-for-byte.
+ */
+export function digestItemOwner(item: {
+  who: string;
+  whoUserId: string | null;
+  assigneeSeat: string | null;
+  whoMoved?: boolean | undefined;
+}): string {
+  if (item.whoMoved === true) return '';
+  if (item.whoUserId === null && item.assigneeSeat !== null) {
+    return typeof item.assigneeSeat === 'string' ? item.assigneeSeat : '';
+  }
+  return typeof item.who === 'string' ? item.who : '';
+}
+
+/** Resolves the effective due date (`YYYY-MM-DD`) of a Weekly Digest open item (`briefItemDue` parity). */
+export function digestItemDueDate(item: {
+  due: string | null;
+  whenDate: string | null;
+}): string | null {
+  if (typeof item.due === 'string' && item.due.trim() !== '') {
+    const vn = vnDateOfInstant(item.due);
+    if (vn !== '') return vn;
+  }
+  return typeof item.whenDate === 'string' && item.whenDate.trim() !== '' ? item.whenDate.trim() : null;
+}
+
+/**
+ * Two-lane FNV-1a 16-hex digest key matching `factsKeyOf` in `packages/kernel-contract/src/meeting-brief.ts`.
+ * Pure, deterministic, zero clock/crypto.
+ */
+export function digestFactsKeyOf(texts: readonly string[]): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < texts.length; i += 1) {
+    const text = `${i + 1}\u0000${texts[i] ?? ''}\u0001`;
+    for (let j = 0; j < text.length; j += 1) {
+      const code = text.charCodeAt(j);
+      a = Math.imul(a ^ code, 0x01000193) >>> 0;
+      b = Math.imul(b ^ ((code << 1) | 1), 0x85ebca6b) >>> 0;
+      b = (b ^ (b >>> 13)) >>> 0;
+    }
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+
+export interface DigestNumberedLine {
+  n: number;
+  kind: 'decision' | 'item';
+  text: string;
+  meeting: string;
+  date: string;
+  meetingId: string;
+  item?: DigestMeeting['items'][number];
+  rawDecision?: string;
+}
+
+/**
+ * Builds the numbered fact lines of a Weekly Digest in the exact server order (`digestLines` parity):
+ * meeting by meeting (newest first), published decisions then open action items, capped at `DIGEST_LINES_MAX`.
+ */
+export function buildDigestNumberedLines(
+  facts: DigestFacts | null | undefined,
+): DigestNumberedLine[] {
+  if (!facts || !Array.isArray(facts.meetings)) return [];
+  const raw: Array<Omit<DigestNumberedLine, 'n'>> = [];
+  for (const meeting of facts.meetings) {
+    const where = {
+      meeting: flattenDigestText(meeting.title, DIGEST_MEETING_TITLE_MAX),
+      date: vnDateOfInstant(meeting.startedAt),
+      meetingId: meeting.meetingId,
+    };
+    for (const decision of meeting.decisions) {
+      raw.push({
+        kind: 'decision',
+        text: flattenDigestText(decision, DIGEST_LINE_TEXT_MAX),
+        rawDecision: typeof decision === 'string' ? decision.trim() : '',
+        ...where,
+      });
+    }
+    for (const item of meeting.items) {
+      const owner = flattenDigestText(digestItemOwner(item), DIGEST_OWNER_MAX);
+      const due = digestItemDueDate(item);
+      const parts = [
+        item.assigned ? 'accepted as a task' : 'not given to anyone yet',
+        ...(owner !== '' ? [`owner: ${owner}`] : []),
+        ...(due !== null ? [`due: ${due}`] : []),
+        ...(item.taskStatus !== null
+          ? [`status: ${DIGEST_STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`]
+          : []),
+      ];
+      raw.push({
+        kind: 'item',
+        text: `${flattenDigestText(item.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+        item,
+        ...where,
+      });
+    }
+  }
+  return raw.slice(0, DIGEST_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+}
+
+/** Computes the exact `factsKey` for a loaded `DigestFacts` snapshot, matching server `runMeetingDigest`. */
+export function digestPageFactsKey(facts: DigestFacts | null | undefined): string {
+  const lines = buildDigestNumberedLines(facts);
+  return digestFactsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`));
+}
+
+/**
+ * True when a generated Vy recap no longer matches the currently displayed numbered facts
+ * (line count or `factsKey` drifted after refresh or concurrent updates).
+ */
+export function isDigestRecapStale(
+  answer: DigestAnswer | null | undefined,
+  facts: DigestFacts | null | undefined,
+): boolean {
+  if (!answer || answer.state !== 'written' || !facts) return false;
+  const lines = buildDigestNumberedLines(facts);
+  if (answer.lines !== lines.length) return true;
+  if (typeof answer.factsKey === 'string') {
+    return answer.factsKey !== digestPageFactsKey(facts);
+  }
+  return false;
+}
+
+/**
+ * Strict gate for including Vy recap sentences in 1-tap share text: ONLY true when
+ * `answer.state === 'written'`, has at least one sentence, matches the current numbered line count,
+ * and carries a non-empty `factsKey` strictly equal to the current `digestPageFactsKey(facts)`.
+ */
+export function canIncludeDigestRecapInShare(
+  answer: DigestAnswer | null | undefined,
+  facts: DigestFacts | null | undefined,
+): answer is DigestAnswer {
+  if (!answer || !facts || facts.empty) return false;
+  if (answer.state !== 'written' || answer.sentences.length === 0) return false;
+  const lines = buildDigestNumberedLines(facts);
+  if (lines.length === 0 || answer.lines !== lines.length) return false;
+  if (typeof answer.factsKey !== 'string' || answer.factsKey.trim() === '') return false;
+  return answer.factsKey === digestPageFactsKey(facts);
+}
+
+export interface DigestVyAvailability {
+  showSection: boolean;
+  canSubmit: boolean;
+  blockedReason: AskVyBlockedReason | null;
+}
+
+/**
+ * Resolves whether the optional Vy Weekly Digest recap controls should render and be clickable.
+ * When AI is off (`aiEnabled === false` or `status.reason === 'off'`), hides the Vy section cleanly
+ * so deterministic numbered facts stand alone without clutter.
+ */
+export function resolveDigestVyAvailability(options: {
+  aiEnabled: boolean;
+  isReadOnly: boolean;
+  status: DigestStatus | null | undefined;
+}): DigestVyAvailability {
+  if (!options.aiEnabled) {
+    return { showSection: false, canSubmit: false, blockedReason: 'off' };
+  }
+  if (options.isReadOnly) {
+    return { showSection: true, canSubmit: false, blockedReason: 'offline' };
+  }
+  if (!options.status) {
+    return { showSection: true, canSubmit: false, blockedReason: null };
+  }
+  if (!options.status.enabled) {
+    const reason = options.status.reason ?? 'off';
+    if (reason === 'off') {
+      return { showSection: false, canSubmit: false, blockedReason: 'off' };
+    }
+    return { showSection: true, canSubmit: false, blockedReason: reason };
+  }
+  return { showSection: true, canSubmit: true, blockedReason: null };
+}
+
+export type DigestBlockedReasonKey =
+  | 'meetings.digest.status.off'
+  | 'meetings.digest.status.forbidden'
+  | 'meetings.digest.status.paused'
+  | 'meetings.digest.status.budget'
+  | 'meetings.digest.status.offline';
+
+export function mapDigestBlockedReasonKey(reason: AskVyBlockedReason): DigestBlockedReasonKey {
+  switch (reason) {
+    case 'offline':
+      return 'meetings.digest.status.offline';
+    case 'forbidden':
+      return 'meetings.digest.status.forbidden';
+    case 'paused':
+      return 'meetings.digest.status.paused';
+    case 'budget':
+      return 'meetings.digest.status.budget';
+    case 'off':
+      return 'meetings.digest.status.off';
+  }
+}
+
+export type DigestErrorCodeKey =
+  | 'meetings.digest.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.digest.codes.AI_STOPPED'
+  | 'meetings.digest.codes.DIGEST_TIMEOUT'
+  | 'meetings.digest.codes.DIGEST_FAILED'
+  | 'meetings.digest.codes.DIGEST_UNPARSABLE'
+  | 'meetings.digest.codes.DIGEST_TOO_LONG'
+  | 'meetings.digest.codes.DIGEST_NOTHING'
+  | 'meetings.digest.codes.DIGEST_BUSY'
+  | 'meetings.digest.codes.default';
+
+export function mapDigestErrorCodeKey(code: string | null | undefined): DigestErrorCodeKey {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.digest.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.digest.codes.AI_STOPPED';
+    case 'DIGEST_TIMEOUT':
+      return 'meetings.digest.codes.DIGEST_TIMEOUT';
+    case 'DIGEST_FAILED':
+      return 'meetings.digest.codes.DIGEST_FAILED';
+    case 'DIGEST_UNPARSABLE':
+      return 'meetings.digest.codes.DIGEST_UNPARSABLE';
+    case 'DIGEST_TOO_LONG':
+      return 'meetings.digest.codes.DIGEST_TOO_LONG';
+    case 'DIGEST_NOTHING':
+      return 'meetings.digest.codes.DIGEST_NOTHING';
+    case 'DIGEST_BUSY':
+      return 'meetings.digest.codes.DIGEST_BUSY';
+    default:
+      return 'meetings.digest.codes.default';
+  }
+}
+
+export type OpenFocusWhyKey =
+  | 'meetings.openActions.focus.why.off'
+  | 'meetings.openActions.focus.why.forbidden'
+  | 'meetings.openActions.focus.why.paused'
+  | 'meetings.openActions.focus.why.budget'
+  | 'meetings.openActions.focus.why.busy'
+  | 'meetings.openActions.focus.why.failed'
+  | 'meetings.openActions.focus.why.unusable';
+
+export function mapOpenFocusWhyKey(why: OpenFocusWhy): OpenFocusWhyKey {
+  return `meetings.openActions.focus.why.${why}`;
+}
+
+/**
+ * Formats visible Weekly Digest facts into plain text for 1-tap Zalo/team chat share.
+ * Includes Vy's recap sentences STRICTLY when freshly generated for the current `factsKey` and non-stale.
+ */
+export function formatWeeklyDigestForShare(input: {
+  facts: DigestFacts | null | undefined;
+  recap?: DigestAnswer | null;
+  locale: Locale;
+}): string | null {
+  const facts = input.facts;
+  if (!facts || facts.empty) return null;
+  const numbered = buildDigestNumberedLines(facts);
+  if (numbered.length === 0) return null;
+
+  const isVi = input.locale === 'vi';
+  const out: string[] = [];
+  out.push(
+    isVi
+      ? `Tóm tắt cuộc họp (${facts.days} ngày gần đây)`
+      : `Meeting digest (last ${facts.days} days)`,
+  );
+
+  if (canIncludeDigestRecapInShare(input.recap, facts)) {
+    out.push('');
+    out.push(isVi ? 'Vy tóm tắt (AI, bản nháp):' : 'Vy recap (AI, draft):');
+    for (const sentence of input.recap.sentences) {
+      const text = flattenDigestText(sentence.text, 400);
+      if (!text) continue;
+      const cites = sentence.facts.join(', ');
+      out.push(isVi ? `- ${text} [Căn cứ: ${cites}]` : `- ${text} [Based on: ${cites}]`);
+    }
+  }
+
+  const byMeeting = new Map<
+    string,
+    { title: string; date: string; lines: DigestNumberedLine[] }
+  >();
+  for (const line of numbered) {
+    const existing = byMeeting.get(line.meetingId);
+    if (existing) {
+      existing.lines.push(line);
+    } else {
+      byMeeting.set(line.meetingId, {
+        title: line.meeting,
+        date: line.date,
+        lines: [line],
+      });
+    }
+  }
+
+  const decisionTag = isVi ? 'Đã chốt' : 'Decided';
+  const openTag = isVi ? 'Việc mở' : 'Open';
+  const unassignedTag = isVi ? 'Chưa giao' : 'Unassigned';
+
+  for (const group of byMeeting.values()) {
+    const formattedDate = group.date ? formatDateShort(group.date, input.locale) : '';
+    out.push('');
+    out.push(formattedDate ? `${group.title} (${formattedDate})` : group.title);
+    for (const line of group.lines) {
+      if (line.kind === 'decision') {
+        const text = flattenDigestText(line.rawDecision ?? line.text, DIGEST_LINE_TEXT_MAX);
+        if (text) {
+          out.push(`[${line.n}] [${decisionTag}] ${text}`);
+        }
+      } else if (line.item) {
+        const title = flattenDigestText(line.item.title, DIGEST_LINE_TEXT_MAX);
+        const ownerRaw = digestItemOwner(line.item);
+        const owner = cleanShareOwner(ownerRaw);
+        const due = digestItemDueDate(line.item);
+        const dueLabel = due ? formatDateShort(due, input.locale) : '';
+        const metaParts: string[] = [];
+        if (owner) {
+          metaParts.push(owner);
+        } else if (!line.item.assigned) {
+          metaParts.push(unassignedTag);
+        }
+        if (dueLabel) {
+          metaParts.push(isVi ? `Hạn: ${dueLabel}` : `Due: ${dueLabel}`);
+        }
+        const suffix = metaParts.length > 0 ? ` (${metaParts.join(' | ')})` : '';
+        out.push(`[${line.n}] [${openTag}] ${title}${suffix}`);
+      }
+    }
+  }
+
+  return out.join('\n').trim() || null;
 }
 
 export { isLikelyNetworkError };

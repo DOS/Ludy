@@ -26,6 +26,8 @@ import {
   buildMeetingListInput,
   buildNotesSavePayload,
   buildOpenActionsInput,
+  buildOpenFocusAskInput,
+  normalizeDigestDays,
   buildRedactionPayload,
   buildSaveSummaryPayload,
   buildSetTemplatePayload,
@@ -78,6 +80,10 @@ import {
   type ChapterDraftRow,
   type ChartPosition,
   type DecisionRegister,
+  type DigestAnswer,
+  type DigestDays,
+  type DigestFacts,
+  type DigestStatus,
   type DecodedTranscriptExport,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
@@ -142,6 +148,7 @@ import {
   type OpenActionItemRow,
   type OpenActionItemsResult,
   type OpenActionOwnerScope,
+  type OpenFocusAnswer,
   type OrgMemberSummary,
   type ResolvedMeetingLink,
   type UpcomingAgendaEvent,
@@ -230,6 +237,21 @@ function mapMeetingError<T>(
       code,
       retryAfterSeconds: rate.retryAfterSeconds,
     };
+  }
+  if (code === 'DIGEST_OFF') {
+    return { ok: false, reason: 'digest-off', code };
+  }
+  if (code === 'DIGEST_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'digest-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'OPEN_FOCUS_OFF') {
+    return { ok: false, reason: 'open-focus-off', code };
   }
   if (code === 'SPEAKER_LABEL_GONE') {
     return { ok: false, reason: 'speaker-label-gone', code };
@@ -750,6 +772,11 @@ export async function loadOpenActionItems(
   input: {
     role: OrgRole;
     ownerScope?: OpenActionOwnerScope;
+    overdueOnly?: boolean;
+    partyId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    q?: string | null;
     limit?: number;
     offset?: number;
     includeChart?: boolean;
@@ -758,9 +785,13 @@ export async function loadOpenActionItems(
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
 
-  const ownerScope = input.ownerScope === 'mine' ? 'mine' : 'all';
   const requestInput = buildOpenActionsInput({
-    ownerScope,
+    ...(input.ownerScope !== undefined ? { ownerScope: input.ownerScope } : {}),
+    ...(input.overdueOnly !== undefined ? { overdueOnly: input.overdueOnly } : {}),
+    ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
+    ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+    ...(input.q !== undefined ? { q: input.q } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(input.offset !== undefined ? { offset: input.offset } : {}),
   });
@@ -780,6 +811,116 @@ export async function loadOpenActionItems(
       chartPositions,
     },
   };
+}
+
+/**
+ * On-demand "What to do first?" prioritization (`meetings.openFocus.pick`) over the current
+ * Open Actions filters. Never auto-invoked on mount; returns either Vy picks (`by: 'vy'`) or
+ * deterministic rule-ranked top 5 (`by: 'rules'`) when AI is off, budget is spent, or checks fail.
+ */
+export async function pickOpenActionsFocus(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    ownerScope?: OpenActionOwnerScope;
+    overdueOnly?: boolean;
+    partyId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    q?: string | null;
+  },
+): Promise<MeetingActionOutcome<OpenFocusAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const payload = buildOpenFocusAskInput({
+    ...(input.ownerScope !== undefined ? { ownerScope: input.ownerScope } : {}),
+    ...(input.overdueOnly !== undefined ? { overdueOnly: input.overdueOnly } : {}),
+    ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
+    ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+    ...(input.q !== undefined ? { q: input.q } : {}),
+  });
+
+  try {
+    const answer = await deps.client.meetings.openFocus.pick(payload);
+    return { ok: true, value: answer };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic Weekly Digest facts (`meetings.digest.facts`) for the last 7, 14, or 30
+ * Vietnam calendar days across readable meetings under caller RLS. Audited sensitive read; zero AI.
+ */
+export async function loadWeeklyDigestFacts(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    days?: DigestDays;
+  },
+): Promise<MeetingActionOutcome<DigestFacts>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const days = normalizeDigestDays(input.days);
+  try {
+    const facts = await deps.client.meetings.digest.facts({ days });
+    return { ok: true, value: facts };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether Vy may generate an optional Weekly Digest recap (`meetings.digest.status`).
+ * Skips the network call cleanly when deployment AI is off.
+ */
+export async function loadWeeklyDigestStatus(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<DigestStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) {
+    return { ok: true, value: { enabled: false, reason: 'off', estimate: null } };
+  }
+
+  try {
+    const status = await deps.client.meetings.digest.status({});
+    return { ok: true, value: status };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Explicit, opt-in Vy Weekly Digest recap (`meetings.digest.recap`) over numbered facts for the
+ * selected window. Never auto-run on mount; ephemeral and budget-metered on the server.
+ */
+export async function runWeeklyDigestRecap(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    days?: DigestDays;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<DigestAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) return { ok: false, reason: 'digest-off' };
+
+  const days = normalizeDigestDays(input.days);
+  try {
+    const answer = await deps.client.meetings.digest.recap({ days });
+    return { ok: true, value: answer };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
 }
 
 export interface DismissActionItemInput {
