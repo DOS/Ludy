@@ -8,6 +8,7 @@ export const crmManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_crm: {
+      activity_log: columns(['org_id', 'id', 'kind', 'channel', 'deal_id', 'party_id', 'occurred_at', 'duration_min', 'outcome', 'next_step_due_on', 'linked_task_id', 'created_by_user_id', 'created_at', 'updated_at', 'deleted_at'], { title: 'pii', attendees: 'pii', summary: 'pii', next_step_text: 'pii' }),
       booking: columns(['org_id', 'id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'refusal', 'calendar_event_id', 'party_id', 'time_zone', 'request_token_sha256', 'created_at', 'decided_at', 'revision', 'manage_request_id', 'manage_action', 'manage_starts_at', 'manage_requested_at', 'manage_outcome', 'cancelled_at', 'hold_event_ids', 'meeting_state', 'meeting_url', 'deal_id', 'deal_link_source', 'deal_vouched_party_id', 'manage_ask_window_at', 'manage_ask_count', 'prep_starts_at', 'prep_at', 'prep_state', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source', 'zns_consent_confirmed_by', 'zns_consent_confirmed_at', 'party_unverified', 'party_verified_by', 'party_verified_at', 'no_show_at', 'no_show_by', 'rebook_invited_at', 'rebook_invited_by', 'due_back_snoozed_until'], { visitor_name: 'pii', email: 'contact', phone: 'contact', note: 'pii', prep_summary: 'pii', prep_points: 'pii' }),
       booking_feed: columns(['org_id', 'id', 'user_id', 'token_sha256', 'created_at', 'revoked_at']),
       booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
@@ -46,6 +47,7 @@ export const crmManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'crm.activity', table: 'activity_log', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
