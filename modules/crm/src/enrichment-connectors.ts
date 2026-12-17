@@ -1135,11 +1135,13 @@ export const enrichmentExternalProposalDecide = defineCommand({
     let appliedToParty = false;
 
     if (proposal.field === 'description' || proposal.field === 'logo_url') {
-      const safeVal = await normalizeExternalProposalValue(ctx, party.kind, proposal.field, proposal.proposed_value);
+      await normalizeExternalProposalValue(ctx, party.kind, proposal.field, proposal.proposed_value);
+      // Keep approved free-text values strictly in ludy_crm.enrichment_external_proposal so PDPL erasure redacts them
+      // by party linkage without copying derived text onto append-only ludy_kernel.activity.summary.
       const summary =
         proposal.field === 'description'
-          ? `Ghi nhận mô tả doanh nghiệp từ nguồn ngoài: ${safeVal}`
-          : `Ghi nhận đường dẫn logo doanh nghiệp từ nguồn ngoài: ${safeVal}`;
+          ? 'Duyệt ghi nhận mô tả doanh nghiệp từ nguồn ngoài'
+          : 'Duyệt ghi nhận đường dẫn logo doanh nghiệp từ nguồn ngoài';
       await ctx.activity('kernel.party', party.id, 'party.updated', summary);
       // Timeline-only fields do not mutate ludy_kernel.party columns or increment party.version.
       appliedToParty = false;

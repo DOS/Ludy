@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
+  ENRICHMENT_CONNECTOR_AUTH_HEADER_RE,
   ENRICHMENT_CONNECTOR_BINDING_PROVIDER,
   ENRICHMENT_CONNECTOR_FORBIDDEN_HEADER_NAMES,
   ENRICHMENT_CONNECTOR_URL_MAX,
@@ -48,8 +49,10 @@ import { RateLimiter } from './rate-limit.ts';
 export const CONNECTOR_TIMEOUT_MS = 8_000;
 export const CONNECTOR_MAX_BYTES = 512 * 1024;
 export const CONNECTOR_BINDING_PROVIDER = ENRICHMENT_CONNECTOR_BINDING_PROVIDER;
-const SENSITIVE_QUERY_PARAM_RE =
-  /^(?:api[-_]?key|x[-_]?api[-_]?key|token|(?:access|auth|id|refresh|bearer|session)[-_]?token|bearer|secret(?:[-_]?key)?|client[-_]?secret|password|passwd|pwd|auth|authorization|credentials?|private[-_]?key|sig(?:nature)?|key)$/i;
+const SENSITIVE_QUERY_TOKEN_RE =
+  /^(?:key|keys|apikey|accesskey|secretkey|privatekey|publickey|subscriptionkey|appkey|clientkey|consumerkey|masterkey|token|tokens|apitoken|authtoken|accesstoken|refreshtoken|idtoken|bearertoken|sessiontoken|secret|secrets|clientsecret|appsecret|pass|password|passwd|pwd|passphrase|auth|authn|authz|authorization|cred|creds|credential|credentials|bearer|oauth|jwt|pat|session|sessid|sid|cookie|cookies|subscription|sig|signature|hmac)$/i;
+const SENSITIVE_QUERY_GLUED_RE =
+  /(?:apikey|accesskey|secretkey|privatekey|subscriptionkey|appkey|clientkey|authtoken|accesstoken|refreshtoken|bearertoken|apitoken|sessiontoken|clientsecret|appsecret|password|passwd|credential|authorization|signature)/i;
 const SENSITIVE_QUERY_VALUE_RE = /^(?:bearer|basic)\s+/i;
 const TAX_TEMPLATE_RE = /(?:\{|%7b)(?:taxCode|mst)(?:\}|%7d)/i;
 const TAX_TEMPLATE_GLOBAL_RE = /(?:\{|%7b)(?:taxCode|mst)(?:\}|%7d)/gi;
@@ -97,9 +100,20 @@ function assertBrokerConfigured(broker: CredentialBroker | undefined): Credentia
   return broker;
 }
 
+function isSensitiveQueryParamName(rawName: string): boolean {
+  const trimmed = rawName.trim();
+  if (!trimmed) return false;
+  const snake = trimmed.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const segments = snake.split(/[^a-z0-9]+/).filter(Boolean);
+  if (segments.some((seg) => SENSITIVE_QUERY_TOKEN_RE.test(seg))) {
+    return true;
+  }
+  return SENSITIVE_QUERY_GLUED_RE.test(segments.join(''));
+}
+
 function hasCredentialQueryParam(parsed: URL): boolean {
   for (const [k, v] of parsed.searchParams.entries()) {
-    if (SENSITIVE_QUERY_PARAM_RE.test(k.trim()) || SENSITIVE_QUERY_VALUE_RE.test(v.trim())) {
+    if (isSensitiveQueryParamName(k) || SENSITIVE_QUERY_VALUE_RE.test(v.trim())) {
       return true;
     }
   }
@@ -706,6 +720,14 @@ export function createEnrichmentConnectorService(
 
     const parsedBaseUrl = normalizePublicHttpsUrl(connector.endpointUrl);
     if (!parsedBaseUrl || hasCredentialQueryParam(parsedBaseUrl)) {
+      return { status: 'blocked', httpStatus: null, errorCode: 'SSRF_BLOCKED', candidates: [] };
+    }
+    if (
+      connector.authMode === 'header' &&
+      (!connector.authHeaderName ||
+        !ENRICHMENT_CONNECTOR_AUTH_HEADER_RE.test(connector.authHeaderName) ||
+        ENRICHMENT_CONNECTOR_FORBIDDEN_HEADER_NAMES.has(connector.authHeaderName.toLowerCase()))
+    ) {
       return { status: 'blocked', httpStatus: null, errorCode: 'SSRF_BLOCKED', candidates: [] };
     }
     if (

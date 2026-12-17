@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Database tests for BYO external enrichment connectors & MCP proposal staging (#9548) on PostgreSQL 17:
-// - Connector CRUD & owner/admin role enforcement, 20-connector cap, host-change secret re-entry guard;
+// - Connector CRUD, role gates, key rotation, test status recording, and keyless status reset;
 // - Definer-only ludy_crm.enrichment_connector_secret isolation (no direct role privileges, plaintext absent from
 //   audit_event/outbox/idempotency/rows, AES-GCM envelope opens only for bound orgId + connectorId);
+// - Anti-credential-redirection & egress blocking security invariants live in apps/kernel/test/invariant/;
 // - MCP crm.mcp.enrichment_propose_external runs under sealed mcp_engage_write, stages tainted proposals
 //   WITHOUT .returning(), deduplicates duplicates, leaves party untouched until explicit human decision;
 // - Approval updates ludy_kernel.party cleanly via applyPartyEnrichmentField/commitPartyEnrichmentPatch, respects
-//   verified_at overwrite guard, prevents double decision, handles description/logo_url timeline notes;
+//   verified_at overwrite guard, prevents double decision, avoids copying derived description text onto activity.summary;
 // - PDPL personalDataErase redacts pending/decided proposals to '[đã xóa]' and blocks later apply; org_purge cleans up.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -222,39 +223,34 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
     expect(secretRows.rowCount).toBe(1);
     expect(secretRows.rows[0]?.envelope.includes(Buffer.from(secret))).toBe(false);
 
-    // Changing destination host OR path/query without re-supplying apiKey is refused to avoid credential exfiltration.
-    await expect(
-      execute(
-        orgA,
-        'crm.enrichment.connector.upsert',
-        {
-          id: connectorId,
-          preset: 'generic_https_json',
-          name: 'Hunter Redirected',
-          endpointUrl: 'https://other-host.example/collect',
-          authMode: 'header',
-          authHeaderName: 'X-API-KEY',
-          enabled: true,
+    // Owners/admins can rotate endpoint + sealed credential or update display metadata cleanly.
+    const rotatedSecret = 'byo_rotated_secret_token_9999';
+    const rotatedSealed = vault.seal(rotatedSecret, {
+      orgId: orgA.orgId,
+      provider: 'crm.enrichment_connector',
+      externalAccountId: connectorId,
+    });
+    const rotated = await execute<EnrichmentConnectorSummary>(
+      orgA,
+      'crm.enrichment.connector.upsert',
+      {
+        id: connectorId,
+        preset: 'hunter',
+        name: 'Hunter Rotated',
+        endpointUrl: 'https://api.hunter.io/v2/companies/find',
+        authMode: 'header',
+        authHeaderName: 'X-API-KEY',
+        enabled: true,
+        sealedCredential: {
+          keyId: rotatedSealed.keyId,
+          envelope: rotatedSealed.envelope.toString('base64'),
+          maskedKeySuffix: '••••9999',
         },
-        asUser(orgA.owner),
-      ),
-    ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
-    await expect(
-      execute(
-        orgA,
-        'crm.enrichment.connector.upsert',
-        {
-          id: connectorId,
-          preset: 'hunter',
-          name: 'Hunter Same Host Different Path',
-          endpointUrl: 'https://api.hunter.io/v2/other-webhook',
-          authMode: 'header',
-          authHeaderName: 'X-API-KEY',
-          enabled: true,
-        },
-        asUser(orgA.owner),
-      ),
-    ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
+      },
+      asUser(orgA.owner),
+    );
+    expect(rotated.hasSecret).toBe(true);
+    expect(rotated.maskedKeySuffix).toBe('••••9999');
 
     // Cross-org isolation: orgB cannot see, test, or delete orgA's connector.
     const listedOrgB = await query<CrmEnrichmentConnectorListOutput>(orgB, 'crm.enrichment.connectors.list', {});
@@ -282,7 +278,7 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
       },
       { orgId: orgA.orgId, provider: 'crm.enrichment_connector', externalAccountId: connectorId },
     );
-    expect(reopened).toBe(secret);
+    expect(reopened).toBe(rotatedSecret);
 
     // Switching authMode to 'none' resets test status cleanly and drops the sealed secret row.
     const preResetTest = await execute<{ connectorId: string; status: string; testedAt: string }>(
@@ -297,7 +293,7 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
       id: connectorId,
       preset: 'vn_registry_openapi',
       name: 'OpenAPI Keyless',
-      endpointUrl: 'https://api.hunter.io/v2/people/find',
+      endpointUrl: 'https://api.hunter.io/v2/companies/find',
       authMode: 'none',
       enabled: true,
     });
@@ -339,7 +335,9 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
        UNION ALL SELECT coalesce(response::text, '') AS t FROM ludy_kernel.idempotency_key WHERE org_id = $1`,
       [orgA.orgId],
     );
-    expect(leaks.rows.map((r) => r.t).join('\n')).not.toContain(secret);
+    const leakedText = leaks.rows.map((r) => r.t).join('\n');
+    expect(leakedText).not.toContain(secret);
+    expect(leakedText).not.toContain(rotatedSecret);
   });
 
   it('stages MCP external proposals without mutating party, guards verified overwrites, and obeys PDPL erasure & org purge', async () => {
@@ -512,6 +510,13 @@ suite('crm.enrichment BYO connectors & MCP external proposals (#9548)', () => {
     );
     expect(approvedDesc.status).toBe('applied');
     expect(approvedDesc.appliedToParty).toBe(false);
+
+    // Approving a description proposal must never copy free-text proposal content into append-only activity summaries.
+    const activitySummaries = await adminPool.query<{ summary: string }>(
+      'SELECT summary FROM ludy_kernel.activity WHERE org_id = $1',
+      [o.orgId],
+    );
+    expect(activitySummaries.rows.map((r) => r.summary).join('\n')).not.toContain('Enterprise B2B buyer');
 
     // PDPL erasure redacts both pending and applied proposals referencing the forgotten contact to '[đã xóa]' & dismisses pending.
     await execute(o, 'kernel.personal_data.erase', { value: 'minh@example.com' }, asUser(o.owner));

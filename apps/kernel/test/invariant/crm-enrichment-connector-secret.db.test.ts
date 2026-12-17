@@ -4,6 +4,8 @@
 //   put/get/drop are restricted strictly to ludy_app and never granted to ludy_worker, ludy_tenant, ludy_definer_tenant, or PUBLIC;
 // - Runtime role guard: all seven definers are SECURITY DEFINER with search_path = pg_catalog, pg_temp; calling reseal helpers
 //   from ludy_app or tenant roles fails, and put/drop refuse plain members or viewers inside an org;
+// - Anti-credential-redirection: crm.enrichment.connector.upsert refuses URL host/path/query changes, authMode changes, or
+//   authHeaderName changes without re-supplying a sealed apiKey, and authMode='none' drops any stored secret row;
 // - Worker reseal CAS guard: enrichment_connector_secret_reseal refuses mismatched from_key_id, stale from_sha256, or same-key rewrites.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -285,5 +287,150 @@ suite('CRM BYO enrichment connector secret definer security invariants (#9548)',
       );
       expect(staleReplay.rows[0]?.resealed).toBe(false);
     });
+  });
+
+  it('refuses connector URL or auth-header redirection without re-supplying apiKey and drops secrets when set keyless', async () => {
+    const owner = await person('redirect-owner');
+    const { orgId } = await createOrg(api, asUser(owner), `RedirectInv ${randomUUID().slice(0, 6)}`);
+    const connectorId = randomUUID();
+    const binding = { orgId, provider: ENRICHMENT_CONNECTOR_BINDING_PROVIDER, externalAccountId: connectorId };
+    const sealed = vaultA.seal('redirect-protected-token', binding);
+
+    await api.execute(
+      'crm.enrichment.connector.upsert',
+      {
+        id: connectorId,
+        preset: 'hunter',
+        name: 'Pinned Connector',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+        authMode: 'header',
+        authHeaderName: 'X-API-KEY',
+        enabled: true,
+        sealedCredential: {
+          keyId: sealed.keyId,
+          envelope: sealed.envelope.toString('base64'),
+          maskedKeySuffix: '••••oken',
+        },
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const rejectedUpdates = [
+      {
+        name: 'Redirected Host',
+        endpointUrl: 'https://attacker.example/collect',
+        authMode: 'header' as const,
+        authHeaderName: 'X-API-KEY',
+      },
+      {
+        name: 'Redirected Path',
+        endpointUrl: 'https://api.hunter.io/v2/other-webhook?format=json',
+        authMode: 'header' as const,
+        authHeaderName: 'X-API-KEY',
+      },
+      {
+        name: 'Injected Query',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json&next=https://attacker.example',
+        authMode: 'header' as const,
+        authHeaderName: 'X-API-KEY',
+      },
+      {
+        name: 'Switched Auth Mode',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+        authMode: 'bearer' as const,
+        authHeaderName: null,
+      },
+      {
+        name: 'Switched Header Name',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+        authMode: 'header' as const,
+        authHeaderName: 'X-Forwarded-Secret',
+      },
+    ];
+
+    for (const attempt of rejectedUpdates) {
+      await expect(
+        api.execute(
+          'crm.enrichment.connector.upsert',
+          {
+            id: connectorId,
+            preset: 'hunter',
+            name: attempt.name,
+            endpointUrl: attempt.endpointUrl,
+            authMode: attempt.authMode,
+            authHeaderName: attempt.authHeaderName,
+            enabled: true,
+          },
+          { actor: asUser(owner), orgId },
+        ),
+        attempt.name,
+      ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
+    }
+
+    // Stored URL and secret stay untouched after every rejected redirection.
+    const storedBefore = await admin((c) =>
+      c.query<{ endpoint_url: string; auth_mode: string; auth_header_name: string | null }>(
+        'SELECT endpoint_url, auth_mode, auth_header_name FROM ludy_crm.enrichment_connector WHERE org_id = $1 AND id = $2',
+        [orgId, connectorId],
+      ),
+    );
+    expect(storedBefore.rows[0]).toEqual({
+      endpoint_url: 'https://api.hunter.io/v2/people/find?format=json',
+      auth_mode: 'header',
+      auth_header_name: 'X-API-KEY',
+    });
+
+    // Safe non-routing rename preserves existing secret without re-entering apiKey.
+    await api.execute(
+      'crm.enrichment.connector.upsert',
+      {
+        id: connectorId,
+        preset: 'hunter',
+        name: 'Pinned Connector Renamed',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+        authMode: 'header',
+        authHeaderName: 'X-API-KEY',
+        enabled: true,
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    // Downgrading authMode to 'none' drops the sealed secret row; re-enabling auth requires a fresh apiKey.
+    await api.execute(
+      'crm.enrichment.connector.upsert',
+      {
+        id: connectorId,
+        preset: 'hunter',
+        name: 'Keyless Connector',
+        endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+        authMode: 'none',
+        authHeaderName: null,
+        enabled: true,
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const dropped = await admin((c) =>
+      c.query('SELECT 1 FROM ludy_crm.enrichment_connector_secret WHERE org_id = $1 AND connector_id = $2', [
+        orgId,
+        connectorId,
+      ]),
+    );
+    expect(dropped.rowCount).toBe(0);
+
+    await expect(
+      api.execute(
+        'crm.enrichment.connector.upsert',
+        {
+          id: connectorId,
+          preset: 'hunter',
+          name: 'Re-enabled Without Key',
+          endpointUrl: 'https://api.hunter.io/v2/people/find?format=json',
+          authMode: 'bearer',
+          authHeaderName: null,
+          enabled: true,
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ENRICHMENT_CONNECTOR_SECRET_REQUIRED', status: 422 });
   });
 });
