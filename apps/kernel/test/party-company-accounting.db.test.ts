@@ -295,6 +295,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_projects.project.client_party_id',
       // A deal's optional referrer (#8184) can be a person or an organization; nothing reads party.kind from it, and party deletion sets it NULL.
       'ludy_crm.deal.referred_by_party_id',
+      // Staged BYO/MCP external enrichment proposals (#9548) attach candidate updates to a party and re-verify party.kind under a lock when applied.
+      'ludy_crm.enrichment_external_proposal.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

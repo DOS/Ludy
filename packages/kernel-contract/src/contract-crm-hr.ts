@@ -23,8 +23,19 @@ import {
 import {
   zCrmEnrichmentApplyOutput,
   zCrmEnrichmentApplyRpcInput,
+  zCrmEnrichmentConnectorListOutput,
+  zCrmEnrichmentConnectorLookupInput,
+  zCrmEnrichmentConnectorLookupOutput,
+  zCrmEnrichmentConnectorRef,
+  zCrmEnrichmentConnectorRemoveOutput,
+  zCrmEnrichmentConnectorTestOutput,
+  zCrmEnrichmentConnectorUpsertInput,
   zCrmEnrichmentCoverageOutput,
   zCrmEnrichmentDyHintOutput,
+  zCrmEnrichmentExternalProposalDecideInput,
+  zCrmEnrichmentExternalProposalDecideOutput,
+  zCrmEnrichmentExternalProposalListInput,
+  zCrmEnrichmentExternalProposalListOutput,
   zCrmEnrichmentPreviewInput,
   zCrmEnrichmentPreviewOutput,
   zCrmEnrichmentWebsiteProbeInput,
@@ -35,6 +46,7 @@ import {
   zCrmHygieneSummaryOutput,
   zCrmPartyHygieneInput,
   zCrmPartyHygieneOutput,
+  zEnrichmentConnectorSummary,
 } from './crm-enrichment.ts';
 import {
   zHrCandidateEmailDeliveryView,
@@ -1150,6 +1162,18 @@ export const crmContract = {
     websiteProbe: oc.input(zCrmEnrichmentWebsiteProbeInput).output(zCrmEnrichmentWebsiteProbeOutput),
     apply: oc.input(zCrmEnrichmentApplyRpcInput).output(zCrmEnrichmentApplyOutput),
     dyHint: oc.input(z.strictObject({})).output(zCrmEnrichmentDyHintOutput),
+    // BYO external enrichment connectors & staged external proposal queue (#9548).
+    connectors: {
+      list: oc.input(z.strictObject({})).output(zCrmEnrichmentConnectorListOutput),
+      upsert: oc.input(zCrmEnrichmentConnectorUpsertInput).output(zEnrichmentConnectorSummary),
+      remove: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorRemoveOutput),
+      test: oc.input(zCrmEnrichmentConnectorRef).output(zCrmEnrichmentConnectorTestOutput),
+      lookup: oc.input(zCrmEnrichmentConnectorLookupInput).output(zCrmEnrichmentConnectorLookupOutput),
+    },
+    externalProposals: {
+      list: oc.input(zCrmEnrichmentExternalProposalListInput).output(zCrmEnrichmentExternalProposalListOutput),
+      decide: oc.input(zCrmEnrichmentExternalProposalDecideInput).output(zCrmEnrichmentExternalProposalDecideOutput),
+    },
   },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every

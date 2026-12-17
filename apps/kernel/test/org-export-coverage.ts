@@ -41,6 +41,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.bank_feed_webhook_notice': "a signed provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
   'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',

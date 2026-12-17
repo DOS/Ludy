@@ -113,6 +113,9 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (route === 'crm.enrichment.coverage') return testState.coverage;
                 if (route === 'crm.enrichment.preview') return testState.preview;
                 if (route === 'crm.enrichment.hygiene') return testState.hygiene;
+                if (route === 'crm.enrichment.connectors.list') return { sealingAvailable: true, items: [] };
+                if (route === 'crm.enrichment.externalProposals.list') return { items: [] };
+                if (route === 'crm.parties.search') return [];
                 if (route === 'chart.get') return { agents: [] };
                 if (route === 'chart.templates') return [];
                 return {};

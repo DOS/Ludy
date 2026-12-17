@@ -46,7 +46,8 @@ import {
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
+export const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
+export const PARTY_NAME_MAX_LENGTH = 300;
 const PHONE_PATTERN = /^\+?[0-9 ().-]{3,30}$/;
 const EMAIL_MAX_LENGTH = 254;
 const ADDRESS_MAX_LENGTH = 500;
@@ -61,7 +62,7 @@ function pct(part: number, total: number): number {
   return Math.round((part / total) * 1000) / 10;
 }
 
-function cleanOneLine(raw: string, maxLen: number): string | null {
+export function cleanOneLine(raw: string, maxLen: number): string | null {
   const cleaned = raw
     .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -71,20 +72,20 @@ function cleanOneLine(raw: string, maxLen: number): string | null {
   return cleaned.slice(0, maxLen).trim() || null;
 }
 
-function normalizeEmailValue(raw: string): string | null {
+export function normalizeEmailValue(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed || trimmed.length > EMAIL_MAX_LENGTH || trimmed.includes('..') || /\p{Cc}/u.test(raw)) return null;
   return z.email().safeParse(trimmed).success ? trimmed : null;
 }
 
-function normalizePhoneValue(raw: string): string | null {
+export function normalizePhoneValue(raw: string): string | null {
   if (/\p{Cc}/u.test(raw)) return null;
   const value = raw.replace(/\s+/g, ' ').trim();
   if (!value || value.length > 30 || !PHONE_PATTERN.test(value) || !/(?:.*\d){3}/.test(value)) return null;
   return value;
 }
 
-function normalizeAddressValue(raw: string): string | null {
+export function normalizeAddressValue(raw: string): string | null {
   if (/\p{Cc}/u.test(raw.replace(/[\r\n\t]/g, ' '))) return null;
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   if (!cleaned || cleaned.length > ADDRESS_MAX_LENGTH) return null;
@@ -1090,7 +1091,41 @@ export const enrichmentAiSource = defineQuery({
   },
 });
 
-async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {
+export interface ActiveEnrichmentPartyRow {
+  readonly id: string;
+  readonly kind: 'person' | 'organization';
+  readonly name: string;
+  readonly email: string | null;
+  readonly email_trust: string | null;
+  readonly phone: string | null;
+  readonly phone_trust: string | null;
+  readonly company_id: string | null;
+  readonly job_title: string | null;
+  readonly tax_code: string | null;
+  readonly address: string | null;
+  readonly website: string | null;
+  readonly verified_at: Date | null;
+  readonly duplicate_of: string | null;
+  readonly erased_at: Date | null;
+  readonly version: number;
+}
+
+export interface EnrichmentPartyPatch {
+  name?: string;
+  email?: string;
+  email_trust?: null;
+  email_source_conversation_id?: null;
+  phone?: string;
+  phone_trust?: null;
+  phone_source_conversation_id?: null;
+  company_id?: string;
+  job_title?: string;
+  tax_code?: string;
+  address?: string;
+  website?: string;
+}
+
+export async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, rawEmail: string): Promise<void> {
   const valueNorm = rawEmail.trim().toLowerCase();
   if (!valueNorm) return;
   const existing = await ctx.trx
@@ -1118,6 +1153,254 @@ async function syncPartyEmailContactPoint(ctx: CommandContext, partyId: string, 
       updated_at: ctx.now,
     })
     .execute();
+}
+
+export async function loadActivePartyForEnrichment(
+  ctx: CommandContext,
+  partyId: string,
+): Promise<{ party: ActiveEnrichmentPartyRow; verifiedKinds: ReadonlySet<string> }> {
+  const party = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select([
+      'id',
+      'kind',
+      'name',
+      'email',
+      'email_trust',
+      'phone',
+      'phone_trust',
+      'company_id',
+      'job_title',
+      'tax_code',
+      'address',
+      'website',
+      'verified_at',
+      'duplicate_of',
+      'erased_at',
+      'version',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', partyId)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (!party) {
+    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác để cập nhật');
+  }
+  if (party.duplicate_of !== null) {
+    throw new DomainError('PARTY_IS_DUPLICATE', 409, 'Đối tác này đã được gộp vào bản ghi khác');
+  }
+  const erasedCp = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', party.id)
+    .where('erased_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  if (party.erased_at !== null || party.name === ERASED_PARTY_NAME || erasedCp !== undefined) {
+    throw new DomainError('PARTY_ERASED', 409, 'Đối tác này đã bị xóa dữ liệu cá nhân theo yêu cầu');
+  }
+
+  const verifiedCpRows = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('kind')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', party.id)
+    .where('verified_at', 'is not', null)
+    .where('erased_at', 'is', null)
+    .execute();
+
+  return {
+    party,
+    verifiedKinds: new Set(verifiedCpRows.map((r) => r.kind)),
+  };
+}
+
+export async function applyPartyEnrichmentField(
+  ctx: CommandContext,
+  party: ActiveEnrichmentPartyRow,
+  verifiedKinds: ReadonlySet<string>,
+  item: {
+    field: EnrichmentField | 'name';
+    value: string;
+    confirmOverwriteVerified?: boolean | undefined;
+  },
+  patch: EnrichmentPartyPatch,
+): Promise<'applied' | 'skipped'> {
+  const isFieldVerified =
+    party.verified_at !== null ||
+    (item.field === 'email' && verifiedKinds.has('email')) ||
+    (item.field === 'phone' && verifiedKinds.has('phone'));
+
+  const guardVerifiedOverwrite = (currentVal: string | null, nextVal: string) => {
+    if (!isEmpty(currentVal) && currentVal!.trim().toLowerCase() !== nextVal.trim().toLowerCase()) {
+      if (isFieldVerified && item.confirmOverwriteVerified !== true) {
+        throw new DomainError(
+          'VERIFIED_VALUE_PROTECTED',
+          409,
+          'Giá trị này đã được con người xác minh và cần xác nhận ghi đè rõ ràng',
+          { partyId: party.id, field: item.field },
+        );
+      }
+    }
+  };
+
+  if (item.field === 'name') {
+    const name = cleanOneLine(item.value, PARTY_NAME_MAX_LENGTH);
+    if (!name || /\p{Cc}/u.test(item.value)) {
+      throw new DomainError('INVALID_PARTY_NAME', 422, `Tên không hợp lệ: một dòng, tối đa ${PARTY_NAME_MAX_LENGTH} ký tự`);
+    }
+    if (party.name.trim().toLowerCase() === name.toLowerCase()) return 'skipped';
+    guardVerifiedOverwrite(party.name, name);
+    patch.name = name;
+    return 'applied';
+  }
+  if (item.field === 'email') {
+    const email = normalizeEmailValue(item.value);
+    if (!email) throw new DomainError('INVALID_EMAIL', 422, 'Email không hợp lệ');
+    if (party.email !== null && party.email.trim().toLowerCase() === email) return 'skipped';
+    guardVerifiedOverwrite(party.email, email);
+    patch.email = email;
+    patch.email_trust = null;
+    patch.email_source_conversation_id = null;
+    return 'applied';
+  }
+  if (item.field === 'phone') {
+    const phone = normalizePhoneValue(item.value);
+    if (!phone) {
+      throw new DomainError('INVALID_PHONE', 422, 'Số điện thoại không hợp lệ');
+    }
+    if (party.phone !== null && party.phone.trim() === phone) return 'skipped';
+    guardVerifiedOverwrite(party.phone, phone);
+    patch.phone = phone;
+    patch.phone_trust = null;
+    patch.phone_source_conversation_id = null;
+    return 'applied';
+  }
+  if (item.field === 'company') {
+    if (party.kind !== 'person') {
+      throw new DomainError('INVALID_COMPANY_TARGET', 422, 'Chỉ gán công ty cho hồ sơ người liên hệ');
+    }
+    const parsedCompanyId = zId.safeParse(item.value);
+    if (!parsedCompanyId.success) {
+      throw new DomainError('INVALID_COMPANY_ID', 422, 'Mã công ty không hợp lệ');
+    }
+    const companyId = parsedCompanyId.data.toLowerCase();
+    if (party.company_id !== null && party.company_id.toLowerCase() === companyId) return 'skipped';
+    guardVerifiedOverwrite(party.company_id, companyId);
+    const targetCompany = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', companyId)
+      .executeTakeFirst();
+    if (
+      !targetCompany ||
+      targetCompany.kind !== 'organization' ||
+      targetCompany.duplicate_of !== null ||
+      targetCompany.erased_at !== null ||
+      targetCompany.name === ERASED_PARTY_NAME
+    ) {
+      throw new DomainError('COMPANY_NOT_FOUND', 404, 'Không tìm thấy công ty đích trong tổ chức');
+    }
+    patch.company_id = targetCompany.id;
+    return 'applied';
+  }
+  if (item.field === 'job_title') {
+    const jobTitle = normalizePartyJobTitle(item.value);
+    if (!jobTitle) {
+      throw new DomainError(
+        'INVALID_JOB_TITLE',
+        422,
+        `Chức danh không hợp lệ: tối đa ${PARTY_JOB_TITLE_MAX_LENGTH} ký tự`,
+      );
+    }
+    if (party.job_title !== null && party.job_title.trim() === jobTitle) return 'skipped';
+    guardVerifiedOverwrite(party.job_title, jobTitle);
+    patch.job_title = jobTitle;
+    return 'applied';
+  }
+  if (item.field === 'tax_code') {
+    const taxCode = normalizeTaxCode(item.value);
+    if (!taxCode) {
+      throw new DomainError('INVALID_TAX_CODE', 422, 'Mã số thuế không hợp lệ');
+    }
+    if (party.tax_code !== null) {
+      if (party.tax_code === taxCode) return 'skipped';
+      throw new DomainError(
+        'PARTY_TAX_CODE_LOCKED',
+        422,
+        'Mã số thuế đã có thì không thể ghi đè qua làm giàu dữ liệu',
+      );
+    }
+    const taken = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('tax_code', '=', taxCode)
+      .executeTakeFirst();
+    if (taken) {
+      throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc một đối tác khác`);
+    }
+    patch.tax_code = taxCode;
+    return 'applied';
+  }
+  if (item.field === 'address') {
+    const address = normalizeAddressValue(item.value);
+    if (!address) {
+      throw new DomainError('INVALID_ADDRESS', 422, 'Địa chỉ không hợp lệ: tối đa 500 ký tự');
+    }
+    if (party.address !== null && party.address.trim() === address) return 'skipped';
+    guardVerifiedOverwrite(party.address, address);
+    patch.address = address;
+    return 'applied';
+  }
+  const website = normalizePartyWebsite(item.value);
+  if (!website) {
+    throw new DomainError(
+      'INVALID_WEBSITE',
+      422,
+      `Website không hợp lệ: địa chỉ http:// hoặc https:// công khai, tối đa ${PARTY_WEBSITE_MAX_LENGTH} ký tự`,
+    );
+  }
+  if (party.website !== null && party.website.trim().toLowerCase() === website.toLowerCase()) return 'skipped';
+  guardVerifiedOverwrite(party.website, website);
+  patch.website = website;
+  return 'applied';
+}
+
+export async function commitPartyEnrichmentPatch(
+  ctx: CommandContext,
+  party: ActiveEnrichmentPartyRow,
+  patch: EnrichmentPartyPatch,
+  summary = 'Bổ sung dữ liệu hồ sơ',
+): Promise<number> {
+  const updated = await ctx.trx
+    .updateTable('ludy_kernel.party')
+    .set({
+      ...patch,
+      source_trust: 'user',
+      version: party.version + 1,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', party.id)
+    .returning('version')
+    .executeTakeFirstOrThrow()
+    .catch((error: unknown) => {
+      if ((error as { code?: string }).code === '23505') {
+        throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, 'Mã số thuế đã thuộc một đối tác khác');
+      }
+      throw error;
+    });
+
+  if (patch.email) {
+    await syncPartyEmailContactPoint(ctx, party.id, patch.email);
+  }
+
+  await ctx.activity('kernel.party', party.id, 'party.updated', summary);
+  return updated.version;
 }
 
 export const enrichmentApply = defineCommand({
@@ -1149,48 +1432,7 @@ export const enrichmentApply = defineCommand({
 
     for (const partyId of partyIds) {
       const partyItems = byParty.get(partyId)!;
-      const party = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select([
-          'id',
-          'kind',
-          'name',
-          'email',
-          'email_trust',
-          'phone',
-          'phone_trust',
-          'company_id',
-          'job_title',
-          'tax_code',
-          'address',
-          'website',
-          'verified_at',
-          'duplicate_of',
-          'erased_at',
-          'version',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', partyId)
-        .forUpdate()
-        .executeTakeFirst();
-
-      if (!party) {
-        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác để cập nhật');
-      }
-      if (party.duplicate_of !== null) {
-        throw new DomainError('PARTY_IS_DUPLICATE', 409, 'Đối tác này đã được gộp vào bản ghi khác');
-      }
-      const erasedCp = await ctx.trx
-        .selectFrom('ludy_kernel.contact_point')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', party.id)
-        .where('erased_at', 'is not', null)
-        .limit(1)
-        .executeTakeFirst();
-      if (party.erased_at !== null || party.name === ERASED_PARTY_NAME || erasedCp !== undefined) {
-        throw new DomainError('PARTY_ERASED', 409, 'Đối tác này đã bị xóa dữ liệu cá nhân theo yêu cầu');
-      }
+      const { party, verifiedKinds } = await loadActivePartyForEnrichment(ctx, partyId);
 
       const expectedVersion = partyItems[0]!.expectedVersion;
       if (partyItems.some((item) => item.expectedVersion !== expectedVersion) || party.version !== expectedVersion) {
@@ -1202,29 +1444,7 @@ export const enrichmentApply = defineCommand({
         );
       }
 
-      const verifiedCpRows = await ctx.trx
-        .selectFrom('ludy_kernel.contact_point')
-        .select('kind')
-        .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', party.id)
-        .where('verified_at', 'is not', null)
-        .where('erased_at', 'is', null)
-        .execute();
-      const verifiedKinds = new Set(verifiedCpRows.map((r) => r.kind));
-
-      const patch: {
-        email?: string;
-        email_trust?: null;
-        email_source_conversation_id?: null;
-        phone?: string;
-        phone_trust?: null;
-        phone_source_conversation_id?: null;
-        company_id?: string;
-        job_title?: string;
-        tax_code?: string;
-        address?: string;
-        website?: string;
-      } = {};
+      const patch: EnrichmentPartyPatch = {};
       const appliedFields: EnrichmentField[] = [];
       const seenFields = new Set<EnrichmentField>();
 
@@ -1233,200 +1453,23 @@ export const enrichmentApply = defineCommand({
           throw new DomainError('DUPLICATE_ENRICHMENT_FIELD', 422, 'Mỗi trường dữ liệu chỉ được cập nhật một lần trong cùng đợt');
         }
         seenFields.add(item.field);
-
-        const isFieldVerified =
-          party.verified_at !== null ||
-          (item.field === 'email' && verifiedKinds.has('email')) ||
-          (item.field === 'phone' && verifiedKinds.has('phone'));
-
-        const guardVerifiedOverwrite = (currentVal: string | null, nextVal: string) => {
-          if (!isEmpty(currentVal) && currentVal!.trim().toLowerCase() !== nextVal.trim().toLowerCase()) {
-            if (isFieldVerified && item.confirmOverwriteVerified !== true) {
-              throw new DomainError(
-                'VERIFIED_VALUE_PROTECTED',
-                409,
-                'Giá trị này đã được con người xác minh và cần xác nhận ghi đè rõ ràng',
-                { partyId: party.id, field: item.field },
-              );
-            }
-          }
-        };
-
-        if (item.field === 'email') {
-          const email = normalizeEmailValue(item.value);
-          if (!email) throw new DomainError('INVALID_EMAIL', 422, 'Email không hợp lệ');
-          if (party.email !== null && party.email.trim().toLowerCase() === email) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.email, email);
-          patch.email = email;
-          patch.email_trust = null;
-          patch.email_source_conversation_id = null;
-          appliedFields.push('email');
-          auditFields.add('email');
-          auditSources.add(item.source);
-        } else if (item.field === 'phone') {
-          const phone = normalizePhoneValue(item.value);
-          if (!phone) {
-            throw new DomainError('INVALID_PHONE', 422, 'Số điện thoại không hợp lệ');
-          }
-          if (party.phone !== null && party.phone.trim() === phone) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.phone, phone);
-          patch.phone = phone;
-          patch.phone_trust = null;
-          patch.phone_source_conversation_id = null;
-          appliedFields.push('phone');
-          auditFields.add('phone');
-          auditSources.add(item.source);
-        } else if (item.field === 'company') {
-          if (party.kind !== 'person') {
-            throw new DomainError('INVALID_COMPANY_TARGET', 422, 'Chỉ gán công ty cho hồ sơ người liên hệ');
-          }
-          const parsedCompanyId = zId.safeParse(item.value);
-          if (!parsedCompanyId.success) {
-            throw new DomainError('INVALID_COMPANY_ID', 422, 'Mã công ty không hợp lệ');
-          }
-          const companyId = parsedCompanyId.data.toLowerCase();
-          if (party.company_id !== null && party.company_id.toLowerCase() === companyId) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.company_id, companyId);
-          const targetCompany = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', companyId)
-            .executeTakeFirst();
-          if (
-            !targetCompany ||
-            targetCompany.kind !== 'organization' ||
-            targetCompany.duplicate_of !== null ||
-            targetCompany.erased_at !== null ||
-            targetCompany.name === ERASED_PARTY_NAME
-          ) {
-            throw new DomainError('COMPANY_NOT_FOUND', 404, 'Không tìm thấy công ty đích trong tổ chức');
-          }
-          patch.company_id = targetCompany.id;
-          appliedFields.push('company');
-          auditFields.add('company');
-          auditSources.add(item.source);
-        } else if (item.field === 'job_title') {
-          const jobTitle = normalizePartyJobTitle(item.value);
-          if (!jobTitle) {
-            throw new DomainError(
-              'INVALID_JOB_TITLE',
-              422,
-              `Chức danh không hợp lệ: tối đa ${PARTY_JOB_TITLE_MAX_LENGTH} ký tự`,
-            );
-          }
-          if (party.job_title !== null && party.job_title.trim() === jobTitle) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.job_title, jobTitle);
-          patch.job_title = jobTitle;
-          appliedFields.push('job_title');
-          auditFields.add('job_title');
-          auditSources.add(item.source);
-        } else if (item.field === 'tax_code') {
-          const taxCode = normalizeTaxCode(item.value);
-          if (!taxCode) {
-            throw new DomainError('INVALID_TAX_CODE', 422, 'Mã số thuế không hợp lệ');
-          }
-          if (party.tax_code !== null) {
-            if (party.tax_code === taxCode) {
-              skippedCount += 1;
-              continue;
-            }
-            throw new DomainError(
-              'PARTY_TAX_CODE_LOCKED',
-              422,
-              'Mã số thuế đã có thì không thể ghi đè qua làm giàu dữ liệu',
-            );
-          }
-          const taken = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('tax_code', '=', taxCode)
-            .executeTakeFirst();
-          if (taken) {
-            throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, `Mã số thuế ${taxCode} đã thuộc một đối tác khác`);
-          }
-          patch.tax_code = taxCode;
-          appliedFields.push('tax_code');
-          auditFields.add('tax_code');
-          auditSources.add(item.source);
-        } else if (item.field === 'address') {
-          const address = normalizeAddressValue(item.value);
-          if (!address) {
-            throw new DomainError('INVALID_ADDRESS', 422, 'Địa chỉ không hợp lệ: tối đa 500 ký tự');
-          }
-          if (party.address !== null && party.address.trim() === address) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.address, address);
-          patch.address = address;
-          appliedFields.push('address');
-          auditFields.add('address');
-          auditSources.add(item.source);
-        } else if (item.field === 'website') {
-          const website = normalizePartyWebsite(item.value);
-          if (!website) {
-            throw new DomainError(
-              'INVALID_WEBSITE',
-              422,
-              `Website không hợp lệ: địa chỉ http:// hoặc https:// công khai, tối đa ${PARTY_WEBSITE_MAX_LENGTH} ký tự`,
-            );
-          }
-          if (party.website !== null && party.website.trim().toLowerCase() === website.toLowerCase()) {
-            skippedCount += 1;
-            continue;
-          }
-          guardVerifiedOverwrite(party.website, website);
-          patch.website = website;
-          appliedFields.push('website');
-          auditFields.add('website');
-          auditSources.add(item.source);
+        const outcome = await applyPartyEnrichmentField(ctx, party, verifiedKinds, item, patch);
+        if (outcome === 'skipped') {
+          skippedCount += 1;
+          continue;
         }
+        appliedFields.push(item.field);
+        auditFields.add(item.field);
+        auditSources.add(item.source);
       }
 
       if (appliedFields.length === 0) continue;
 
-      const updated = await ctx.trx
-        .updateTable('ludy_kernel.party')
-        .set({
-          ...patch,
-          source_trust: 'user',
-          version: party.version + 1,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', party.id)
-        .returning('version')
-        .executeTakeFirstOrThrow()
-        .catch((error: unknown) => {
-          if ((error as { code?: string }).code === '23505') {
-            throw new DomainError('PARTY_TAX_CODE_TAKEN', 409, 'Mã số thuế đã thuộc một đối tác khác');
-          }
-          throw error;
-        });
-
-      if (patch.email) {
-        await syncPartyEmailContactPoint(ctx, party.id, patch.email);
-      }
-
-      await ctx.activity('kernel.party', party.id, 'party.updated', 'Bổ sung dữ liệu hồ sơ');
+      const nextVersion = await commitPartyEnrichmentPatch(ctx, party, patch);
       appliedCount += appliedFields.length;
       updatedParties.push({
         partyId: party.id,
-        version: updated.version,
+        version: nextVersion,
         appliedFields,
       });
     }

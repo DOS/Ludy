@@ -225,6 +225,16 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.import_row.phone': { kind: 'phone', handling: 'erase', reason: 'The number as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.tax_code': { kind: 'tax_code', handling: 'erase', reason: 'The tax code as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
   'ludy_crm.import_row.address': { kind: 'address', handling: 'erase', reason: 'The address as read from a contact file waiting to be imported; the row is deleted on commit, on cancel and once the batch is 7 days old (on the next import command of the org, or by the daily sweep)' },
+  'ludy_crm.enrichment_external_proposal.proposed_value': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External BYO connector or MCP staged enrichment candidate value waiting for or decided by human review (#9548); redacted on contact erasure',
+  },
+  'ludy_crm.enrichment_external_proposal.source_label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External BYO connector or MCP staged enrichment source label (#9548); redacted when containing or tied to erased personal data',
+  },
   'ludy_kernel.party.address': {
     kind: 'address',
     handling: 'erase',
@@ -3707,6 +3717,32 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // External enrichment proposals linked to a person the value matches (#9548; exclude rows already redacted to '[đã xóa]').
+  const seenExternalProposalIds = new Set(
+    matches.filter((m) => m.column === 'ludy_crm.enrichment_external_proposal.proposed_value' && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const externalProposalEntry = PERSONAL_DATA_COLUMNS['ludy_crm.enrichment_external_proposal.proposed_value'];
+  const linkedExternalProposals = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT ep.id, pg_catalog.to_jsonb(ep) AS row
+      FROM ludy_crm.enrichment_external_proposal ep
+      JOIN ludy_kernel.party p ON p.org_id = ep.org_id AND p.id = ep.party_id
+     WHERE ep.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND ep.proposed_value <> ${ERASED_TEXT_MARK}
+     ORDER BY ep.created_at DESC, ep.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedExternalProposals.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedExternalProposals.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenExternalProposalIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.enrichment_external_proposal.proposed_value',
+      handling: externalProposalEntry.handling,
+      reason: externalProposalEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   // Meeting text the owner cannot read (an attendees-only meeting, a draft that is not theirs): counted per recorder, never listed (#2594, ADR-0047 points 2 and 7).
   let meetingText: PersonalDataResult['meetingText'] = null;
   if (privateCounts) {
@@ -3940,6 +3976,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.github_task_link.external_title',
   'ludy_projects.github_task_link.author_login',
   'ludy_projects.github_task_link.latest_commit_message',
+  'ludy_crm.enrichment_external_proposal.proposed_value',
+  'ludy_crm.enrichment_external_proposal.source_label',
   'ludy_hr.candidate.notes',
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
@@ -4610,6 +4648,43 @@ export const personalDataErase = defineCommand({
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
+    }
+
+    // External enrichment proposals linked to an erased/forgotten party or a matched person (even when retained on books) or mentioning the erased value (#9548).
+    const forgottenExternalPartyIds = [...new Set([...forgottenPartyIds, ...forgottenCpPartyIds])];
+    const matchedExternalPersonIds = [...new Set([...partyIdList, ...forgottenCpPartyIds, ...documentedCpPartyIds])];
+    if (forgottenExternalPartyIds.length > 0 || matchedExternalPersonIds.length > 0 || !shortNumber) {
+      const proposalTextMatch = !shortNumber ? freeTextMatch(probe, sql.ref('ep.proposed_value')) : sql<boolean>`false`;
+      const sourceLabelTextMatch = !shortNumber ? freeTextMatch(probe, sql.ref('ep.source_label')) : sql<boolean>`false`;
+      const { rows: redactedExternalProposals } = await sql<{ erased_value: boolean; erased_label: boolean }>`
+        UPDATE ludy_crm.enrichment_external_proposal ep
+           SET proposed_value = ${ERASED_TEXT_MARK},
+               source_label = CASE
+                 WHEN ep.source = 'mcp_external' OR ${sourceLabelTextMatch} THEN ${ERASED_TEXT_MARK}
+                 ELSE ep.source_label
+               END,
+               status = CASE WHEN ep.status = 'pending' THEN 'dismissed' ELSE ep.status END,
+               decided_at = COALESCE(ep.decided_at, ${ctx.now}),
+               updated_at = ${ctx.now}
+          FROM ludy_crm.enrichment_external_proposal o
+          JOIN ludy_kernel.party p ON p.org_id = o.org_id AND p.id = o.party_id
+         WHERE o.org_id = ep.org_id
+           AND o.id = ep.id
+           AND ep.org_id = ${ctx.orgId}::uuid
+           AND (
+             ep.proposed_value <> ${ERASED_TEXT_MARK}
+             OR (ep.source_label <> ${ERASED_TEXT_MARK} AND (ep.source = 'mcp_external' OR ${sourceLabelTextMatch}))
+           )
+           AND (
+             (${forgottenExternalPartyIds.length > 0} AND ep.party_id = ANY(${forgottenExternalPartyIds}::uuid[]))
+             OR (${matchedExternalPersonIds.length > 0} AND p.kind = 'person' AND ep.party_id = ANY(${matchedExternalPersonIds}::uuid[]))
+             OR ${proposalTextMatch}
+             OR ${sourceLabelTextMatch}
+           )
+         RETURNING (o.proposed_value <> ${ERASED_TEXT_MARK}) AS erased_value,
+                   (ep.source_label = ${ERASED_TEXT_MARK} AND o.source_label <> ${ERASED_TEXT_MARK}) AS erased_label`.execute(ctx.trx);
+      add('ludy_crm.enrichment_external_proposal.proposed_value', redactedExternalProposals.filter((r) => r.erased_value).length);
+      add('ludy_crm.enrichment_external_proposal.source_label', redactedExternalProposals.filter((r) => r.erased_label).length);
     }
 
     // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.

@@ -51,7 +51,7 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
-  // #9548 (Step 0): definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
@@ -162,10 +162,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_crm.activity_log',
   // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
   'ludy_crm.dy_action_bundle',
-  // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
-  'ludy_crm.enrichment_connector',
-  'ludy_crm.enrichment_connector_secret',
-  'ludy_crm.enrichment_external_proposal',
+  // #9548 Step 0 -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2263,11 +2260,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'updated_at = updated_at' },
   },
-  // #9548 (Step 0): org-scoped BYO external enrichment connector (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #9548: org-scoped BYO external enrichment connector (user/system read; owner/admin or system write).
   'ludy_crm.enrichment_connector': {
     make: (o) => ({ row: crmEnrichmentConnectorRow(o) }),
   },
-  // #9548 (Step 0): definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  // #9548: definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles).
   'ludy_crm.enrichment_connector_secret': {
     make: (o) => {
       const connector = crmEnrichmentConnectorRow(o);
@@ -2277,7 +2274,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9548 (Step 0): human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9548: human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked).
   'ludy_crm.enrichment_external_proposal': {
     make: (o) => ({
       row: {
