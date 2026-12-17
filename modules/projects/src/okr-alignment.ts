@@ -166,10 +166,10 @@ export const projectsOkrLinkedProjects = defineQuery({
           const archivedClause = includeArchived
             ? sql`true`
             : sql`(p.status <> 'archived' AND g.status <> 'archived')`;
-          const krRankExpr =
+          const orderByClause =
             keyResultIds.length > 0
-              ? sql`CASE WHEN g.hr_okr_key_result_id = ANY(${keyResultIds}::uuid[]) THEN 0 ELSE 1 END`
-              : sql`0`;
+              ? sql`ORDER BY p.id, CASE WHEN g.hr_okr_key_result_id = ANY(${keyResultIds}::uuid[]) THEN 0 ELSE 1 END ASC, g.updated_at DESC, g.id ASC`
+              : sql`ORDER BY p.id, g.updated_at DESC, g.id ASC`;
 
           const { rows } = await sql<GoalLinkedProjectRow>`
             SELECT *
@@ -199,7 +199,7 @@ export const projectsOkrLinkedProjects = defineQuery({
                 AND NOT p.is_template
                 AND ${archivedClause}
                 AND ${matchClause}
-              ORDER BY p.id, ${krRankExpr} ASC, g.updated_at DESC, g.id ASC
+              ${orderByClause}
             ) dedup
             ORDER BY dedup.target_on ASC NULLS LAST, dedup.updated_at DESC, dedup.id DESC
             LIMIT ${fetchLimit}`.execute(ctx.trx);
