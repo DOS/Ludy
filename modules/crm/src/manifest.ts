@@ -18,7 +18,7 @@ export const crmManifest = defineModule({
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
       deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),
-      dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
+      dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'style_signal', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
       // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548):
       // connector API keys stay sealed in definer-only enrichment_connector_secret; external proposals stage tainted candidates.
       enrichment_connector: columns(['org_id', 'id', 'preset', 'name', 'endpoint_url', 'auth_mode', 'auth_header_name', 'masked_key_suffix', 'enabled', 'last_tested_at', 'last_test_status', 'last_error_code', 'created_by', 'updated_by', 'created_at', 'updated_at']),
@@ -43,6 +43,8 @@ export const crmManifest = defineModule({
       quote_link: columns(['org_id', 'id', 'quote_id', 'token_sha256', 'expires_at', 'created_by', 'created_at', 'revoked_at', 'revoked_by', 'first_viewed_at', 'views']),
       quote_preset: columns(['org_id', 'id', 'name', 'description', 'unit', 'unit_price', 'vat_rate', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       quote_setting: columns(['org_id', 'id', 'valid_days', 'default_vat', 'set_by', 'created_at', 'updated_at', 'logo_file_id'], { default_terms: 'pii', phone: 'contact', email: 'contact', bank_note: 'payment' }),
+      // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314): default_sign_off is user-typed free text (pii); salutation/length_pref/style_hints are closed-vocabulary internal preferences.
+      rep_style_profile: columns(['org_id', 'user_id', 'salutation', 'length_pref', 'style_hints', 'created_at', 'updated_at'], { default_sign_off: 'pii' }),
       // The sales order of an accepted quote (#2696, ADR-0050): the buyer snapshot is frozen from the quote and classed as the quote's is; the cancel reason is free text.
       sales_order: columns(['org_id', 'id', 'quote_id', 'deal_id', 'party_id', 'issuer_entity_id', 'number', 'order_date', 'status', 'subtotal', 'vat_amount', 'total', 'accepted_via', 'confirmed_at', 'cancelled_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at'], { buyer_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_address: 'contact', buyer_email: 'contact', cancel_reason: 'pii' }),
       // The delivery of a sales order line or its reversal (#2697, ADR-0050 point 4): ids, a line number, a kind and a day; no text.

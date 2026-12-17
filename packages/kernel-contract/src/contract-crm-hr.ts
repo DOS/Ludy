@@ -74,6 +74,11 @@ import {
   zCoworkerTelemetrySummaryInput,
 } from './crm-coworker-telemetry.ts';
 import {
+  zRepStyleGetInput,
+  zRepStyleProfile,
+  zRepStyleSetInput,
+} from './crm-rep-style.ts';
+import {
   zCrmCompanyDossier,
   zCrmDossierAnalyzeInput,
   zCrmDossierApplyToCompanyInput,
@@ -1297,6 +1302,11 @@ export const crmContract = {
   // Zero-LLM, zero-PII AI coworker proposal telemetry (#9315): accept-as-is, accept-with-edit, dismiss rate, median time-to-action, and manual actions saved.
   coworkerTelemetry: {
     summary: oc.input(zCoworkerTelemetrySummaryInput).output(zCoworkerTelemetrySummary),
+  },
+  // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+  repStyle: {
+    get: oc.input(zRepStyleGetInput).output(zRepStyleProfile),
+    set: oc.input(zRepStyleSetInput).output(zRepStyleProfile),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {

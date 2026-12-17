@@ -4,6 +4,7 @@
 // behind a zero-cost deterministic gate and waits for explicit human approval (`crm.dy_bundle.approve`). Dy NEVER
 // auto-writes CRM records or auto-sends customer messages/emails.
 import { z } from 'zod';
+import { zRepStyleHints, zRepStyleLengthPref, zRepStyleSalutation, REP_STYLE_SIGN_OFF_MAX } from './crm-rep-style.ts';
 import { zId } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -129,6 +130,15 @@ export const zDyBundleFacts = z.strictObject({
     })
     .nullable()
     .optional(),
+  repStyle: z
+    .strictObject({
+      salutation: zRepStyleSalutation,
+      lengthPref: zRepStyleLengthPref,
+      defaultSignOff: z.string().max(REP_STYLE_SIGN_OFF_MAX).nullable(),
+      styleHints: zRepStyleHints,
+    })
+    .nullable()
+    .optional(),
 });
 export type DyBundleFacts = z.infer<typeof zDyBundleFacts>;
 
@@ -228,6 +238,8 @@ export type DyBundleView = z.infer<typeof zDyBundleView>;
 
 export const zDyBundleListInput = z.strictObject({
   dealId: zId.optional(),
+  conversationId: zId.optional(),
+  partyId: zId.optional(),
   status: z.enum(DY_BUNDLE_STATUSES).optional(),
   limit: z.number().int().min(1).max(DY_BUNDLE_LIST_MAX).default(20),
 });

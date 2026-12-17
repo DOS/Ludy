@@ -14,6 +14,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   computeInboundSourceVersion,
   computeMcpSourceSnapshotToken,
+  emitProposalDecided,
   loadMcpInboundSnapshot,
   qualifyingInboundCustomerWhere,
   snapshotTokensEqual,
@@ -51,10 +52,12 @@ import {
   type DyBundleStatus,
   type DyBundleView,
   type DyReplyDraftItem,
+  type RepStyleHint,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { recordRepStyleEditDelta } from './rep-style.ts';
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1158,6 +1161,8 @@ export const dyBundleList = defineQuery({
         JOIN ludy_kernel.party p ON p.org_id = b.org_id AND p.id = b.party_id
         WHERE b.org_id = ${ctx.orgId}::uuid
           ${input.dealId ? sql`AND b.deal_id = ${input.dealId}::uuid` : sql``}
+          ${input.conversationId ? sql`AND b.conversation_id = ${input.conversationId}::uuid` : sql``}
+          ${input.partyId ? sql`AND b.party_id = ${input.partyId}::uuid` : sql``}
           ${input.status ? sql`AND b.status = ${input.status}` : sql`AND b.status <> 'expired'`}
           AND (
             (
@@ -1252,6 +1257,7 @@ interface BundleApproveRow {
   source_version: string | null;
   context_message_ids: string[];
   origin: DyBundleOrigin;
+  ai_grant_id: string | null;
   status: DyBundleStatus;
   items: unknown;
   expires_at: Date;
@@ -1320,7 +1326,7 @@ export const dyBundleApprove = defineCommand({
     // Unlocked pre-read to fail fast and discover target FK IDs before locking in canonical order:
     // deal -> conversation -> party (FOR SHARE) -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
     const preRowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, ai_grant_id, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
     const preRow = preRowRes.rows[0];
@@ -1412,7 +1418,7 @@ export const dyBundleApprove = defineCommand({
 
     // Lock dy_action_bundle LAST so we match conversation_erase / purge / message removal / deal_delete / meeting_copies_clear order.
     const rowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, ai_grant_id, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -1538,15 +1544,30 @@ export const dyBundleApprove = defineCommand({
       ? 'applied'
       : 'partially_applied';
 
+    let styleSignal: RepStyleHint[] = [];
+    if (
+      requested.includes('reply_draft') &&
+      storedItems.replyDraft !== null &&
+      effectiveReply !== null &&
+      effectiveReply.body !== storedItems.replyDraft.body
+    ) {
+      styleSignal = await recordRepStyleEditDelta(ctx, ctx.actor.userId, storedItems.replyDraft.body, effectiveReply.body);
+    }
+
     await sql`
       UPDATE ludy_crm.dy_action_bundle
          SET status = ${nextStatus},
              applied_items = ${requested}::text[],
              edited_before_approve = ${editedBeforeApprove},
+             style_signal = ${styleSignal}::text[],
              decided_by = ${ctx.actor.userId}::uuid,
              decided_at = ${ctx.now},
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid AND id = ${row.id}::uuid`.execute(ctx.trx);
+
+    if (row.origin === 'mcp' && row.ai_grant_id !== null) {
+      await emitProposalDecided(ctx, { id: row.id, requested_by_grant: row.ai_grant_id }, 'approved');
+    }
 
     const view = await fetchBundleViewById(ctx, row.id);
     if (!view) throw new DomainError('BUNDLE_NOT_FOUND', 500, 'Không đọc lại được gói hành động sau khi duyệt');
@@ -1674,9 +1695,11 @@ export const dyBundleDismiss = defineCommand({
       source_kind: DyBundleSourceKind;
       source_id: string;
       source_version: string | null;
+      origin: DyBundleOrigin;
+      ai_grant_id: string | null;
       status: DyBundleStatus;
     }>`
-      SELECT id, deal_id, conversation_id, source_kind, source_id, source_version, status
+      SELECT id, deal_id, conversation_id, source_kind, source_id, source_version, origin, ai_grant_id, status
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -1705,6 +1728,10 @@ export const dyBundleDismiss = defineCommand({
              decided_at = ${ctx.now},
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid AND id = ${row.id}::uuid`.execute(ctx.trx);
+
+    if (row.origin === 'mcp' && row.ai_grant_id !== null) {
+      await emitProposalDecided(ctx, { id: row.id, requested_by_grant: row.ai_grant_id }, 'rejected');
+    }
 
     const view = await fetchBundleViewById(ctx, row.id);
     if (!view) throw new DomainError('BUNDLE_NOT_FOUND', 500, 'Không đọc lại được gói hành động sau khi bỏ qua');
@@ -1774,14 +1801,19 @@ export const dyBundleExpire = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới đóng gói hành động quá hạn');
     }
-    const { rows } = await sql<{ id: string }>`
+    const { rows } = await sql<{ id: string; origin: DyBundleOrigin; ai_grant_id: string | null }>`
       UPDATE ludy_crm.dy_action_bundle
          SET status = 'expired',
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid
          AND status = 'pending'
          AND expires_at <= ${ctx.now}
-       RETURNING id`.execute(ctx.trx);
+       RETURNING id, origin, ai_grant_id`.execute(ctx.trx);
+    for (const r of rows) {
+      if (r.origin === 'mcp' && r.ai_grant_id !== null) {
+        await emitProposalDecided(ctx, { id: r.id, requested_by_grant: r.ai_grant_id }, 'expired');
+      }
+    }
     if (rows.length > 0) ctx.audit({ expired: rows.length });
     return { expired: rows.length };
   },

@@ -1571,6 +1571,16 @@ export type CrmDyActionBundleTable = Refine<
     status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
   }
 >;
+// Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+export const REP_STYLE_SALUTATIONS = ['anh_chi', 'ban', 'auto'] as const;
+export const REP_STYLE_LENGTH_PREFS = ['short', 'balanced', 'detailed'] as const;
+export type CrmRepStyleProfileTable = Refine<
+  G.CrmRepStyleProfileTable,
+  {
+    salutation: Generated<(typeof REP_STYLE_SALUTATIONS)[number]>;
+    length_pref: Generated<(typeof REP_STYLE_LENGTH_PREFS)[number]>;
+  }
+>;
 export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
 export const ENRICHMENT_RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
 export const ENRICHMENT_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
@@ -3952,6 +3962,7 @@ type Refined = Tables<{
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
