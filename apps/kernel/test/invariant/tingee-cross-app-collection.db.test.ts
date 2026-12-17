@@ -553,6 +553,45 @@ suite('Tingee payment collection cross-app integration invariants (#9534, #6822)
     expect(depA1Paid?.paymentCollection?.status).toBe('paid');
     expect(depA1Paid?.paymentCollection?.paidAt).toBeTruthy();
 
+    // 5b. eSign installment paymentCollection is also resolved on public runSignView with exact amount match.
+    const instId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_sign.envelope_installment (
+           org_id, id, envelope_id, seq, label, amount, currency, memo_token, status, created_by
+         ) VALUES ($1, $2, $3, 1, 'Dot 1 - Dat coc', 1500000, 'VND', 'CK-INST9534', 'pending', $4)`,
+        [orgA.orgId, instId, envA1.envelopeId, orgA.ownerId],
+      );
+    });
+    await rt.execute(
+      'finance.payment_collection.create_intent',
+      {
+        provider: 'sandbox',
+        referenceKind: 'deposit',
+        referenceId: 'CK-INST9534',
+        amount: '1500000.00',
+        currency: 'VND',
+        paymentUrl: 'https://sandbox.tingee.invalid/pay/inst-9534',
+        qrData: 'VIETQR-INST-9534',
+        virtualAccountNumber: '9999000055',
+        bankCode: 'MB',
+        description: 'Installment CK-INST9534',
+      },
+      { orgId: orgA.orgId, actor: asUser(orgA.ownerId) },
+    );
+    const viewWithInst = await runSignView(rt, signBilling, { token: envA1.rawToken }, { ip: null, userAgent: null });
+    expect(viewWithInst.status).toBe('ok');
+    if (viewWithInst.status === 'ok' && viewWithInst.view.state === 'already_completed') {
+      expect(viewWithInst.view.installments).toHaveLength(1);
+      expect(viewWithInst.view.installments?.[0]?.paymentCollection).toMatchObject({
+        provider: 'sandbox',
+        status: 'pending',
+        amount: '1500000',
+        paymentUrl: 'https://sandbox.tingee.invalid/pay/inst-9534',
+        virtualAccountNumber: '9999000055',
+      });
+    }
+
     const journals = await admin((c) =>
       c.query<{ id: string }>('SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId]),
     );
