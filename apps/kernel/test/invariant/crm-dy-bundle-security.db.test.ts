@@ -2138,7 +2138,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     ).rejects.toMatchObject({ status: 409, code: 'PARTY_ERASED' });
     await expect(
       o.exec(o.owner, 'crm.dy_bundle.approve', { bundleId: dupApproveBundle.id }),
-    ).rejects.toMatchObject({ status: 409, code: 'PARTY_ERASED' });
+    ).rejects.toMatchObject({ status: 409, code: 'BUNDLE_NOT_PENDING' });
 
     // Concurrent Direction 1 race with merged duplicate (dupRace4 -> keptRace4):
     // stage locks [dupRace4, keptRace4] FOR SHARE, commits dab.party_id = keptRace4, and concurrent
