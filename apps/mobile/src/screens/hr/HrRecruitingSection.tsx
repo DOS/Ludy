@@ -1005,7 +1005,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
         {mfaBanner}
 
-        {candidateDetailQuery.isPending ? (
+        {!isReadOnly && candidateDetailQuery.isPending ? (
           <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
             <ActivityIndicator accessibilityLabel={t('hr.recruiting.detail.loading')} />
             <Body tone="muted">{t('hr.recruiting.detail.loading')}</Body>
@@ -1465,7 +1465,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                 </View>
               ) : null}
 
-              {scorecardsQuery.isPending ? (
+              {!isReadOnly && scorecardsQuery.isPending ? (
                 <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
               ) : scorecardsQuery.isError &&
                 scorecardsQuery.error.message !== 'stale-session' &&
@@ -1912,7 +1912,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           </ScrollView>
         ) : null}
 
-        {followUpQuery.isPending ? (
+        {!isReadOnly && followUpQuery.isPending ? (
           <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
         ) : followUp && followUp.items.length > 0 ? (
           <View style={{ gap: 8 }}>
@@ -1993,7 +1993,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           ))}
         </View>
 
-        {openingsQuery.isPending ? (
+        {!isReadOnly && openingsQuery.isPending ? (
           <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
         ) : openingsQuery.isError &&
           openingsQuery.error.message !== 'stale-session' &&
@@ -2068,16 +2068,17 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     </View>
   );
 
-  const listEmpty = candidatesQuery.isPending ? (
-    <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
-      <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
-      <Body tone="muted">{t('hr.recruiting.loading')}</Body>
-    </View>
-  ) : (
-    <Banner tone="info">
-      <Body tone="muted">{t('hr.recruiting.candidates.empty')}</Body>
-    </Banner>
-  );
+  const listEmpty =
+    !isReadOnly && candidatesQuery.isPending ? (
+      <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
+        <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
+        <Body tone="muted">{t('hr.recruiting.loading')}</Body>
+      </View>
+    ) : (
+      <Banner tone="info">
+        <Body tone="muted">{t('hr.recruiting.candidates.empty')}</Body>
+      </Banner>
+    );
 
   const listFooter = (
     <View style={{ marginTop: 12 }}>

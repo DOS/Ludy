@@ -41,9 +41,14 @@ import { HrPeopleDocsView } from './HrPeopleDocsView.tsx';
 import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
+import {
+  canOpenHrOpsSubTab,
+  hrOpsActionFeedScopeKey,
+  hrOpsExecutiveScopeKey,
+} from './ops-pulse-model.ts';
 import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
-import { canAccessHrRecruiting, hrRecruitingScopeKey } from './recruiting-model.ts';
+import { hrRecruitingScopeKey } from './recruiting-model.ts';
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
@@ -184,6 +189,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-probe', serverUrl, orgSlug] });
       qc.removeQueries({ queryKey: ['hr', 'team-ai-status', serverUrl, orgSlug] });
+      qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     }
   }
@@ -323,7 +330,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     managesTeam: managesTeamFromProbe,
   });
   const canOpenAttendance = Boolean(profile?.linked && childRevokedReason !== 'not-linked');
-  const canOpenHrOps = canAccessHrRecruiting(role);
+  const canOpenHrOps = canOpenHrOpsSubTab(role);
   const canOpenPeopleDocs = canOpenPeopleDocsSubTab({
     role,
     profile,
@@ -332,6 +339,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   });
 
   useEffect(() => {
+    if (profile === null || profileErrorReason !== null) return;
     if (
       !isViewer &&
       !isReadOnly &&
@@ -346,7 +354,6 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
-      profile !== null &&
       !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
@@ -361,7 +368,6 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (
       !isViewer &&
       !isReadOnly &&
-      profile !== null &&
       !profileQuery.isPending &&
       !isTeamProbePending &&
       !canOpenAttendance &&
@@ -374,10 +380,11 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setSubTab('people-docs');
     }
   }, [
+    profile,
+    profileErrorReason,
+    profileQuery.isPending,
     isViewer,
     isReadOnly,
-    profile,
-    profileQuery.isPending,
     isTeamProbePending,
     unlinkedManager,
     canOpenAttendance,
@@ -389,6 +396,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
 
   useEffect(() => {
     if (!canOpenHrOps) {
+      qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {

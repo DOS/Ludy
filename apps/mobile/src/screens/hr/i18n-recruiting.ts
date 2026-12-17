@@ -3,17 +3,6 @@
 // and Ly Brief/Summary (issue #9665). Zero em/en dashes, task-framed coworker wording, exact key/placeholder parity.
 
 const HR_RECRUITING_MESSAGES_VI = {
-  // Shared hr-ops shell labels (aligned with S36-1 #9663)
-  'hr.tabs.hrOps': 'Quản trị HR',
-  'hr.ops.title': 'Điều hành Nhân sự',
-  'hr.ops.subtitle': 'Theo dõi đầu việc đến hạn, chỉ số nhân sự và tuyển dụng cho chủ doanh nghiệp và quản trị viên.',
-  'hr.ops.openOpsBtn': 'Mở Quản trị HR',
-  'hr.ops.pills.tablistA11y': 'Các mục điều hành Nhân sự',
-  'hr.ops.pills.pulse': 'Tổng quan & Đầu việc',
-  'hr.ops.pills.payrollClose': 'Chốt lương',
-  'hr.ops.pills.recruiting': 'Tuyển dụng',
-  'hr.ops.error.forbidden': 'Chỉ chủ sở hữu hoặc quản trị viên mới có quyền mở khu vực Quản trị HR.',
-
   // Recruiting header & common actions
   'hr.recruiting.title': 'Tuyển dụng & Đánh giá phỏng vấn',
   'hr.recruiting.subtitle': 'Theo dõi lịch phỏng vấn, chấm phiếu đánh giá sau phỏng vấn và xem tóm tắt ứng viên.',
@@ -223,17 +212,6 @@ const HR_RECRUITING_MESSAGES_VI = {
 type HrRecruitingMessageKey = keyof typeof HR_RECRUITING_MESSAGES_VI;
 
 const HR_RECRUITING_MESSAGES_EN: Record<HrRecruitingMessageKey, string> = {
-  // Shared hr-ops shell labels (aligned with S36-1 #9663)
-  'hr.tabs.hrOps': 'HR Ops',
-  'hr.ops.title': 'HR Operations',
-  'hr.ops.subtitle': 'Track compliance obligations, headcount metrics, and recruiting for owners and admins.',
-  'hr.ops.openOpsBtn': 'Open HR Ops',
-  'hr.ops.pills.tablistA11y': 'HR Operations sections',
-  'hr.ops.pills.pulse': 'Pulse & Actions',
-  'hr.ops.pills.payrollClose': 'Payroll close',
-  'hr.ops.pills.recruiting': 'Recruiting',
-  'hr.ops.error.forbidden': 'Only organization owners or admins can access HR Operations.',
-
   // Recruiting header & common actions
   'hr.recruiting.title': 'Recruiting & Interview Scorecards',
   'hr.recruiting.subtitle': 'Track hiring follow-ups, submit post-interview scorecards, and review candidate summaries.',

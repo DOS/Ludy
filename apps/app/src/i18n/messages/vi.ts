@@ -13688,6 +13688,33 @@ export const vi = {
         none: 'Không có dòng nào có vẻ như vậy.',
         showInContext: 'Xem trong bản ghi lời',
       },
+      search: {
+        region: 'Tìm trong bản ghi lời',
+        label: 'Tìm từ khóa trong bản ghi lời',
+        placeholder: 'Tìm từ trong bản ghi lời...',
+        matchCount: '{current} / {total}',
+        noMatches: 'Không có kết quả',
+        navGroup: 'Chuyển giữa các kết quả khớp',
+        prev: 'Trước',
+        prevAria: 'Trước, kết quả khớp trước đó',
+        next: 'Sau',
+        nextAria: 'Sau, kết quả khớp tiếp theo',
+        clear: 'Xóa',
+        clearAria: 'Xóa từ khóa tìm trong bản ghi lời',
+        emptyFiltered: 'Không có dòng bản ghi nào khớp với bộ lọc hiện tại.',
+        resetFilters: 'Xóa bộ lọc',
+      },
+      speakerFilters: {
+        label: 'Lọc theo người nói',
+        all: 'Tất cả ({count})',
+        showing: 'Đang hiện {count, plural, other {# dòng}} của {speaker}.',
+      },
+      copyQuote: 'Sao chép trích dẫn',
+      copiedQuote: 'Đã chép',
+      copyQuoteLine: 'Sao chép trích dẫn lúc {time}',
+      copiedQuoteLine: 'Đã chép trích dẫn lúc {time}',
+      quoteCopiedAt: 'Đã sao chép trích dẫn lúc {time}.',
+      quoteCopyFailed: 'Không thể sao chép trích dẫn. Bạn có thể bôi đen và sao chép trực tiếp.',
       // Tải bản ghi lời về máy (#4817).
       export: {
         label: 'Tải bản ghi lời về',
@@ -15121,6 +15148,7 @@ export const vi = {
       dismissed: 'Đã bỏ qua',
       flagContact: 'Có thông tin liên lạc',
       flagAskedAloud: 'Nói với Vy',
+      jumpToTranscript: 'Mở bản ghi lời lúc {time}',
       // Lệnh đã nói với Vy trong cuộc họp (#4807): tìm bằng code, không dùng AI.
       voiceCues: {
         title: 'Lệnh đã nói với Vy',

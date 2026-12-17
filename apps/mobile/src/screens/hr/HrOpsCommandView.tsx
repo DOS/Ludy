@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Extensible 3-pill Owner/HR Operations Command Center shell ('pulse', 'payroll-close', 'recruiting'),
-// strictly gated to owner/admin (aligned with S36-1 #9663, S36-2 #9664, and S36-3 #9665).
+// strictly gated to owner/admin (issues #9663, #9665).
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
@@ -10,8 +10,9 @@ import { Banner, Body, ChoiceChip, SectionHeading } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
-import { canAccessHrRecruiting, type HrOpsPill } from './recruiting-model.ts';
+import { canOpenHrOpsSubTab, type HrOpsPill } from './ops-pulse-model.ts';
 
 export interface HrOpsSectionRenderProps {
   serverUrl: string;
@@ -38,6 +39,7 @@ export const HR_OPS_PILL_META: ReadonlyArray<{ id: HrOpsPill; labelKey: MessageK
 ];
 
 const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
+  pulse: (sectionProps) => <HrOpsPulseSection {...sectionProps} />,
   recruiting: (sectionProps) => <HrRecruitingSection {...sectionProps} />,
 };
 
@@ -68,14 +70,14 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     isActiveTab,
     isReadOnly,
     headerContent,
-    initialPill = 'recruiting',
+    initialPill = 'pulse',
     sections,
     onNavigateHrTab,
     onScopeRevoked,
   } = props;
   const palette = usePalette();
 
-  const canAccessOps = canAccessHrRecruiting(role);
+  const canAccessOps = canOpenHrOpsSubTab(role);
 
   const mergedSections = useMemo<HrOpsSectionMap>(
     () => ({ ...DEFAULT_OPS_SECTIONS, ...sections }),
@@ -88,9 +90,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   );
 
   const resolvedInitialPill: HrOpsPill =
-    mergedSections[initialPill] !== undefined
-      ? initialPill
-      : (availablePills[0]?.id ?? 'recruiting');
+    mergedSections[initialPill] !== undefined ? initialPill : (availablePills[0]?.id ?? 'pulse');
 
   const [selectedPill, setSelectedPill] = useState<HrOpsPill>(resolvedInitialPill);
 
@@ -99,9 +99,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
 
   const activePill: HrOpsPill =
-    mergedSections[selectedPill] !== undefined
-      ? selectedPill
-      : (availablePills[0]?.id ?? 'recruiting');
+    mergedSections[selectedPill] !== undefined ? selectedPill : (availablePills[0]?.id ?? 'pulse');
 
   if (!canAccessOps) {
     return (
@@ -147,7 +145,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
     </View>
   );
 
-  const renderSection = mergedSections[activePill] ?? DEFAULT_OPS_SECTIONS.recruiting;
+  const renderSection = mergedSections[activePill] ?? DEFAULT_OPS_SECTIONS.pulse;
   if (!renderSection) return null;
 
   return renderSection({

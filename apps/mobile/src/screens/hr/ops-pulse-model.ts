@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure TS models, RBAC gating, query keys, input builders, Action Feed routing, decimal-safe
+// formatters, error classifiers, and 100% deterministic Ly executive digest fallback (issue #9663).
+
+import type { LudyClient } from '@ludy/client';
+import type { MessageKey, Translate } from '../../i18n.ts';
+import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { readErrorCodeAndStatus } from '../approvals/model.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  classifyHrActionError,
+  formatDecimalString,
+  hrFailureMessageKey,
+  type HrActionFailureReason,
+} from './model.ts';
+
+export type HrActionFeedInput = Parameters<LudyClient['hr']['today']['actionFeed']>[0];
+export type HrActionFeedResult = Awaited<ReturnType<LudyClient['hr']['today']['actionFeed']>>;
+export type HrActionFeedItem = HrActionFeedResult['items'][number];
+export type HrActionFeedItemId = HrActionFeedItem['id'];
+export type HrActionFeedBucket = HrActionFeedItem['bucket'];
+export type HrActionFeedSeverity = HrActionFeedItem['severity'];
+export type HrActionFeedBriefBullet = HrActionFeedResult['weeklyBrief'][number];
+export type HrActionFeedBriefKey = HrActionFeedBriefBullet['key'];
+
+export type HrExecutiveDashboardInput = Parameters<LudyClient['hr']['executive']['dashboard']>[0];
+export type HrExecutiveDashboardResult = Awaited<
+  ReturnType<LudyClient['hr']['executive']['dashboard']>
+>;
+export type HrExecutiveKpis = HrExecutiveDashboardResult['kpis'];
+export type HrExecutiveDepartmentSummary = HrExecutiveDashboardResult['departments'][number];
+export type HrExecutiveRunStatus = NonNullable<HrExecutiveKpis['latestPayrollStatus']>;
+
+export type HrExecutiveDigestInput = Parameters<LudyClient['hr']['executive']['digest']>[0];
+export type HrExecutiveDigestResult = Awaited<ReturnType<LudyClient['hr']['executive']['digest']>>;
+export type HrExecutiveDigestAiReason = HrExecutiveDigestResult['ai']['reason'];
+
+export const HR_OPS_PILLS = ['pulse', 'payroll-close', 'recruiting'] as const;
+export type HrOpsPill = (typeof HR_OPS_PILLS)[number];
+
+export const HR_ACTION_FEED_WINDOW_MIN = 1;
+export const HR_ACTION_FEED_WINDOW_MAX = 60;
+export const HR_ACTION_FEED_WINDOW_DEFAULT = 30;
+export const HR_ACTION_FEED_WINDOW_PRESETS = [7, 30, 60] as const;
+
+export const HR_ACTION_FEED_FILTER_BUCKETS = [
+  'total',
+  'overdue',
+  'within_7d',
+  'days_8_15',
+  'days_16_30',
+  'attention',
+] as const;
+export type HrActionFeedFilterBucket = (typeof HR_ACTION_FEED_FILTER_BUCKETS)[number];
+
+export const HR_EXECUTIVE_WINDOW_MONTHS = [6, 12] as const;
+export type HrExecutiveWindowMonths = (typeof HR_EXECUTIVE_WINDOW_MONTHS)[number];
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Strictly gates the 'hr-ops' sub-tab and its RPCs to organization owners and admins
+ * (works even when employee profile is unlinked; never visible to member or viewer).
+ */
+export function canOpenHrOpsSubTab(role: OrgRole): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+export function hrOpsActionFeedScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-action-feed', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsActionFeedQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  windowDays: number,
+  legalEntityId = '',
+) {
+  return [
+    'hr',
+    'ops-action-feed',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    windowDays,
+    legalEntityId,
+  ] as const;
+}
+
+export function hrOpsExecutiveScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-executive', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsExecutiveQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  months: HrExecutiveWindowMonths,
+  legalEntityId = '',
+  asOfMonth = '',
+) {
+  return [
+    'hr',
+    'ops-executive',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    months,
+    legalEntityId,
+    asOfMonth,
+  ] as const;
+}
+
+export type OpsPulseFailureReason = HrActionFailureReason | 'validation' | 'rate-limited';
+
+export function classifyOpsPulseError(error: unknown): {
+  reason: OpsPulseFailureReason;
+  code: string | null;
+  status: number | null;
+  message: string;
+} {
+  const base = classifyHrActionError(error);
+  if (
+    base.reason === 'kernel-step-up' ||
+    base.reason === 'auth' ||
+    base.reason === 'module-disabled'
+  ) {
+    return base;
+  }
+  const { code, status, message } = readErrorCodeAndStatus(error);
+  if (code === 'RATE_LIMITED' || status === 429) {
+    return { reason: 'rate-limited', code, status, message };
+  }
+  if (code === 'VALIDATION' || status === 422) {
+    return { reason: 'validation', code, status, message };
+  }
+  return base;
+}
+
+export function opsPulseFailureMessageKey(reason: OpsPulseFailureReason): MessageKey {
+  switch (reason) {
+    case 'forbidden':
+      return 'hr.ops.error.forbidden';
+    case 'validation':
+      return 'hr.ops.error.validation';
+    case 'rate-limited':
+      return 'hr.ops.error.rateLimited';
+    case 'refused':
+      return 'hr.ops.error.generic';
+    default:
+      return hrFailureMessageKey(reason);
+  }
+}
+
+function cleanOptionalId(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function cleanOptionalMonth(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return MONTH_RE.test(trimmed) ? trimmed : undefined;
+}
+
+export function clampActionFeedWindowDays(raw: number | null | undefined): number {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+    return HR_ACTION_FEED_WINDOW_DEFAULT;
+  }
+  const truncated = Math.trunc(raw);
+  if (truncated < HR_ACTION_FEED_WINDOW_MIN) return HR_ACTION_FEED_WINDOW_MIN;
+  if (truncated > HR_ACTION_FEED_WINDOW_MAX) return HR_ACTION_FEED_WINDOW_MAX;
+  return truncated;
+}
+
+export function buildHrActionFeedInput(params?: {
+  legalEntityId?: string | null;
+  windowDays?: number | null;
+}): HrActionFeedInput {
+  const legalEntityId = cleanOptionalId(params?.legalEntityId);
+  const windowDays = clampActionFeedWindowDays(params?.windowDays);
+  return {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    windowDays,
+  };
+}
+
+export function buildHrExecutiveDashboardInput(params?: {
+  legalEntityId?: string | null;
+  months?: HrExecutiveWindowMonths | null;
+  asOfMonth?: string | null;
+}): HrExecutiveDashboardInput {
+  const legalEntityId = cleanOptionalId(params?.legalEntityId);
+  const months: HrExecutiveWindowMonths = params?.months === 12 ? 12 : 6;
+  const asOfMonth = cleanOptionalMonth(params?.asOfMonth);
+  return {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    months,
+    ...(asOfMonth ? { asOfMonth } : {}),
+  };
+}
+
+export function buildHrExecutiveDigestInput(params: {
+  legalEntityId?: string | null;
+  months?: HrExecutiveWindowMonths | null;
+  asOfMonth?: string | null;
+  lang: Locale;
+}): HrExecutiveDigestInput {
+  const legalEntityId = cleanOptionalId(params.legalEntityId);
+  const months: HrExecutiveWindowMonths = params.months === 12 ? 12 : 6;
+  const asOfMonth = cleanOptionalMonth(params.asOfMonth);
+  const lang: Locale = params.lang === 'en' ? 'en' : 'vi';
+  return {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    months,
+    ...(asOfMonth ? { asOfMonth } : {}),
+    lang,
+  };
+}
+
+export function matchesActionFeedBucket(
+  bucket: HrActionFeedBucket,
+  filter: HrActionFeedFilterBucket,
+): boolean {
+  if (filter === 'total') return true;
+  return bucket === filter;
+}
+
+export function countForActionFeedBucket(
+  counts: HrActionFeedResult['bucketCounts'] | null | undefined,
+  filter: HrActionFeedFilterBucket,
+): number {
+  if (!counts) return 0;
+  return counts[filter];
+}
+
+export function filterActionFeedItems(
+  items: readonly HrActionFeedItem[],
+  filter: HrActionFeedFilterBucket,
+): HrActionFeedItem[] {
+  return items.filter((item) => matchesActionFeedBucket(item.bucket, filter));
+}
+
+export function actionFeedSeverityTone(severity: HrActionFeedSeverity): 'danger' | 'warn' | 'info' {
+  if (severity === 'critical') return 'danger';
+  if (severity === 'warn') return 'warn';
+  return 'info';
+}
+
+export function actionFeedSeverityMessageKey(severity: HrActionFeedSeverity): MessageKey {
+  switch (severity) {
+    case 'critical':
+      return 'hr.ops.feed.severity.critical';
+    case 'warn':
+      return 'hr.ops.feed.severity.warn';
+    case 'info':
+      return 'hr.ops.feed.severity.info';
+  }
+}
+
+export function actionFeedBucketFilterMessageKey(bucket: HrActionFeedFilterBucket): MessageKey {
+  switch (bucket) {
+    case 'total':
+      return 'hr.ops.feed.buckets.total';
+    case 'overdue':
+      return 'hr.ops.feed.buckets.overdue';
+    case 'within_7d':
+      return 'hr.ops.feed.buckets.within_7d';
+    case 'days_8_15':
+      return 'hr.ops.feed.buckets.days_8_15';
+    case 'days_16_30':
+      return 'hr.ops.feed.buckets.days_16_30';
+    case 'attention':
+      return 'hr.ops.feed.buckets.attention';
+  }
+}
+
+export function actionFeedBucketBadgeMessageKey(bucket: HrActionFeedBucket): MessageKey {
+  switch (bucket) {
+    case 'overdue':
+      return 'hr.ops.feed.badges.overdue';
+    case 'within_7d':
+      return 'hr.ops.feed.badges.within_7d';
+    case 'days_8_15':
+      return 'hr.ops.feed.badges.days_8_15';
+    case 'days_16_30':
+      return 'hr.ops.feed.badges.days_16_30';
+    case 'attention':
+      return 'hr.ops.feed.badges.attention';
+  }
+}
+
+export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
+  switch (id) {
+    case 'probation-overdue':
+      return 'hr.ops.feed.items.probation-overdue';
+    case 'probation-upcoming':
+      return 'hr.ops.feed.items.probation-upcoming';
+    case 'contract-renewal-overdue':
+      return 'hr.ops.feed.items.contract-renewal-overdue';
+    case 'contract-renewal-upcoming':
+      return 'hr.ops.feed.items.contract-renewal-upcoming';
+    case 'certificates-overdue':
+      return 'hr.ops.feed.items.certificates-overdue';
+    case 'certificates-upcoming':
+      return 'hr.ops.feed.items.certificates-upcoming';
+    case 'work-permits-overdue':
+      return 'hr.ops.feed.items.work-permits-overdue';
+    case 'work-permits-upcoming':
+      return 'hr.ops.feed.items.work-permits-upcoming';
+    case 'leave-carryover-overdue':
+      return 'hr.ops.feed.items.leave-carryover-overdue';
+    case 'leave-carryover-upcoming':
+      return 'hr.ops.feed.items.leave-carryover-upcoming';
+    case 'pending-approvals':
+      return 'hr.ops.feed.items.pending-approvals';
+    case 'pending-approvals-l1':
+      return 'hr.ops.feed.items.pending-approvals-l1';
+    case 'draft-payroll-runs':
+      return 'hr.ops.feed.items.draft-payroll-runs';
+    case 'open-appraisal-cycles':
+      return 'hr.ops.feed.items.open-appraisal-cycles';
+    case 'missing-onboarding-docs':
+      return 'hr.ops.feed.items.missing-onboarding-docs';
+    case 'unreturned-offboarding-assets':
+      return 'hr.ops.feed.items.unreturned-offboarding-assets';
+    case 'pending-pit-forms':
+      return 'hr.ops.feed.items.pending-pit-forms';
+    case 'pli-01-window':
+      return 'hr.ops.feed.items.pli-01-window';
+  }
+}
+
+export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey {
+  switch (key) {
+    case 'probationOverdue':
+      return 'hr.ops.feed.brief.probationOverdue';
+    case 'probationUpcoming':
+      return 'hr.ops.feed.brief.probationUpcoming';
+    case 'contractRenewalOverdue':
+      return 'hr.ops.feed.brief.contractRenewalOverdue';
+    case 'contractRenewalUpcoming':
+      return 'hr.ops.feed.brief.contractRenewalUpcoming';
+    case 'certificatesOverdue':
+      return 'hr.ops.feed.brief.certificatesOverdue';
+    case 'certificatesUpcoming':
+      return 'hr.ops.feed.brief.certificatesUpcoming';
+    case 'workPermitsOverdue':
+      return 'hr.ops.feed.brief.workPermitsOverdue';
+    case 'workPermitsUpcoming':
+      return 'hr.ops.feed.brief.workPermitsUpcoming';
+    case 'leaveCarryoverOverdue':
+      return 'hr.ops.feed.brief.leaveCarryoverOverdue';
+    case 'leaveCarryoverUpcoming':
+      return 'hr.ops.feed.brief.leaveCarryoverUpcoming';
+    case 'pendingApprovals':
+      return 'hr.ops.feed.brief.pendingApprovals';
+    case 'pendingApprovalsL1':
+      return 'hr.ops.feed.brief.pendingApprovalsL1';
+    case 'draftPayrollRuns':
+      return 'hr.ops.feed.brief.draftPayrollRuns';
+    case 'openAppraisalCycles':
+      return 'hr.ops.feed.brief.openAppraisalCycles';
+    case 'missingOnboardingDocs':
+      return 'hr.ops.feed.brief.missingOnboardingDocs';
+    case 'unreturnedOffboardingAssets':
+      return 'hr.ops.feed.brief.unreturnedOffboardingAssets';
+    case 'pendingPitForms':
+      return 'hr.ops.feed.brief.pendingPitForms';
+    case 'pli01Window':
+      return 'hr.ops.feed.brief.pli01Window';
+  }
+}
+
+export function formatActionFeedBriefBullet(
+  bullet: HrActionFeedBriefBullet,
+  locale: Locale,
+  translate: Translate,
+): string {
+  const rawCount = bullet.params.count;
+  const count = rawCount === undefined ? '0' : String(rawCount);
+  const rawDate = typeof bullet.params.date === 'string' ? bullet.params.date.trim() : '';
+  const date = rawDate ? formatDateShort(rawDate, locale) : '';
+  const period = typeof bullet.params.period === 'string' ? bullet.params.period : '';
+  if (bullet.key === 'openAppraisalCycles' && !date) {
+    return translate('hr.ops.feed.brief.openAppraisalCyclesNoDate', { count });
+  }
+  return translate(actionFeedBriefMessageKey(bullet.key), { count, date, period });
+}
+
+export function formatActionFeedDaysHint(
+  daysRemaining: number | null,
+  translate: Translate,
+): string | null {
+  if (daysRemaining === null || !Number.isFinite(daysRemaining)) return null;
+  const whole = Math.trunc(daysRemaining);
+  if (whole < 0) {
+    return translate('hr.ops.feed.overdueDays', { days: String(Math.abs(whole)) });
+  }
+  if (whole === 0) {
+    return translate('hr.ops.feed.dueToday');
+  }
+  return translate('hr.ops.feed.daysRemaining', { days: String(whole) });
+}
+
+export type ActionFeedNavigationTarget =
+  | { kind: 'in-app'; targetTab: 'team'; buttonLabelKey: MessageKey }
+  | { kind: 'web-only'; guidanceKey: MessageKey };
+
+function webGuidanceKeyForHref(href: string): MessageKey {
+  if (href.startsWith('/hr/employees')) return 'hr.ops.feed.guidance.employees';
+  if (href.startsWith('/hr/attendance')) return 'hr.ops.feed.guidance.attendance';
+  if (href.startsWith('/hr/payroll')) return 'hr.ops.feed.guidance.payroll';
+  if (href.startsWith('/hr/declarations')) return 'hr.ops.feed.guidance.declarations';
+  return 'hr.ops.feed.guidance.general';
+}
+
+/**
+ * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
+ * when available; web-only items always display read-only guidance without external URL launches.
+ */
+export function resolveActionFeedNavigation(
+  item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
+  options: { canOpenTeam: boolean },
+): ActionFeedNavigationTarget {
+  const isPendingApproval =
+    item.id === 'pending-approvals' ||
+    item.id === 'pending-approvals-l1' ||
+    item.category === 'pending_approvals';
+  if (isPendingApproval && options.canOpenTeam) {
+    return {
+      kind: 'in-app',
+      targetTab: 'team',
+      buttonLabelKey: 'hr.ops.feed.actions.openTeam',
+    };
+  }
+  return {
+    kind: 'web-only',
+    guidanceKey: webGuidanceKeyForHref(item.href),
+  };
+}
+
+export function formatExecutiveVnd(raw: string | null | undefined, locale: Locale = 'vi'): string {
+  const formatted = formatMoney(raw, 'VND', locale);
+  return formatted || formatMoney('0', 'VND', locale);
+}
+
+export function formatExecutiveDecimal(raw: string | null | undefined, locale: Locale = 'vi'): string {
+  const formatted = formatDecimalString(raw, locale);
+  return formatted || '0';
+}
+
+export function formatExecutivePct(raw: string | null | undefined, locale: Locale = 'vi'): string {
+  return `${formatExecutiveDecimal(raw, locale)}%`;
+}
+
+export function executiveRunStatusMessageKey(status: HrExecutiveRunStatus | null): MessageKey {
+  switch (status) {
+    case 'draft':
+      return 'hr.ops.exec.runStatus.draft';
+    case 'approved':
+      return 'hr.ops.exec.runStatus.approved';
+    case 'paid':
+      return 'hr.ops.exec.runStatus.paid';
+    case 'closed':
+      return 'hr.ops.exec.runStatus.closed';
+    default:
+      return 'hr.ops.exec.runStatus.none';
+  }
+}
+
+export function executiveRunStatusTone(
+  status: HrExecutiveRunStatus | null,
+): 'info' | 'warn' | 'success' {
+  if (status === 'draft') return 'warn';
+  if (status === 'paid' || status === 'closed') return 'success';
+  return 'info';
+}
+
+export function executiveDigestAiReasonTone(reason: HrExecutiveDigestAiReason): 'info' | 'warn' {
+  if (reason === 'ok' || reason === 'off') return 'info';
+  return 'warn';
+}
+
+export function executiveDigestAiReasonMessageKey(reason: HrExecutiveDigestAiReason): MessageKey {
+  switch (reason) {
+    case 'ok':
+      return 'hr.ops.digest.aiStates.ok';
+    case 'off':
+      return 'hr.ops.digest.aiStates.off';
+    case 'budget':
+      return 'hr.ops.digest.aiStates.budget';
+    case 'rate_limited':
+      return 'hr.ops.digest.aiStates.rate_limited';
+    case 'refused':
+      return 'hr.ops.digest.aiStates.refused';
+    case 'unavailable':
+      return 'hr.ops.digest.aiStates.unavailable';
+  }
+}
+
+/**
+ * 100% deterministic executive summary built solely from formatted decimal strings and counts
+ * when AI is off, over budget, rate-limited, refused, or temporarily unavailable.
+ */
+export function buildDeterministicExecutiveDigest(
+  dashboard: HrExecutiveDashboardResult,
+  locale: Locale,
+  reason: Exclude<HrExecutiveDigestAiReason, 'ok'> = 'off',
+): HrExecutiveDigestResult {
+  const vi = locale === 'vi';
+  const k = dashboard.kpis;
+  const employerCost = formatExecutiveVnd(k.payrollEmployerCostTotal, locale);
+  const gross = formatExecutiveVnd(k.payrollGrossTotal, locale);
+  const net = formatExecutiveVnd(k.payrollNetTotal, locale);
+  const leaveAmount = formatExecutiveVnd(k.leaveLiabilityAmount, locale);
+  const leaveDays = formatExecutiveDecimal(k.remainingLeaveDaysTotal, locale);
+  const turnover = formatExecutivePct(k.turnoverRatePct, locale);
+
+  const summary = vi
+    ? `Kỳ ${dashboard.asOfMonth} (${dashboard.windowMonths} tháng): ${k.activeHeadcount} nhân sự đang làm việc (+${k.newHiresCount} mới, -${k.leaversCount} nghỉ, tỷ lệ nghỉ ${turnover}). Tổng chi phí doanh nghiệp kỳ lương gần nhất đạt ${employerCost}.`
+    : `Period ${dashboard.asOfMonth} (${dashboard.windowMonths} months): ${k.activeHeadcount} active staff (+${k.newHiresCount} hires, -${k.leaversCount} leavers, ${turnover} turnover). Latest employer payroll cost is ${employerCost}.`;
+
+  const highlights: string[] = [];
+
+  if (k.latestPayrollMonth) {
+    highlights.push(
+      vi
+        ? `Quỹ lương kỳ ${k.latestPayrollMonth}: Tổng thu nhập ${gross}, thực lĩnh ${net}, chi phí doanh nghiệp ${employerCost}.`
+        : `Payroll ${k.latestPayrollMonth}: Gross ${gross}, net ${net}, employer cost ${employerCost}.`,
+    );
+  } else {
+    highlights.push(
+      vi
+        ? 'Chưa có kỳ lương nào được tạo trong khung thời gian này.'
+        : 'No payroll runs have been recorded in this window yet.',
+    );
+  }
+
+  highlights.push(
+    vi
+      ? `Nghĩa vụ phép năm còn lại: ${leaveDays} ngày (${k.leaveLiabilityEmployees} nhân sự), giá trị ước tính ${leaveAmount}.`
+      : `Remaining leave liability: ${leaveDays} day(s) across ${k.leaveLiabilityEmployees} employee(s), estimated at ${leaveAmount}.`,
+  );
+
+  if (dashboard.departments.length > 0) {
+    const first = dashboard.departments[0]!;
+    const deptLabel =
+      first.departmentId === null
+        ? vi
+          ? 'Chưa phân phòng ban'
+          : 'Unassigned department'
+        : first.departmentName;
+    const deptCost = formatExecutiveVnd(first.windowEmployerCost, locale);
+    highlights.push(
+      vi
+        ? `Đơn vị đang theo dõi ${dashboard.departments.length} phòng ban; phòng ban đầu bảng (${deptLabel}, ${first.activeHeadcount} nhân sự) có tổng chi phí DN ${dashboard.windowMonths} tháng là ${deptCost}.`
+        : `Tracking ${dashboard.departments.length} department(s); top listed department (${deptLabel}, ${first.activeHeadcount} staff) totals ${deptCost} in ${dashboard.windowMonths}-month employer cost.`,
+    );
+  }
+
+  return {
+    legalEntityId: dashboard.legalEntityId,
+    asOfMonth: dashboard.asOfMonth,
+    windowMonths: dashboard.windowMonths,
+    summary,
+    highlights,
+    ai: {
+      ok: false,
+      reason,
+    },
+  };
+}

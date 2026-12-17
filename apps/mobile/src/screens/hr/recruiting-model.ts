@@ -13,8 +13,6 @@ import {
 } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
 
-export type HrOpsPill = 'pulse' | 'payroll-close' | 'recruiting';
-
 export type HrRecruitingFollowUpQueueView = Awaited<
   ReturnType<LudyClient['hr']['recruiting']['followUpQueue']>
 >;
@@ -68,12 +66,6 @@ export const HR_RECRUITING_LIST_LIMIT_MIN = 1;
 export const HR_RECRUITING_LIST_LIMIT_MAX = 200;
 export const HR_RECRUITING_OPENINGS_DEFAULT_LIMIT = 100;
 export const HR_RECRUITING_CANDIDATES_DEFAULT_LIMIT = 100;
-
-export const HR_RECRUITING_FOLLOWUP_MILESTONES = [
-  'interview_upcoming',
-  'scorecard_overdue',
-  'offer_ready_to_hire',
-] as const;
 
 export const HR_OPENING_STATUS_FILTERS = ['open', 'closed', 'all'] as const;
 

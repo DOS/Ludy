@@ -4,6 +4,7 @@
 import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
+import { HR_OPS_PULSE_MESSAGES } from './screens/hr/i18n-ops-pulse.ts';
 import { HR_PAYSLIPS_MESSAGES_EN, HR_PAYSLIPS_MESSAGES_VI } from './screens/hr/i18n-payslips.ts';
 import { HR_PEOPLE_DOCS_MESSAGES } from './screens/hr/i18n-people-docs.ts';
 import { HR_RECRUITING_MESSAGES } from './screens/hr/i18n-recruiting.ts';
@@ -1302,6 +1303,7 @@ const vi = {
   ...HR_MESSAGES_VI,
   ...HR_ATTENDANCE_EXT_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
+  ...HR_OPS_PULSE_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
   ...HR_PEOPLE_DOCS_MESSAGES.vi,
   ...HR_RECRUITING_MESSAGES.vi,
@@ -2599,6 +2601,7 @@ const en: Record<MessageKey, string> = {
   ...HR_MESSAGES_EN,
   ...HR_ATTENDANCE_EXT_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
+  ...HR_OPS_PULSE_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
   ...HR_PEOPLE_DOCS_MESSAGES.en,
   ...HR_RECRUITING_MESSAGES.en,

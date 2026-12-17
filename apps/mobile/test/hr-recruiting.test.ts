@@ -884,7 +884,7 @@ describe('mobile hygiene, copy parity, privacy, and Law 134/2025/QH15 compliance
       'utf8',
     );
     expect(workspaceSrc).toContain('hrRecruitingScopeKey(serverUrl, orgSlug)');
-    expect(workspaceSrc).toContain('profile !== null &&');
+    expect(workspaceSrc).toContain('if (profile === null || profileErrorReason !== null) return;');
     expect(sectionSrc).toContain('selectedCandidateIdRef.current !== targetCandidateId');
   });
 
