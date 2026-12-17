@@ -357,6 +357,111 @@ describe('Clean batch filtering, <= 100 cap, and self-block guards', () => {
     expect(res).toEqual({ ok: false, reason: 'self-blocked' });
     expect(batchDecide).not.toHaveBeenCalled();
   });
+
+  it('scopes clean batch summary and payload to active category, readiness, and coverage-date filters', () => {
+    const cleanLeave = makeQueueItem({
+      id: makeUuid(30),
+      kind: 'leave_request',
+      dateRange: { startOn: '2026-12-20', endOn: '2026-12-20' },
+    });
+    const flaggedLeave = makeQueueItem({
+      id: makeUuid(31),
+      kind: 'leave_request',
+      hasCoverageOverlap: true,
+      cleanBatchEligible: false,
+      attentionFlags: ['team_overlap'],
+      dateRange: { startOn: '2026-12-18', endOn: '2026-12-18' },
+    });
+    const cleanOt = makeQueueItem({
+      id: makeUuid(32),
+      kind: 'overtime_request',
+      dateRange: { startOn: '2026-12-21', endOn: '2026-12-21' },
+    });
+    const flaggedOt = makeQueueItem({
+      id: makeUuid(33),
+      kind: 'overtime_request',
+      exceedsOtCap: true,
+      cleanBatchEligible: false,
+      attentionFlags: ['exceeds_annual_ot_cap'],
+      dateRange: { startOn: '2026-12-21', endOn: '2026-12-21' },
+    });
+    const selfSwap = makeQueueItem({
+      id: makeUuid(34),
+      kind: 'shift_swap',
+      employeeId: EMP_SELF,
+      isSelfBlocked: true,
+      cleanBatchEligible: false,
+      dateRange: { startOn: '2026-12-22', endOn: '2026-12-22' },
+    });
+
+    const queue = [cleanLeave, flaggedLeave, cleanOt, flaggedOt, selfSwap];
+
+    const unfiltered = buildCleanBatchSummary(
+      filterTeamQueueItems(queue, { category: 'all', readiness: 'all', coverageDate: null }),
+    );
+    expect(unfiltered.cleanCount).toBe(2);
+    expect(unfiltered.cleanItems.map((i) => i.id)).toEqual([cleanLeave.id, cleanOt.id]);
+
+    const leaveFiltered = filterTeamQueueItems(queue, {
+      category: 'leave_request',
+      readiness: 'all',
+      coverageDate: null,
+    });
+    const leaveBatch = buildCleanBatchSummary(leaveFiltered);
+    expect(leaveBatch.cleanCount).toBe(1);
+    expect(leaveBatch.submittableCount).toBe(1);
+    expect(leaveBatch.cleanItems.map((i) => i.id)).toEqual([cleanLeave.id]);
+    expect(leaveBatch.overlapCount).toBe(1);
+    expect(leaveBatch.otCapRiskCount).toBe(0);
+    expect(leaveBatch.selfBlockedCount).toBe(0);
+    expect(buildCleanBatchDecideInput(leaveFiltered)).toEqual({
+      ok: true,
+      payload: {
+        items: [{ kind: 'leave_request', id: cleanLeave.id }],
+        decision: 'approve',
+      },
+    });
+
+    const dateFiltered = filterTeamQueueItems(queue, {
+      category: 'all',
+      readiness: 'all',
+      coverageDate: '2026-12-21',
+    });
+    const dateBatch = buildCleanBatchSummary(dateFiltered);
+    expect(dateBatch.cleanCount).toBe(1);
+    expect(dateBatch.cleanItems.map((i) => i.id)).toEqual([cleanOt.id]);
+    expect(dateBatch.otCapRiskCount).toBe(1);
+    expect(dateBatch.overlapCount).toBe(0);
+    expect(buildCleanBatchDecideInput(dateFiltered)).toEqual({
+      ok: true,
+      payload: {
+        items: [{ kind: 'overtime_request', id: cleanOt.id }],
+        decision: 'approve',
+      },
+    });
+
+    const reviewOnlyFiltered = filterTeamQueueItems(queue, {
+      category: 'all',
+      readiness: 'review',
+      coverageDate: null,
+    });
+    const reviewBatch = buildCleanBatchSummary(reviewOnlyFiltered);
+    expect(reviewBatch.cleanCount).toBe(0);
+    expect(reviewBatch.submittableCount).toBe(0);
+    expect(reviewBatch.cleanItems).toEqual([]);
+    expect(reviewBatch.excludedCount).toBe(3);
+    expect(buildCleanBatchDecideInput(reviewOnlyFiltered)).toEqual({
+      ok: false,
+      reason: 'empty-batch',
+    });
+
+    const emptyIntersection = filterTeamQueueItems(queue, {
+      category: 'overtime_request',
+      readiness: 'clean',
+      coverageDate: '2026-12-20',
+    });
+    expect(buildCleanBatchSummary(emptyIntersection).cleanCount).toBe(0);
+  });
 });
 
 describe('Delegation badges, unlinked manager access, coverage strip, and OT cap watch', () => {
@@ -781,5 +886,27 @@ describe('Wiring, copy invariants, and @ludy/kernel-contract Zod sync', () => {
     if (singleReject.ok) {
       expect(contract.zHrApprovalsBatchDecide.safeParse(singleReject.payload).success).toBe(true);
     }
+  });
+
+  it('wires HrTeamConsoleView cleanBatch to filteredQueue while keeping readiness chip and KPI counts unfiltered', () => {
+    const viewSrc = readFileSync(
+      join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrTeamConsoleView.tsx'),
+      'utf8',
+    );
+    expect(viewSrc).toMatch(
+      /const cleanBatch = useMemo\(\s*\(\) => buildCleanBatchSummary\(filteredQueue\),\s*\[filteredQueue\],\s*\);/,
+    );
+    expect(viewSrc).not.toMatch(
+      /const cleanBatch = useMemo\(\s*\(\) => buildCleanBatchSummary\(data\?\.pendingQueue/,
+    );
+    expect(viewSrc).toContain('cleanBatch.cleanItems.map(queueItemKey)');
+    expect(viewSrc).toContain('cleanBatch.submittableCount');
+    expect(viewSrc).toContain('cleanBatch.cleanCount === 0 || busyMutations');
+    expect(viewSrc).toContain('items: cleanBatch.cleanItems.slice(0, HR_TEAM_BATCH_MAX)');
+    expect(viewSrc).toMatch(
+      /const queueBatchSummary = useMemo\(\s*\(\) => buildCleanBatchSummary\(data\?\.pendingQueue \?\? \[\]\),\s*\[data\?\.pendingQueue\],\s*\);/,
+    );
+    expect(viewSrc).toContain('queueBatchSummary.cleanCount');
+    expect(viewSrc).toContain('queueBatchSummary.excludedCount');
   });
 });
