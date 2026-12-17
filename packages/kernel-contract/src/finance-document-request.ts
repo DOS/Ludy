@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { zId } from './schemas.ts';
 
+
 export const zDocumentRequestCreateInput = z.object({
   legalEntityId: zId,
   bankLineIds: z.array(zId).min(1).max(50),
@@ -35,3 +36,13 @@ export const zDocumentRequestByBankLinesInput = z.object({
   bankLineIds: z.array(zId),
 });
 export type DocumentRequestByBankLinesInput = z.infer<typeof zDocumentRequestByBankLinesInput>;
+
+
+
+
+
+
+
+
+
+

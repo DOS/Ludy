@@ -38,6 +38,7 @@ export const en = {
     reload: 'Reload',
     signOut: 'Sign out',
     cancel: 'Cancel',
+    copy_failed: 'Copy failed',
     close: 'Close',
     discardAsk: 'What you typed is not saved and will be lost if you close.',
     discard: 'Discard changes',

@@ -17,6 +17,7 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 
 // The org for org-scoped procedures comes from the `x-ludy-org` header (slug), never from input.
 export type ContractRouter = {
+  financeDocumentRequests: typeof financeContractParts.documentRequests;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;

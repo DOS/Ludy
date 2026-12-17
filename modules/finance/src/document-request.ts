@@ -28,14 +28,14 @@ export const documentRequestCreate = defineCommand({
       .select('item.bank_line_id')
       .where('req.org_id', '=', ctx.orgId)
       .where('item.bank_line_id', 'in', payload.bankLineIds)
-      .where('req.status', 'in', ['pending', 'received'])
+      .where('item.status', 'in', ['pending', 'received'])
       .execute();
 
     if (existing.length > 0) {
       throw new ApplicationError('document_request_conflict', 'Some bank lines already have an active document request');
     }
 
-    const dueDate = payload.dueDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const dueDate = (payload.dueDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()).slice(0, 10);
     const remindEveryDays = payload.remindEveryDays ?? 3;
 
     const reqRes = await ctx.trx
@@ -81,12 +81,22 @@ export const documentRequestCancel = defineCommand({
   input: zDocumentRequestCancelInput,
   access: ['owner', 'admin', 'member'],
   async handler(ctx, payload) {
-    await ctx.trx
+    const req = await ctx.trx
       .updateTable('ludy_finance.document_request')
       .set({ status: 'cancelled' })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.requestId)
       .where('status', 'in', ['draft', 'sent', 'partially_received'])
+      .returning('id')
+      .executeTakeFirst();
+    if (!req) throw new ApplicationError('not_found', 'Yêu cầu không tồn tại hoặc không thể hủy');
+
+    await ctx.trx
+      .updateTable('ludy_finance.document_request_item')
+      .set({ status: 'waived', resolved_at: new Date() })
+      .where('org_id', '=', ctx.orgId)
+      .where('request_id', '=', req.id)
+      .where('status', 'in', ['pending', 'received'])
       .execute();
       
     return { success: true };
@@ -97,7 +107,25 @@ export const documentRequestRemind = defineCommand({
   name: 'finance.document_request.remind',
   input: zDocumentRequestRemindInput,
   access: ['owner', 'admin', 'member'],
-  async handler(_ctx, _payload) {
+  async handler(ctx, payload) {
+    const req = await ctx.trx
+      .updateTable('ludy_finance.document_request')
+      .set({ 
+        last_reminded_at: new Date(),
+        next_remind_at: null 
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payload.requestId)
+      .where('status', 'in', ['draft', 'sent', 'partially_received'])
+      .returning(['id', 'channel'])
+      .executeTakeFirst();
+      
+    if (!req) throw new ApplicationError('not_found', 'Yêu cầu không khả dụng');
+    
+    if (req.channel === 'email' && !ctx.proposalId) {
+      throw new DomainError('FORBIDDEN', 403, 'Gửi email nhắc nhở cần đề xuất được duyệt');
+    }
+    
     return { success: true };
   }
 });
@@ -132,7 +160,13 @@ export const documentRequestByBankLines = defineQuery({
       .selectFrom('ludy_finance.document_request as req')
       .innerJoin('ludy_finance.document_request_item as item', 'req.id', 'item.request_id')
       .selectAll('req')
-      .select('item.bank_line_id as item_bank_line_id')
+      .select([
+        'req.id as request_id',
+        'item.bank_line_id as bank_line_id',
+        'item.status as item_status',
+        'item.matched_document_id',
+      ])
+      .where('req.status', '!=', 'cancelled')
       .where('req.org_id', '=', ctx.orgId)
       .where('item.bank_line_id', 'in', payload.bankLineIds)
       .execute();
@@ -150,15 +184,15 @@ export const documentRequestQueries = [
   documentRequestByBankLines,
 ];
 
-export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], matchedDocumentId?: string) {
+export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], _matchedDocumentId?: string) {
   if (!bankLineIds.length) return;
 
   const items = await trx
     .updateTable('ludy_finance.document_request_item')
-    .set({ status: 'matched', resolved_at: new Date(), matched_document_id: matchedDocumentId || null })
+    .set({ status: 'matched', resolved_at: new Date(), matched_document_id: null  })
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
-    .where('status', '!=', 'matched')
+    .where('status', 'in', ['pending', 'received'])
     .returning('request_id')
     .execute();
 

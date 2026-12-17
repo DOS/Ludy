@@ -598,7 +598,22 @@ import {
 } from './bank-statement.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
+import {
+  zDocumentRequestCreateInput,
+  zDocumentRequestCancelInput,
+  zDocumentRequestRemindInput,
+  zDocumentRequestListInput,
+  zDocumentRequestByBankLinesInput,
+} from './finance-document-request.ts';
+
 export const financeContractParts = {
+  documentRequests: {
+    create: oc.input(zDocumentRequestCreateInput).output(z.object({ id: zId })),
+    cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
+    remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
+    list: oc.input(zDocumentRequestListInput).output(z.any()),
+    byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.any()),
+  },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
   },

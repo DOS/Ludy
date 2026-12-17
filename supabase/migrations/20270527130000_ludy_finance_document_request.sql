@@ -1,6 +1,6 @@
 -- ludy: idempotent
 -- SPDX-License-Identifier: AGPL-3.0-only
-SET search_path = pg_catalog, pg_temp;
+SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_finance.document_request (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
@@ -39,44 +39,40 @@ CREATE TABLE IF NOT EXISTS ludy_finance.document_request_item (
 CREATE UNIQUE INDEX IF NOT EXISTS document_request_item_active_line_uq ON ludy_finance.document_request_item (org_id, bank_line_id) WHERE status IN ('pending', 'received');
 CREATE INDEX IF NOT EXISTS document_request_item_request_idx ON ludy_finance.document_request_item (org_id, request_id);
 
-SELECT ludy_kernel.apply_tenant_rls(
-  'ludy_finance.document_request',
-  'le_scope',
-  'ludy_kernel.ctx_le_scope()',
-  'RESTRICTIVE'
-);
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.document_request');
 
-SELECT ludy_kernel.apply_tenant_rls(
-  'ludy_finance.document_request_item',
-  'le_scope',
-  'ludy_kernel.ctx_le_scope()',
-  'RESTRICTIVE'
-);
+SELECT ludy_kernel.apply_tenant_rls('ludy_finance.document_request_item');
 
+
+DROP POLICY IF EXISTS le_scope ON ludy_finance.document_request;
+CREATE POLICY le_scope ON ludy_finance.document_request AS RESTRICTIVE FOR ALL TO ludy_tenant USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])) WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
+
+DROP POLICY IF EXISTS le_scope ON ludy_finance.document_request_item;
+CREATE POLICY le_scope ON ludy_finance.document_request_item AS RESTRICTIVE FOR ALL TO ludy_tenant USING ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])) WITH CHECK ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]) OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
+
+DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.document_request;
 CREATE TRIGGER b_legal_entity
-  BEFORE INSERT OR UPDATE
-  ON ludy_finance.document_request
-  FOR EACH ROW
-  EXECUTE FUNCTION ludy_finance.legal_entity_fill();
+  BEFORE INSERT ON ludy_finance.document_request
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill();
 
 ALTER TABLE ludy_finance.document_request ENABLE ALWAYS TRIGGER b_legal_entity;
 
+DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.document_request_item;
 CREATE TRIGGER b_legal_entity
-  BEFORE INSERT OR UPDATE
-  ON ludy_finance.document_request_item
-  FOR EACH ROW
-  EXECUTE FUNCTION ludy_finance.legal_entity_fill();
+  BEFORE INSERT ON ludy_finance.document_request_item
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.document_request', 'request_id');
 
 ALTER TABLE ludy_finance.document_request_item ENABLE ALWAYS TRIGGER b_legal_entity;
 
 COMMENT ON TABLE ludy_finance.document_request IS 'manifest:class=FinanceDocumentRequest';
 COMMENT ON TABLE ludy_finance.document_request_item IS 'manifest:class=FinanceDocumentRequestItem';
+-- migration-lint: cross-module org_purge restates the full cross-module table list to include ludy_finance.document_request_item and ludy_finance.document_request
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path = pg_catalog, pg_temp
-AS $
+AS $$
 DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_refusal text;

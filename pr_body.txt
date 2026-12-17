@@ -1,7 +1,0 @@
-## Acceptance
-- [x] Correctness: Tested with default legal entity, creates a document request tied to open bank lines, caps at 50, prevents duplicate active requests, auto-closes via `bank-match` hook. Zalo list generated, email correctly requests human review.
-- [x] Security: New RLS policies added matching exact schema, invariant DB test passing for RLS isolation.
-- [x] Tenancy: Tenancy applies per `ludy_kernel.tenant`, keys on `(org_id, id)`. `le_scope` restrictive policy using `ludy_kernel.ctx_le_scope()`.
-- [x] Money: No money arithmetic issues directly touched, used matching status enums and ID relations safely.
-- [x] Performance: `org_purge` arrays successfully updated. Index `document_request_item_active_line_uq` properly partial on pending/received.
-- [x] Accessibility: Drawer components built cleanly with strictly semantic tokens and correct targets. Parity across English and Vietnamese keys.

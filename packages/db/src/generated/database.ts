@@ -1867,37 +1867,10 @@ export interface FinanceBankFeedListedAccountTable {
 
 /** ludy_finance.bank_line */
 
-export interface FinanceDocumentRequestTable {
-  org_id: string;
-  id: string;
-  legal_entity_id: string;
-  recipient_name: string;
-  recipient_email: string | null;
-  channel: string;
-  status: string;
-  due_date: string;
-  remind_every_days: number;
-  next_remind_at: Date | null;
-  last_reminded_at: Date | null;
-  note: string | null;
-  created_by: string | null;
-  created_at: Date;
-  updated_at: Date;
-}
 
 
-export interface FinanceDocumentRequestItemTable {
-  org_id: string;
-  id: string;
-  legal_entity_id: string;
-  request_id: string;
-  bank_line_id: string;
-  status: string;
-  matched_document_id: string | null;
-  resolved_at: Date | null;
-  created_at: Date;
-}
 
+/** ludy_finance.bank_line */
 export interface FinanceBankLineTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
@@ -2155,6 +2128,38 @@ export interface FinanceDepreciationLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   generation: ColumnType<number, number | undefined, NotGranted>;
+}
+
+/** ludy_finance.document_request */
+export interface FinanceDocumentRequestTable {
+  org_id: ColumnType<string, string, never>;
+  id: ColumnType<string, string | undefined, never>;
+  legal_entity_id: string;
+  recipient_name: string;
+  recipient_email: string | null;
+  channel: string;
+  status: ColumnType<string, string | undefined, string>;
+  due_date: string;
+  remind_every_days: ColumnType<number, number | undefined, number>;
+  next_remind_at: Date | null;
+  last_reminded_at: Date | null;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.document_request_item */
+export interface FinanceDocumentRequestItemTable {
+  org_id: ColumnType<string, string, never>;
+  id: ColumnType<string, string | undefined, never>;
+  legal_entity_id: string;
+  request_id: string;
+  bank_line_id: string;
+  status: ColumnType<string, string | undefined, string>;
+  matched_document_id: string | null;
+  resolved_at: Date | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
 /** ludy_finance.einvoice_connection */

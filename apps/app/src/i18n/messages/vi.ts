@@ -36,6 +36,7 @@ export const vi = {
     reload: 'Tải lại',
     signOut: 'Đăng xuất',
     cancel: 'Hủy',
+    copy_failed: 'Không thể sao chép',
     close: 'Đóng',
     discardAsk: 'Những gì bạn vừa nhập chưa được lưu và sẽ mất nếu đóng.',
     discard: 'Bỏ thay đổi',
