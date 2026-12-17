@@ -132,7 +132,7 @@ function buildInstruction(language: NoteAiLanguage): string {
 
 function deterministicSopLabel(source: NoteKnowledgeQaSourceNote, language: NoteAiLanguage): string | null {
   if (source.docKind !== 'sop') return null;
-  if (source.sopStatus === 'archived') {
+  if (source.archivedAt || source.sopStatus === 'archived') {
     return language === 'en' ? 'SOP archived' : 'SOP lưu trữ';
   }
   if (source.reviewOverdue) {
@@ -226,22 +226,6 @@ export function checkNoteKnowledgeQa(
     throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
   }
 
-  const cleaned = sanitizeNoteAiText(
-    rawAnswer.replace(BARE_URL_RE, ' '),
-    NOTE_KNOWLEDGE_QA_LIMITS.maxAnswerChars,
-  );
-  const groundedTexts = sources.map((s) => `${s.title} ${s.excerpt}`);
-  if (
-    cleaned.length === 0 ||
-    hasPromptTagLeak(cleaned) ||
-    hasAutonomousActionDirective(cleaned) ||
-    hasObfuscatedContactOrLink(cleaned, groundedTexts) ||
-    // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless a source holds the very same word.
-    inventsLink(cleaned, groundedTexts.join('\n'))
-  ) {
-    throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
-  }
-
   const allowedIds = new Set(sources.map((s) => s.noteId));
   const keptPositionById = new Map<string, number>();
   const rawToKeptIndex = new Map<number, number | null>();
@@ -268,8 +252,36 @@ export function checkNoteKnowledgeQa(
     rawToKeptIndex.set(rawNum, keptPos);
   }
 
-  const finalAnswer = remapInlineCitationMarkers(cleaned, rawToKeptIndex);
-  if (finalAnswer.length === 0) {
+  // Remap/strip inline [n] citations and separate adjacent markers like `[1][2]` BEFORE sanitizing
+  // and running security guards so dropped forged markers can never assemble split URLs/directives,
+  // and adjacent citations are not treated as Markdown reference links by sanitizeNoteAiText.
+  const remapped = remapInlineCitationMarkers(rawAnswer, rawToKeptIndex).replace(/(\[\d+\])(?=\[\d+\])/g, '$1 ');
+  const groundedTexts = sources.map((s) => `${s.title} ${s.excerpt}`);
+  const groundedJoined = groundedTexts.join('\n');
+  if (
+    remapped.length === 0 ||
+    hasStealthControls(remapped) ||
+    hasPromptTagOrFenceLeak(remapped) ||
+    hasObfuscatedContactOrLink(remapped, groundedTexts) ||
+    inventsLink(remapped, groundedJoined)
+  ) {
+    throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
+  }
+
+  const finalAnswer = sanitizeNoteAiText(
+    remapped.replace(BARE_URL_RE, ' '),
+    NOTE_KNOWLEDGE_QA_LIMITS.maxAnswerChars,
+  );
+  if (
+    finalAnswer.length === 0 ||
+    hasStealthControls(finalAnswer) ||
+    hasPromptTagOrFenceLeak(finalAnswer) ||
+    hasPromptTagLeak(finalAnswer) ||
+    hasAutonomousActionDirective(finalAnswer) ||
+    hasObfuscatedContactOrLink(finalAnswer, groundedTexts) ||
+    // A short link, a bare domain, an IP address or a word with a slash the fixed list misses (#8965), unless a source holds the very same word.
+    inventsLink(finalAnswer, groundedJoined)
+  ) {
     throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
   }
 
@@ -290,19 +302,23 @@ export async function runNoteKnowledgeQa(
   const boundedSources = input.sources.slice(0, NOTE_KNOWLEDGE_QA_LIMITS.maxSources);
   const payload = JSON.stringify({
     question: escapePromptFences(trimmedQuestion),
-    notes: boundedSources.map((source) => ({
-      noteId: source.noteId,
-      title: escapePromptFences(clipText(source.title, NOTE_KNOWLEDGE_QA_LIMITS.maxTitleChars)),
-      visibility: source.visibility,
-      docKind: source.docKind ?? 'note',
-      sopStatus: source.sopStatus ?? null,
-      verifiedAt: source.verifiedAt ?? null,
-      reviewOverdue: Boolean(source.reviewOverdue),
-      ...(source.notebookName
-        ? { notebookName: escapePromptFences(clipText(source.notebookName, 120)) }
-        : {}),
-      excerpt: escapePromptFences(clipText(source.excerpt, NOTE_KNOWLEDGE_QA_LIMITS.maxExcerptChars)),
-    })),
+    notes: boundedSources.map((source) => {
+      const archived = Boolean(source.archivedAt) || source.sopStatus === 'archived';
+      return {
+        noteId: source.noteId,
+        title: escapePromptFences(clipText(source.title, NOTE_KNOWLEDGE_QA_LIMITS.maxTitleChars)),
+        visibility: source.visibility,
+        docKind: source.docKind ?? 'note',
+        sopStatus: archived && source.docKind === 'sop' ? 'archived' : (source.sopStatus ?? null),
+        archived,
+        verifiedAt: archived ? null : (source.verifiedAt ?? null),
+        reviewOverdue: archived ? false : Boolean(source.reviewOverdue),
+        ...(source.notebookName
+          ? { notebookName: escapePromptFences(clipText(source.notebookName, 120)) }
+          : {}),
+        excerpt: escapePromptFences(clipText(source.excerpt, NOTE_KNOWLEDGE_QA_LIMITS.maxExcerptChars)),
+      };
+    }),
   });
   const fencedSubject = `<<<\n${payload}\n>>>`;
 

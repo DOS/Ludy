@@ -5033,7 +5033,7 @@ export async function runNotesKnowledgeQa(
       answer: det.answer,
       citations: det.citations,
       matchedCount: currentSources.length,
-      tainted: false,
+      tainted: det.citations.some((c) => c.tainted === true),
     };
   };
 
@@ -5152,6 +5152,9 @@ export async function runNotesKnowledgeQa(
       next.revision !== prev.revision ||
       next.title !== prev.title ||
       next.excerpt !== prev.excerpt ||
+      next.visibility !== prev.visibility ||
+      (next.notebookName ?? null) !== (prev.notebookName ?? null) ||
+      Boolean(next.tainted) !== Boolean(prev.tainted) ||
       (next.docKind ?? 'note') !== (prev.docKind ?? 'note') ||
       (next.sopStatus ?? null) !== (prev.sopStatus ?? null) ||
       (next.verifiedAt ?? null) !== (prev.verifiedAt ?? null) ||

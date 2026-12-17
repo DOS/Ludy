@@ -122,6 +122,7 @@ test('Wave 26 Slice 3: @Vy SOP-aware grounded Q&A, scope pills, inline [1] citat
     // Create an archived SOP with the same keywords (must be excluded by default).
     await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-blank-btn').click();
+    await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(activeSopId);
     await titleInput.fill(archivedSopTitle);
     await bodyInput.fill('Quy định hoàn tiền bản cũ đã ngừng áp dụng từ năm 2024.');
@@ -141,6 +142,7 @@ test('Wave 26 Slice 3: @Vy SOP-aware grounded Q&A, scope pills, inline [1] citat
     // Create a newer rough private note mentioning the same keyword.
     await page.getByTestId('notes-new-menu-btn').click();
     await page.getByTestId('notes-new-blank-btn').click();
+    await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
     await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(archivedSopId);
     await titleInput.fill(roughNoteTitle);
     await bodyInput.fill('Ghi chú nháp về hoàn tiền chờ trao đổi lại.');
@@ -174,8 +176,10 @@ test('Wave 26 Slice 3: @Vy SOP-aware grounded Q&A, scope pills, inline [1] citat
     await expect(openSavedBtn).toBeVisible({ timeout: 10_000 });
     await openSavedBtn.click();
     await expect(qaDialog).toBeHidden();
-    await expect(page.getByLabel('Tiêu đề', { exact: true })).toHaveValue(`Hỏi Vy: ${prompt}`);
-    await expect(page.getByLabel('Nội dung', { exact: true })).toContainText(`[[${activeSopId}|${activeSopTitle}]]`);
+    await expect(page.getByLabel('Tiêu đề', { exact: true })).toHaveValue(`Hỏi Vy: ${prompt}`, { timeout: 10_000 });
+    await expect
+      .poll(() => page.getByLabel('Nội dung', { exact: true }).inputValue(), { timeout: 10_000 })
+      .toContain(`[[${activeSopId}|${activeSopTitle}]]`);
 
     // Reopen Q&A, query again, and click inline [1] citation chip to jump directly to the SOP.
     await page.getByTestId('notes-ask-vy-btn').click();

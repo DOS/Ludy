@@ -810,6 +810,7 @@ export const notesVyKnowledgeSearch = defineQuery({
         'n.review_due_on',
         'n.verified_at',
         'n.archived_at',
+        'n.tainted',
         'nb.name as notebook_name',
       ])
       .where('n.org_id', '=', ctx.orgId)
@@ -854,8 +855,8 @@ export const notesVyKnowledgeSearch = defineQuery({
       .orderBy(
         sql`COALESCE(pg_catalog.ts_rank(n.search, ludy_kernel.search_query(${rankQuery})), 0)
           + CASE
-              WHEN n.doc_kind = 'sop' AND n.sop_status = 'active' AND n.verified_at IS NOT NULL THEN 0.35
-              WHEN n.doc_kind = 'sop' AND n.sop_status = 'active' THEN 0.15
+              WHEN n.archived_at IS NULL AND n.doc_kind = 'sop' AND n.sop_status = 'active' AND n.verified_at IS NOT NULL THEN 0.35
+              WHEN n.archived_at IS NULL AND n.doc_kind = 'sop' AND n.sop_status = 'active' THEN 0.15
               ELSE 0
             END`,
         'desc',
@@ -877,7 +878,8 @@ export const notesVyKnowledgeSearch = defineQuery({
       const verifiedAt = docKind === 'sop' && row.verified_at !== null ? new Date(row.verified_at).toISOString() : null;
       const reviewOverdue = isSopReviewOverdue(docKind, sopStatus, reviewDueOn, todayIso);
       const archivedAt = row.archived_at !== null ? new Date(row.archived_at).toISOString() : null;
-      const isActiveVerifiedSop = docKind === 'sop' && sopStatus === 'active' && verifiedAt !== null;
+      const isActiveVerifiedSop =
+        docKind === 'sop' && sopStatus === 'active' && verifiedAt !== null && archivedAt === null && !reviewOverdue;
 
       const foldedTitle = foldKnowledgeText(row.title);
       const foldedTags = foldKnowledgeText(Array.isArray(row.tags) ? row.tags.join(' ') : '');
@@ -942,6 +944,7 @@ export const notesVyKnowledgeSearch = defineQuery({
       verifiedAt: item.verifiedAt,
       archivedAt: item.archivedAt,
       notebookName: item.row.notebook_name ?? null,
+      tainted: Boolean(item.row.tainted),
     }));
   },
 });

@@ -99,6 +99,9 @@ export function parseAnswerCitationSegments(answer: string, citationCount: numbe
 
 function citationTrustTag(citation: NoteKnowledgeCitation, language: 'vi' | 'en'): string | null {
   if (citation.docKind !== 'sop') return null;
+  if (citation.archivedAt || citation.sopStatus === 'archived') {
+    return language === 'en' ? 'SOP: Archived' : 'SOP: Lưu trữ';
+  }
   if (citation.reviewOverdue) {
     return language === 'en' ? 'SOP: Review overdue' : 'SOP: Quá hạn rà soát';
   }
@@ -107,9 +110,6 @@ function citationTrustTag(citation: NoteKnowledgeCitation, language: 'vi' | 'en'
       return language === 'en' ? 'SOP: Active, verified' : 'SOP: Đang áp dụng, đã xác nhận';
     }
     return language === 'en' ? 'SOP: Active' : 'SOP: Đang áp dụng';
-  }
-  if (citation.sopStatus === 'archived') {
-    return language === 'en' ? 'SOP: Archived' : 'SOP: Lưu trữ';
   }
   return language === 'en' ? 'SOP: Draft' : 'SOP: Bản nháp';
 }
@@ -191,7 +191,7 @@ export function buildKnowledgeQaSavedNotePayload(
     body: sections.join('\n\n').slice(0, NOTE_BODY_MAX),
     visibility: 'private',
     tags: ['vy-qa'],
-    tainted: result.tainted,
+    tainted: result.tainted || result.citations.some((c) => c.tainted === true),
   };
 }
 
@@ -273,8 +273,8 @@ function NoteKnowledgeQaPanelBody({
   }, []);
 
   const filteredNotebooks = useMemo(() => {
+    // Org notes live only in org notebooks; private notes may live in either private or shared org notebooks.
     if (scope === 'org') return notebooks.filter((nb) => nb.visibility === 'org');
-    if (scope === 'private') return notebooks.filter((nb) => nb.visibility === 'private');
     return notebooks;
   }, [notebooks, scope]);
 
@@ -345,17 +345,17 @@ function NoteKnowledgeQaPanelBody({
       saveSeq: number;
     }) => clientForOrg(originOrg).notes.create(payload),
     onSuccess: (written, variables) => {
-      if (
-        !mountedRef.current ||
-        !isSameOrgContext(variables.originOrg, activeSlugRef) ||
-        getCacheEpoch(queryClient) !== variables.originEpoch ||
-        variables.saveSeq !== activeSaveSeqRef.current
-      ) {
+      const sameOrgAndEpoch =
+        isSameOrgContext(variables.originOrg, activeSlugRef) &&
+        getCacheEpoch(queryClient) === variables.originEpoch;
+      if (!sameOrgAndEpoch) return;
+      // Always refresh the notes list on save success even if the dialog closed or a new question started.
+      onSavedNoteCreated?.(written);
+      if (!mountedRef.current || variables.saveSeq !== activeSaveSeqRef.current) {
         return;
       }
       setSaveErrorEntry(null);
       setSavedNoteEntry({ slug: variables.originOrg, noteId: written.noteId });
-      onSavedNoteCreated?.(written);
     },
     onError: (err, variables) => {
       if (
@@ -447,7 +447,9 @@ function NoteKnowledgeQaPanelBody({
         if (mountedRef.current) setCopyStatus('idle');
       }, 2_500);
     } catch {
-      if (mountedRef.current) setCopyStatus('failed');
+      if (mountedRef.current && isSameOrgContext(slug, activeSlugRef)) {
+        setCopyStatus('failed');
+      }
     }
   };
 
@@ -547,14 +549,18 @@ function NoteKnowledgeQaPanelBody({
                     aria-pressed={active}
                     disabled={isPending}
                     onClick={() => {
+                      if (scope === option) return;
+                      activeRequestSeqRef.current += 1;
+                      activeSaveSeqRef.current += 1;
                       setScope(option);
-                      if (notebookId) {
-                        const stillVisible =
-                          option === 'org'
-                            ? notebooks.some((nb) => nb.id === notebookId && nb.visibility === 'org')
-                            : option === 'private'
-                              ? notebooks.some((nb) => nb.id === notebookId && nb.visibility === 'private')
-                              : true;
+                      setResultEntry(null);
+                      setErrorEntry(null);
+                      setCopyStatus('idle');
+                      setSavedNoteEntry(null);
+                      setSaveErrorEntry(null);
+                      resetAskMutation();
+                      if (notebookId && option === 'org') {
+                        const stillVisible = notebooks.some((nb) => nb.id === notebookId && nb.visibility === 'org');
                         if (!stillVisible) setNotebookId('');
                       }
                     }}
@@ -583,7 +589,17 @@ function NoteKnowledgeQaPanelBody({
                   value={effectiveNotebookId}
                   disabled={isPending}
                   aria-label={t('notebookFilterLabel')}
-                  onChange={(event) => setNotebookId(event.target.value)}
+                  onChange={(event) => {
+                    activeRequestSeqRef.current += 1;
+                    activeSaveSeqRef.current += 1;
+                    setNotebookId(event.target.value);
+                    setResultEntry(null);
+                    setErrorEntry(null);
+                    setCopyStatus('idle');
+                    setSavedNoteEntry(null);
+                    setSaveErrorEntry(null);
+                    resetAskMutation();
+                  }}
                   data-testid="note-knowledge-qa-notebook-select"
                   className="w-full text-xs text-foreground max-md:min-h-11 sm:w-44"
                 >
@@ -797,7 +813,9 @@ function NoteKnowledgeQaPanelBody({
                     data-testid="note-knowledge-qa-citations"
                   >
                     {result.citations.map((citation, index) => {
+                      const isArchivedCitation = Boolean(citation.archivedAt) || citation.sopStatus === 'archived';
                       const isActiveVerifiedSop =
+                        !isArchivedCitation &&
                         citation.docKind === 'sop' &&
                         citation.sopStatus === 'active' &&
                         Boolean(citation.verifiedAt) &&
@@ -827,8 +845,8 @@ function NoteKnowledgeQaPanelBody({
                               <NoteSopBadge
                                 note={{
                                   docKind: citation.docKind,
-                                  sopStatus: citation.sopStatus,
-                                  reviewOverdue: citation.reviewOverdue,
+                                  sopStatus: isArchivedCitation && citation.docKind === 'sop' ? 'archived' : citation.sopStatus,
+                                  reviewOverdue: isArchivedCitation ? false : citation.reviewOverdue,
                                 }}
                               />
                               {isActiveVerifiedSop && (

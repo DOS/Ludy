@@ -1946,6 +1946,7 @@ export const zNoteKnowledgeCitation = z.object({
   verifiedAt: z.string().nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   notebookName: z.string().nullable().optional(),
+  tainted: z.boolean().optional(),
 });
 export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
 

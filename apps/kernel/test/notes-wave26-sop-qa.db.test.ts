@@ -415,5 +415,60 @@ suite('Wave 26 Slice 3 @Vy SOP-Aware Grounded Q&A PG17 integration (#9589)', () 
     expect(incArchRes.answer).not.toContain('đang hoạt động [1]');
     expect(incArchRes.citations).toHaveLength(1);
     expect(incArchRes.citations[0]?.archivedAt).toBeTruthy();
+
+    // Case 4: Mid-run notebook rename without note revision bump still fails closed via notebookName TOCTOU check.
+    const nbRenameToken = 'toctounotebookfour';
+    const { notebookId: renameNbId, revision: renameNbRev } = await exec<{ notebookId: string; revision: number }>(
+      owner.userId,
+      'notes.notebook.create',
+      { name: 'Sổ tay gốc nhạy cảm', visibility: 'org' },
+    );
+    const { noteId: nbNoteId } = await exec<{ noteId: string }>(owner.userId, 'notes.note.create', {
+      title: `Quy định ${nbRenameToken}`,
+      body: `Hướng dẫn ${nbRenameToken} nằm trong sổ tay cần đổi tên.`,
+      visibility: 'org',
+      notebookId: renameNbId,
+    });
+    const nbRenameMidRunModel: ModelPort = {
+      generate: vi.fn(async () => {
+        await exec(owner.userId, 'notes.notebook.update', {
+          notebookId: renameNbId,
+          revision: renameNbRev,
+          name: 'Sổ tay đã ẩn thông tin',
+        });
+        return {
+          text: JSON.stringify({
+            answer: `Tài liệu ${nbRenameToken} thuộc Sổ tay gốc nhạy cảm [1].`,
+            citationIds: [nbNoteId],
+          }),
+          usage: { inputTokens: 40, outputTokens: 20 },
+        };
+      }),
+    };
+    const nbRenameRes = await runNotesKnowledgeQa(makeDeps(nbRenameMidRunModel), orgId, asUser(alice.userId), {
+      question: nbRenameToken,
+      language: 'vi',
+      notebookId: renameNbId,
+    });
+    expect(nbRenameRes.ai).toBe('unavailable');
+    expect(nbRenameRes.answer).not.toContain('Sổ tay gốc nhạy cảm');
+    expect(nbRenameRes.citations[0]?.notebookName).toBe('Sổ tay đã ẩn thông tin');
+
+    // Case 5: AI-off fallback quoting an AI-tainted note preserves tainted: true (never launders tainted content).
+    const taintedToken = 'taintedfallbackfive';
+    const { noteId: taintedNoteId } = await exec<{ noteId: string }>(alice.userId, 'notes.note.create', {
+      title: `Bản nháp AI ${taintedToken}`,
+      body: `Nội dung ${taintedToken} do AI tạo chưa kiểm duyệt.`,
+      visibility: 'private',
+      tainted: true,
+    });
+    const taintedOffRes = await runNotesKnowledgeQa(makeDeps(null), orgId, asUser(alice.userId), {
+      question: taintedToken,
+      language: 'vi',
+    });
+    expect(taintedOffRes.ai).toBe('off');
+    expect(taintedOffRes.tainted).toBe(true);
+    expect(taintedOffRes.citations[0]?.noteId).toBe(taintedNoteId);
+    expect(taintedOffRes.citations[0]?.tainted).toBe(true);
   });
 });

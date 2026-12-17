@@ -235,5 +235,45 @@ describe('note-knowledge-qa (#8345)', () => {
     expect(detEn.answer).toContain('[1] Chính sách hoàn tiền (Active SOP, verified):');
     expect(detEn.answer).toContain('[2] SOP bảo hành thiết bị (SOP overdue review):');
     expect(detEn.answer).toContain('[3] SOP đổi trả mới (SOP draft):');
+
+    // Archived note with archivedAt set overrides active sopStatus in deterministic fallback.
+    const archivedAtSop: NoteKnowledgeQaSourceNote = {
+      ...activeVerifiedSop,
+      archivedAt: '2026-12-15T00:00:00.000Z',
+    };
+    expect(deterministicKnowledgeQaAnswer('hoàn tiền', [archivedAtSop], 'vi').answer).toContain('(SOP lưu trữ)');
+    expect(deterministicKnowledgeQaAnswer('refund', [archivedAtSop], 'en').answer).toContain('(SOP archived)');
+
+    // Adjacent [1][2] citations are preserved cleanly instead of being collapsed as Markdown reference links.
+    const adjacent = checkNoteKnowledgeQa(
+      JSON.stringify({
+        answer: 'Hoàn tiền trong 7 ngày [1][2].',
+        citationIds: [activeVerifiedSop.noteId, overdueSop.noteId],
+      }),
+      [activeVerifiedSop, overdueSop],
+    );
+    expect(adjacent.answer).toBe('Hoàn tiền trong 7 ngày [1] [2].');
+    expect(adjacent.citedNoteIds).toEqual([activeVerifiedSop.noteId, overdueSop.noteId]);
+
+    // Dropped forged citation markers cannot smuggle split domains, URLs, IP addresses, prompt fences, or autonomous directives.
+    for (const splitAnswer of [
+      'Xem thêm tại evil[1].com.',
+      'Truy cập ht[1]tps://evil.com ngay.',
+      'Máy chủ 1.2.[1]3.4 xử lý.',
+      'Mở <<[1]< prompt.',
+      'Vy đã tự [1]động chuyển khoản ngay.',
+    ]) {
+      expect(
+        () =>
+          checkNoteKnowledgeQa(
+            JSON.stringify({
+              answer: splitAnswer,
+              citationIds: [FORGED_NOTE_ID],
+            }),
+            [activeVerifiedSop],
+          ),
+        splitAnswer,
+      ).toThrow(NoteKnowledgeQaError);
+    }
   });
 });

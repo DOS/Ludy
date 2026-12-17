@@ -214,6 +214,19 @@ describe('Wave 26 Slice 3 pure helpers, Home Vy SOP routing & i18n (#9589)', () 
     expect(detPayload.visibility).toBe('private');
     expect(detPayload.tainted).toBe(false);
     expect(detPayload.title).toBe('Ask Vy: Refund policy?');
+
+    // Even when AI is off, quoting a tainted source citation preserves tainted: true on the saved note.
+    const taintedSourcePayload = buildKnowledgeQaSavedNotePayload(
+      'Refund policy?',
+      {
+        ...aiResult,
+        ai: 'off',
+        tainted: false,
+        citations: [{ ...ACTIVE_VERIFIED_SOP, tainted: true }],
+      },
+      'en',
+    );
+    expect(taintedSourcePayload.tainted).toBe(true);
   });
 
   it('routes Vietnamese SOP/Wiki keywords from Home Vy to /$slug/notes?askVy=1&askQ=<prompt> and parses askQ in parseNotesSearch', () => {
@@ -385,104 +398,130 @@ describe('NoteKnowledgeQaPanel DOM interactions, Save-as-Note & cache-epoch guar
     const onOpenChange = vi.fn();
     const onSavedNoteCreated = vi.fn();
     const onOpenSavedNote = vi.fn();
-    const writeText = vi.fn(async () => undefined);
+    const writeText = vi.fn(async (_text: string) => undefined);
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', {
       value: { clipboard: { writeText } },
       configurable: true,
     });
 
-    const { container } = await mountPanel({
-      slug: 'hoa-sen',
-      open: true,
-      onSelectCitation,
-      onOpenChange,
-      onSavedNoteCreated,
-      onOpenSavedNote,
-    });
-
-    // Switch scope to active_sop and submit an example question.
-    const activeSopPill = container.querySelector('[data-testid="note-knowledge-qa-scope-active_sop"]');
-    expect(activeSopPill).not.toBeNull();
-    await act(async () => {
-      clickNode(activeSopPill!);
-    });
-
-    const exampleBtn = container.querySelector('[data-testid="note-knowledge-qa-example-policy"]');
-    expect(exampleBtn).not.toBeNull();
-    await act(async () => {
-      clickNode(exampleBtn!);
-    });
-
-    expect(mockState.qaCalls).toHaveLength(1);
-    expect(mockState.qaCalls[0]?.input).toMatchObject({
-      scope: 'active_sop',
-      language: 'vi',
-    });
-
-    // Resolve AI answer with inline [1] citation.
-    await act(async () => {
-      mockState.qaCalls[0]?.resolve({
-        ai: 'used',
-        answer: 'Khách hàng được hoàn tiền trong 7 ngày [1].',
-        citations: [ACTIVE_VERIFIED_SOP],
-        matchedCount: 1,
-        tainted: true,
+    try {
+      const { container } = await mountPanel({
+        slug: 'hoa-sen',
+        open: true,
+        onSelectCitation,
+        onOpenChange,
+        onSavedNoteCreated,
+        onOpenSavedNote,
       });
-    });
-    await flushMicrotasks();
 
-    // Never auto-creates a note before explicit user click.
-    expect(mockState.createCalls).toHaveLength(0);
+      // Private scope retains shared org notebooks (since private notes may live in org notebooks).
+      const privatePill = container.querySelector('[data-testid="note-knowledge-qa-scope-private"]');
+      expect(privatePill).not.toBeNull();
+      await act(async () => {
+        clickNode(privatePill!);
+      });
+      const nbSelect = container.querySelector('[data-testid="note-knowledge-qa-notebook-select"]');
+      expect(nbSelect?.textContent).toContain('Sổ tay CSKH');
 
-    // 1-click Copy with sources.
-    const copyBtn = container.querySelector('[data-testid="note-knowledge-qa-copy-btn"]');
-    expect(copyBtn).not.toBeNull();
-    await act(async () => {
-      clickNode(copyBtn!);
-    });
-    await flushMicrotasks();
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0]?.[0]).toContain('Quy trình hoàn tiền');
+      // Switch scope to active_sop and submit an example question.
+      const activeSopPill = container.querySelector('[data-testid="note-knowledge-qa-scope-active_sop"]');
+      expect(activeSopPill).not.toBeNull();
+      await act(async () => {
+        clickNode(activeSopPill!);
+      });
 
-    // Explicit human click on "Lưu thành ghi chú riêng".
-    const saveBtn = container.querySelector('[data-testid="note-knowledge-qa-save-note-btn"]');
-    expect(saveBtn).not.toBeNull();
-    await act(async () => {
-      clickNode(saveBtn!);
-    });
-    expect(mockState.createCalls).toHaveLength(1);
-    expect(mockState.createCalls[0]?.input).toMatchObject({
-      visibility: 'private',
-      tainted: true,
-      tags: ['vy-qa'],
-    });
-    expect(String(mockState.createCalls[0]?.input.body)).toContain(
-      `[[${ACTIVE_VERIFIED_SOP.noteId}|Quy trình hoàn tiền]]`,
-    );
+      const exampleBtn = container.querySelector('[data-testid="note-knowledge-qa-example-policy"]');
+      expect(exampleBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(exampleBtn!);
+      });
 
-    const savedId = '99999999-9999-4999-8999-999999999999';
-    await act(async () => {
-      mockState.createCalls[0]?.resolve({ noteId: savedId, revision: 1 });
-    });
-    await flushMicrotasks();
-    expect(onSavedNoteCreated).toHaveBeenCalledWith({ noteId: savedId, revision: 1 });
+      expect(mockState.qaCalls).toHaveLength(1);
+      expect(mockState.qaCalls[0]?.input).toMatchObject({
+        scope: 'active_sop',
+        language: 'vi',
+      });
 
-    // Click "Mở ghi chú" to jump straight to the newly created private note.
-    const openSavedBtn = container.querySelector('[data-testid="note-knowledge-qa-open-saved-note"]');
-    expect(openSavedBtn).not.toBeNull();
-    await act(async () => {
-      clickNode(openSavedBtn!);
-    });
-    expect(onOpenSavedNote).toHaveBeenCalledWith(savedId);
+      // Resolve AI answer with inline [1] citation.
+      await act(async () => {
+        mockState.qaCalls[0]?.resolve({
+          ai: 'used',
+          answer: 'Khách hàng được hoàn tiền trong 7 ngày [1].',
+          citations: [ACTIVE_VERIFIED_SOP],
+          matchedCount: 1,
+          tainted: true,
+        });
+      });
+      await flushMicrotasks();
 
-    // Click inline [1] citation chip to jump directly to the cited SOP.
-    const inlineCite = container.querySelector('[data-testid="note-knowledge-qa-inline-cite-1"]');
-    expect(inlineCite).not.toBeNull();
-    await act(async () => {
-      clickNode(inlineCite!);
-    });
-    expect(onSelectCitation).toHaveBeenCalledWith(ACTIVE_VERIFIED_SOP);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+      // Never auto-creates a note before explicit user click.
+      expect(mockState.createCalls).toHaveLength(0);
+
+      // 1-click Copy with sources.
+      const copyBtn = container.querySelector('[data-testid="note-knowledge-qa-copy-btn"]');
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(copyBtn!);
+      });
+      await flushMicrotasks();
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain('Quy trình hoàn tiền');
+
+      // Explicit human click on "Lưu thành ghi chú riêng".
+      const saveBtn = container.querySelector('[data-testid="note-knowledge-qa-save-note-btn"]');
+      expect(saveBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(saveBtn!);
+      });
+      expect(mockState.createCalls).toHaveLength(1);
+      expect(mockState.createCalls[0]?.input).toMatchObject({
+        visibility: 'private',
+        tainted: true,
+        tags: ['vy-qa'],
+      });
+      expect(String(mockState.createCalls[0]?.input.body)).toContain(
+        `[[${ACTIVE_VERIFIED_SOP.noteId}|Quy trình hoàn tiền]]`,
+      );
+
+      const savedId = '99999999-9999-4999-8999-999999999999';
+      await act(async () => {
+        mockState.createCalls[0]?.resolve({ noteId: savedId, revision: 1 });
+      });
+      await flushMicrotasks();
+      expect(onSavedNoteCreated).toHaveBeenCalledWith({ noteId: savedId, revision: 1 });
+
+      // Click "Mở ghi chú" to jump straight to the newly created private note.
+      const openSavedBtn = container.querySelector('[data-testid="note-knowledge-qa-open-saved-note"]');
+      expect(openSavedBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(openSavedBtn!);
+      });
+      expect(onOpenSavedNote).toHaveBeenCalledWith(savedId);
+
+      // Click inline [1] citation chip to jump directly to the cited SOP.
+      const inlineCite = container.querySelector('[data-testid="note-knowledge-qa-inline-cite-1"]');
+      expect(inlineCite).not.toBeNull();
+      await act(async () => {
+        clickNode(inlineCite!);
+      });
+      expect(onSelectCitation).toHaveBeenCalledWith(ACTIVE_VERIFIED_SOP);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // Switching scope clears stale answer so old-scope citations are never shown under a different scope pill.
+      const orgPill = container.querySelector('[data-testid="note-knowledge-qa-scope-org"]');
+      expect(orgPill).not.toBeNull();
+      await act(async () => {
+        clickNode(orgPill!);
+      });
+      expect(container.querySelector('[data-testid="note-knowledge-qa-answer"]')).toBeNull();
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
   });
 
   it('drops stale in-flight Q&A responses when QueryClient cache epoch bumps (#9364) and hides Save button for viewers', async () => {
