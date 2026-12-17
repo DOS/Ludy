@@ -103,7 +103,8 @@ export function TingeeCollectionCard({ role, tingeeOffered }: TingeeCollectionCa
   const activeVaCount = (vas.data ?? []).filter((v) => v.status === 'active').length;
 
   const orgId = org.data?.orgId ?? '';
-  const webhookEndpoint = orgId ? collectionWebhookUrl(serverOrigin(), mode, orgId) : '';
+  const origin = typeof window === 'undefined' ? '' : serverOrigin();
+  const webhookEndpoint = orgId ? collectionWebhookUrl(origin, mode, orgId) : '';
 
   const runSandboxProbe = async () => {
     setSandboxProbeMessage(null);

@@ -33,6 +33,14 @@ import {
   type TingeeBankCode,
 } from '../../lib/tingee-collection.ts';
 
+function isSandboxConfigured(): boolean {
+  try {
+    return Boolean(getConfig().bankFeeds?.sandbox);
+  } catch {
+    return false;
+  }
+}
+
 export interface InvoiceCollectionPanelProps {
   referenceId: string;
   referenceKind?: PaymentCollectionReferenceKindKey | undefined;
@@ -63,7 +71,7 @@ export function InvoiceCollectionPanel({
   const t = useTranslations('tingeeCollection');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
-  const allowSandbox = sandboxEnabled ?? Boolean(getConfig().bankFeeds?.sandbox);
+  const allowSandbox = sandboxEnabled ?? isSandboxConfigured();
   const popoverId = useId();
   const bankSelectId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -492,7 +500,7 @@ export function InvoiceCollectionPanel({
         onKeyDown={(e) => {
           if (e.key === 'Escape') closePopover();
         }}
-        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg motion-reduce:transition-none ${fallbackOpen ? 'block' : ''}`}
+        className={`ludy-top-layer m-auto w-[min(92vw,28rem)] max-h-[85dvh] overflow-y-auto rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm motion-reduce:transition-none ${fallbackOpen ? 'block' : ''}`}
         data-testid="invoice-collection-popover"
       >
         {panelBody}
@@ -518,7 +526,7 @@ export function PartnerVirtualAccountCard({
 }: PartnerVirtualAccountCardProps) {
   const t = useTranslations('tingeeCollection');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const allowSandbox = sandboxEnabled ?? Boolean(getConfig().bankFeeds?.sandbox);
+  const allowSandbox = sandboxEnabled ?? isSandboxConfigured();
   const headingId = useId();
   const bankId = useId();
   const accountNameId = useId();
