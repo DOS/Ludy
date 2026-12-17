@@ -15,6 +15,7 @@ import {
   type SidebarSignData,
 } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
+import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -789,6 +790,7 @@ export function OrgLayout() {
         />
       </div>
       <div className="flex min-h-0 min-w-0 flex-1">
+        <AppRail slug={slug} apps={apps} currentAppId={screenApp ?? null} badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }} appDots={{ marketing: unread !== null }} vyOpen={vyDrawerOpen} onOpenVy={() => { setVyPrompt(null); setVyDrawerOpen((prev) => !prev); }} canUseVy={canUseVy} gmName={gmName} />
         <aside
           ref={desktopSidebarRef}
           data-testid="desktop-sidebar"
@@ -816,7 +818,7 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full outline-none print:max-w-none print:p-0',
+              'mx-auto w-full outline-none print:max-w-none print:p-0 max-md:pb-[76px]',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
             )}
           >
