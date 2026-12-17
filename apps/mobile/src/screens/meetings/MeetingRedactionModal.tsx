@@ -198,8 +198,14 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   );
 
   const isSameTenantSessionEpoch = useCallback(
-    (startEpoch: number): boolean =>
-      !session.state().readOnly && isSameReadableTenantSessionEpoch(startEpoch),
+    (startEpoch: number): boolean => {
+      const cur = session.state();
+      return (
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        isSameReadableTenantSessionEpoch(startEpoch)
+      );
+    },
     [isSameReadableTenantSessionEpoch],
   );
 
@@ -444,7 +450,8 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
 
       // CRITICAL: purge pre-redaction offline snapshot and cached PII even if unmounted or flipped offline mid-mutation.
       if (isSameReadableTenantSessionEpoch(startEpoch)) {
-        const flippedOffline = session.state().readOnly;
+        const curSession = session.state();
+        const flippedOffline = curSession.status === 'active' && curSession.readOnly;
         await meetingsCache
           .evictMeeting({
             serverUrl,

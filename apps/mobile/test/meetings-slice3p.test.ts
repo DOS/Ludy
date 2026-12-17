@@ -619,8 +619,8 @@ describe('Slice 3p pre-publish PII redaction review (#9695)', () => {
       targetId: MEETING_1,
       kind: 'email',
       startPos: 1,
-      endPos: 13,
-      matchText: 'a@example.vn',
+      endPos: 14,
+      matchText: 'a@example.com',
       mark: REDACTION_MARK_BY_KIND.email,
       startSeconds: null,
     });
@@ -763,7 +763,7 @@ describe('Slice 3p pre-publish PII redaction review (#9695)', () => {
 
     const draftResult = {
       id: RESULT_1,
-      summary: 'Email khách an@ludy.vn',
+      summary: 'Email khách an@example.com',
       decisions: ['Dùng MST 0123456789'],
     } as unknown as MeetingResults['draft'];
 
@@ -805,12 +805,12 @@ describe('Slice 3p pre-publish PII redaction review (#9695)', () => {
         }),
         {
           draftChapters: [
-            { id: CHAPTER_1, title: 'Tài khoản 123456789012' } as unknown as {
-              id: string;
-              title: string;
-              startSeconds: number;
-              tainted: boolean;
-              stage: 'draft';
+            {
+              id: CHAPTER_1,
+              position: 0,
+              title: 'Tài khoản 123456789012',
+              startSeconds: 0,
+              tainted: false,
             },
           ],
         },

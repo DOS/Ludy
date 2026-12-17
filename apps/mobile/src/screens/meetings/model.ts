@@ -56,7 +56,6 @@ export type MeetingRedactionKind = MeetingRedactionCandidate['kind'];
 export type MeetingRedactionInput = Parameters<LudyClient['meetings']['transcript']['redact']>[0];
 export type MeetingRedactionSelection = MeetingRedactionInput['items'][number];
 export type MeetingTranscriptRedacted = Awaited<ReturnType<LudyClient['meetings']['transcript']['redact']>>;
-export type MeetingRedactionCountsByKind = MeetingTranscriptRedacted['countsByKind'];
 export type MinutesLinkItems = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['list']>>;
 export type MinutesLinkItem = MinutesLinkItems['items'][number];
 export type MinutesLinkCreated = Awaited<ReturnType<LudyClient['meetings']['minutesLink']['create']>>;

@@ -195,16 +195,24 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
     return out;
   }, [existingLabels]);
 
-  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+  function isSameActiveTenant(): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    const cur = session.state();
     return (
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isSameActiveTenant()
     );
   }
 
@@ -283,10 +291,10 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantSessionEpoch(startEpoch)) return;
-        if (outcome.reason === 'transcript-segment-not-found') {
+        if (outcome.reason === 'transcript-segment-not-found' && isSameActiveTenant()) {
           void onSegmentGone();
         }
+        if (!isSameTenantSessionEpoch(startEpoch)) return;
         if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
           return;
         }
