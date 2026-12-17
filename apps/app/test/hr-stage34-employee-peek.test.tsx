@@ -1005,4 +1005,52 @@ describe('Stage 34 S34-1 Employee Peek Drawer & ?action=new (#9514)', () => {
     expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')).toBeNull();
     expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-form"]')).toBeTruthy();
   });
+
+  it('replaces open list Peek selection immediately when navigating via ?employeeId= to an off-list employee', async () => {
+    const EMP_3 = '00000000-0000-7000-8000-000000000103';
+    const EMP_3_DETAIL: HrEmployee = {
+      ...makeDetail(makeSummary(EMP_3, 'Phạm Văn Nghỉ', 'Kế toán trưởng')),
+      status: 'ended',
+      endedOn: '2026-11-30',
+    };
+
+    const { container } = await mountPage();
+    cache.current.setQueryData(['hr', 'payroll', 'employees', 'get', { employeeId: EMP_3 }], EMP_3_DETAIL);
+
+    // Open EMP_1 via directory peek first.
+    await act(async () => {
+      clickNode(container.querySelectorAll('[data-testid="hr-employee-open"]')[0]!);
+    });
+    await waitUntil(
+      () => (container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')?.textContent ?? '').includes('Nguyễn Văn An'),
+      'EMP_1 detail opens before off-list switch',
+    );
+
+    // Navigate on the same page to ?employeeId=EMP_3 (ended / excluded from active rows).
+    (globalThis as unknown as { location: { search: string } }).location.search = `?employeeId=${EMP_3}`;
+    await act(async () => {
+      for (const fn of routerState.resolvedListeners) fn();
+    });
+    await waitUntil(
+      () => (container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')?.textContent ?? '').includes('Phạm Văn Nghỉ'),
+      'off-list EMP_3 detail replaces EMP_1',
+    );
+
+    const detail = container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]');
+    expect(detail?.textContent).toContain('Phạm Văn Nghỉ');
+    expect(detail?.textContent).not.toContain('Nguyễn Văn An');
+    expect(detail?.querySelector('[data-testid="peek-prev-btn"]')).toBeNull();
+    expect(detail?.querySelector('[data-testid="peek-next-btn"]')).toBeNull();
+
+    // Closing off-list employee clears drawer and keeps it closed without snapping back to EMP_1.
+    const closeBtn = detail!.querySelector('button[aria-label="Đóng"]')!;
+    await act(async () => {
+      clickNode(closeBtn);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]') === null,
+      'off-list EMP_3 detail closes cleanly',
+    );
+    expect(container.querySelector('[data-slot="sheet-content"][data-testid="hr-employee-detail"]')).toBeNull();
+  });
 });

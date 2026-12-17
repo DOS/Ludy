@@ -1527,12 +1527,14 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     resetKey: `${orgResetEpoch.epoch}:${peekResetSeq}`,
   });
   const employeePeekOpen = peek.open || pinnedEmployeeId !== null;
-  const activeEmployeeId = peek.open ? peek.selectedId : pinnedEmployeeId;
-  const activeEmployeeSummary = peek.open
-    ? peek.activeItem
-    : activeEmployeeId
-      ? (rows.find((r) => r.id === activeEmployeeId) ?? null)
-      : null;
+  // Prefer an explicit pinned employeeId so navigating to an off-list ?employeeId= never shows stale peek selection.
+  const activeEmployeeId = pinnedEmployeeId ?? (peek.open ? peek.selectedId : null);
+  const activeEmployeeSummary =
+    pinnedEmployeeId !== null
+      ? (rows.find((r) => r.id === pinnedEmployeeId) ?? null)
+      : peek.open
+        ? peek.activeItem
+        : null;
   const lastAppliedSearchRef = useRef<string>(
     typeof window !== 'undefined' && typeof window.location?.search === 'string' ? window.location.search : '',
   );
@@ -1591,6 +1593,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         peek.openPeek(empId, resolvedTrigger);
       } else {
         setPinnedEmployeeId(empId);
+        // Clear any open list peek selection so switching to an off-list employee resets J/K state cleanly.
+        setPeekResetSeq((n) => n + 1);
       }
     },
     [peek.openPeek],
@@ -1619,10 +1623,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setOffboardingOpenEmployeeId(null);
     setContractsOpenEmployeeId(null);
     stripSearchParams(['employeeId', 'tab']);
-    if (wasPinnedFallback && typeof window !== 'undefined') {
+    if (wasPinnedFallback && typeof window !== 'undefined' && typeof document !== 'undefined') {
       const opener = lastOpenerRef.current;
       window.setTimeout(() => {
-        if (opener && opener.isConnected && opener.tabIndex >= 0) {
+        if (opener && opener !== document.body && opener.isConnected && opener.tabIndex >= 0) {
           opener.focus();
         }
       }, 0);
