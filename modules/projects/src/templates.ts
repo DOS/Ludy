@@ -373,6 +373,8 @@ export const projectTemplateArchive = defineCommand({
         'start_on',
         'target_on',
         'health_status',
+        'hr_okr_objective_id',
+        'hr_okr_key_result_id',
         'created_by',
         'created_at',
         'updated_at',

@@ -64,6 +64,8 @@ export interface ProjectRow {
   start_on: string | null;
   target_on: string | null;
   health_status: ProjectHealthStatus | null;
+  hr_okr_objective_id: string | null;
+  hr_okr_key_result_id: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -744,6 +746,8 @@ export async function loadProject(
       'start_on',
       'target_on',
       'health_status',
+      'hr_okr_objective_id',
+      'hr_okr_key_result_id',
       'created_by',
       'created_at',
       'updated_at',
