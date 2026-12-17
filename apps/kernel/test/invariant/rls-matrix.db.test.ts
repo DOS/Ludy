@@ -214,6 +214,12 @@ const PENDING_TABLES = new Set<string>([
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): ludy_messenger core tenant tables (org_id, apply_tenant_rls, channel visibility/membership + user/system-only read RLS). Land before their tables.
+  'ludy_messenger.channel',
+  'ludy_messenger.channel_member',
+  'ludy_messenger.message',
+  'ludy_messenger.message_reaction',
+  'ludy_messenger.read_cursor',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -422,6 +428,11 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_meetings.transcript_segment', () => 'false'], // As above (transcript segments, ADR-0047).
   ['ludy_meetings.translation', () => 'false'], // A machine translation, read by the member who asked for it, a user (meetings integrations E1, #3184).
   ['ludy_meetings.weekly_notice', () => 'false'], // A member's own opt-in to the weekly digest of their meetings (counts and a link), read by that member, a user (meetings weekly digest, #4967); an agent context reads none.
+  ['ludy_messenger.channel', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.channel_member', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message_reaction', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.read_cursor', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   // Catalog 'read': the notes its member could read, own private and shared (the factory's private notes are the first owner's, not the member's, so only the shared ones).
   ['ludy_notes.attachment', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   [
@@ -833,6 +844,8 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
+  'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
   'ludy_social.occasion_off',
 ]);
@@ -7481,6 +7494,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), user_id: o.owner, send_minute: 480, time_zone: 'Asia/Ho_Chi_Minh', language: 'vi' },
     }),
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): public/private/DM channel with optional object link.
+  'ludy_messenger.channel': {
+    make: (o) => ({
+      row: { org_id: o.id, id: randomUUID(), kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner },
+    }),
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel membership row.
+  'ludy_messenger.channel_member': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): channel or thread message with optional object link and inline approval card ref.
+  'ludy_messenger.message': {
+    make: (o) => {
+      const channelId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS message ${tag()}` },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user emoji reaction (NO_UPDATE).
+  'ludy_messenger.message_reaction': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, message_id: messageId, user_id: o.owner, emoji: 'thumbs_up' },
+      };
+    },
+  },
+  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user per-channel read cursor.
+  'ludy_messenger.read_cursor': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, last_read_message_id: messageId },
+      };
+    },
   },
   // Notes and personal to-dos (ADR-0037, notes plan §3.4), in AUTHOR_ONLY. The matrix seeds as the superuser with no
   // context, so each factory names its author or owner: the org's owner, the user every member-context actor enters
