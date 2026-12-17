@@ -97,7 +97,7 @@ describe('AppRail', () => {
         groups: [
           { id: 'group1' as AppGroupId, items: [
             { to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem,
-            { to: '/$slug/approvals', label: 'approvals' as any, module: 'kernel' } as NavItem,
+            { to: '/$slug/projects', label: 'projects' as any, module: 'kernel' } as NavItem,
           ]}
         ] 
       },
@@ -108,7 +108,7 @@ describe('AppRail', () => {
         slug="acme"
         apps={mockMultiBadgeApps}
         currentAppId={null}
-        badges={{ tasks: 2, approvals: 3 }}
+        badges={{ tasks: 2, projects: 3 }}
         appDots={{}}
         vyOpen={false}
         onOpenVy={vi.fn()}
