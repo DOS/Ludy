@@ -26,10 +26,13 @@ import {
   buildMeetingListInput,
   buildNotesSavePayload,
   buildOpenActionsInput,
+  buildRedactionPayload,
   buildSaveSummaryPayload,
   buildSetTemplatePayload,
+  buildTranscriptCorrectPayload,
   buildTranscriptSearchInput,
   buildUpcomingPrepCards,
+  canCorrectDraftTranscriptSegment,
   canEditActionItem,
   canManageMeetingMinutesLinks,
   cleanMeetingLabelText,
@@ -59,6 +62,8 @@ import {
   resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeRedactedResult,
+  sanitizeRedactionCandidatesResponse,
   sanitizeUpcomingAgendaList,
   selectCleanActionItems,
   validateMeetingAskQuestion,
@@ -108,6 +113,8 @@ import {
   type MeetingPartyChoice,
   type MeetingProjectPickerItem,
   type MeetingReaderResult,
+  type MeetingRedactionCandidate,
+  type MeetingRedactionCandidates,
   type MeetingRenamed,
   type MeetingResultPublished,
   type MeetingResults,
@@ -122,6 +129,8 @@ import {
   type MeetingSummaryTemplate,
   type MeetingTemplateSetDone,
   type MeetingTranscript,
+  type MeetingTranscriptCorrected,
+  type MeetingTranscriptRedacted,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
@@ -391,6 +400,24 @@ function mapMeetingError<T>(
   }
   if (code === 'HIGHLIGHT_NOT_FOUND') {
     return { ok: false, reason: 'highlight-not-found', code };
+  }
+  if (code === 'TRANSCRIPT_SEGMENT_NOT_FOUND') {
+    return { ok: false, reason: 'transcript-segment-not-found', code };
+  }
+  if (code === 'REDACTION_STALE') {
+    return { ok: false, reason: 'redaction-stale', code };
+  }
+  if (code === 'REDACTION_SPAN_MISMATCH') {
+    return { ok: false, reason: 'redaction-span-mismatch', code };
+  }
+  if (code === 'REDACTION_DUPLICATE_SELECTION') {
+    return { ok: false, reason: 'redaction-duplicate-selection', code };
+  }
+  if (code === 'REDACTION_PUBLISHED_IMMUTABLE') {
+    return { ok: false, reason: 'redaction-published-immutable', code };
+  }
+  if (code === 'REDACTION_TOO_LONG') {
+    return { ok: false, reason: 'redaction-too-long', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -3031,6 +3058,138 @@ export async function removeMeetingHighlight(
   try {
     const removed = await deps.client.meetings.highlight.remove(built.payload);
     return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3p: Draft transcript line correction & pre-publish PII redaction review (#9695, Refs #4889) ---
+
+/**
+ * Corrects a single draft transcript segment's text and/or speaker label (`meetings.transcript.correct`).
+ * Strictly recorder-only, non-viewer, online, and draft-stage only; sends only changed fields.
+ */
+export async function correctDraftTranscriptSegment(
+  deps: MeetingActionDeps,
+  input: {
+    segmentId: string;
+    originalText: string;
+    originalSpeakerLabel: string;
+    rawText: string;
+    rawSpeakerLabel: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    segmentStage?: string | null;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptCorrected>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canCorrectDraftTranscriptSegment({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      segmentStage: input.segmentStage,
+      isReadOnly: false,
+    })
+  ) {
+    return { ok: false, reason: 'refused' };
+  }
+
+  const built = buildTranscriptCorrectPayload({
+    segmentId: input.segmentId,
+    originalText: input.originalText,
+    originalSpeakerLabel: input.originalSpeakerLabel,
+    rawText: input.rawText,
+    rawSpeakerLabel: input.rawSpeakerLabel,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const corrected = await deps.client.meetings.transcript.correct(built.payload);
+    return { ok: true, value: corrected };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily loads deterministic PII redaction candidates for a draft meeting (`meetings.transcript.redactCandidates`).
+ * Audited sensitive read: strictly recorder-only, non-viewer, online, never called on already-published meetings.
+ */
+export async function loadMeetingRedactionCandidates(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedOnly?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingRedactionCandidates>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.hasPublishedOnly === true) {
+    return { ok: false, reason: 'redaction-published-immutable' };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.transcript.redactCandidates({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeRedactionCandidatesResponse(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Applies irreversible deterministic redaction to confirmed draft PII candidates (`meetings.transcript.redact`).
+ * Strictly recorder-only, non-viewer, online, draft-stage, and requires explicit `confirmed: true`.
+ */
+export async function redactMeetingDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    confirmed: boolean;
+    candidates: readonly MeetingRedactionCandidate[];
+    selectedKeys: ReadonlySet<string>;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedOnly?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptRedacted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.hasPublishedOnly === true) {
+    return { ok: false, reason: 'redaction-published-immutable' };
+  }
+
+  const built = buildRedactionPayload({
+    meetingId: input.meetingId,
+    confirmed: input.confirmed,
+    candidates: input.candidates,
+    selectedKeys: input.selectedKeys,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.redact(built.payload);
+    return {
+      ok: true,
+      value: sanitizeRedactedResult(raw, input.meetingId),
+    };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
