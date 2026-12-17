@@ -940,9 +940,14 @@ export type ProjectWeeklyStatusState = (typeof PROJECT_WEEKLY_STATUS_STATES)[num
 
 export const PROJECT_WEEKLY_STATUS_BUCKET_LIMIT = 20;
 
+export const PROJECT_WEEKLY_STATUS_AUDIENCES = ['executive', 'client'] as const;
+export type ProjectWeeklyStatusAudience = (typeof PROJECT_WEEKLY_STATUS_AUDIENCES)[number];
+export const zProjectWeeklyStatusAudience = z.enum(PROJECT_WEEKLY_STATUS_AUDIENCES);
+
 export const zProjectWeeklyStatusInput = z.strictObject({
   projectId: zId,
   language: z.enum(['vi', 'en']).optional(),
+  audience: zProjectWeeklyStatusAudience.optional(),
 });
 export type ProjectWeeklyStatusInput = z.infer<typeof zProjectWeeklyStatusInput>;
 
@@ -1015,8 +1020,42 @@ export const zProjectWeeklyStatusGoal = z.strictObject({
 });
 export type ProjectWeeklyStatusGoal = z.infer<typeof zProjectWeeklyStatusGoal>;
 
+// Cumulative budget and optional executive-only cost/margin telemetry attached to weekly status (#9542).
+// Internal cost/margin/expense/runway fields MUST be omitted server-side when audience === 'client' or !canManageProject.
+export const zProjectWeeklyStatusBudgetHealth = z.strictObject({
+  hasBudget: z.boolean(),
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentAmount: z.string(),
+  remainingAmount: z.string().nullable(),
+  burnPct: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  hoursUsed: z.string(),
+  remainingHours: z.string().nullable(),
+  hoursBurnPct: z.string().nullable(),
+  status: zProjectBudgetStatus,
+  // Executive-only internal cost & margin telemetry (omitted for client audience and non-managers).
+  laborCostAmount: zProjectExpenseNonNegMoney.optional(),
+  expenseTotalAmount: zProjectExpenseNonNegMoney.optional(),
+  totalActualCostAmount: zProjectExpenseNonNegMoney.optional(),
+  grossMarginAmount: zProjectExpenseSignedMoney.nullable().optional(),
+  grossMarginPct: z.string().nullable().optional(),
+  costBurnPct: z.string().nullable().optional(),
+  costAlertTier: zProjectCostAlertTier.optional(),
+  marginStatus: zProjectMarginStatus.optional(),
+  weeklyBurnRateAmount: zProjectExpenseNonNegMoney.optional(),
+  estimatedRunwayWeeks: z.string().nullable().optional(),
+  expenseCount: z.number().int().nonnegative().optional(),
+  hasCostData: z.boolean().optional(),
+});
+export type ProjectWeeklyStatusBudgetHealth = z.infer<typeof zProjectWeeklyStatusBudgetHealth>;
+
+export const PROJECT_WEEKLY_STATUS_SUMMARY_MAX = 4000;
+
 export const zProjectWeeklyStatus = z.strictObject({
   ai: z.enum(PROJECT_WEEKLY_STATUS_STATES),
+  audience: zProjectWeeklyStatusAudience.optional(),
   project: z.strictObject({
     id: zId,
     name: z.string(),
@@ -1035,9 +1074,12 @@ export const zProjectWeeklyStatus = z.strictObject({
   bottlenecks: z.array(zProjectWeeklyStatusBottleneck).optional(),
   timeThisWeek: zProjectWeeklyStatusTimeSummary.optional(),
   goals: z.array(zProjectWeeklyStatusGoal).optional(),
+  budgetHealth: zProjectWeeklyStatusBudgetHealth.optional(),
   hiddenByEntityCount: z.number().int().nonnegative(),
   // Vy's 3 to 5 plain sentences: empty unless `ai` is 'used'.
   sentences: z.array(z.string().max(400)).max(5),
+  // Deterministic audience-safe summary covering delivery, aligned OKRs, and budget health (AI-off parity, #9542).
+  deterministicSummary: z.string().max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX).optional(),
   truncated: z.boolean(),
 });
 export type ProjectWeeklyStatus = z.infer<typeof zProjectWeeklyStatus>;
@@ -1045,7 +1087,6 @@ export type ProjectWeeklyStatus = z.infer<typeof zProjectWeeklyStatus>;
 export const PROJECT_WEEKLY_STATUS_NOTE_TAG = 'bao-cao-tuan';
 export const PROJECT_WEEKLY_STATUS_MAIL_SOURCE = 'projects.weekly_status.send_mail';
 export const PROJECT_WEEKLY_STATUS_MAIL_TEMPLATE = 'projects.weekly_status';
-export const PROJECT_WEEKLY_STATUS_SUMMARY_MAX = 4000;
 
 const zOneLineText = (max: number) =>
   z
@@ -1071,6 +1112,7 @@ export const zProjectWeeklyStatusSendMailInput = z.strictObject({
   subject: zOneLineText(NOTE_TITLE_MAX),
   summary: z.string().trim().min(1).max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX),
   language: z.enum(['vi', 'en']).default('vi'),
+  audience: zProjectWeeklyStatusAudience.optional(),
   tainted: z.boolean().default(false),
   confirmed: z.literal(true),
 });
@@ -1097,6 +1139,7 @@ export const zProjectWeeklyStatusMailPayload = z.strictObject({
   counts: zProjectWeeklyStatusCounts,
   summary: z.string().trim().min(1).max(PROJECT_WEEKLY_STATUS_SUMMARY_MAX),
   language: z.enum(['vi', 'en']),
+  audience: zProjectWeeklyStatusAudience.optional(),
   aiGenerated: z.boolean(),
 });
 export type ProjectWeeklyStatusMailPayload = z.infer<typeof zProjectWeeklyStatusMailPayload>;
