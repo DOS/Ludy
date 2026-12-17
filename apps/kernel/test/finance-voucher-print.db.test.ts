@@ -153,7 +153,7 @@ suite('finance.voucher.print_payload', () => {
         await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, reverses_entry_id, entry_date, description) VALUES ($1, $2, $3, 'finance.reversal', $4, $4, '2023-01-02', 'Void reversal')`, [orgId, revJeId, e1, jeId]);
         await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '1111', 2000, 0, $3)`, [orgId, revJeId, e1]);
         await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 2, '6422', 0, 2000, $3)`, [orgId, revJeId, e1]);
-        await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, created_by, reversal_entry_id, reason) VALUES ($1, $2, '2023-01-02', $3, $4, 'void test')`, [orgId, pd1, owner, revJeId]);
+        await c.query(`INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, voided_by, reversal_entry_id, reason, legal_entity_id) VALUES ($1, $2, '2023-01-02', $3, $4, 'void test', $5)`, [orgId, pd1, owner, revJeId, e1]);
         await c.query('COMMIT');
       } catch (err) {
         await c.query('ROLLBACK');
