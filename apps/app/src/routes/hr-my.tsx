@@ -309,6 +309,57 @@ function HrMyOverviewSkeleton() {
   );
 }
 
+function scheduleScrollArrival(
+  selectorOrId: string,
+  options: { isSelector?: boolean; focus?: boolean; onSettled?: () => void },
+): () => void {
+  if (typeof document === 'undefined') return () => undefined;
+  let cancelled = false;
+  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let attempts = 0;
+
+  const scheduleNext = (fn: () => void) => {
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(fn);
+    } else {
+      timerId = setTimeout(fn, 0);
+    }
+  };
+
+  const run = () => {
+    rafId = null;
+    timerId = null;
+    if (cancelled) return;
+    const el = options.isSelector
+      ? document.querySelector(selectorOrId)
+      : document.getElementById(selectorOrId);
+    if (el) {
+      scrollAndHighlightTarget(el, options.focus ? { focus: true } : undefined);
+      options.onSettled?.();
+      return;
+    }
+    attempts += 1;
+    if (attempts >= 10) {
+      options.onSettled?.();
+      return;
+    }
+    scheduleNext(run);
+  };
+
+  scheduleNext(run);
+
+  return () => {
+    cancelled = true;
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  };
+}
+
 export type HrMyTab = 'overview' | 'attendance' | 'pay' | 'profile';
 
 export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {}) {
@@ -319,7 +370,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const today = vietnamToday();
   const [activeTab, setActiveTab] = useState<HrMyTab>(() => {
     if (initialTab) return initialTab;
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && window.location) {
       const qs = new URLSearchParams(window.location.search);
       const tabParam = qs.get('tab');
       if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
@@ -470,51 +521,41 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     submitMut.mutate();
   };
 
-  const jumpRafRef = useRef<number | null>(null);
-  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpNonceRef = useRef(0);
+  const [pendingJump, setPendingJump] = useState<{
+    tab: HrMyTab;
+    selectorOrId: string;
+    isSelector: boolean;
+    focus: boolean;
+    nonce: number;
+  } | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(jumpRafRef.current);
-      }
-      if (jumpTimerRef.current !== null) {
-        clearTimeout(jumpTimerRef.current);
-      }
-    };
-  }, []);
-
-  const scrollIntoViewDeferred = (selectorOrId: string, isSelector = false) => {
-    if (typeof document === 'undefined') return;
-    if (jumpRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(jumpRafRef.current);
-      jumpRafRef.current = null;
-    }
-    if (jumpTimerRef.current !== null) {
-      clearTimeout(jumpTimerRef.current);
-      jumpTimerRef.current = null;
-    }
-    const run = () => {
-      jumpRafRef.current = null;
-      jumpTimerRef.current = null;
-      const el = isSelector ? document.querySelector(selectorOrId) : document.getElementById(selectorOrId);
-      scrollAndHighlightTarget(el);
-    };
-    if (typeof requestAnimationFrame === 'function') {
-      jumpRafRef.current = requestAnimationFrame(run);
-    } else {
-      jumpTimerRef.current = setTimeout(run, 0);
-    }
+  const queueTabJump = (
+    targetTab: HrMyTab,
+    selectorOrId: string,
+    options?: { isSelector?: boolean; focus?: boolean },
+  ) => {
+    setActiveTab(targetTab);
+    jumpNonceRef.current += 1;
+    setPendingJump({
+      tab: targetTab,
+      selectorOrId,
+      isSelector: options?.isSelector ?? false,
+      focus: options?.focus ?? false,
+      nonce: jumpNonceRef.current,
+    });
   };
 
   const handleJumpToSection = (targetTab: 'pay' | 'profile', targetAnchor: string) => {
     if (teamPeek.open) {
       teamPeek.closePeek();
     }
-    setActiveTab(targetTab);
     const id = targetAnchor.replace(/^#/, '');
     if (id) {
-      scrollIntoViewDeferred(id);
+      queueTabJump(targetTab, id, { focus: true });
+    } else {
+      setActiveTab(targetTab);
+      setPendingJump(null);
     }
   };
 
@@ -526,8 +567,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     daysTouchedRef.current = true;
     setReason(draft.reason);
     setLeaveAiDrafted(true);
-    setActiveTab('attendance');
-    scrollIntoViewDeferred('hr-my-leave-form');
+    queueTabJump('attendance', 'hr-my-leave-form');
   };
 
   const handleApplyOvertimeDraft = (draft: HrSelfOvertimePrefill) => {
@@ -535,8 +575,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       version: (prev?.version ?? 0) + 1,
       ...draft,
     }));
-    setActiveTab('attendance');
-    scrollIntoViewDeferred('hr-my-ot-form');
+    queueTabJump('attendance', 'hr-my-ot-form');
   };
 
   const handleApplyCorrectionDraft = (draft: HrSelfCorrectionPrefill) => {
@@ -545,8 +584,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       ...draft,
       aiDrafted: true,
     }));
-    setActiveTab('attendance');
-    scrollIntoViewDeferred('hr-my-correction-card');
+    queueTabJump('attendance', 'hr-my-correction-card');
   };
 
   const handleRowCorrectionPrefill = (row: HrAttendanceLogView) => {
@@ -565,8 +603,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       reason: row.note ?? '',
       aiDrafted: false,
     }));
-    setActiveTab('attendance');
-    scrollIntoViewDeferred('hr-my-correction-card');
+    queueTabJump('attendance', 'hr-my-correction-card');
   };
 
   const handleApplySalaryAdvanceDraft = (draft: HrSelfSalaryAdvancePrefill) => {
@@ -578,8 +615,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       reason: draft.reason,
       aiDrafted: true,
     });
-    setActiveTab('pay');
-    scrollIntoViewDeferred('hr-self-advance-card');
+    queueTabJump('pay', 'hr-self-advance-card');
   };
 
   const handleApplyProfileChangeDraft = (draft: HrSelfProfileChangeDraftPrefill) => {
@@ -588,8 +624,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       requestKind: draft.requestKind,
       ...(draft.reason ? { reason: draft.reason } : {}),
     });
-    setActiveTab('profile');
-    scrollIntoViewDeferred('[data-testid="hr-my-profile-change-card"]', true);
+    queueTabJump('profile', '[data-testid="hr-my-profile-change-card"]', { isSelector: true });
   };
 
   const handleApplyEmploymentLetterDraft = (draft: HrSelfEmploymentLetterDraftPrefill) => {
@@ -599,8 +634,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       includeSalary: draft.includeSalary,
       ...(draft.purpose ? { purpose: draft.purpose } : {}),
     });
-    setActiveTab('profile');
-    scrollIntoViewDeferred('[data-testid="hr-my-employment-letter-card"]', true);
+    queueTabJump('profile', '[data-testid="hr-my-employment-letter-card"]', { isSelector: true });
   };
 
   const allRequests: readonly HrLeaveRequestView[] = requestsQ.data ?? [];
@@ -629,7 +663,9 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     (payslipReceiptsQ.data ?? []).map((r) => [r.runId, r]),
   );
   const deepLinkedRunId =
-    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('runId') : null;
+    typeof window !== 'undefined' && window.location
+      ? new URLSearchParams(window.location.search).get('runId')
+      : null;
   const deepLinkedRunHandledRef = useRef<string | null>(null);
   useEffect(() => {
     if (!deepLinkedRunId || payslipsQ.isPending) return;
@@ -646,13 +682,23 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const deepLinkedTimesheetPeriodId = readDeepLinkedTimesheetPeriodId();
   useEffect(() => {
     if (!deepLinkedTimesheetPeriodId || !linked || activeTab !== 'attendance') return;
-    scrollIntoViewDeferred('hr-my-timesheet-card');
+    return scheduleScrollArrival('hr-my-timesheet-card', {});
   }, [activeTab, deepLinkedTimesheetPeriodId, linked]);
 
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
   const effectiveTab: HrMyTab = !initialTab && teamPeek.open ? 'attendance' : activeTab;
+
+  useEffect(() => {
+    if (!pendingJump || effectiveTab !== pendingJump.tab) return;
+    const targetNonce = pendingJump.nonce;
+    return scheduleScrollArrival(pendingJump.selectorOrId, {
+      isSelector: pendingJump.isSelector,
+      focus: pendingJump.focus,
+      onSettled: () => setPendingJump((cur) => (cur?.nonce === targetNonce ? null : cur)),
+    });
+  }, [effectiveTab, pendingJump]);
   const latestPayslip = payslips[0];
   const pendingMyLeaveCount = myRequests.filter((r) => r.status === 'pending_l1' || r.status === 'pending_final').length;
   const pendingTeamLeaveCount = teamRequests.filter((r) => r.status === 'pending_l1').length;
@@ -680,6 +726,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
             if (targetTab !== 'attendance' && teamPeek.open) {
               teamPeek.closePeek();
             }
+            setPendingJump(null);
             setActiveTab(targetTab);
           }}
           className="space-y-6"
@@ -1324,7 +1371,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
           <TabsContent value="pay" className="space-y-6">
             {linked && (
-              <div id="hr-my-payslips" className="rounded-xl">
+              <div id="hr-my-payslips" tabIndex={-1} className="rounded-xl outline-none">
               <Card id="hr-my-payslips-section" className="block space-y-3 p-4" data-testid="hr-my-payslips">
           <div>
             <h2 className="text-base font-medium text-foreground">{t('payslips.title')}</h2>
@@ -1380,7 +1427,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
             {linked && <HrSelfCompensationCard />}
             {linked && (
-              <div id="hr-my-pit" className="rounded-xl">
+              <div id="hr-my-pit" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfPitAuthorizationCard />
               </div>
             )}
@@ -1390,12 +1437,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
 
           <TabsContent value="profile" className="space-y-6">
             {linked && (
-              <div id="hr-my-onboarding" className="rounded-xl">
+              <div id="hr-my-onboarding" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfOnboardingCard />
               </div>
             )}
             {linked && (
-              <div id="hr-my-profile-letters" className="rounded-xl">
+              <div id="hr-my-profile-letters" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfProfileLettersCard
                   linked={linked}
                   prefillProfileChange={profileChangePrefill}
@@ -1404,14 +1451,14 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
             {linked && (
-              <div id="hr-my-documents" className="rounded-xl">
+              <div id="hr-my-documents" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfEmployeeDocumentsCard />
               </div>
             )}
             {linked && <HrSelfCertificatesCard />}
             {linked && <HrSelfAssetsCard />}
             {linked && (
-              <div id="hr-my-policies" className="rounded-xl">
+              <div id="hr-my-policies" tabIndex={-1} className="rounded-xl outline-none">
                 <HrSelfPoliciesCard />
               </div>
             )}
