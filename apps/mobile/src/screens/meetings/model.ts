@@ -62,6 +62,23 @@ export type MeetingNotesSaveInput = Parameters<LudyClient['meetings']['results']
 export type MeetingNotesSaved = Awaited<ReturnType<LudyClient['meetings']['results']['notesSave']>>;
 export type MeetingNotesEnhanced = Awaited<ReturnType<LudyClient['meetings']['results']['enhance']>>;
 export type MeetingNotesPreview = Awaited<ReturnType<LudyClient['meetings']['results']['enhancePreview']>>;
+export type MeetingChapters = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersGet']>>;
+export type MeetingChapter = MeetingChapters['published'][number];
+export type MeetingChaptersSaveInput = Parameters<LudyClient['meetings']['results']['chaptersSave']>[0];
+export type MeetingChaptersSaved = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersSave']>>;
+export type MeetingChaptersStatus = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersStatus']>>;
+export type MeetingChaptersRunResult = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersRun']>>;
+export type MeetingChaptersCopied = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersCopy']>>;
+export type DecisionRegisterInput = Parameters<LudyClient['meetings']['decisions']['list']>[0];
+export type DecisionRegister = Awaited<ReturnType<LudyClient['meetings']['decisions']['list']>>;
+export type DecisionRegisterRow = DecisionRegister['rows'][number];
+export type DecisionRegisterSeries = DecisionRegister['series'][number];
+export type DecisionRegisterOption = DecisionRegister['dealOptions'][number];
+export type MeetingContextHistory = Awaited<ReturnType<LudyClient['meetings']['series']['contextHistory']>>;
+export type MeetingContextHistoryScope = MeetingContextHistory['scopes'][number];
+export type MeetingContextHistoryMeeting = MeetingContextHistory['meetings'][number];
+export type ContextHistoryScopeKind = MeetingContextHistoryScope['kind'];
+export type SeriesOpenItem = MeetingContextHistoryMeeting['openItems'][number];
 export type MeetingTranscriptDownloadResult = Awaited<ReturnType<LudyClient['meetings']['transcript']['download']>>;
 export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
 export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
@@ -1405,6 +1422,16 @@ export type MeetingFailureReasonKey =
   | 'notes-empty'
   | 'transcript-export-empty'
   | 'transcript-export-decode'
+  | 'chapter-not-anchored'
+  | 'chapter-duplicate-second'
+  | 'chapter-title-empty'
+  | 'chapter-title-too-long'
+  | 'chapter-title-multiline'
+  | 'chapter-title-control'
+  | 'chapter-title-contact'
+  | 'chapters-already-copied'
+  | 'chapters-stale'
+  | 'draft-chapters-exist'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1482,6 +1509,16 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.notes.error.empty'
   | 'meetings.detail.transcript.export.empty'
   | 'meetings.detail.transcript.export.decodeError'
+  | 'meetings.detail.chapters.error.notAnchored'
+  | 'meetings.detail.chapters.error.duplicateSecond'
+  | 'meetings.detail.chapters.error.titleEmpty'
+  | 'meetings.detail.chapters.error.titleTooLong'
+  | 'meetings.detail.chapters.error.titleMultiline'
+  | 'meetings.detail.chapters.error.titleControl'
+  | 'meetings.detail.chapters.error.titleContact'
+  | 'meetings.detail.chapters.error.alreadyCopied'
+  | 'meetings.detail.chapters.error.stale'
+  | 'meetings.detail.chapters.error.draftExists'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1616,6 +1653,26 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.transcript.export.empty';
     case 'transcript-export-decode':
       return 'meetings.detail.transcript.export.decodeError';
+    case 'chapter-not-anchored':
+      return 'meetings.detail.chapters.error.notAnchored';
+    case 'chapter-duplicate-second':
+      return 'meetings.detail.chapters.error.duplicateSecond';
+    case 'chapter-title-empty':
+      return 'meetings.detail.chapters.error.titleEmpty';
+    case 'chapter-title-too-long':
+      return 'meetings.detail.chapters.error.titleTooLong';
+    case 'chapter-title-multiline':
+      return 'meetings.detail.chapters.error.titleMultiline';
+    case 'chapter-title-control':
+      return 'meetings.detail.chapters.error.titleControl';
+    case 'chapter-title-contact':
+      return 'meetings.detail.chapters.error.titleContact';
+    case 'chapters-already-copied':
+      return 'meetings.detail.chapters.error.alreadyCopied';
+    case 'chapters-stale':
+      return 'meetings.detail.chapters.error.stale';
+    case 'draft-chapters-exist':
+      return 'meetings.detail.chapters.error.draftExists';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1646,9 +1703,11 @@ export interface MeetingsListAccessState {
   showPrepCard: boolean;
 }
 
+export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions';
+
 /**
  * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
- * tenants never expose Open Actions, search controls, or cached list data (#9217, #9290).
+ * tenants never expose Open Actions, Decision Register, search controls, or cached list data (#9217, #9290, #9658).
  */
 export function resolveMeetingsListAccessState(input: {
   meetingsErrorReason: string | null;
@@ -1656,7 +1715,7 @@ export function resolveMeetingsListAccessState(input: {
   childRevocationReason?: 'module-disabled' | 'auth' | null;
   isReadOnly: boolean;
   role: OrgRole;
-  subTab: 'meetings' | 'actions';
+  subTab: MeetingsListSubTab;
 }): MeetingsListAccessState {
   const isModuleDisabled =
     input.meetingsErrorReason === 'module-disabled' ||
@@ -1704,6 +1763,8 @@ export function reconcileCreatedMinutesLink(
   return matched && matched.state === 'live' ? current : null;
 }
 
+// Cross-meeting tenant queries that may reference a deleted or visibility-revoked meeting
+// (including 'decisions' and 'context-history', which surface prior meetings' decisions/open items).
 const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'list',
   'search',
@@ -1711,6 +1772,8 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'open-actions',
   'prep',
   'agenda',
+  'decisions',
+  'context-history',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -1725,6 +1788,9 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'labels',
   'notes',
   'notes-enhance-preview',
+  'chapters',
+  'chapters-status',
+  'context-history',
 ]);
 
 /**
@@ -4499,6 +4565,687 @@ export function buildTranscriptSharePayload(input: {
     title,
     message: input.text,
   };
+}
+
+// --- Slice 3n: Chapters with audio jump, Decision Register tab, and Prior Context History (#9658) ---
+
+export const CHAPTERS_MAX = 20;
+export const CHAPTER_TITLE_MAX = 80;
+export const CHAPTER_SECOND_MAX = 86_400;
+export const CHAPTER_DRAFT_VERSION_MAX = 80;
+
+export const DECISIONS_PAGE_DEFAULT = 30;
+export const DECISIONS_PAGE_LIMIT = 20;
+export const DECISIONS_PAGE_MAX = 50;
+export const DECISIONS_OFFSET_MAX = 1000;
+export const DECISIONS_WORDS_MAX = 8;
+export const DECISION_SEARCH_MAX = 200;
+
+export const CONTEXT_HISTORY_MEETINGS_MAX = 5;
+export const CONTEXT_HISTORY_DECISIONS_MAX = 5;
+export const SERIES_ITEMS_MAX = 20;
+export const CONTEXT_HISTORY_SCOPE_KINDS = ['project', 'party', 'deal'] as const;
+
+// Mirrors `packages/kernel-contract/src/invisible-chars.ts` + lone UTF-16 surrogates from `meeting-chapters.ts`.
+const CHAPTER_INVISIBLE_PATTERN =
+  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
+const CHAPTER_CONTROL_RE = new RegExp(
+  `${CHAPTER_INVISIBLE_PATTERN}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`,
+  'u',
+);
+
+export type ChapterTitleProblem = 'empty' | 'too_long' | 'multiline' | 'control' | 'contact';
+
+/**
+ * Slices a string to at most `maxCodeUnits` UTF-16 code units without splitting a UTF-16 surrogate pair.
+ */
+export function sliceSurrogateSafe(value: string, maxCodeUnits: number): string {
+  if (typeof value !== 'string' || maxCodeUnits <= 0) return '';
+  if (value.length <= maxCodeUnits) return value;
+  let end = maxCodeUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, Math.max(0, end));
+}
+
+/**
+ * Truncates text to at most `maxCodePoints` Unicode code points with an ASCII `...` suffix
+ * without ever splitting a UTF-16 surrogate pair.
+ */
+export function truncateCodePoints(value: string, maxCodePoints: number): string {
+  if (typeof value !== 'string' || maxCodePoints <= 0) return '';
+  const chars = Array.from(value);
+  if (chars.length <= maxCodePoints) return value;
+  return `${chars.slice(0, maxCodePoints).join('')}...`;
+}
+
+/**
+ * Validates a chapter title matching `chapterTitleProblem` in `packages/kernel-contract/src/meeting-chapters.ts`.
+ */
+export function validateChapterTitle(rawTitle: unknown): ChapterTitleProblem | null {
+  if (typeof rawTitle !== 'string') return 'empty';
+  const title = rawTitle.trim();
+  if (title.length === 0) return 'empty';
+  if (title.length > CHAPTER_TITLE_MAX) return 'too_long';
+  if (/[\r\n\u2028\u2029]/.test(title)) return 'multiline';
+  if (CHAPTER_CONTROL_RE.test(title)) return 'control';
+  if (title.includes('@') || /(?:\d[\s.()+-]*){8,}/.test(title)) return 'contact';
+  return null;
+}
+
+export function mapChapterTitleProblemToReason(
+  problem: ChapterTitleProblem,
+):
+  | 'chapter-title-empty'
+  | 'chapter-title-too-long'
+  | 'chapter-title-multiline'
+  | 'chapter-title-control'
+  | 'chapter-title-contact' {
+  switch (problem) {
+    case 'empty':
+      return 'chapter-title-empty';
+    case 'too_long':
+      return 'chapter-title-too-long';
+    case 'multiline':
+      return 'chapter-title-multiline';
+    case 'control':
+      return 'chapter-title-control';
+    case 'contact':
+      return 'chapter-title-contact';
+  }
+}
+
+/** Chapters queries require non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewMeetingChapters(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/** Editing, saving, or confirming draft chapters is strictly recorder-only and online. */
+export function canEditMeetingChapters(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+/** Running Vy auto-chapters is strictly recorder-only, online, with AI enabled and a transcript. */
+export function canRunVyChapters(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  aiEnabled: boolean;
+  statusEnabled: boolean;
+  hasTranscript: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    canEditMeetingChapters(options) &&
+      options.aiEnabled &&
+      options.statusEnabled &&
+      options.hasTranscript,
+  );
+}
+
+export interface VisibleMeetingChapters {
+  published: MeetingChapter[];
+  draft: MeetingChapter[];
+  draftVersion: string | undefined;
+  unreadDraftIds: string[];
+  hasModelDraft: boolean;
+}
+
+/**
+ * Enforces published-vs-draft visibility on the client: non-recorders and viewers NEVER see
+ * draft chapters, `draftVersion`, or unread AI markers even if stale cache data exists.
+ */
+export function selectVisibleMeetingChapters(
+  data: MeetingChapters | null | undefined,
+  options: { isRecorder: boolean; role: OrgRole },
+): VisibleMeetingChapters {
+  if (!data || options.role === 'viewer') {
+    return {
+      published: [],
+      draft: [],
+      draftVersion: undefined,
+      unreadDraftIds: [],
+      hasModelDraft: false,
+    };
+  }
+  const published = Array.isArray(data.published) ? data.published : [];
+  if (!options.isRecorder) {
+    return {
+      published,
+      draft: [],
+      draftVersion: undefined,
+      unreadDraftIds: [],
+      hasModelDraft: false,
+    };
+  }
+  const draft = Array.isArray(data.draft) ? data.draft : [];
+  const unreadDraftIds = draft.filter((c) => c.tainted).map((c) => c.id);
+  return {
+    published,
+    draft,
+    draftVersion: typeof data.draftVersion === 'string' ? data.draftVersion : undefined,
+    unreadDraftIds,
+    hasModelDraft: unreadDraftIds.length > 0,
+  };
+}
+
+export interface ChapterAnchorOption {
+  second: number;
+  clock: string;
+  snippet: string;
+  label: string;
+}
+
+/**
+ * Extracts deduplicated whole-second anchor options from transcript segments (ascending order),
+ * using surrogate-safe truncation for display labels.
+ */
+export function buildChapterAnchorOptions(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'text'>[],
+): ChapterAnchorOption[] {
+  const seen = new Set<number>();
+  const anchors: ChapterAnchorOption[] = [];
+  for (const segment of segments) {
+    if (typeof segment.startSeconds !== 'number' || !Number.isFinite(segment.startSeconds) || segment.startSeconds < 0) {
+      continue;
+    }
+    const second = Math.floor(segment.startSeconds);
+    if (second > CHAPTER_SECOND_MAX || seen.has(second)) continue;
+    seen.add(second);
+    const clock = formatTranscriptClock(second) ?? '00:00';
+    const rawText = typeof segment.text === 'string' ? segment.text.replace(/\s+/g, ' ').trim() : '';
+    const snippet = truncateCodePoints(rawText, 60);
+    anchors.push({
+      second,
+      clock,
+      snippet,
+      label: snippet ? `${clock} · ${snippet}` : clock,
+    });
+  }
+  anchors.sort((a, b) => a.second - b.second);
+  return anchors;
+}
+
+/**
+ * Finds the transcript segment index anchored to a chapter's whole `startSeconds`:
+ * prefers the first segment whose `Math.floor(startSeconds)` matches `Math.floor(chapterSeconds)`
+ * (so a fractional line like `10.6s` anchored at `10` is never overshadowed by a preceding line
+ * ending at `10.4s`), falling back to `findNearestTranscriptSegmentIndex` when none matches.
+ */
+export function findChapterTranscriptSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  chapterStartSeconds: number,
+): number {
+  if (segments.length === 0 || !Number.isFinite(chapterStartSeconds) || chapterStartSeconds < 0) {
+    return -1;
+  }
+  const targetSecond = Math.floor(chapterStartSeconds);
+  const exactIndex = segments.findIndex(
+    (seg) =>
+      typeof seg.startSeconds === 'number' &&
+      Number.isFinite(seg.startSeconds) &&
+      seg.startSeconds >= 0 &&
+      Math.floor(seg.startSeconds) === targetSecond,
+  );
+  if (exactIndex >= 0) return exactIndex;
+  return findNearestTranscriptSegmentIndex(segments, chapterStartSeconds);
+}
+
+export interface ChapterDraftRow {
+  key: string;
+  title: string;
+  startSeconds: number | null;
+  tainted: boolean;
+}
+
+export function chaptersToDraftRows(chapters: readonly MeetingChapter[]): ChapterDraftRow[] {
+  return chapters.map((c, idx) => ({
+    key: c.id || `chapter-${idx}-${c.startSeconds}`,
+    title: typeof c.title === 'string' ? c.title : '',
+    startSeconds: Number.isInteger(c.startSeconds) && c.startSeconds >= 0 ? c.startSeconds : null,
+    tainted: Boolean(c.tainted),
+  }));
+}
+
+/**
+ * Reorders a chapter draft row up or down. When both swapped rows have valid distinct `startSeconds`
+ * and are currently in chronological order, swaps their `startSeconds` as well so the new order
+ * persists after the kernel sorts saved chapters by `startSeconds` ascending.
+ */
+export function reorderChapterDraftRows(
+  rows: readonly ChapterDraftRow[],
+  index: number,
+  direction: 'up' | 'down',
+): ChapterDraftRow[] {
+  const target = direction === 'up' ? index - 1 : index + 1;
+  if (index < 0 || index >= rows.length || target < 0 || target >= rows.length) {
+    return [...rows];
+  }
+  const next = [...rows];
+  const currentRow = next[index];
+  const neighborRow = next[target];
+  if (!currentRow || !neighborRow) return next;
+
+  const swapTimestamps =
+    currentRow.startSeconds !== null &&
+    neighborRow.startSeconds !== null &&
+    currentRow.startSeconds !== neighborRow.startSeconds &&
+    ((direction === 'up' && neighborRow.startSeconds < currentRow.startSeconds) ||
+      (direction === 'down' && currentRow.startSeconds < neighborRow.startSeconds));
+
+  if (swapTimestamps) {
+    next[target] = { ...currentRow, startSeconds: neighborRow.startSeconds };
+    next[index] = { ...neighborRow, startSeconds: currentRow.startSeconds };
+  } else {
+    next[target] = currentRow;
+    next[index] = neighborRow;
+  }
+  return next;
+}
+
+export type ChaptersSavePayloadResult =
+  | { ok: true; payload: MeetingChaptersSaveInput }
+  | {
+      ok: false;
+      reason:
+        | 'invalid-input'
+        | 'chapter-not-anchored'
+        | 'chapter-duplicate-second'
+        | 'chapter-title-empty'
+        | 'chapter-title-too-long'
+        | 'chapter-title-multiline'
+        | 'chapter-title-control'
+        | 'chapter-title-contact';
+    };
+
+/**
+ * Validates and builds the `meetings.results.chaptersSave` payload with `basedOn` optimistic lock.
+ * Empty `rows` is permitted and clears the recorder's draft chapters.
+ */
+export function buildChaptersSavePayload(input: {
+  meetingId: string;
+  rows: readonly Pick<ChapterDraftRow, 'title' | 'startSeconds'>[];
+  basedOn?: string | undefined;
+  validAnchors?: ReadonlySet<number> | null;
+}): ChaptersSavePayloadResult {
+  if (!isValidUuid(input.meetingId) || !Array.isArray(input.rows)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.rows.length > CHAPTERS_MAX) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.basedOn !== undefined) {
+    if (
+      typeof input.basedOn !== 'string' ||
+      input.basedOn.length > CHAPTER_DRAFT_VERSION_MAX ||
+      input.basedOn.includes('\u0000')
+    ) {
+      return { ok: false, reason: 'invalid-input' };
+    }
+  }
+
+  const seenSeconds = new Set<number>();
+  const chapters: Array<{ title: string; startSeconds: number }> = [];
+  for (const row of input.rows) {
+    if (typeof row.title !== 'string') {
+      return { ok: false, reason: 'chapter-title-empty' };
+    }
+    const trimmed = row.title.trim();
+    const problem = validateChapterTitle(trimmed);
+    if (problem) {
+      return { ok: false, reason: mapChapterTitleProblemToReason(problem) };
+    }
+    if (
+      typeof row.startSeconds !== 'number' ||
+      !Number.isInteger(row.startSeconds) ||
+      row.startSeconds < 0 ||
+      row.startSeconds > CHAPTER_SECOND_MAX
+    ) {
+      return { ok: false, reason: 'chapter-not-anchored' };
+    }
+    if (input.validAnchors && !input.validAnchors.has(row.startSeconds)) {
+      return { ok: false, reason: 'chapter-not-anchored' };
+    }
+    if (seenSeconds.has(row.startSeconds)) {
+      return { ok: false, reason: 'chapter-duplicate-second' };
+    }
+    seenSeconds.add(row.startSeconds);
+    chapters.push({ title: trimmed, startSeconds: row.startSeconds });
+  }
+
+  chapters.sort((a, b) => a.startSeconds - b.startSeconds);
+
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      chapters,
+      ...(input.basedOn !== undefined ? { basedOn: input.basedOn } : {}),
+    },
+  };
+}
+
+export function mapVyChaptersErrorCode(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.chapters.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.chapters.vy.codes.AI_STOPPED'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_TIMEOUT'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_FAILED'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_UNPARSABLE'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_EMPTY'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_TOO_LONG'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_NO_TRANSCRIPT'
+  | 'meetings.detail.chapters.vy.codes.default' {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.chapters.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.chapters.vy.codes.AI_STOPPED';
+    case 'CHAPTERS_TIMEOUT':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_TIMEOUT';
+    case 'CHAPTERS_FAILED':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_FAILED';
+    case 'CHAPTERS_UNPARSABLE':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_UNPARSABLE';
+    case 'CHAPTERS_EMPTY':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_EMPTY';
+    case 'CHAPTERS_TOO_LONG':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_TOO_LONG';
+    case 'CHAPTERS_NO_TRANSCRIPT':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_NO_TRANSCRIPT';
+    default:
+      return 'meetings.detail.chapters.vy.codes.default';
+  }
+}
+
+/** Shows the Decision Register sub-tab view only when selected and tenant access is not blocked. */
+export function canShowDecisionsSubTabView(input: {
+  subTab: MeetingsListSubTab;
+  isBlocked: boolean;
+}): boolean {
+  return input.subTab === 'decisions' && !input.isBlocked;
+}
+
+/** Decision Register requires non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewDecisionRegister(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/**
+ * Normalizes a Decision Register search query safely: checks string type, strips NULs,
+ * trims whitespace, and slices to `DECISION_SEARCH_MAX` without splitting surrogate pairs.
+ */
+export function normalizeDecisionSearchQuery(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replaceAll('\u0000', '').trim();
+  return sliceSurrogateSafe(cleaned, DECISION_SEARCH_MAX).trim();
+}
+
+export function countDecisionSearchWords(raw: unknown): number {
+  if (typeof raw !== 'string') return 0;
+  const words = raw
+    .replaceAll('\u0000', '')
+    .trim()
+    .split(/\s+/u)
+    .filter((w) => w.length > 0);
+  return new Set(words).size;
+}
+
+export function buildDecisionRegisterInput(input?: {
+  q?: string | null;
+  seriesId?: string | null;
+  dealId?: string | null;
+  projectId?: string | null;
+  limit?: number;
+  offset?: number;
+}): DecisionRegisterInput {
+  const payload: DecisionRegisterInput = {};
+  const q = normalizeDecisionSearchQuery(input?.q);
+  if (q.length > 0) {
+    payload.q = q;
+  }
+  if (typeof input?.seriesId === 'string' && isValidUuid(input.seriesId)) {
+    payload.seriesId = input.seriesId;
+  }
+  if (typeof input?.dealId === 'string' && isValidUuid(input.dealId)) {
+    payload.dealId = input.dealId;
+  }
+  if (typeof input?.projectId === 'string' && isValidUuid(input.projectId)) {
+    payload.projectId = input.projectId;
+  }
+  if (typeof input?.limit === 'number' && Number.isFinite(input.limit)) {
+    payload.limit = Math.max(1, Math.min(DECISIONS_PAGE_MAX, Math.trunc(input.limit)));
+  } else {
+    payload.limit = DECISIONS_PAGE_LIMIT;
+  }
+  if (typeof input?.offset === 'number' && Number.isFinite(input.offset)) {
+    payload.offset = Math.max(0, Math.min(DECISIONS_OFFSET_MAX, Math.trunc(input.offset)));
+  } else {
+    payload.offset = 0;
+  }
+  return payload;
+}
+
+export function nextDecisionsOffset(
+  currentOffset: number,
+  page: Pick<DecisionRegister, 'rows' | 'hasMore'>,
+): number | undefined {
+  if (!page.hasMore || page.rows.length === 0) return undefined;
+  const next = currentOffset + page.rows.length;
+  if (next > DECISIONS_OFFSET_MAX) return undefined;
+  return next;
+}
+
+export function mergeDecisionPages(
+  pages: readonly Pick<DecisionRegister, 'rows'>[],
+): DecisionRegisterRow[] {
+  const seen = new Set<string>();
+  const merged: DecisionRegisterRow[] = [];
+  for (const page of pages) {
+    for (const row of page.rows) {
+      const key = `${row.meetingId}:${row.position}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+  }
+  return merged;
+}
+
+export function buildDecisionSeriesTitleMap(
+  pages: readonly Pick<DecisionRegister, 'series' | 'rowSeries'>[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const page of pages) {
+    for (const entry of page.series ?? []) {
+      if (!map.has(entry.seriesId)) {
+        map.set(entry.seriesId, entry.title);
+      }
+    }
+    for (const entry of page.rowSeries ?? []) {
+      if (!map.has(entry.seriesId)) {
+        map.set(entry.seriesId, entry.title);
+      }
+    }
+  }
+  return map;
+}
+
+/** Prior Context History requires non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewContextHistory(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/** Appending prior context items into recorder rough notes is strictly recorder-only and online. */
+export function canAppendContextHistoryToNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export function contextScopeFilterKey(
+  scope: Pick<MeetingContextHistoryScope, 'kind' | 'targetId'>,
+): string {
+  return `${scope.kind}:${scope.targetId}`;
+}
+
+export function activeContextHistoryScopes(
+  scopes: readonly MeetingContextHistoryScope[],
+  meetings: readonly MeetingContextHistoryMeeting[],
+): MeetingContextHistoryScope[] {
+  const present = new Set<string>();
+  for (const meeting of meetings) {
+    for (const scope of meeting.matchedScopes) {
+      present.add(contextScopeFilterKey(scope));
+    }
+  }
+  return scopes.filter((scope) => present.has(contextScopeFilterKey(scope)));
+}
+
+export function filterContextHistoryMeetings(
+  meetings: readonly MeetingContextHistoryMeeting[],
+  activeScopeKey: string | null,
+): MeetingContextHistoryMeeting[] {
+  if (activeScopeKey === null) return [...meetings];
+  return meetings.filter((meeting) =>
+    meeting.matchedScopes.some((scope) => contextScopeFilterKey(scope) === activeScopeKey),
+  );
+}
+
+export function summarizeContextHistoryMeetings(
+  meetings: readonly MeetingContextHistoryMeeting[],
+): { meetings: number; decisions: number; openItems: number } {
+  let decisions = 0;
+  let openItems = 0;
+  for (const meeting of meetings) {
+    decisions += meeting.decisions.length;
+    for (const item of meeting.openItems) {
+      if (item.taskHidden !== true) openItems += 1;
+    }
+  }
+  return { meetings: meetings.length, decisions, openItems };
+}
+
+export function formatContextScopeChipLabel(
+  scope: Pick<MeetingContextHistoryScope, 'kind' | 'label'>,
+  kindLabel: string,
+): string {
+  const trimmed = typeof scope.label === 'string' ? scope.label.trim() : '';
+  return trimmed.length > 0 ? `${kindLabel}: ${trimmed}` : kindLabel;
+}
+
+export function resolveContextHistoryAssignee(
+  item: Pick<SeriesOpenItem, 'whoUserId' | 'assigneeSeat' | 'who'>,
+  orgMembers: readonly OrgMemberSummary[],
+): string {
+  if (typeof item.whoUserId === 'string' && item.whoUserId.length > 0) {
+    const targetId = item.whoUserId.toLowerCase();
+    const member = orgMembers.find(
+      (m) => typeof m.userId === 'string' && m.userId.toLowerCase() === targetId,
+    );
+    const displayName = typeof member?.displayName === 'string' ? member.displayName.trim() : '';
+    if (displayName.length > 0) return displayName;
+    const email = typeof member?.email === 'string' ? member.email.trim() : '';
+    if (email.length > 0) return email;
+  }
+  const seat = typeof item.assigneeSeat === 'string' ? item.assigneeSeat.trim() : '';
+  if (seat.length > 0) return seat;
+  return typeof item.who === 'string' ? item.who.trim() : '';
+}
+
+export function contextHistoryTaskStatusLabelKey(
+  status: string,
+):
+  | 'meetings.detail.contextHistory.status.todo'
+  | 'meetings.detail.contextHistory.status.in_progress'
+  | 'meetings.detail.contextHistory.status.waiting'
+  | 'meetings.detail.contextHistory.status.in_review'
+  | null {
+  switch (status) {
+    case 'todo':
+      return 'meetings.detail.contextHistory.status.todo';
+    case 'in_progress':
+      return 'meetings.detail.contextHistory.status.in_progress';
+    case 'waiting':
+      return 'meetings.detail.contextHistory.status.waiting';
+    case 'in_review':
+      return 'meetings.detail.contextHistory.status.in_review';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Formats one plain bullet line for appending a prior decision or open item into recorder rough notes,
+ * matching `noteLineFor` in `apps/app/src/lib/series-notes.ts`.
+ */
+export function formatContextHistoryNoteLine(text: unknown, who?: unknown): string {
+  const collapse = (raw: unknown): string =>
+    typeof raw === 'string' ? raw.replaceAll('\u0000', '').replace(/\s+/g, ' ').trim() : '';
+  const body = collapse(text);
+  if (body.length === 0) return '';
+  const owner = collapse(who);
+  return owner.length > 0 ? `- ${body} (${owner})` : `- ${body}`;
+}
+
+export type AppendNoteLineResult =
+  | { status: 'appended'; body: string }
+  | { status: 'duplicate'; body: string }
+  | { status: 'too-long' }
+  | { status: 'invalid' };
+
+/**
+ * Safely appends one line to the recorder's private rough notes without truncating existing text
+ * or duplicating an identical line already present, enforcing `NOTES_BODY_MAX` by Unicode code points.
+ */
+export function appendNoteLineToBody(
+  body: unknown,
+  line: unknown,
+  max: number = NOTES_BODY_MAX,
+): AppendNoteLineResult {
+  const safeBody = typeof body === 'string' ? body.replaceAll('\u0000', '') : '';
+  const safeLine = typeof line === 'string' ? line.replaceAll('\u0000', '').replace(/[\r\n]+/g, ' ').trim() : '';
+  if (safeLine.length === 0) {
+    return { status: 'invalid' };
+  }
+  if (safeBody.split('\n').some((existing) => existing.trim() === safeLine)) {
+    return { status: 'duplicate', body: safeBody };
+  }
+  const next = safeBody.trim().length === 0 ? safeLine : `${safeBody.trimEnd()}\n${safeLine}`;
+  if (countNoteCodePoints(next) > max) {
+    return { status: 'too-long' };
+  }
+  return { status: 'appended', body: next };
 }
 
 export { isLikelyNetworkError };

@@ -540,6 +540,10 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         queryKey: ['meetings', 'speaker-links', serverUrl, orgSlug, userId ?? '', meetingId],
         exact: true,
       }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: true,
+      }),
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
     ]);

@@ -6,8 +6,11 @@ import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
   ACTION_ITEM_TITLE_MAX,
+  appendNoteLineToBody,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildChaptersSavePayload,
+  buildDecisionRegisterInput,
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
@@ -57,7 +60,9 @@ import {
   type ActionItemEditBaseline,
   type ActionItemEditDraft,
   type ActionItemEdited,
+  type ChapterDraftRow,
   type ChartPosition,
+  type DecisionRegister,
   type DecodedTranscriptExport,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
@@ -65,6 +70,12 @@ import {
   type MeetingAskAnswer,
   type MeetingAskLines,
   type MeetingAskStatus,
+  type MeetingChapters,
+  type MeetingChaptersCopied,
+  type MeetingChaptersRunResult,
+  type MeetingChaptersSaved,
+  type MeetingChaptersStatus,
+  type MeetingContextHistory,
   type MeetingDealPickerItem,
   type MeetingDeleted,
   type MeetingDetail,
@@ -331,6 +342,36 @@ function mapMeetingError<T>(
   }
   if (code === 'TRANSCRIPT_EXPORT_EMPTY') {
     return { ok: false, reason: 'transcript-export-empty', code };
+  }
+  if (code === 'CHAPTER_NOT_ANCHORED') {
+    return { ok: false, reason: 'chapter-not-anchored', code };
+  }
+  if (code === 'CHAPTER_DUPLICATE_SECOND') {
+    return { ok: false, reason: 'chapter-duplicate-second', code };
+  }
+  if (code === 'CHAPTER_TITLE_EMPTY') {
+    return { ok: false, reason: 'chapter-title-empty', code };
+  }
+  if (code === 'CHAPTER_TITLE_TOO_LONG') {
+    return { ok: false, reason: 'chapter-title-too-long', code };
+  }
+  if (code === 'CHAPTER_TITLE_MULTILINE') {
+    return { ok: false, reason: 'chapter-title-multiline', code };
+  }
+  if (code === 'CHAPTER_TITLE_CONTROL') {
+    return { ok: false, reason: 'chapter-title-control', code };
+  }
+  if (code === 'CHAPTER_TITLE_CONTACT') {
+    return { ok: false, reason: 'chapter-title-contact', code };
+  }
+  if (code === 'CHAPTERS_ALREADY_COPIED') {
+    return { ok: false, reason: 'chapters-already-copied', code };
+  }
+  if (code === 'CHAPTERS_STALE') {
+    return { ok: false, reason: 'chapters-stale', code };
+  }
+  if (code === 'DRAFT_CHAPTERS_EXIST') {
+    return { ok: false, reason: 'draft-chapters-exist', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -2560,6 +2601,310 @@ export async function downloadMeetingTranscriptExport(
       return { ok: false, reason: decoded.reason };
     }
     return { ok: true, value: decoded.value };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3n: Chapters, Decision Register, and Prior Context History (#9658) ---
+
+/**
+ * Loads meeting chapters (`meetings.results.chaptersGet`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers. Defensively strips any draft
+ * chapters or `draftVersion` when caller is not the recorder.
+ */
+export async function loadMeetingChapters(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingChapters>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.results.chaptersGet({ meetingId: input.meetingId });
+    const published = Array.isArray(raw.published) ? raw.published : [];
+    const draft = input.isRecorder && Array.isArray(raw.draft) ? raw.draft : [];
+    return {
+      ok: true,
+      value: {
+        meetingId: raw.meetingId,
+        published,
+        draft,
+        ...(input.isRecorder && typeof raw.draftVersion === 'string'
+          ? { draftVersion: raw.draftVersion }
+          : {}),
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves or clears (when empty) the recorder's draft chapters (`meetings.results.chaptersSave`)
+ * with optimistic locking (`basedOn`). Works 100% deterministically with AI off.
+ */
+export async function saveMeetingChapters(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rows: readonly Pick<ChapterDraftRow, 'title' | 'startSeconds'>[];
+    basedOn?: string | undefined;
+    isRecorder: boolean;
+    role: OrgRole;
+    validAnchors?: ReadonlySet<number> | null;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersSaved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildChaptersSavePayload({
+    meetingId: input.meetingId,
+    rows: input.rows,
+    basedOn: input.basedOn,
+    validAnchors: input.validAnchors,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.chaptersSave(built.payload);
+    return { ok: true, value: saved };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether the deployment and org allow the recorder's Vy to suggest chapters
+ * (`meetings.results.chaptersStatus`).
+ */
+export async function loadMeetingChaptersStatus(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole; aiEnabled: boolean },
+): Promise<MeetingActionOutcome<MeetingChaptersStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: { meetingId: input.meetingId, enabled: false, reason: 'off' },
+    };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const status = await deps.client.meetings.results.chaptersStatus({ meetingId: input.meetingId });
+    return { ok: true, value: status };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Triggers a private Vy auto-chapters run (`meetings.results.chaptersRun`).
+ * Strictly recorder-only, requires AI on and a transcript; produces a tainted preview run
+ * that is never copied into draft chapters without an explicit tap.
+ */
+export async function runMeetingChaptersWithVy(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+    hasTranscript: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersRunResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.hasTranscript) return { ok: false, reason: 'transcript-empty' };
+
+  try {
+    const result = await deps.client.meetings.results.chaptersRun({ meetingId: input.meetingId });
+    return { ok: true, value: result };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Copies a finished Vy auto-chapters run into the recorder's draft chapters
+ * (`meetings.results.chaptersCopy`) only on explicit human tap.
+ */
+export async function copyMeetingVyChaptersToDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    runId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersCopied>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.runId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const copied = await deps.client.meetings.results.chaptersCopy({
+      meetingId: input.meetingId,
+      runId: input.runId,
+    });
+    return { ok: true, value: copied };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads one page of published decisions across readable meetings (`meetings.decisions.list`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers; works 100% deterministically with AI off.
+ */
+export async function loadDecisionRegister(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    q?: string | null;
+    seriesId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<MeetingActionOutcome<DecisionRegister>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const payload = buildDecisionRegisterInput({
+    q: input.q,
+    seriesId: input.seriesId,
+    dealId: input.dealId,
+    projectId: input.projectId,
+    limit: input.limit,
+    offset: input.offset,
+  });
+
+  try {
+    const page = await deps.client.meetings.decisions.list(payload);
+    return { ok: true, value: page };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads Prior Context History from up to 5 earlier readable meetings sharing a linked
+ * project, customer, or deal (`meetings.series.contextHistory`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers; deterministic (zero AI).
+ */
+export async function loadMeetingContextHistory(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingContextHistory>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const history = await deps.client.meetings.series.contextHistory({ meetingId: input.meetingId });
+    return { ok: true, value: history };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export interface AppendedContextHistoryNoteResult {
+  meetingId: string;
+  body: string;
+  updatedAt: string | null;
+  alreadyPresent: boolean;
+}
+
+/**
+ * Safely appends one prior context line into the recorder's private rough notes via
+ * `meetings.results.notesGet` + `meetings.results.notesSave` with `basedOn` optimistic lock.
+ * Idempotent when the exact line is already present; refuses without truncation if over limit.
+ */
+export async function appendContextHistoryItemToNotes(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    line: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<AppendedContextHistoryNoteResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (typeof input.line !== 'string' || input.line.trim().length === 0) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  let current: MeetingNotes;
+  try {
+    const raw = await deps.client.meetings.results.notesGet({ meetingId: input.meetingId });
+    current = {
+      meetingId: raw.meetingId,
+      body: typeof raw.body === 'string' ? raw.body : '',
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const appended = appendNoteLineToBody(current.body, input.line);
+  if (appended.status === 'invalid') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (appended.status === 'too-long') {
+    return { ok: false, reason: 'notes-too-long' };
+  }
+  if (appended.status === 'duplicate') {
+    return {
+      ok: true,
+      value: {
+        meetingId: input.meetingId,
+        body: current.body,
+        updatedAt: current.updatedAt,
+        alreadyPresent: true,
+      },
+    };
+  }
+
+  const built = buildNotesSavePayload({
+    meetingId: input.meetingId,
+    body: appended.body,
+    basedOn: current.updatedAt,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.notesSave(built.payload);
+    return {
+      ok: true,
+      value: {
+        meetingId: saved.meetingId,
+        body: built.payload.body,
+        updatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : null,
+        alreadyPresent: false,
+      },
+    };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
