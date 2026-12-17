@@ -659,9 +659,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           confirmedRejection,
         },
       );
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (outcome.ok) {
+        void qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+      }
       if (
-        !mountedRef.current ||
-        scopeRef.current !== callScope ||
         selectedCandidateIdRef.current !== targetCandidateId ||
         stageReqSeqRef.current !== reqId
       ) {
@@ -685,7 +687,6 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       setBriefResult(null);
       setBriefError(null);
       setStageFeedback({ tone: 'info', text: t('hr.recruiting.moveStage.success') });
-      await qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     } finally {
       if (stageActiveReqRef.current === reqId) {
         stageActiveReqRef.current = null;
@@ -785,9 +786,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               notes: notesDraft,
             },
           );
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (outcome.ok) {
+        void qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+      }
       if (
-        !mountedRef.current ||
-        scopeRef.current !== callScope ||
         selectedCandidateIdRef.current !== targetCandidateId ||
         scorecardReqSeqRef.current !== reqId
       ) {
@@ -813,7 +816,6 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       setSummaryResult(null);
       setSummaryError(null);
       setScorecardFeedback({ tone: 'info', text: successText });
-      await qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
     } finally {
       if (scorecardActiveReqRef.current === reqId) {
         scorecardActiveReqRef.current = null;
