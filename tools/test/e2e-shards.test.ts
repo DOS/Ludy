@@ -45,7 +45,7 @@ describe('Playwright shards', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/e2e.yml`, 'utf8');
     expect(workflow).toContain('name: Playwright on docker compose');
     // The gate waits for the ten shards and for the AI stack (#3805): the specs that need a fake model run in their own job, and a red one fails the required check.
-    expect(workflow).toContain('needs: [shard, ai]');
+    expect(workflow).toContain('needs: [changes, shard, ai]');
     expect(workflow).toContain('test "$SHARDS" = success && test "$AI" = success');
     expect(workflow).toContain("shard: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']");
     expect(workflow).toContain('e2e-shards.mjs "$SHARD" 10');

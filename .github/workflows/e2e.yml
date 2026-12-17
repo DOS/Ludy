@@ -14,6 +14,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The docs-only fast path (#9454): a pull request that changes only Markdown no check reads (tools/ci/docs-only.mjs) skips every
+  # heavy job below, and the required gate job passes on that. A push, a failed or empty diff, or one path that is not docs runs the
+  # full matrix (fail closed); a failure of this job itself fails the gate, never skips it into green.
+  changes:
+    name: Docs-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent (the base), as in docs-check.yml: the diff between them is what the PR changes.
+          fetch-depth: 2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Docs-only change
+        id: docs
+        run: node tools/ci/docs-only.mjs
+
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
   # ten shards now (four until #3756, five until #9387: five shards ran about 22 minutes of wall time with the suite past 3900 s of planned
   # tests), each its own job with its own docker compose stack (fresh volumes), balanced by measured file time
@@ -21,6 +45,8 @@ jobs:
   # tools/test/e2e-shards.test.ts checks that every file is in exactly one shard. The required check "Playwright on docker
   # compose" is the gate job below, which passes only when every shard passed.
   shard:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Playwright shard ${{ matrix.shard }} of 10
     runs-on: ubuntu-latest
     # Measured on dev (2026-12-02, #3756): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build). Ten
@@ -227,6 +253,8 @@ jobs:
   # shards, which rely on AI being off. This job brings up the same stack plus a fake model service with a fixed answer (e2e/compose.ai.yml, e2e/fake-model: it reaches no other host) and runs the specs of
   # e2e/tests-ai with their own Playwright config. The shards never run them and this job never runs the shards' files. The gate below needs it.
   ai:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Playwright AI stack (fake model)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -375,13 +403,23 @@ jobs:
     name: Playwright on docker compose
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [shard, ai]
+    needs: [changes, shard, ai]
     if: always()
     steps:
       - name: Every shard and the AI stack passed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           SHARDS: ${{ needs.shard.result }}
           AI: ${{ needs.ai.result }}
         run: |
+          set -euo pipefail
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}"
+          test "$CHANGES" = success
+          # A docs-only pull request (#9454) skipped the shards and the AI stack on purpose.
+          if [ "$DOCS_ONLY" = true ]; then
+            echo "Docs-only pull request: Playwright was skipped (tools/ci/docs-only.mjs)."
+            exit 0
+          fi
           echo "Playwright shards: $SHARDS, AI stack: $AI"
           test "$SHARDS" = success && test "$AI" = success
