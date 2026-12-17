@@ -75,6 +75,23 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
   const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
     admin(async (c) => (await c.query<T>(text, params)).rows);
 
+  const convSnapToken = async (orgId: string, actor: UserActor, conversationId: string): Promise<string> => {
+    const res = await rt.query<{ sourceSnapshotToken: string }>(
+      'kernel.mcp.conversation_context',
+      { conversationId },
+      { actor, orgId },
+    );
+    return res.sourceSnapshotToken;
+  };
+  const meetingSnapToken = async (orgId: string, actor: UserActor, dealId: string, meetingId: string): Promise<string> => {
+    const res = await rt.query<{ publishedMeetings: Array<{ id: string; sourceSnapshotToken: string }> }>(
+      'crm.mcp.deal_context',
+      { dealId, meetingId },
+      { actor, orgId },
+    );
+    return res.publishedMeetings.find((m) => m.id === meetingId)?.sourceSnapshotToken ?? `dy_snap_v1:${'0'.repeat(64)}`;
+  };
+
   const identity = (tag: string) =>
     upsertIdentity(appDb, {
       issuer: 'test',
@@ -889,6 +906,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
 
     // MCP proposes bundle on visible conversation -> created: true, then idempotent created: false.
     const sourceId = randomUUID();
+    const visibleSnapToken = await convSnapToken(o.orgId, engageActor, convVisible);
     const firstMcp = await rt.execute<{ id: string; dealId: string; status: string; created: boolean }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -896,6 +914,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convVisible,
         sourceKind: 'deal_inbound',
         sourceId,
+        sourceSnapshotToken: visibleSnapToken,
         idempotencyKey: 'ext-run-key-1',
         agent_run_ref: 'run-ext-1',
         wake_event_id: 'wake-ext-1',
@@ -921,6 +940,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convVisible,
         sourceKind: 'deal_inbound',
         sourceId,
+        sourceSnapshotToken: visibleSnapToken,
         idempotencyKey: 'ext-run-key-1',
         dealNote: {
           summary: 'Duplicate retry',
@@ -933,6 +953,38 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     expect(secondMcp).toEqual({ id: firstMcp.id, dealId: deal.id, status: 'pending', created: false });
 
     // Stage a hidden direct-thread bundle -> owner sees both; member lacking direct.read only sees visible email bundle.
+    const hiddenSnapToken = await convSnapToken(o.orgId, engageActor, convHidden);
+    // Forged or cross-conversation snapshot tokens fail closed with 409 CONTENT_CHANGED.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: deal.id,
+          conversationId: convVisible,
+          sourceKind: 'deal_inbound',
+          sourceId,
+          sourceSnapshotToken: `dy_snap_v1:${'f'.repeat(64)}`,
+          idempotencyKey: 'ext-forged-conv-token',
+          dealNote: { summary: 'Forged token rejected', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: deal.id,
+          conversationId: convVisible,
+          sourceKind: 'deal_inbound',
+          sourceId,
+          sourceSnapshotToken: hiddenSnapToken,
+          idempotencyKey: 'ext-cross-conv-token',
+          dealNote: { summary: 'Cross-conversation token rejected', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
     await rt.execute(
       'crm.mcp.dy_bundle_stage',
       {
@@ -940,6 +992,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convHidden,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: hiddenSnapToken,
         idempotencyKey: 'ext-run-hidden',
         proposedTask: { title: 'Kiểm tra tin nhắn riêng', description: null, dueOn: null },
       },
@@ -972,6 +1025,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
           dealId: deal.id,
           sourceKind: 'meeting_published',
           sourceId: privateMeetingId,
+          sourceSnapshotToken: await meetingSnapToken(o.orgId, engageActor, deal.id, privateMeetingId),
           idempotencyKey: 'ext-private-meeting',
           proposedTask: { title: 'Should fail on attendees meeting', description: null, dueOn: null },
         },
@@ -1039,6 +1093,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convReassign,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: await convSnapToken(o.orgId, engageActor, convReassign),
         idempotencyKey: 'ext-reassign-check',
         proposedTask: { title: 'Gọi khách cũ', description: null, dueOn: null },
       },
@@ -1071,6 +1126,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: fkConv,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: await convSnapToken(o.orgId, engageActor, fkConv),
         idempotencyKey: 'ext-fk-scrub-check',
         dealNote: { summary: 'Thông tin nhạy cảm khách hàng từ email', nextStep: null, dueOn: null },
       },
@@ -1232,6 +1288,35 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       },
     };
 
+    // crm.mcp.deal_context returns publishedMeetings: [] unless optional org-visible meetingId is passed.
+    const dealCtxNoMeeting = await rt.query<{ publishedMeetings: unknown[] }>(
+      'crm.mcp.deal_context',
+      { dealId: deal.id },
+      { actor: engageActor, orgId: o.orgId },
+    );
+    expect(dealCtxNoMeeting.publishedMeetings).toEqual([]);
+    const dealCtxPrivMeeting = await rt.query<{ publishedMeetings: unknown[] }>(
+      'crm.mcp.deal_context',
+      { dealId: deal.id, meetingId: privMeetingId },
+      { actor: engageActor, orgId: o.orgId },
+    );
+    expect(dealCtxPrivMeeting.publishedMeetings).toEqual([]);
+    const orgMeetingSnap = await meetingSnapToken(o.orgId, engageActor, deal.id, orgMeetingId);
+    expect(orgMeetingSnap).toMatch(/^dy_snap_v1:[0-9a-f]{64}$/);
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: deal.id,
+          sourceKind: 'meeting_published',
+          sourceId: orgMeetingId,
+          sourceSnapshotToken: `dy_snap_v1:${'f'.repeat(64)}`,
+          idempotencyKey: 'ext-forged-meeting-token',
+          dealNote: { summary: 'Forged meeting token rejected', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
     // Org-visible published meeting succeeds via crm.mcp.dy_bundle_stage.
     const orgMeetingBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
@@ -1239,6 +1324,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: orgMeetingId,
+        sourceSnapshotToken: orgMeetingSnap,
         idempotencyKey: 'ext-org-meeting-ok',
         dealNote: { summary: 'Ghi chú công khai sau họp công ty', nextStep: 'Gửi đề xuất công khai', dueOn: null },
         proposedTask: { title: 'Chuẩn bị tài liệu họp công khai', description: 'Tài liệu công khai cho khách', dueOn: null },
@@ -1246,6 +1332,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       { actor: engageActor, orgId: o.orgId },
     );
 
+    const emailConvToken = await convSnapToken(o.orgId, engageActor, convEmail);
     const inboundBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -1253,6 +1340,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convEmail,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: emailConvToken,
         idempotencyKey: 'ext-inbound-acl-secret',
         dealNote: { summary: 'SECRET_THREAD_BODY_9313 cần bảo mật', nextStep: 'SECRET_NEXT_STEP_9313', dueOn: null },
         replyDraft: { subject: 'SECRET_SUBJECT_9313', body: 'SECRET_REPLY_9313', conversationId: convEmail },
@@ -1323,6 +1411,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convEmail,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: emailConvToken,
         idempotencyKey: 'ext-admin-guard-redact',
         dealNote: { summary: 'Pending inbound kiểm tra admin guard', nextStep: null, dueOn: null },
       },
@@ -1367,6 +1456,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: convEmail,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: emailConvToken,
         idempotencyKey: 'ext-owner-erase-pending',
         dealNote: { summary: 'Pending inbound trước khi owner xóa PDPL', nextStep: null, dueOn: null },
       },
@@ -1390,12 +1480,29 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     );
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: otherMeetingId, summary: 'Trao đổi nội bộ cho deal thứ hai', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: otherMeetingId, confirmed: true });
+    const otherMeetingSnap = await meetingSnapToken(o.orgId, engageActor, otherDeal.id, otherMeetingId);
+    // Cross-meeting snapshot token fails closed with 409 CONTENT_CHANGED.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: otherDeal.id,
+          sourceKind: 'meeting_published',
+          sourceId: otherMeetingId,
+          sourceSnapshotToken: orgMeetingSnap,
+          idempotencyKey: 'ext-cross-meeting-token',
+          dealNote: { summary: 'Cross-meeting token rejected', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
     const otherPartyPass2Bundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: otherDeal.id,
         sourceKind: 'meeting_published',
         sourceId: otherMeetingId,
+        sourceSnapshotToken: otherMeetingSnap,
         idempotencyKey: 'ext-pass2-other-party-mention',
         dealNote: { summary: 'Phối hợp với lan9313@khach.test về tiến độ', nextStep: null, dueOn: null },
         proposedTask: { title: 'Rà soát điều khoản chung', description: 'Không chứa thông tin riêng tư', dueOn: null },
@@ -1509,6 +1616,8 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     };
 
     // 1. Stage 1 already-applied MCP bundle (must stay applied) + 1 pending builtin bundle + 1 pending MCP bundle on th-sup-1.
+    const supAToken = await convSnapToken(o.orgId, engageActor, msgA.conversation_id);
+    const preRaceToken = await convSnapToken(o.orgId, engageActor, msgRace1.conversation_id);
     const appliedRes = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -1516,6 +1625,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: msgA.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: msgA.id,
+        sourceSnapshotToken: supAToken,
         idempotencyKey: 'sup-applied-stays',
         dealNote: { summary: 'Đã ghi nhận yêu cầu ban đầu 500 hộp', nextStep: null, dueOn: null },
       },
@@ -1581,6 +1691,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         conversationId: msgA.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: msgA.id,
+        sourceSnapshotToken: supAToken,
         idempotencyKey: 'sup-mcp-pending',
         proposedTask: { title: 'Gọi xác nhận đơn 500 hộp', description: null, dueOn: null },
       },
@@ -1785,7 +1896,24 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     expect(genRaceRes).toEqual({ outcome: 'skip_source_changed', created: false });
     expect((await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND deal_id = $2`, [o.orgId, dealRace.id]))[0]?.n).toBe(0);
 
-    // Explicit stale sourceOccurredAt on MCP stage rejects CONTENT_CHANGED (409), while current trigger timestamp (even with sourceId=conversationId) succeeds.
+    // Stale sourceSnapshotToken (from before msgRace2) AND explicit stale sourceOccurredAt reject CONTENT_CHANGED (409),
+    // while fresh sourceSnapshotToken + current trigger timestamp (even with sourceId=conversationId) succeeds.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealRace.id,
+          conversationId: msgRace1.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: msgRace1.id,
+          sourceSnapshotToken: preRaceToken,
+          idempotencyKey: 'sup-mcp-stale-snap-token',
+          dealNote: { summary: 'Stale preRaceToken proposal', nextStep: null, dueOn: null },
+        },
+        { actor: engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+    const postRaceToken = await convSnapToken(o.orgId, engageActor, msgRace1.conversation_id);
     await expect(
       rt.execute(
         'crm.mcp.dy_bundle_stage',
@@ -1795,6 +1923,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
           sourceKind: 'deal_inbound',
           sourceId: msgRace1.id,
           sourceOccurredAt: new Date(nowMs - 180_000).toISOString(),
+          sourceSnapshotToken: postRaceToken,
           idempotencyKey: 'sup-mcp-stale-occurred-at',
           dealNote: { summary: 'Stale 300 hộp proposal', nextStep: null, dueOn: null },
         },
@@ -1809,6 +1938,7 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
         sourceKind: 'deal_inbound',
         sourceId: msgRace1.conversation_id,
         sourceOccurredAt: new Date(nowMs - 30_000).toISOString(),
+        sourceSnapshotToken: postRaceToken,
         idempotencyKey: 'sup-mcp-current-conv-trigger',
         dealNote: { summary: 'Khách đã hủy báo giá 300 hộp', nextStep: null, dueOn: null },
       },

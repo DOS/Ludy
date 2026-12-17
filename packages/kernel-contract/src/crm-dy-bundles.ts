@@ -173,6 +173,9 @@ export const zMcpProposeBundleInput = z
     conversationId: zId.nullable().optional().describe('Optional linked customer conversation id.'),
     sourceKind: z.enum(DY_BUNDLE_SOURCE_KINDS).describe('Trigger event kind: meeting_published or deal_inbound.'),
     sourceId: zId.describe('Trigger source id (meetingId or conversation/message id).'),
+    sourceSnapshotToken: zPlainString(200).describe(
+      'Opaque snapshot token returned by ludy_conversation_context (for deal_inbound) or ludy_deal_context (for meeting_published); rejects with CONTENT_CHANGED if the source changed since reading.',
+    ),
     sourceOccurredAt: z.iso.datetime({ offset: true }).optional().describe('ISO timestamp when the trigger event occurred (defaults to server clock).'),
     idempotencyKey: zPlainString(160).describe('Stable client idempotency key per (org, bundle) so retries never stage duplicates.'),
     agent_run_ref: zPlainString(160).optional().describe('Optional opaque external run id for traceability (stored as tainted data).'),
@@ -188,6 +191,7 @@ export type McpProposeBundleInput = z.infer<typeof zMcpProposeBundleInput>;
 
 export const zMcpDealContextInput = z.strictObject({
   dealId: zId.describe('Sales deal id (from ludy_deals_list or wake event).'),
+  meetingId: zId.optional().describe('Optional org-visible published meeting id to populate `publishedMeetings` with its `sourceSnapshotToken` (returns `[]` when omitted).'),
 });
 export type McpDealContextInput = z.infer<typeof zMcpDealContextInput>;
 

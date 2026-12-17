@@ -8,9 +8,16 @@
 //   - crm.dy_bundle.dismiss    Human CRM editor dismisses a pending bundle.
 //   - crm.dy_bundle.queue_generate  R2 external marker queueing built-in AI bundle generation cleanly via outbox relay.
 //   - crm.dy_bundle.expire     System TTL sweep marking expired pending bundles.
-import { sql, type RawBuilder } from 'kysely';
+import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
+import {
+  computeInboundSourceVersion,
+  computeMcpSourceSnapshotToken,
+  loadMcpInboundSnapshot,
+  qualifyingInboundCustomerWhere,
+  snapshotTokensEqual,
+} from '@ludy/kernel';
 import {
   DEAL_UPDATE_ACTIVITY_KIND,
   DY_BUNDLE_DEBOUNCE_MINUTES,
@@ -44,7 +51,6 @@ import {
   type DyReplyDraftItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { computeInboundSourceVersion } from './dy-bundle-hash.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { closeNextSteps } from './next-steps.ts';
 
@@ -158,6 +164,7 @@ export interface StageDyBundleParams {
   sourceId: string;
   sourceOccurredAt: string;
   hasExplicitSourceOccurredAt?: boolean;
+  sourceSnapshotToken?: string;
   idempotencyKey: string | null;
   expectedSourceVersion?: string | null;
   contextMessageIds?: readonly string[];
@@ -444,28 +451,6 @@ async function fetchInboundContextMessages(
   return rows;
 }
 
-function qualifyingInboundCustomerWhere(opts?: {
-  historyCutoffSql?: RawBuilder<unknown>;
-  allowHistorySync?: boolean;
-}): RawBuilder<unknown> {
-  const historyClause = opts?.allowHistorySync
-    ? sql`TRUE`
-    : opts?.historyCutoffSql
-      ? sql`(NOT m.is_history_sync OR m.sent_at > ${opts.historyCutoffSql})`
-      : sql`NOT m.is_history_sync`;
-  return sql`
-    m.direction = 'in'
-    AND m.platform_removed_at IS NULL
-    AND m.hidden_at IS NULL
-    AND NOT m.from_bot
-    AND ${historyClause}
-    AND (
-      (m.kind = 'email' AND m.sender_verified IS TRUE)
-      OR (m.kind = 'direct' AND m.sender_verified IS NOT FALSE)
-    )
-  `;
-}
-
 async function latestActiveVerifiedInboundSeq(
   ctx: Pick<CommandContext, 'trx' | 'orgId'>,
   conversationId: string,
@@ -686,6 +671,9 @@ export async function stageDyBundleRow(
   }
 
   const parsedItems = zDyBundleItems.parse(params.items);
+  if (params.origin === 'mcp' && (!params.sourceSnapshotToken || params.sourceSnapshotToken.trim() === '')) {
+    throw new DomainError('VALIDATION_ERROR', 422, 'Thiếu mã kiểm tra ảnh chụp nguồn (sourceSnapshotToken)');
+  }
   let resolvedSourceVersion: string | null = null;
   let storedContextMessageIds: string[] = [];
 
@@ -747,14 +735,15 @@ export async function stageDyBundleRow(
           throw new DomainError('CONTENT_CHANGED', 409, 'Hội thoại vừa có tin nhắn mới từ khách hàng trước khi lưu gợi ý');
         }
       }
-      const { rows: latestMsgs } = await sql<{ id: string; body: string }>`
-        SELECT m.id, m.body
-        FROM ludy_kernel.conversation_message m
-        WHERE m.org_id = ${ctx.orgId}::uuid
-          AND m.conversation_id = ${effectiveConversationId}::uuid
-          AND ${qualifyingInboundCustomerWhere({ allowHistorySync: true })}
-        ORDER BY m.seq DESC
-        LIMIT 20`.execute(ctx.trx);
+      const inboundSnapshot = await loadMcpInboundSnapshot(ctx.trx, ctx.orgId, effectiveConversationId);
+      if (!params.sourceSnapshotToken || !snapshotTokensEqual(params.sourceSnapshotToken, inboundSnapshot.snapshotToken)) {
+        throw new DomainError(
+          'CONTENT_CHANGED',
+          409,
+          'Nội dung hội thoại đã thay đổi kể từ lúc đọc; vui lòng đọc lại ngữ cảnh hội thoại trước khi lưu gợi ý',
+        );
+      }
+      const latestMsgs = inboundSnapshot.messages;
       const snapshotById = new Map<string, { id: string; body: string }>();
       if (latestMsgs[0]) {
         snapshotById.set(latestMsgs[0].id, { id: latestMsgs[0].id, body: latestMsgs[0].body });
@@ -777,33 +766,57 @@ export async function stageDyBundleRow(
     if (!ctx.installed('meetings') || (ctx.appEnabled && !(await ctx.appEnabled('meetings')))) {
       throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
     }
+    const sourceMeetingId = params.sourceId.toLowerCase();
     try {
       // Acquire meetings.dy_bundle SHARED lock and re-verify visibility AFTER locking so concurrent
       // delete/shred/redact/clear serializes strictly with MCP INSERT (#9313).
       const live = await ctx.query<{ visibleIds: string[]; versionsById?: Record<string, string> }>('meetings.mcp.visible_ids', {
-        meetingIds: [params.sourceId],
+        meetingIds: [sourceMeetingId],
         lockShare: true,
       });
-      if (live.status !== 'ok' || !live.value.visibleIds.includes(params.sourceId)) {
+      if (live.status !== 'ok' || !live.value.visibleIds.includes(sourceMeetingId)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
       const prefetched = ctx.prefetchedQuery?.<{ visibleIds: string[]; versionsById?: Record<string, string> }>(
         'meetings.mcp.visible_ids',
-        { meetingIds: [params.sourceId] },
+        { meetingIds: [sourceMeetingId] },
       );
-      if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(params.sourceId))) {
+      if (prefetched && (prefetched.status !== 'ok' || !prefetched.value.visibleIds.includes(sourceMeetingId))) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
       const version =
-        live.value.versionsById?.[params.sourceId] ??
-        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[params.sourceId] : undefined) ??
+        live.value.versionsById?.[sourceMeetingId] ??
+        (prefetched?.status === 'ok' ? prefetched.value.versionsById?.[sourceMeetingId] : undefined) ??
         null;
       if (!version) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }
+      if (prefetched?.status === 'ok') {
+        const prefetchedVersion = prefetched.value.versionsById?.[sourceMeetingId];
+        if (prefetchedVersion && prefetchedVersion !== version) {
+          throw new DomainError(
+            'CONTENT_CHANGED',
+            409,
+            'Biên bản cuộc họp đã thay đổi hoặc được công bố lại; vui lòng đọc lại trước khi lưu gợi ý',
+          );
+        }
+      }
+      const expectedToken = computeMcpSourceSnapshotToken({
+        orgId: ctx.orgId,
+        sourceKind: 'meeting_published',
+        scopeId: sourceMeetingId,
+        canonicalVersion: version,
+      });
+      if (!params.sourceSnapshotToken || !snapshotTokensEqual(params.sourceSnapshotToken, expectedToken)) {
+        throw new DomainError(
+          'CONTENT_CHANGED',
+          409,
+          'Biên bản cuộc họp đã thay đổi hoặc bị chỉnh sửa kể từ lúc đọc; vui lòng đọc lại trước khi lưu gợi ý',
+        );
+      }
       resolvedSourceVersion = version;
     } catch (error) {
-      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') throw error;
+      if (error instanceof DomainError && (error.code === 'MEETING_NOT_FOUND' || error.code === 'CONTENT_CHANGED')) throw error;
       if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
         throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp chưa công bố hoặc không chia sẻ với công ty');
       }

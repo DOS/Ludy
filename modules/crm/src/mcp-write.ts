@@ -48,7 +48,7 @@ export const mcpDyBundleStage = defineCommand({
   mcp: { scope: SCOPE },
   mcpPrefetch: (input) =>
     input.sourceKind === 'meeting_published'
-      ? [{ query: 'meetings.mcp.visible_ids', input: { meetingIds: [input.sourceId] } }]
+      ? [{ query: 'meetings.mcp.visible_ids', input: { meetingIds: [input.sourceId.toLowerCase()] } }]
       : [],
   target: (input) => ({ type: 'crm.deal', id: input.dealId }),
   handler: async (ctx, input) => {
@@ -67,6 +67,7 @@ export const mcpDyBundleStage = defineCommand({
       sourceId: input.sourceId,
       sourceOccurredAt: input.sourceOccurredAt ?? ctx.now.toISOString(),
       hasExplicitSourceOccurredAt: input.sourceOccurredAt !== undefined,
+      sourceSnapshotToken: input.sourceSnapshotToken,
       idempotencyKey: `mcp:${grantId}:${input.idempotencyKey}`,
       origin: 'mcp',
       coworker: 'sales',

@@ -900,6 +900,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
 
       const dealCtx = await runtime.query<Record<string, unknown>>('crm.mcp.deal_context', { dealId: dealA }, { actor: engageActor, orgId: orgA });
       expect(dealCtx.tainted).toBe(true);
+      expect(Array.isArray(dealCtx.publishedMeetings)).toBe(true);
       const dealText = JSON.stringify(dealCtx);
       expect(dealText).not.toContain('\\u0007');
       expect(dealText).not.toContain('\\r');
@@ -910,6 +911,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
 
       const convCtx = await runtime.query<Record<string, unknown>>('kernel.mcp.conversation_context', { conversationId: convA }, { actor: engageActor, orgId: orgA });
       expect(convCtx.tainted).toBe(true);
+      expect(typeof convCtx.sourceSnapshotToken).toBe('string');
+      expect(String(convCtx.sourceSnapshotToken)).toMatch(/^dy_snap_v1:[0-9a-f]{64}$/);
       const convText = JSON.stringify(convCtx);
       expect(convText).not.toContain(secretNote);
       expect(convText).not.toContain(secretDraft);

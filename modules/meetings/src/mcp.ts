@@ -19,7 +19,7 @@ import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
-import { filterOrgPublishedMeetingIds, readPublishedMeetingVersions } from './dy-bundle-source.ts';
+import { filterOrgPublishedMeetingIds, readPublishedMeetingSnapshots } from './dy-bundle-source.ts';
 import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 
@@ -447,7 +447,14 @@ export const mcpMeetingVisibleIds = defineQuery({
   input: zMcpMeetingVisibleIdsInput,
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx, input): Promise<{ visibleIds: string[]; versionsById: Record<string, string> }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    visibleIds: string[];
+    versionsById: Record<string, string>;
+    meetingSnapshots: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }>;
+  }> => {
     requireCompanyGrant(ctx);
     let visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
     if (input.lockShare === true && visibleIds.length > 0) {
@@ -460,8 +467,23 @@ export const mcpMeetingVisibleIds = defineQuery({
         visibleIds = await filterOrgPublishedMeetingIds(ctx.trx, ctx.orgId, input.meetingIds);
       }
     }
-    const versions = await readPublishedMeetingVersions(ctx.trx, ctx.orgId, visibleIds);
-    return { visibleIds, versionsById: Object.fromEntries(versions) };
+    const snapshots = await readPublishedMeetingSnapshots(ctx.trx, ctx.orgId, visibleIds);
+    const versionsById: Record<string, string> = {};
+    const meetingSnapshots: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }> = [];
+    for (const id of visibleIds) {
+      const snap = snapshots.get(id);
+      if (!snap) continue;
+      versionsById[id] = snap.minutesVersion;
+      if (meetingSnapshots.length < 5) {
+        meetingSnapshots.push({
+          id: snap.id,
+          title: plainLine(snap.title, TITLE_MAX),
+          publishedAt: snap.publishedAt,
+          minutesVersion: snap.minutesVersion,
+        });
+      }
+    }
+    return { visibleIds, versionsById, meetingSnapshots };
   },
 });
 

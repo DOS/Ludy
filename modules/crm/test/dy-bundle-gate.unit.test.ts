@@ -67,6 +67,7 @@ describe('crm dy-bundle deterministic gate (#9313)', () => {
     ).toBe(true);
 
     const id = '00000000-0000-4000-8000-000000000010';
+    const snapToken = `dy_snap_v1:${'a'.repeat(64)}`;
     expect(
       zDyBundleApproveInput.safeParse({
         bundleId: id,
@@ -83,6 +84,7 @@ describe('crm dy-bundle deterministic gate (#9313)', () => {
         dealId: id,
         sourceKind: 'meeting_published',
         sourceId: id,
+        sourceSnapshotToken: snapToken,
         idempotencyKey: 'agent-run-1',
         agent_run_ref: 'run_abc_123',
         wake_event_id: 'wake_evt_456',
@@ -94,6 +96,26 @@ describe('crm dy-bundle deterministic gate (#9313)', () => {
         dealId: id,
         sourceKind: 'meeting_published',
         sourceId: id,
+        sourceSnapshotToken: '   ',
+        idempotencyKey: 'agent-run-1',
+        proposedTask: { title: 'Whitespace snapshot token must fail', description: null, dueOn: null },
+      }).success,
+    ).toBe(false);
+    expect(
+      zMcpProposeBundleInput.safeParse({
+        dealId: id,
+        sourceKind: 'meeting_published',
+        sourceId: id,
+        idempotencyKey: 'agent-run-1',
+        proposedTask: { title: 'Missing snapshot token must fail', description: null, dueOn: null },
+      }).success,
+    ).toBe(false);
+    expect(
+      zMcpProposeBundleInput.safeParse({
+        dealId: id,
+        sourceKind: 'meeting_published',
+        sourceId: id,
+        sourceSnapshotToken: snapToken,
         idempotencyKey: 'agent-run-1',
       }).success,
     ).toBe(false);

@@ -21,9 +21,11 @@ import { vnDay } from './retention.ts';
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const cut = (value: string, max: number): string => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
 
-/** Canonical digest of a meeting's currently published result + unflagged action item titles (invariant across action accept/dismiss). */
+/** Canonical digest of a meeting's header + published result + unflagged action item titles (invariant across action accept/dismiss). */
 export function computeMeetingMinutesVersion(params: {
   meetingId: string;
+  meetingTitle: string;
+  meetingUpdatedAt: string;
   resultId: string;
   resultUpdatedAt: string;
   publishedActionItems: ReadonlyArray<{ id: string; title: string }>;
@@ -36,6 +38,8 @@ export function computeMeetingMinutesVersion(params: {
     .update(
       JSON.stringify({
         meetingId: params.meetingId,
+        meetingTitle: cut(params.meetingTitle, 200),
+        meetingUpdatedAt: params.meetingUpdatedAt,
         resultId: params.resultId,
         resultUpdatedAt: params.resultUpdatedAt,
         items,
@@ -120,8 +124,11 @@ export const dyBundleMeetingSourceQuery = defineQuery({
     const title = cut(row.title, 160);
     const heldOn = vnDay(heldDate);
     const summary = cut(row.summary, 600);
+    const stampObj = row.snapshotStamp && typeof row.snapshotStamp === 'object' ? (row.snapshotStamp as { meetingUpdatedAt?: unknown }) : null;
     const minutesVersion = computeMeetingMinutesVersion({
       meetingId: row.meetingId,
+      meetingTitle: typeof row.title === 'string' ? row.title : '',
+      meetingUpdatedAt: typeof stampObj?.meetingUpdatedAt === 'string' ? stampObj.meetingUpdatedAt : '',
       resultId: typeof row.resultId === 'string' ? row.resultId : '',
       resultUpdatedAt: typeof row.resultUpdatedAt === 'string' ? row.resultUpdatedAt : '',
       publishedActionItems,
@@ -156,51 +163,74 @@ export const dyBundleMeetingSourceQuery = defineQuery({
   },
 });
 
-/** Reads canonical published minutes versions for a batch of visible meetings under caller RLS (#9313). */
-export async function readPublishedMeetingVersions(
+export interface PublishedMeetingSnapshot {
+  id: string;
+  title: string;
+  publishedAt: string;
+  minutesVersion: string;
+}
+
+function parseActionPairs(raw: unknown): Array<{ id: string; title: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
+    .map(([id, itemTitle]) => ({ id, title: itemTitle }));
+}
+
+/** Reads atomic published minutes snapshots (title, publishedAt, minutesVersion) for visible meetings (#9313). */
+export async function readPublishedMeetingSnapshots(
   trx: QueryContext['trx'],
   orgId: string,
   meetingIds: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, PublishedMeetingSnapshot>> {
   const uniqueIds = [...new Set(meetingIds)].sort();
   if (uniqueIds.length === 0) return new Map();
-  const [resRows, itemRows] = await Promise.all([
-    sql<{ meeting_id: string; result_id: string; result_updated_at: string }>`
-      SELECT r.meeting_id,
-             r.id AS result_id,
-             pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at
-      FROM ludy_meetings.meeting_result r
-      WHERE r.org_id = ${orgId}::uuid
-        AND r.meeting_id = ANY(${uniqueIds}::uuid[])
-        AND r.stage = 'published'`.execute(trx),
-    sql<{ meeting_id: string; id: string; title: string }>`
-      SELECT a.meeting_id, a.id, a.title
-      FROM ludy_meetings.action_item a
-      WHERE a.org_id = ${orgId}::uuid
-        AND a.meeting_id = ANY(${uniqueIds}::uuid[])
-        AND a.stage = 'published'
-        AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
-      ORDER BY a.meeting_id, a.id`.execute(trx),
-  ]);
-  const itemsByMeeting = new Map<string, Array<{ id: string; title: string }>>();
-  for (const item of itemRows.rows) {
-    const existing = itemsByMeeting.get(item.meeting_id);
-    if (existing) existing.push({ id: item.id, title: item.title });
-    else itemsByMeeting.set(item.meeting_id, [{ id: item.id, title: item.title }]);
+  const { rows } = await sql<{
+    meeting_id: string;
+    meeting_title: string;
+    meeting_updated_at: string;
+    result_id: string;
+    result_updated_at: string;
+    published_at: Date;
+    action_items: unknown;
+  }>`
+    SELECT m.id AS meeting_id,
+           m.title AS meeting_title,
+           pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
+           r.id AS result_id,
+           pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+           r.updated_at AS published_at,
+           COALESCE((
+             SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+             FROM ludy_meetings.action_item a
+             WHERE a.org_id = m.org_id
+               AND a.meeting_id = m.id
+               AND a.stage = 'published'
+               AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+           ), '[]'::jsonb) AS action_items
+    FROM ludy_meetings.meeting m
+    JOIN ludy_meetings.meeting_result r
+      ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
+    WHERE m.org_id = ${orgId}::uuid
+      AND m.id = ANY(${uniqueIds}::uuid[])`.execute(trx);
+  const snapshots = new Map<string, PublishedMeetingSnapshot>();
+  for (const r of rows) {
+    const minutesVersion = computeMeetingMinutesVersion({
+      meetingId: r.meeting_id,
+      meetingTitle: r.meeting_title,
+      meetingUpdatedAt: r.meeting_updated_at,
+      resultId: r.result_id,
+      resultUpdatedAt: r.result_updated_at,
+      publishedActionItems: parseActionPairs(r.action_items),
+    });
+    snapshots.set(r.meeting_id, {
+      id: r.meeting_id,
+      title: r.meeting_title,
+      publishedAt: new Date(r.published_at).toISOString(),
+      minutesVersion,
+    });
   }
-  const versions = new Map<string, string>();
-  for (const r of resRows.rows) {
-    versions.set(
-      r.meeting_id,
-      computeMeetingMinutesVersion({
-        meetingId: r.meeting_id,
-        resultId: r.result_id,
-        resultUpdatedAt: r.result_updated_at,
-        publishedActionItems: itemsByMeeting.get(r.meeting_id) ?? [],
-      }),
-    );
-  }
-  return versions;
+  return snapshots;
 }
 
 /**
@@ -244,11 +274,29 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       }
     }
 
-    const { rows } = await sql<{ meeting_id: string; visibility: string; result_id: string; result_updated_at: string }>`
+    const { rows } = await sql<{
+      meeting_id: string;
+      meeting_title: string;
+      meeting_updated_at: string;
+      visibility: string;
+      result_id: string;
+      result_updated_at: string;
+      action_items: unknown;
+    }>`
       SELECT m.id AS meeting_id,
+             m.title AS meeting_title,
+             pg_catalog.jsonb_build_object('v', m.updated_at) ->> 'v' AS meeting_updated_at,
              m.visibility,
              r.id AS result_id,
-             pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at
+             pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+             COALESCE((
+               SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id)
+               FROM ludy_meetings.action_item a
+               WHERE a.org_id = m.org_id
+                 AND a.meeting_id = m.id
+                 AND a.stage = 'published'
+                 AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
+             ), '[]'::jsonb) AS action_items
       FROM ludy_meetings.meeting m
       JOIN ludy_meetings.meeting_result r
         ON r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published'
@@ -258,32 +306,17 @@ export const dyBundleMeetingsVisibleForUserQuery = defineQuery({
       ORDER BY m.id`.execute(ctx.trx);
 
     const visibilityByMeeting = new Map(rows.map((r) => [r.meeting_id, r.visibility]));
-    const visibleMeetingIds = rows.map((r) => r.meeting_id);
-    const itemsByMeeting = new Map<string, Array<{ id: string; title: string }>>();
-    if (visibleMeetingIds.length > 0) {
-      const itemRows = await sql<{ meeting_id: string; id: string; title: string }>`
-        SELECT a.meeting_id, a.id, a.title
-        FROM ludy_meetings.action_item a
-        WHERE a.org_id = ${ctx.orgId}::uuid
-          AND a.meeting_id = ANY(${visibleMeetingIds}::uuid[])
-          AND a.stage = 'published'
-          AND NOT pg_catalog.jsonb_exists(a.flags, 'contact_in_title')
-        ORDER BY a.meeting_id, a.id`.execute(ctx.trx);
-      for (const item of itemRows.rows) {
-        const list = itemsByMeeting.get(item.meeting_id);
-        if (list) list.push({ id: item.id, title: item.title });
-        else itemsByMeeting.set(item.meeting_id, [{ id: item.id, title: item.title }]);
-      }
-    }
     const versionByMeeting = new Map<string, string>();
     for (const r of rows) {
       versionByMeeting.set(
         r.meeting_id,
         computeMeetingMinutesVersion({
           meetingId: r.meeting_id,
+          meetingTitle: r.meeting_title,
+          meetingUpdatedAt: r.meeting_updated_at,
           resultId: r.result_id,
           resultUpdatedAt: r.result_updated_at,
-          publishedActionItems: itemsByMeeting.get(r.meeting_id) ?? [],
+          publishedActionItems: parseActionPairs(r.action_items),
         }),
       );
     }

@@ -1617,7 +1617,7 @@
         "conversationId"
       ],
       "inputSchemaSha256": "d058cbd2fa0062349a82e4696f6cfda634805387c48b554edf3155a874b8d111",
-      "outputSchemaSha256": "26d750732adc645ecc620549002fa6603f85ee6bcf2767220c6ce841cf074f9b"
+      "outputSchemaSha256": "51e6a67ff6fb2cebaff37187fb0836b958198b7ee6bb2b44de016538adbed4c0"
     },
     {
       "name": "ludy_conversation_follow_up",
@@ -1885,13 +1885,14 @@
         "openWorldHint": false
       },
       "inputProperties": [
-        "dealId"
+        "dealId",
+        "meetingId"
       ],
       "required": [
         "dealId"
       ],
-      "inputSchemaSha256": "9f45d56ea61f2cbf3787e075d4a5502f15ff038edf82d204168851b020bdc18f",
-      "outputSchemaSha256": "5995dbb1c1eac9d88104e4fb2816c1b945dc2be206581dcf357fe96922b0f826"
+      "inputSchemaSha256": "753253c4f9c46799396ccfb758719fc40415c93c6a7db545a0329d90eee40abd",
+      "outputSchemaSha256": "6e9ea62f8ee354374dad3663f685dd0a7137d2cb8e5cd46b30046842f83d870f"
     },
     {
       "name": "ludy_deal_create",
@@ -2965,15 +2966,17 @@
         "sourceId",
         "sourceKind",
         "sourceOccurredAt",
+        "sourceSnapshotToken",
         "wake_event_id"
       ],
       "required": [
         "dealId",
         "idempotencyKey",
         "sourceId",
-        "sourceKind"
+        "sourceKind",
+        "sourceSnapshotToken"
       ],
-      "inputSchemaSha256": "726aa8b6c678f025f8006e8256286232c1b298de9376f0bd0e4a82e190dca5ac",
+      "inputSchemaSha256": "dcce581bb2fe6a622f221fd2d98fcc931fe5903cab94f0eaa972a971794ff231",
       "outputSchemaSha256": "2547706595bb6fb7f96d35df0b9663c401deb26097942e02087e205297f3dcc4"
     },
     {

@@ -333,7 +333,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'crm',
       scope: ENGAGE,
       title: 'Stage a pending Dy action bundle on an open deal',
-      description: `Stages ONE pending Dy Action Bundle (dealNote, replyDraft, and/or proposedTask) linked to an open sales deal for explicit human 1-click approval in Ludy. Requires a client \`idempotencyKey\` so retries never create duplicate cards; optional opaque \`agent_run_ref\` and \`wake_event_id\` are stored strictly as tainted provenance. NEVER writes CRM notes/tasks directly and NEVER sends customer messages or emails until a human explicitly approves the bundle in Ludy. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Stages ONE pending Dy Action Bundle (dealNote, replyDraft, and/or proposedTask) linked to an open sales deal for explicit human 1-click approval in Ludy. Requires \`sourceSnapshotToken\` from \`ludy_conversation_context\` (for \`deal_inbound\`) or \`ludy_deal_context\` with \`meetingId\` (for \`meeting_published\`) so staging fails closed with CONTENT_CHANGED if the source was edited, removed, or republished since reading. Requires a client \`idempotencyKey\` so retries never create duplicate cards; optional opaque \`agent_run_ref\` and \`wake_event_id\` are stored strictly as tainted provenance. NEVER writes CRM notes/tasks directly and NEVER sends customer messages or emails until a human explicitly approves the bundle in Ludy. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDyBundleStage,
       outputSchema: {
         type: 'object',

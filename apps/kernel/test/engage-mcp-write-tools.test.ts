@@ -382,6 +382,7 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
   const dealId = '00000000-0000-4000-8000-000000000021';
   const sourceId = '00000000-0000-4000-8000-000000000022';
   const convId = '00000000-0000-4000-8000-000000000023';
+  const snapToken = `dy_snap_v1:${'a'.repeat(64)}`;
 
   it('exposes ludy_propose_bundle strictly under ludy.engage.write and projects ids, status, and created only', async () => {
     const stageCalls: Array<[string, unknown]> = [];
@@ -396,13 +397,24 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
     expect(tool?.module).toBe('crm');
     expect(tool?.writeScope).toBe('ludy.engage.write');
     expect(tool?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-    expect(tool?.argsSchema.safeParse({ dealId, sourceKind: 'meeting_published', sourceId, idempotencyKey: 'k1' }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ dealId, sourceKind: 'meeting_published', sourceId, sourceSnapshotToken: snapToken, idempotencyKey: 'k1' }).success).toBe(false);
     expect(
       tool?.argsSchema.safeParse({
         dealId,
         conversationId: convId,
         sourceKind: 'deal_inbound',
         sourceId,
+        idempotencyKey: 'msg-no-token',
+        replyDraft: { subject: 'Re: Bao gia', body: 'Em gui anh chi chi tiet', conversationId: convId },
+      }).success,
+    ).toBe(false);
+    expect(
+      tool?.argsSchema.safeParse({
+        dealId,
+        conversationId: convId,
+        sourceKind: 'deal_inbound',
+        sourceId,
+        sourceSnapshotToken: snapToken,
         idempotencyKey: 'msg-1',
         agent_run_ref: 'run-1',
         wake_event_id: 'wake-1',
@@ -414,6 +426,7 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
       conversationId: convId,
       sourceKind: 'deal_inbound',
       sourceId,
+      sourceSnapshotToken: snapToken,
       idempotencyKey: 'msg-1',
       replyDraft: { subject: 'Re: Bao gia', body: 'Em gui anh chi chi tiet', conversationId: convId },
     });
@@ -435,8 +448,9 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
     expect(dealTool?.writeScope).toBe('ludy.engage.write');
     expect(dealTool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(dealTool?.argsSchema.safeParse({ dealId }).success).toBe(true);
+    expect(dealTool?.argsSchema.safeParse({ dealId, meetingId: sourceId }).success).toBe(true);
     expect(dealTool?.argsSchema.safeParse({ dealId, smuggled: 1 }).success).toBe(false);
-    expect(dealTool?.rows({ quotes: [{ id: '1' }], openNextSteps: [], recentBundles: [{ id: '2' }], conversations: [] })).toBe(3);
+    expect(dealTool?.rows({ quotes: [{ id: '1' }], openNextSteps: [], recentBundles: [{ id: '2' }], conversations: [], publishedMeetings: [{ id: 'm1' }] })).toBe(4);
 
     const convTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_conversation_context');
     expect(convTool?.module).toBeUndefined();

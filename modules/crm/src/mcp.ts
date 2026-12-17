@@ -27,7 +27,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
-import { resolvePartyZnsConsents } from '@ludy/kernel';
+import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, requireMcpGrant, type QueryContext } from '@ludy/kernel-runtime';
@@ -915,12 +915,19 @@ export interface McpDealContext {
     lastMessageAt: string | null;
     lastInboundAt: string | null;
   }>;
+  publishedMeetings: Array<{
+    id: string;
+    title: string;
+    publishedAt: string;
+    sourceSnapshotToken: string;
+  }>;
   tainted: true;
 }
 
 /**
  * `ludy_deal_context`: composite company-grant read returning one deal, canonical contact summary, recent quotes,
- * open next steps, recent pre-staged Dy action bundles, and recent party conversations in a single MCP call (#9313).
+ * open next steps, recent pre-staged Dy action bundles, recent party conversations, and visible published
+ * meetings (each with its `sourceSnapshotToken`) in a single MCP call (#9313).
  * Gated strictly to company grants holding `ludy.engage.write` (`GRANTORS`). All text is scrubbed via plainLine and marked `tainted: true`.
  */
 export const mcpDealContext = defineQuery({
@@ -933,8 +940,9 @@ export const mcpDealContext = defineQuery({
     const row = await dealBase(ctx).select('d.source_conversation_id').where('d.id', '=', input.dealId).executeTakeFirst();
     if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
     const deal = dealOf(row);
+    const meetingsOn = ctx.installed('meetings') && (ctx.appEnabled ? await ctx.appEnabled('meetings') : true);
 
-    const [partyRes, quotesRes, stepsRes, bundlesRes, convsRes] = await Promise.all([
+    const [partyRes, quotesRes, stepsRes, bundlesRes, convsRes, meetingsRes] = await Promise.all([
       sql<{
         id: string;
         kind: string;
@@ -1028,6 +1036,20 @@ export const mcpDealContext = defineQuery({
           )
         ORDER BY coalesce(c.last_message_at, c.created_at) DESC, c.id DESC
         LIMIT 5`.execute(ctx.trx),
+      input.meetingId && meetingsOn
+        ? ctx
+            .query<{
+              meetingSnapshots?: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }>;
+            }>('meetings.mcp.visible_ids', {
+              meetingIds: [input.meetingId],
+            })
+            .catch((error: unknown) => {
+              if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+                return { status: 'recovered' as const };
+              }
+              throw error;
+            })
+        : Promise.resolve({ status: 'recovered' as const }),
     ]);
 
     const partyRow = partyRes.rows[0];
@@ -1079,6 +1101,20 @@ export const mcpDealContext = defineQuery({
         lastMessageAt: c.last_message_at ? iso(c.last_message_at) : null,
         lastInboundAt: c.last_inbound_at ? iso(c.last_inbound_at) : null,
       })),
+      publishedMeetings:
+        meetingsRes.status === 'ok'
+          ? (meetingsRes.value.meetingSnapshots ?? []).map((m) => ({
+              id: m.id,
+              title: plainLine(m.title, TEXT_MAX),
+              publishedAt: m.publishedAt,
+              sourceSnapshotToken: computeMcpSourceSnapshotToken({
+                orgId: ctx.orgId,
+                sourceKind: 'meeting_published',
+                scopeId: m.id,
+                canonicalVersion: m.minutesVersion,
+              }),
+            }))
+          : [],
       tainted: true,
     };
   },

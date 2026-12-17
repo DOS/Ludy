@@ -15,7 +15,7 @@ import {
   type DyBundleSourceKind,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { computeInboundSourceVersion } from './dy-bundle-hash.ts';
+import { computeInboundSourceVersion } from '@ludy/kernel';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 
 const DY_GATE_MESSAGES_MAX = 5;

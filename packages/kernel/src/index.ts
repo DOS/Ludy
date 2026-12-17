@@ -58,6 +58,13 @@ export * from './numbering.ts';
 export * from './manifest.ts';
 export { zMcpPartiesInput } from './mcp.ts';
 export { zMcpConversationsInput, zMcpConversationInput, type McpConversationContext } from './mcp-conversations.ts';
+export {
+  computeInboundSourceVersion,
+  computeMcpSourceSnapshotToken,
+  loadMcpInboundSnapshot,
+  qualifyingInboundCustomerWhere,
+  snapshotTokensEqual,
+} from './dy-bundle-snapshot.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
 export type { McpMyTasks } from './mcp-my-tasks.ts';

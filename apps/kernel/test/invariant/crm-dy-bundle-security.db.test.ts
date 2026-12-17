@@ -118,6 +118,23 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
   const rows = <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) =>
     withAdmin(async (c) => (await c.query<T>(text, params)).rows);
 
+  const convSnapToken = async (orgId: string, actor: UserActor, conversationId: string): Promise<string> => {
+    const res = await rt.query<{ sourceSnapshotToken: string }>(
+      'kernel.mcp.conversation_context',
+      { conversationId },
+      { actor, orgId },
+    );
+    return res.sourceSnapshotToken;
+  };
+  const meetingSnapToken = async (orgId: string, actor: UserActor, dealId: string, meetingId: string): Promise<string> => {
+    const res = await rt.query<{ publishedMeetings: Array<{ id: string; sourceSnapshotToken: string }> }>(
+      'crm.mcp.deal_context',
+      { dealId, meetingId },
+      { actor, orgId },
+    );
+    return res.publishedMeetings.find((m) => m.id === meetingId)?.sourceSnapshotToken ?? `dy_snap_v1:${'0'.repeat(64)}`;
+  };
+
   async function inUserSql<T>(userId: string, orgId: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = createDbClient({ connectionString: appUrl }, dbIds);
     await client.connect();
@@ -297,6 +314,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: convVisible,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: await convSnapToken(o.orgId, o.engageActor, convVisible),
         idempotencyKey: 'inv-vis-bundle',
         agent_run_ref: 'run-inv-1',
         wake_event_id: 'wake-inv-1',
@@ -312,6 +330,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: convHidden,
         sourceKind: 'deal_inbound',
         sourceId: randomUUID(),
+        sourceSnapshotToken: await convSnapToken(o.orgId, o.engageActor, convHidden),
         idempotencyKey: 'inv-hid-bundle',
         proposedTask: { title: 'SECRET_HIDDEN_DIRECT_9313', description: 'SECRET_HIDDEN_DESC_9313', dueOn: null },
       },
@@ -347,6 +366,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: orgMeetingId,
+        sourceSnapshotToken: await meetingSnapToken(o.orgId, o.engageActor, deal.id, orgMeetingId),
         idempotencyKey: 'inv-org-meeting',
         dealNote: { summary: 'Ghi chú họp công ty công khai', nextStep: 'Gửi đề xuất', dueOn: null },
         proposedTask: { title: 'Chuẩn bị tài liệu họp công khai', description: 'Nội dung công khai', dueOn: null },
@@ -488,12 +508,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: mShred, summary: 'SECRET_MSHRED_CANARY_9313', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mShred, confirmed: true });
 
+    const mDelSnapToken = await meetingSnapToken(o.orgId, o.engageActor, deal.id, mDel);
     const delPending = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: mDel,
+        sourceSnapshotToken: mDelSnapToken,
         idempotencyKey: 'inv-mdel-pending',
         dealNote: { summary: 'SECRET_MDEL_PENDING hoa-meet@khach.test', nextStep: 'Bước bí mật', dueOn: null },
         proposedTask: { title: 'Task từ cuộc họp sẽ xóa', description: 'Chi tiết SECRET_MDEL', dueOn: null },
@@ -506,6 +528,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: mDel,
+        sourceSnapshotToken: mDelSnapToken,
         idempotencyKey: 'inv-mdel-applied',
         dealNote: { summary: 'SECRET_MDEL_APPLIED hoa-meet@khach.test', nextStep: 'Bước đã duyệt từ họp', dueOn: null },
         proposedTask: { title: 'Task họp không mô tả sẽ xóa', description: null, dueOn: null },
@@ -522,6 +545,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: mDel,
+        sourceSnapshotToken: mDelSnapToken,
         idempotencyKey: 'inv-mdel-edited-task',
         proposedTask: { title: 'Tiêu đề gốc trước khi sửa tay', description: null, dueOn: null },
       },
@@ -542,6 +566,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: deal.id,
         sourceKind: 'meeting_published',
         sourceId: mShred,
+        sourceSnapshotToken: await meetingSnapToken(o.orgId, o.engageActor, deal.id, mShred),
         idempotencyKey: 'inv-mshred-pending',
         dealNote: { summary: 'SECRET_MSHRED_PENDING 0912345678', nextStep: null, dueOn: null },
       },
@@ -636,12 +661,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     );
     expect(preRedactSource?.sourceVersion).toBeTruthy();
 
+    const preRedactToken = await meetingSnapToken(o.orgId, o.engageActor, dealRedact.id, mRedact);
     const approvedRedactBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealRedact.id,
         sourceKind: 'meeting_published',
         sourceId: mRedact,
+        sourceSnapshotToken: preRedactToken,
         idempotencyKey: 'inv-redact-approved-task',
         proposedTask: { title: 'Gọi 0987 654 321 chốt đơn', description: null, dueOn: null },
       },
@@ -676,6 +703,21 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         version: c.version,
       })),
     });
+
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealRedact.id,
+          sourceKind: 'meeting_published',
+          sourceId: mRedact,
+          sourceSnapshotToken: preRedactToken,
+          idempotencyKey: 'inv-redact-stale-mcp-token',
+          dealNote: { summary: '0987 654 321 text after redact', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
 
     const dealGenRace = await o.deal(partyId, 'Deal Gen Race Clean');
     const mRedactRace = randomUUID();
@@ -814,12 +856,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(roVis.visibleKeys).toEqual([`${mLockRace}:${dealGenRace.id}`]);
 
     // Non-recorder o.member successfully approves an org-visible meeting_published bundle (proving lockShare does not trip UPDATE RLS).
+    const mLockRaceToken = await meetingSnapToken(o.orgId, o.engageActor, dealGenRace.id, mLockRace);
     const memberApproveBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealGenRace.id,
         sourceKind: 'meeting_published',
         sourceId: mLockRace,
+        sourceSnapshotToken: mLockRaceToken,
         idempotencyKey: 'inv-non-recorder-org-approve',
         proposedTask: { title: 'Việc cho thành viên không ghi âm duyệt', description: 'Chi tiết công khai', dueOn: null },
       },
@@ -837,6 +881,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: dealGenRace.id,
         sourceKind: 'meeting_published',
         sourceId: mLockRace,
+        sourceSnapshotToken: mLockRaceToken,
         idempotencyKey: 'inv-lock-share-approve-race',
         proposedTask: { title: 'Gửi xác nhận hợp đồng race-9313', description: null, dueOn: null },
       },
@@ -914,12 +959,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: mOtherErase, summary: 'Trao đổi nội bộ tiếp theo', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mOtherErase, confirmed: true });
 
+    const mEraseLockToken = await meetingSnapToken(o.orgId, o.engageActor, dealEraseLock.id, mEraseLock);
     const eraseTaskBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealEraseLock.id,
         sourceKind: 'meeting_published',
         sourceId: mEraseLock,
+        sourceSnapshotToken: mEraseLockToken,
         idempotencyKey: 'inv-erase-lock-task-bundle',
         proposedTask: { title: 'Gọi an-lock@khach.test gửi báo giá', description: null, dueOn: null },
       },
@@ -935,6 +982,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: dealEraseLock.id,
         sourceKind: 'meeting_published',
         sourceId: mEraseLock,
+        sourceSnapshotToken: mEraseLockToken,
         idempotencyKey: 'inv-erase-lock-pending-bundle',
         dealNote: { summary: 'Pending cần giữ đồng bộ khóa', nextStep: null, dueOn: null },
       },
@@ -946,6 +994,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: otherEraseDeal.id,
         sourceKind: 'meeting_published',
         sourceId: mOtherErase,
+        sourceSnapshotToken: await meetingSnapToken(o.orgId, o.engageActor, otherEraseDeal.id, mOtherErase),
         idempotencyKey: 'inv-erase-lock-pass2-bundle',
         dealNote: { summary: 'Trao đổi cùng an-lock@khach.test về tiến độ', nextStep: null, dueOn: null },
       },
@@ -1031,6 +1080,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       [o.orgId, partyId, emailRow.conversation_id],
     );
 
+    const emailSnapV1 = await convSnapToken(o.orgId, o.engageActor, emailRow.conversation_id);
     const stagedPending = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -1038,6 +1088,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: emailRow.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: emailRow.id,
+        sourceSnapshotToken: emailSnapV1,
         idempotencyKey: 'inv-msg-rem-pending',
         dealNote: { summary: 'SECRET_REMOVED_BODY_9313 tóm tắt', nextStep: 'Gọi lại', dueOn: null },
         replyDraft: { subject: 'Re', body: 'SECRET_REMOVED_BODY_9313 reply', conversationId: emailRow.conversation_id },
@@ -1051,6 +1102,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: emailRow.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: emailRow.id,
+        sourceSnapshotToken: emailSnapV1,
         idempotencyKey: 'inv-msg-rem-applied',
         dealNote: { summary: 'SECRET_REMOVED_BODY_9313 applied', nextStep: null, dueOn: null },
       },
@@ -1115,12 +1167,28 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           conversationId: emailRow.conversation_id,
           sourceKind: 'deal_inbound',
           sourceId: emailRow.id,
+          sourceSnapshotToken: emailSnapV1,
           idempotencyKey: 'inv-msg-rem-late-mcp',
           dealNote: { summary: 'Late MCP text', nextStep: null, dueOn: null },
         },
         { actor: o.engageActor, orgId: o.orgId },
       ),
     ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealEmail.id,
+          conversationId: emailRow.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: emailRow.conversation_id,
+          sourceSnapshotToken: emailSnapV1,
+          idempotencyKey: 'inv-msg-rem-late-mcp-conv',
+          dealNote: { summary: 'Removed text staged with conv sourceId', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
 
     // TikTok Shop partial 90-day message purge removes msgOld while leaving thread + msgFresh intact and scrubs msgOld's bundle.
     const ttConn = randomUUID();
@@ -1157,6 +1225,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: ttConv,
         sourceKind: 'deal_inbound',
         sourceId: ttMsgOld,
+        sourceSnapshotToken: await convSnapToken(o.orgId, o.engageActor, ttConv),
         idempotencyKey: 'inv-tt-old-bundle',
         dealNote: { summary: 'SECRET_TIKTOK_OLD_9313 summary', nextStep: null, dueOn: null },
         replyDraft: { subject: null, body: 'SECRET_TIKTOK_OLD_9313 reply', conversationId: ttConv },
@@ -1311,6 +1380,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           conversationId: directConv,
           sourceKind: 'deal_inbound',
           sourceId: directMsg,
+          sourceSnapshotToken: await convSnapToken(o.orgId, o.engageActor, directConv),
           idempotencyKey: 'inv-spam-stage-refuse',
           dealNote: { summary: 'Spam thread should fail', nextStep: null, dueOn: null },
         },
@@ -1402,6 +1472,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     const dealEdit = await o.deal(partyId, 'Deal Edit Race', m1.conversation_id);
 
     // Stage 1 applied bundle (must survive edit), 1 pending builtin anchored at m2 with context [m1, m2], and 1 pending MCP bundle.
+    const m1ConvPreEditToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
     const appliedInbound = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
@@ -1409,6 +1480,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: m1.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: m1.id,
+        sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-applied-m1',
         dealNote: { summary: 'Đã chốt ghi chú hợp lệ', nextStep: null, dueOn: null },
       },
@@ -1438,6 +1510,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         conversationId: m1.conversation_id,
         sourceKind: 'deal_inbound',
         sourceId: m1.conversation_id,
+        sourceSnapshotToken: m1ConvPreEditToken,
         idempotencyKey: 'inv-edit-mcp-pending',
         replyDraft: { subject: 'Re', body: 'OLD_M1_PRICE phản hồi', conversationId: m1.conversation_id },
       },
@@ -1525,6 +1598,46 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(editBundleRows.find((r) => r.id === pendingContextBuiltin.bundle.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
     expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.status).toBe('dismissed');
     expect(editBundleRows.find((r) => r.id === pendingMcp.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    // Stale V1 snapshot token read before m1 edit MUST be rejected with 409 CONTENT_CHANGED even with sourceId = convId.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealEdit.id,
+          conversationId: m1.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: m1.conversation_id,
+          sourceSnapshotToken: m1ConvPreEditToken,
+          idempotencyKey: 'inv-edit-mcp-stale-snap',
+          dealNote: { summary: 'OLD_M1_PRICE stale note after edit', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
+
+    // Hiding a qualifying inbound message after context read rotates sourceSnapshotToken and rejects prior tokens with 409 CONTENT_CHANGED.
+    const m1ConvPostEditToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
+    expect(m1ConvPostEditToken).not.toBe(m1ConvPreEditToken);
+    await rows(`UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND id = $2`, [
+      o.orgId,
+      m1.id,
+    ]);
+    expect(await convSnapToken(o.orgId, o.engageActor, m1.conversation_id)).not.toBe(m1ConvPostEditToken);
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealEdit.id,
+          conversationId: m1.conversation_id,
+          sourceKind: 'deal_inbound',
+          sourceId: m1.conversation_id,
+          sourceSnapshotToken: m1ConvPostEditToken,
+          idempotencyKey: 'inv-hide-mcp-stale-snap',
+          dealNote: { summary: 'Hidden m1 stale token note', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
 
     // Republishing meeting minutes immediately hides & rejects stale pending bundles and refreshes within debounce window,
     // while accepting an action item preserves valid pending bundles.
@@ -1604,12 +1717,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       },
       { orgId: o.orgId, ...(genJobRows1[0]!.payload as Record<string, unknown>) } as Parameters<typeof runDyBundleGenerate>[1],
     );
+    const repubV1Token = await meetingSnapToken(o.orgId, o.engageActor, dealPub.id, mRepub);
     const mcpPubV1 = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealPub.id,
         sourceKind: 'meeting_published',
         sourceId: mRepub,
+        sourceSnapshotToken: repubV1Token,
         idempotencyKey: 'inv-repub-mcp-v1',
         dealNote: { summary: 'MCP bản đầu 20%', nextStep: null, dueOn: null },
       },
@@ -1631,6 +1746,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           dealId: dealPub.id,
           sourceKind: 'meeting_published',
           sourceId: mRepub,
+          sourceSnapshotToken: repubV1Token,
           idempotencyKey: 'inv-repub-write-only-refused',
           dealNote: { summary: 'Must refuse without minutesVersion', nextStep: null, dueOn: null },
         },
@@ -1675,6 +1791,21 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       status: 409,
       code: 'CONTENT_CHANGED',
     });
+    // Staging via MCP with stale V1 snapshot token after minutes republish MUST reject with 409 CONTENT_CHANGED.
+    await expect(
+      rt.execute(
+        'crm.mcp.dy_bundle_stage',
+        {
+          dealId: dealPub.id,
+          sourceKind: 'meeting_published',
+          sourceId: mRepub,
+          sourceSnapshotToken: repubV1Token,
+          idempotencyKey: 'inv-repub-mcp-stale-v1-token',
+          dealNote: { summary: 'MCP V1 20% discount after V2 publish', nextStep: null, dueOn: null },
+        },
+        { actor: o.engageActor, orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'CONTENT_CHANGED' });
 
     // Running eval on the new publish event dismisses & scrubs old pending bundles and queues fresh generation inside debounce window.
     const pubEvents2 = await rows<{ id: string }>(
@@ -1737,6 +1868,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(approvedV2.bundle.status).toBe('applied');
 
     // MCP deal_inbound stage serializes via SHARED crm.dy_bundle_conv lock against concurrent provider message removal.
+    const convRaceToken = await convSnapToken(o.orgId, o.engageActor, m1.conversation_id);
     let mcpInboundRaceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
     await inUserSql(o.owner, o.orgId, async (c) => {
       await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
@@ -1750,6 +1882,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             conversationId: m1.conversation_id,
             sourceKind: 'deal_inbound',
             sourceId: m2.id,
+            sourceSnapshotToken: convRaceToken,
             idempotencyKey: 'inv-mcp-conv-lock-race',
             dealNote: { summary: 'Race MCP inbound text', nextStep: null, dueOn: null },
           },
@@ -1780,6 +1913,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     ).toBe(0);
 
     // MCP meeting_published stage serializes via SHARED meetings.dy_bundle lock against concurrent meeting deletion.
+    const meetingRaceToken = await meetingSnapToken(o.orgId, o.engageActor, dealPub.id, mRepub);
     let mcpMeetingRaceOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
     await inUserSql(o.owner, o.orgId, async (c) => {
       await c.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
@@ -1792,6 +1926,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             dealId: dealPub.id,
             sourceKind: 'meeting_published',
             sourceId: mRepub,
+            sourceSnapshotToken: meetingRaceToken,
             idempotencyKey: 'inv-mcp-meeting-lock-race',
             dealNote: { summary: 'Race MCP meeting text', nextStep: null, dueOn: null },
           },
@@ -1844,6 +1979,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       [o.orgId, msg1, conv1, o.emailConn],
     );
 
+    const conv1Token = await convSnapToken(o.orgId, o.engageActor, conv1);
     let stageD1Outcome: Promise<{ ok: true; value: { id: string } } | { ok: false; error: unknown }> | null = null;
     let eraseD1Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
     await inUserSql(o.owner, o.orgId, async (c) => {
@@ -1858,6 +1994,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             conversationId: conv1,
             sourceKind: 'deal_inbound',
             sourceId: msg1,
+            sourceSnapshotToken: conv1Token,
             idempotencyKey: 'inv-party-lock-d1',
             dealNote: { summary: 'Chị Lan Erase Race ghi chú', nextStep: null, dueOn: null },
           },
@@ -1917,6 +2054,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: mDirect, summary: 'Kiểm tra khóa FOR SHARE trực tiếp.', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mDirect, confirmed: true });
 
+    const directPartyToken = await meetingSnapToken(o.orgId, o.engageActor, dealDirect.id, mDirect);
     let directStageOutcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
     await inAdminTx(async (admin) => {
       await admin.query('SELECT id FROM ludy_kernel.party WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [
@@ -1930,6 +2068,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             dealId: dealDirect.id,
             sourceKind: 'meeting_published',
             sourceId: mDirect,
+            sourceSnapshotToken: directPartyToken,
             idempotencyKey: 'inv-party-direct-for-share',
             dealNote: { summary: 'Phải chờ FOR SHARE trên party', nextStep: null, dueOn: null },
           },
@@ -1973,12 +2112,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: mRace2, summary: 'Xác nhận báo giá cùng Anh Tuấn.', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mRace2, confirmed: true });
 
+    const mRace2Token = await meetingSnapToken(o.orgId, o.engageActor, deal2.id, mRace2);
     const existingBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: deal2.id,
         sourceKind: 'meeting_published',
         sourceId: mRace2,
+        sourceSnapshotToken: mRace2Token,
         idempotencyKey: 'inv-party-lock-d2-existing',
         dealNote: { summary: 'Ghi chú trước khi xóa', nextStep: null, dueOn: null },
       },
@@ -1990,6 +2131,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
         dealId: deal2.id,
         sourceKind: 'meeting_published',
         sourceId: mRace2,
+        sourceSnapshotToken: mRace2Token,
         idempotencyKey: 'inv-party-lock-d2-approve',
         proposedTask: { title: 'Gọi Anh Tuấn Erase Race', description: null, dueOn: null },
       },
@@ -2023,6 +2165,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             dealId: deal2.id,
             sourceKind: 'meeting_published',
             sourceId: mRace2,
+            sourceSnapshotToken: mRace2Token,
             idempotencyKey: 'inv-party-lock-d2-new-stage',
             dealNote: { summary: 'Chờ party FOR SHARE phải từ chối', nextStep: null, dueOn: null },
           },
@@ -2092,12 +2235,14 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     await o.exec(o.owner, 'meetings.summary.save', { meetingId: mDup, summary: 'Xác nhận tiếp tục trao đổi.', decisions: [] });
     await o.exec(o.owner, 'meetings.result.publish', { meetingId: mDup, confirmed: true });
 
+    const mDupToken = await meetingSnapToken(o.orgId, o.engageActor, dealDup.id, mDup);
     const dupApproveBundle = await rt.execute<{ id: string }>(
       'crm.mcp.dy_bundle_stage',
       {
         dealId: dealDup.id,
         sourceKind: 'meeting_published',
         sourceId: mDup,
+        sourceSnapshotToken: mDupToken,
         idempotencyKey: 'inv-party-lock-dup-existing',
         dealNote: { summary: 'Ghi chú đối tác trùng', nextStep: null, dueOn: null },
       },
@@ -2130,6 +2275,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
           dealId: dealDup.id,
           sourceKind: 'meeting_published',
           sourceId: mDup,
+          sourceSnapshotToken: mDupToken,
           idempotencyKey: 'inv-party-lock-dup-after-erase',
           dealNote: { summary: 'Không được phép tạo sau khi xóa dup', nextStep: null, dueOn: null },
         },
@@ -2167,6 +2313,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
       [o.orgId, msgDup4, convDup4, o.emailConn],
     );
 
+    const convDup4Token = await convSnapToken(o.orgId, o.engageActor, convDup4);
     let dupStageD1Outcome: Promise<{ ok: true; value: { id: string } } | { ok: false; error: unknown }> | null = null;
     let dupEraseD1Outcome: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
     await inUserSql(o.owner, o.orgId, async (c) => {
@@ -2181,6 +2328,7 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
             conversationId: convDup4,
             sourceKind: 'deal_inbound',
             sourceId: msgDup4,
+            sourceSnapshotToken: convDup4Token,
             idempotencyKey: 'inv-party-lock-dup-d1',
             dealNote: { summary: 'Ghi chú nội bộ giữ tên khác', nextStep: null, dueOn: null },
           },
