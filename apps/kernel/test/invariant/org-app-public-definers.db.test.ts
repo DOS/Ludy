@@ -65,6 +65,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
   ],
+  [
+    'ludy_crm.enrichment_connector_secret_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.upsert to seal BYO connector credentials (#9548)',
+    { reason: '#9548 (CRM BYO external enrichment connector secret seal definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.enrichment_connector_secret_get(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and active org member role, limiting non-admin members to enabled connectors); only reachable after Runtime enforces MODULE_OFF and CRM entitlement for BYO lookup/test (#9548)',
+    { reason: '#9548 (CRM BYO external enrichment connector secret read definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.enrichment_connector_secret_drop(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and CRM entitlement via crm.enrichment.connector.delete (#9548)',
+    { reason: '#9548 (CRM BYO external enrichment connector secret drop definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
