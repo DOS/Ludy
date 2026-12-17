@@ -84,6 +84,8 @@ import {
   hrTripExpensesQueryKey,
   hrTripsQueryKey,
   isValidYearMonth,
+  nextBusinessTripFormAfterSubmit,
+  nextSalaryAdvanceFormAfterSubmit,
   normalizeNonNegativeMoneyInput,
   purgeSalaryAdvanceQueries,
   resolveSalaryAdvanceSummaryDisplay,
@@ -780,29 +782,31 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
   async function handleSubmitTrip() {
     if (tripBusy || isReadOnly || employeeEnded) return;
     const callScope = scopeRef.current;
+    // Inputs are locked while tripBusy, so this snapshot is what the form shows until the
+    // reply arrives, and the reset below derives every field from it.
+    const submittedTrip = {
+      destination: tripDestination,
+      purpose: tripPurpose,
+      startOn: tripStartOn,
+      endOn: tripEndOn,
+      estimatedAllowance: tripAllowance,
+    };
     setTripBusy(true);
     setTripError(null);
     setTripSuccess(null);
     try {
-      const outcome = await submitHrSelfBusinessTrip(
-        baseDeps,
-        {
-          destination: tripDestination,
-          purpose: tripPurpose,
-          startOn: tripStartOn,
-          endOn: tripEndOn,
-          estimatedAllowance: tripAllowance,
-        },
-        locale,
-      );
+      const outcome = await submitHrSelfBusinessTrip(baseDeps, submittedTrip, locale);
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (!outcome.ok) {
         handleActionFailure(outcome, setTripError);
         return;
       }
-      setTripDestination('');
-      setTripPurpose('');
-      setTripAllowance('0');
+      const nextTrip = nextBusinessTripFormAfterSubmit(submittedTrip);
+      setTripDestination(nextTrip.destination);
+      setTripPurpose(nextTrip.purpose);
+      setTripStartOn(nextTrip.startOn);
+      setTripEndOn(nextTrip.endOn);
+      setTripAllowance(nextTrip.estimatedAllowance);
       setTripSuccess(
         outcome.value.status === 'pending_l1'
           ? t('hr.tripsAdvance.trips.submittedL1')
@@ -1121,13 +1125,16 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     if (advanceBusy || !advanceGuard.canSubmit) return;
     const callScope = scopeRef.current;
     const callEpoch = advanceEpochRef.current;
+    // Inputs are locked while advanceBusy, so this snapshot is what the form shows until the
+    // reply arrives, and the reset below derives every field from it.
+    const submittedAdvance = advanceDraft;
     setAdvanceBusy(true);
     setAdvanceError(null);
     setAdvanceSuccess(null);
     try {
       const outcome = await submitHrSelfSalaryAdvance(
         buildAdvanceDeps(callScope),
-        advanceDraft,
+        submittedAdvance,
         { allowCapOverrideNote: advanceGuard.showCapOverrideNote, locale },
       );
       if (advanceEpochRef.current !== callEpoch || !isAdvanceGateUnlockedForScope(callScope)) {
@@ -1137,9 +1144,13 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         handleActionFailure(outcome, setAdvanceError, true);
         return;
       }
-      setAdvanceAmount('');
-      setAdvanceReason('');
-      setAdvanceCapOverrideNote('');
+      const nextAdvance = nextSalaryAdvanceFormAfterSubmit(submittedAdvance);
+      setAdvanceMonth(nextAdvance.month);
+      setAdvanceAmount(nextAdvance.amount);
+      setAdvanceReason(nextAdvance.reason);
+      setAdvanceInstallments(nextAdvance.installmentMonths);
+      setAdvanceReasonKind(nextAdvance.advanceReasonKind);
+      setAdvanceCapOverrideNote(nextAdvance.capOverrideNote);
       setAdvanceSummaryResult(null);
       setAdvanceSuccess(
         outcome.value.status === 'pending_l1'
@@ -1277,6 +1288,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={tripDestination}
                 onChangeText={setTripDestination}
+                editable={!tripBusy}
                 maxLength={HR_TRIP_DESTINATION_MAX}
                 placeholder={t('hr.tripsAdvance.trips.destinationPlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1292,6 +1304,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={tripStartOn}
                 onChangeText={setTripStartOn}
+                editable={!tripBusy}
                 placeholder="YYYY-MM-DD"
                 placeholderTextColor={palette.muted}
                 accessibilityLabel={t('hr.tripsAdvance.trips.startOnLabel')}
@@ -1306,6 +1319,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={tripEndOn}
                 onChangeText={setTripEndOn}
+                editable={!tripBusy}
                 placeholder="YYYY-MM-DD"
                 placeholderTextColor={palette.muted}
                 accessibilityLabel={t('hr.tripsAdvance.trips.endOnLabel')}
@@ -1320,6 +1334,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={tripAllowance}
                 onChangeText={setTripAllowance}
+                editable={!tripBusy}
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.trips.allowancePlaceholder')}
                 placeholderTextColor={palette.muted}
@@ -1335,6 +1350,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <TextInput
                 value={tripPurpose}
                 onChangeText={setTripPurpose}
+                editable={!tripBusy}
                 multiline
                 maxLength={HR_TRIP_PURPOSE_MAX}
                 placeholder={t('hr.tripsAdvance.trips.purposePlaceholder')}
@@ -1945,6 +1961,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 <SecondaryButton
                   label="<"
                   accessibilityLabel={t('hr.tripsAdvance.advance.prevMonthA11y')}
+                  disabled={advanceBusy}
                   onPress={() => setAdvanceMonth((m) => stepYearMonth(m, -1))}
                 />
                 <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
@@ -1953,6 +1970,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 <SecondaryButton
                   label=">"
                   accessibilityLabel={t('hr.tripsAdvance.advance.nextMonthA11y')}
+                  disabled={advanceBusy}
                   onPress={() => setAdvanceMonth((m) => stepYearMonth(m, 1))}
                 />
               </View>
@@ -1964,6 +1982,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 <TextInput
                   value={advanceAmount}
                   onChangeText={setAdvanceAmount}
+                  editable={!advanceBusy}
                   keyboardType="decimal-pad"
                   placeholder={t('hr.tripsAdvance.advance.amountPlaceholder')}
                   placeholderTextColor={palette.muted}
@@ -1986,6 +2005,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                           : 'hr.tripsAdvance.advance.reasonKinds.general',
                       )}
                       selected={advanceReasonKind === kind}
+                      disabled={advanceBusy}
                       onPress={() => setAdvanceReasonKind(kind)}
                     />
                   ))}
@@ -2002,7 +2022,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   <SecondaryButton
                     label="-"
                     accessibilityLabel={t('hr.tripsAdvance.advance.installmentsDecA11y')}
-                    disabled={advanceInstallments <= HR_ADVANCE_INSTALLMENT_MIN}
+                    disabled={advanceBusy || advanceInstallments <= HR_ADVANCE_INSTALLMENT_MIN}
                     onPress={() =>
                       setAdvanceInstallments((n) => Math.max(HR_ADVANCE_INSTALLMENT_MIN, n - 1))
                     }
@@ -2014,13 +2034,14 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                         months: String(opt),
                       })}
                       selected={advanceInstallments === opt}
+                      disabled={advanceBusy}
                       onPress={() => setAdvanceInstallments(opt)}
                     />
                   ))}
                   <SecondaryButton
                     label="+"
                     accessibilityLabel={t('hr.tripsAdvance.advance.installmentsIncA11y')}
-                    disabled={advanceInstallments >= HR_ADVANCE_INSTALLMENT_MAX}
+                    disabled={advanceBusy || advanceInstallments >= HR_ADVANCE_INSTALLMENT_MAX}
                     onPress={() =>
                       setAdvanceInstallments((n) => Math.min(HR_ADVANCE_INSTALLMENT_MAX, n + 1))
                     }
@@ -2035,6 +2056,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 <TextInput
                   value={advanceReason}
                   onChangeText={setAdvanceReason}
+                  editable={!advanceBusy}
                   multiline
                   maxLength={HR_ADVANCE_REASON_MAX}
                   placeholder={t('hr.tripsAdvance.advance.reasonPlaceholder')}
@@ -2052,6 +2074,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   <TextInput
                     value={advanceCapOverrideNote}
                     onChangeText={setAdvanceCapOverrideNote}
+                    editable={!advanceBusy}
                     multiline
                     maxLength={HR_ADVANCE_CAP_OVERRIDE_MAX}
                     placeholder={t('hr.tripsAdvance.advance.overrideNotePlaceholder')}

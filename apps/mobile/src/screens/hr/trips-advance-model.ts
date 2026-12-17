@@ -457,6 +457,21 @@ export interface BusinessTripDraft {
   estimatedAllowance: string;
 }
 
+/**
+ * The business-trip form after a successful submit, derived only from the draft that was
+ * sent. The view locks every trip input while the request is in flight, so the dates stay
+ * as submitted and the destination, purpose and estimated amount are cleared.
+ */
+export function nextBusinessTripFormAfterSubmit(submitted: BusinessTripDraft): BusinessTripDraft {
+  return {
+    destination: '',
+    purpose: '',
+    startOn: submitted.startOn,
+    endOn: submitted.endOn,
+    estimatedAllowance: '0',
+  };
+}
+
 export function buildSelfTripsListInput(input?: {
   status?: HrBusinessTripStatus;
   limit?: number;
@@ -793,6 +808,30 @@ export function buildSelfAdvanceSubmitInput(
       advanceReasonKind: draft.advanceReasonKind,
       ...(overrideToInclude ? { capOverrideNote: overrideToInclude } : {}),
     },
+  };
+}
+
+/**
+ * The salary-advance form after a successful submit, derived only from the draft that was
+ * sent. The view locks every advance input while the request is in flight, so the form and
+ * the success notice always describe the same request: the month, deduction periods and
+ * reason kind stay as submitted, and the amount, reason and cap override note are cleared.
+ */
+export function nextSalaryAdvanceFormAfterSubmit(submitted: SalaryAdvanceDraft): {
+  month: string;
+  amount: string;
+  reason: string;
+  installmentMonths: number;
+  advanceReasonKind: HrSalaryAdvanceReasonKind;
+  capOverrideNote: string;
+} {
+  return {
+    month: submitted.month,
+    amount: '',
+    reason: '',
+    installmentMonths: submitted.installmentMonths,
+    advanceReasonKind: submitted.advanceReasonKind,
+    capOverrideNote: '',
   };
 }
 

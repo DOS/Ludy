@@ -50,6 +50,8 @@ import {
   HR_ADVANCE_CAP_OVERRIDE_MAX,
   HR_RECEIPT_OCR_MAX_BYTES,
   HR_SALARY_ADVANCE_QUERY_PREFIX,
+  nextBusinessTripFormAfterSubmit,
+  nextSalaryAdvanceFormAfterSubmit,
   normalizeNonNegativeMoneyInput,
   normalizePositiveMoneyInput,
   purgeSalaryAdvanceQueries,
@@ -630,6 +632,47 @@ describe('Biometric salary-advance gate, QueryClient purge, Art. 101 cap, and Ly
     ).toBe(true);
   });
 
+  it('resets the advance and trip forms only from the submitted draft so the form matches the success notice', () => {
+    const submittedAdvance = {
+      month: '2027-02',
+      amount: '4000000',
+      reason: 'School fees',
+      installmentMonths: 3,
+      advanceReasonKind: 'civic_duty' as const,
+      capOverrideNote: 'Manager agreed',
+    };
+    const snapshot = { ...submittedAdvance };
+    expect(nextSalaryAdvanceFormAfterSubmit(submittedAdvance)).toEqual({
+      month: '2027-02',
+      amount: '',
+      reason: '',
+      installmentMonths: 3,
+      advanceReasonKind: 'civic_duty',
+      capOverrideNote: '',
+    });
+    expect(submittedAdvance).toEqual(snapshot);
+    expect(
+      nextSalaryAdvanceFormAfterSubmit({ ...submittedAdvance, capOverrideNote: null }).capOverrideNote,
+    ).toBe('');
+
+    const submittedTrip = {
+      destination: 'Da Nang',
+      purpose: 'Client visit',
+      startOn: '2027-01-10',
+      endOn: '2027-01-12',
+      estimatedAllowance: '1500000',
+    };
+    const tripSnapshot = { ...submittedTrip };
+    expect(nextBusinessTripFormAfterSubmit(submittedTrip)).toEqual({
+      destination: '',
+      purpose: '',
+      startOn: '2027-01-10',
+      endOn: '2027-01-12',
+      estimatedAllowance: '0',
+    });
+    expect(submittedTrip).toEqual(tripSnapshot);
+  });
+
   it('always falls back to deterministicSummary when Ly summary is null across all AI states', () => {
     const aiUsed: HrSelfAdvanceSummaryResult = {
       status: 'used',
@@ -810,6 +853,14 @@ describe('Security hygiene, i18n parity, and @ludy/kernel-contract Zod sync', ()
     expect(viewSrc).toContain('session.subscribe');
     expect(viewSrc).toContain('gcTime: 0');
     expect(viewSrc).toContain('enabled: advanceGateUnlocked');
+
+    // Trip and advance inputs are locked while their submit is in flight, and the success
+    // reset derives every field from the submitted snapshot (review threads on #9627).
+    expect(viewSrc.match(/editable=\{!tripBusy\}/g)?.length).toBe(5);
+    expect(viewSrc.match(/editable=\{!advanceBusy\}/g)?.length).toBe(3);
+    expect(viewSrc.match(/disabled=\{advanceBusy\b/g)?.length).toBe(6);
+    expect(viewSrc).toContain('nextBusinessTripFormAfterSubmit(submittedTrip)');
+    expect(viewSrc).toContain('nextSalaryAdvanceFormAfterSubmit(submittedAdvance)');
 
     const workspaceSrc = readFileSync(
       join(MOBILE_ROOT, 'src', 'screens', 'hr', 'HrWorkspaceScreen.tsx'),
