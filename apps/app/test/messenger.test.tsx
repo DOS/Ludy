@@ -49,15 +49,11 @@ vi.mock('@tanstack/react-router', () => ({
 function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client: qc },
-      createElement(
-        IntlProvider,
-        { locale, messages: catalog(locale) },
-        node,
-      ),
-    ),
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 
