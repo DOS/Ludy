@@ -35,6 +35,9 @@ export type AgendaPrepItem = AgendaPrepResult['items'][number];
 export type AgendaPrepActionItem = AgendaPrepItem['openActions'][number];
 export type AgendaNextResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['next']>>;
 export type AgendaNextEvent = AgendaNextResult['events'][number];
+export type AgendaListInput = Parameters<LudyClient['meetings']['agenda']['list']>[0];
+export type AgendaListResult = Awaited<ReturnType<LudyClient['meetings']['agenda']['list']>>;
+export type UpcomingAgendaEvent = AgendaListResult['events'][number];
 export type OpenActionItemsInput = Parameters<LudyClient['meetings']['actionItems']['openList']>[0];
 export type OpenActionItemsResult = Awaited<ReturnType<LudyClient['meetings']['actionItems']['openList']>>;
 export type OpenActionItemRow = OpenActionItemsResult['rows'][number];
@@ -100,6 +103,8 @@ export const ACTION_ITEM_TEXT_MAX = 200;
 export const ITEMS_PER_MEETING_MAX = 100;
 export const MAX_BULK_ACCEPT_ITEMS = 100;
 export const AGENDA_PREP_MAX_ITEMS = 5;
+export const AGENDA_LIST_MAX = 50;
+export const UPCOMING_AGENDA_PREVIEW_LIMIT = 3;
 export const AGENDA_PREP_DECISIONS_MAX = 3;
 export const AGENDA_PREP_ACTIONS_MAX = 3;
 export const AGENDA_PREP_LINE_MAX = 140;
@@ -798,6 +803,218 @@ export function agendaJoinHostLabel(joinHost: string | null | undefined): string
 }
 
 /**
+ * Extracts a safe display platform label from a calendar event's `https:` join URL
+ * without exposing raw URLs, credentials, or ports.
+ */
+export function agendaJoinUrlPlatformLabel(joinUrl: string | null | undefined): string | null {
+  if (typeof joinUrl !== 'string') return null;
+  const trimmed = joinUrl.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+    return null;
+  }
+  return agendaJoinHostLabel(parsed.hostname);
+}
+
+export interface SanitizedUpcomingAgendaList {
+  enabled: boolean;
+  events: UpcomingAgendaEvent[];
+  more: boolean;
+}
+
+/**
+ * Strictly parses, sanitizes, deduplicates, and chronologically sorts `meetings.agenda.list`
+ * (`range: 'upcoming'`) payloads, returning null when the root payload shape is invalid.
+ */
+export function sanitizeUpcomingAgendaList(raw: unknown): SanitizedUpcomingAgendaList | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['enabled'] !== 'boolean' || !Array.isArray(obj['events'])) return null;
+  if (!obj['enabled']) {
+    return { enabled: false, events: [], more: false };
+  }
+
+  const events: UpcomingAgendaEvent[] = [];
+  const seenIds = new Set<string>();
+  let truncated = false;
+
+  for (const entry of obj['events']) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec['id'] !== 'string' || !isValidUuid(rec['id'])) continue;
+    const id = rec['id'].toLowerCase();
+    if (seenIds.has(id)) continue;
+
+    if (typeof rec['title'] !== 'string') continue;
+    if (typeof rec['startsAt'] !== 'string' || typeof rec['endsAt'] !== 'string') continue;
+    const startMs = Date.parse(rec['startsAt']);
+    const endMs = Date.parse(rec['endsAt']);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) continue;
+
+    if (events.length >= AGENDA_LIST_MAX) {
+      truncated = true;
+      break;
+    }
+
+    const title = sliceUtf16Safe(cleanMeetingTitleText(rec['title']), MEETING_TITLE_MAX).trim();
+    const rawTz = typeof rec['timeZone'] === 'string' ? rec['timeZone'].replace(PREP_CONTROL_CHAR_RE, '').trim() : '';
+    const timeZone = rawTz ? rawTz.slice(0, 64) : 'Asia/Ho_Chi_Minh';
+    const rawJoinUrl = typeof rec['joinUrl'] === 'string' ? rec['joinUrl'].replace(PREP_CONTROL_CHAR_RE, '').trim() : '';
+    const joinUrl = rawJoinUrl ? rawJoinUrl.slice(0, 500) : null;
+    const invitees =
+      typeof rec['invitees'] === 'number' && Number.isInteger(rec['invitees']) && rec['invitees'] >= 0
+        ? Math.min(rec['invitees'], 1000)
+        : 0;
+    const meetingId =
+      typeof rec['meetingId'] === 'string' && isValidUuid(rec['meetingId'])
+        ? rec['meetingId'].toLowerCase()
+        : null;
+
+    seenIds.add(id);
+    events.push({
+      id,
+      title,
+      startsAt: rec['startsAt'],
+      endsAt: rec['endsAt'],
+      timeZone,
+      joinUrl,
+      invitees,
+      meetingId,
+    });
+  }
+
+  events.sort((a, b) => {
+    const diff = Date.parse(a.startsAt) - Date.parse(b.startsAt);
+    return diff !== 0 ? diff : a.id.localeCompare(b.id);
+  });
+
+  return {
+    enabled: true,
+    events,
+    more: obj['more'] === true || truncated,
+  };
+}
+
+/**
+ * Filters out upcoming calendar events that have already ended relative to `nowMs`.
+ * When `nowMs` is omitted, returns all sanitized events untouched.
+ */
+export function filterActiveUpcomingAgendaEvents(
+  events: readonly UpcomingAgendaEvent[],
+  nowMs?: number,
+): UpcomingAgendaEvent[] {
+  if (nowMs === undefined || !Number.isFinite(nowMs)) {
+    return [...events];
+  }
+  return events.filter((event) => {
+    const endMs = Date.parse(event.endsAt);
+    return !Number.isNaN(endMs) && endMs > nowMs;
+  });
+}
+
+/**
+ * Formats an upcoming calendar event's localized start/end window without em or en dashes.
+ */
+export function formatUpcomingEventTimeWindow(
+  startsAt: string,
+  endsAt: string | null | undefined,
+  locale: Locale,
+): string {
+  const start = new Date(startsAt);
+  if (Number.isNaN(start.getTime())) return '';
+  if (!endsAt) return formatDateTimeShort(startsAt, locale);
+  const end = new Date(endsAt);
+  if (Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
+    return formatDateTimeShort(startsAt, locale);
+  }
+  const sameDay =
+    start.getFullYear() === end.getFullYear() &&
+    start.getMonth() === end.getMonth() &&
+    start.getDate() === end.getDate();
+  if (!sameDay) {
+    return formatDateTimeShort(startsAt, locale);
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const startTime = `${pad(start.getHours())}:${pad(start.getMinutes())}`;
+  const endTime = `${pad(end.getHours())}:${pad(end.getMinutes())}`;
+  const day = pad(start.getDate());
+  const month = pad(start.getMonth() + 1);
+  const year = start.getFullYear();
+  return locale === 'vi'
+    ? `${startTime} - ${endTime} ${day}/${month}/${year}`
+    : `${year}-${month}-${day} ${startTime} - ${endTime}`;
+}
+
+export interface RecordMeetingPrefill {
+  title?: string | null;
+  agendaId?: string | null;
+}
+
+/**
+ * Extracts sanitized `{ title, agendaId }` prefill parameters from an upcoming calendar event
+ * for one-tap opening of RecordMeetingScreen.
+ */
+export function buildRecordPrefillFromAgendaEvent(
+  event: Pick<UpcomingAgendaEvent, 'id' | 'title'>,
+): { title: string; agendaId: string | null } {
+  const title = sliceUtf16Safe(cleanMeetingTitleText(event.title), MEETING_TITLE_MAX).trim();
+  const agendaId = isValidUuid(event.id) ? event.id.toLowerCase() : null;
+  return { title, agendaId };
+}
+
+export interface UpcomingMeetingsCardState {
+  activeEvents: UpcomingAgendaEvent[];
+  visibleEvents: UpcomingAgendaEvent[];
+  hasMorePreview: boolean;
+  hiddenCount: number;
+  countLabel: string;
+  showRecordingActiveHint: boolean;
+}
+
+/**
+ * Computes normalized preview, count, and hint state for UpcomingMeetingsCard,
+ * filtering out events that have already ended relative to `nowMs`.
+ */
+export function resolveUpcomingMeetingsCardState(input: {
+  events: readonly UpcomingAgendaEvent[];
+  more?: boolean;
+  role: OrgRole;
+  isRecordingActive: boolean;
+  expanded: boolean;
+  pendingAgendaIds?: ReadonlySet<string>;
+  nowMs?: number;
+}): UpcomingMeetingsCardState {
+  const activeEvents = filterActiveUpcomingAgendaEvents(input.events, input.nowMs);
+  const hasMorePreview = activeEvents.length > UPCOMING_AGENDA_PREVIEW_LIMIT;
+  const visibleEvents =
+    input.expanded || !hasMorePreview
+      ? activeEvents
+      : activeEvents.slice(0, UPCOMING_AGENDA_PREVIEW_LIMIT);
+  const hiddenCount = activeEvents.length - visibleEvents.length;
+  const countLabel = input.more ? `${activeEvents.length}+` : String(activeEvents.length);
+  const hasUnrecordedEvent = activeEvents.some(
+    (event) => !event.meetingId && !input.pendingAgendaIds?.has(event.id.toLowerCase()),
+  );
+  const showRecordingActiveHint =
+    input.isRecordingActive && input.role !== 'viewer' && hasUnrecordedEvent;
+
+  return {
+    activeEvents,
+    visibleEvents,
+    hasMorePreview,
+    hiddenCount,
+    countLabel,
+    showRecordingActiveHint,
+  };
+}
+
+/**
  * Strictly parses and bounds `meetings.agenda.prep` payloads, stripping control characters
  * and omitting malformed or empty items.
  */
@@ -1330,6 +1547,7 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'transcript-search',
   'open-actions',
   'prep',
+  'agenda',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([

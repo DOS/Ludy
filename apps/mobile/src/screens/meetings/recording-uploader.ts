@@ -513,6 +513,7 @@ export async function uploadMeetingRecordingToServer(
     memoryBytes: Uint8Array | null;
     isActive?: () => boolean;
     onMeetingCreated?: (meetingId: string) => Promise<void>;
+    onAgendaLinked?: () => Promise<void>;
     onPendingNoteFlushed?: (remaining: PendingRecordingNote[]) => Promise<void>;
   },
 ): Promise<MeetingRecordingUploadOutcome> {
@@ -554,9 +555,13 @@ export async function uploadMeetingRecordingToServer(
     audioSizeBytes = loaded.bytes.byteLength;
   }
 
+  const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
   let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
-  const client = !meetingId || remainingNotes.length > 0 ? deps.createClient(origin, input.scope.orgSlug, token) : null;
+  const client =
+    !meetingId || pendingAgendaId !== null || remainingNotes.length > 0
+      ? deps.createClient(origin, input.scope.orgSlug, token)
+      : null;
 
   if (!meetingId && client) {
     if (input.isActive && !input.isActive()) {
@@ -578,6 +583,36 @@ export async function uploadMeetingRecordingToServer(
 
   if (!meetingId) {
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
+  }
+
+  if (pendingAgendaId) {
+    const linkAgenda = client?.meetings?.agenda?.link;
+    if (typeof linkAgenda === 'function') {
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      try {
+        await linkAgenda({ agendaId: pendingAgendaId, meetingId });
+        await input.onAgendaLinked?.();
+      } catch (error) {
+        const classified = classifyRpcError(error, deps.onKernelError);
+        if (
+          classified.kind === 'auth' ||
+          classified.kind === 'mfa' ||
+          (classified.kind === 'permanent' && classified.code === 'MEETINGS_MODULE_OFF')
+        ) {
+          return classified;
+        }
+        // Best-effort link matching Web recording-controller: permanent calendar/link conflicts
+        // clear pending agendaId so retries do not loop, while preserving agendaId on MEETING_NOT_FOUND
+        // and never blocking the recorded audio upload.
+        if (classified.kind === 'permanent' && classified.code !== 'MEETING_NOT_FOUND') {
+          await input.onAgendaLinked?.();
+        }
+      }
+    } else {
+      await input.onAgendaLinked?.();
+    }
   }
 
   if (remainingNotes.length > 0) {
@@ -704,6 +739,7 @@ export interface MeetingRecordingController {
       role: OrgRole;
       projectId?: string | null;
       partyId?: string | null;
+      agendaId?: string | null;
       pendingNotes?: PendingRecordingNote[];
       asset: RecordedMeetingAudio;
     },
@@ -911,6 +947,27 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 writeOpts(scope, startEpoch),
               );
             },
+            onAgendaLinked: async () => {
+              if (!isActive(scope, startEpoch)) return;
+              await deps.store.update(
+                scope,
+                (current) => {
+                  const target = current.find((i) => i.id === itemId);
+                  if (!target || !target.agendaId) {
+                    return { items: current, write: false, result: undefined };
+                  }
+                  const { agendaId: _clearedAgenda, ...rest } = target;
+                  return {
+                    items: current.map((i) =>
+                      i.id === itemId ? { ...rest, updatedAt: deps.now() } : i,
+                    ),
+                    write: true,
+                    result: undefined,
+                  };
+                },
+                writeOpts(scope, startEpoch),
+              );
+            },
             onPendingNoteFlushed: async (remaining) => {
               if (!isActive(scope, startEpoch)) return;
               await deps.store.update(
@@ -956,7 +1013,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
             if (!target) return { items: current, write: false, result: 'missing' };
 
             if (outcome.ok) {
-              const { pendingNotes: _clearedNotes, ...rest } = target;
+              const { pendingNotes: _clearedNotes, agendaId: _clearedAgenda, ...rest } = target;
               const updated: QueuedMeetingRecording = {
                 ...rest,
                 status: 'uploaded',
@@ -1163,6 +1220,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       const createKey = createIdempotencyKey(deps.crypto);
       const projectId = isValidUuid(input.projectId) ? input.projectId.toLowerCase() : null;
       const partyId = isValidUuid(input.partyId) ? input.partyId.toLowerCase() : null;
+      const agendaId = isValidUuid(input.agendaId) ? input.agendaId.toLowerCase() : null;
       const pendingNotes = sanitizePendingRecordingNotes(input.pendingNotes);
       const newItem: QueuedMeetingRecording = {
         id: itemId,
@@ -1189,6 +1247,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         serverFileId: null,
         ...(projectId ? { projectId } : {}),
         ...(partyId ? { partyId } : {}),
+        ...(agendaId ? { agendaId } : {}),
         ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
         createdAt: nowMs,
         updatedAt: nowMs,

@@ -24,6 +24,7 @@ import {
   offeredPositionsForItem,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeUpcomingAgendaList,
   selectCleanActionItems,
   validateMeetingAskQuestion,
   validateMeetingRenameTitle,
@@ -69,6 +70,7 @@ import {
   type OpenActionItemsResult,
   type OpenActionOwnerScope,
   type OrgMemberSummary,
+  type UpcomingAgendaEvent,
   type UpcomingPrepCard,
 } from './model.ts';
 
@@ -505,6 +507,53 @@ export async function loadAgendaPrep(
       enabled: true,
       cards: buildUpcomingPrepCards(prep, nextResult),
     },
+  };
+}
+
+export interface LoadedUpcomingAgenda {
+  enabled: boolean;
+  events: UpcomingAgendaEvent[];
+  more: boolean;
+}
+
+/**
+ * Loads upcoming calendar meetings (next 7 days) via `meetings.agenda.list({ range: 'upcoming' })`.
+ * Deterministic, works with AI off, and avoids triggering tenant revocation on viewer 403 refusals.
+ */
+export async function loadUpcomingAgenda(
+  deps: MeetingActionDeps,
+  input?: { role?: OrgRole },
+): Promise<MeetingActionOutcome<LoadedUpcomingAgenda>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+
+  const agenda = deps.client.meetings?.agenda;
+  if (typeof agenda?.list !== 'function') {
+    return { ok: true, value: { enabled: false, events: [], more: false } };
+  }
+
+  let raw: unknown;
+  try {
+    raw = await agenda.list({ range: 'upcoming' });
+  } catch (error) {
+    if (
+      input?.role === 'viewer' &&
+      !isMeetingsModuleUnavailableError(error) &&
+      isMeetingForbiddenError(error)
+    ) {
+      const { code } = readErrorCodeAndStatus(error);
+      return { ok: false, reason: 'viewer', code };
+    }
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const parsed = sanitizeUpcomingAgendaList(raw);
+  if (!parsed) {
+    return { ok: false, reason: 'refused' };
+  }
+
+  return {
+    ok: true,
+    value: parsed,
   };
 }
 

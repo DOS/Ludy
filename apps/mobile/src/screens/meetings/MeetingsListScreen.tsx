@@ -2,7 +2,7 @@
 // Mobile meetings list screen: keyset-paginated meetings list, debounced title search, tenant-scoped offline cache, and drill-down to MeetingDetailScreen (issue #4889, Slice 3a).
 
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -41,17 +41,21 @@ import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversa
 import {
   listMeetings,
   loadAgendaPrep,
+  loadUpcomingAgenda,
   searchMeetingTranscripts,
   type LoadedAgendaPrep,
+  type LoadedUpcomingAgenda,
   type MeetingActionFailureReason,
 } from './actions.ts';
 import { evictMeetingFromSnapshot, type CachedMeetingsSnapshot } from './cache.ts';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
 import {
   buildMeetingsListWebPath,
+  buildRecordPrefillFromAgendaEvent,
   canRunTranscriptSearch,
   clearRevokedMeetingsQueries,
   createMeetingSearchDebouncer,
+  filterActiveUpcomingAgendaEvents,
   formatMeetingDateTime,
   formatMeetingDuration,
   formatTranscriptClock,
@@ -74,11 +78,14 @@ import {
   type MeetingListItem,
   type MeetingSearchHit,
   type MeetingSearchResult,
+  type RecordMeetingPrefill,
+  type UpcomingAgendaEvent,
 } from './model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
+import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
 
 interface MeetingsListScreenProps {
   serverUrl: string;
@@ -127,13 +134,17 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
+  const activeRecording = useSyncExternalStore(activeRecordingStore.subscribe, activeRecordingStore.get);
+  const isRecordingActive = activeRecording !== null;
   const [rawQuery, setRawQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [recordingOpen, setRecordingOpen] = useState(() =>
     activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }),
   );
+  const [recordPrefill, setRecordPrefill] = useState<RecordMeetingPrefill | null>(null);
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
   const [pendingUploadCount, setPendingUploadCount] = useState(0);
+  const [pendingAgendaIds, setPendingAgendaIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(() =>
     isValidUuid(initialMeetingId) ? initialMeetingId : null,
   );
@@ -153,6 +164,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
   scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
+  const uploadedQueueIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -166,6 +178,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   useEffect(() => {
     if (isValidUuid(initialMeetingId)) {
       setRecordingOpen(false);
+      setRecordPrefill(null);
       setSelectedMeetingId(initialMeetingId);
       setSelectedMeetingSummary(null);
       setSelectedSegmentId(null);
@@ -183,6 +196,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedSegmentId(null);
     setSelectedSearchQuery(null);
     setRecordingOpen(activeRecordingStore.matchesScope({ serverUrl, orgSlug, userId }));
+    setRecordPrefill(null);
+    setPendingAgendaIds(new Set());
+    uploadedQueueIdsRef.current.clear();
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
@@ -253,17 +269,48 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     [serverUrl, resolvedOrgId, orgSlug, userId],
   );
 
+  const handleRecordingUploaded = useCallback(() => {
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+    ]);
+  }, [qc, serverUrl, orgSlug]);
+
   useEffect(() => {
     if (!recordingScope) {
       setPendingUploadCount(0);
+      setPendingAgendaIds(new Set());
+      uploadedQueueIdsRef.current.clear();
       return;
     }
     let cancelled = false;
+    let initialized = false;
+    uploadedQueueIdsRef.current.clear();
     const syncCount = () => {
       void meetingRecordingController.load(recordingScope).then((items) => {
         if (cancelled) return;
         const pending = items.filter((i) => i.status !== 'uploaded').length;
         setPendingUploadCount(pending);
+        const queuedAgenda = new Set<string>();
+        let sawNewUpload = false;
+        for (const item of items) {
+          if ((item.status === 'queued' || item.status === 'uploading') && item.agendaId) {
+            queuedAgenda.add(item.agendaId.toLowerCase());
+          }
+          if (item.status === 'uploaded') {
+            if (!initialized) {
+              uploadedQueueIdsRef.current.add(item.id);
+            } else if (!uploadedQueueIdsRef.current.has(item.id)) {
+              uploadedQueueIdsRef.current.add(item.id);
+              sawNewUpload = true;
+            }
+          }
+        }
+        initialized = true;
+        setPendingAgendaIds(queuedAgenda);
+        if (sawNewUpload) handleRecordingUploaded();
       });
     };
     syncCount();
@@ -275,7 +322,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       cancelled = true;
       unsub();
     };
-  }, [recordingScope, isActiveTab, isReadOnly]);
+  }, [recordingScope, isActiveTab, isReadOnly, handleRecordingUploaded]);
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
     const cur = session.state();
@@ -412,6 +459,65 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const listScopeBlocked =
     errorReason === 'module-disabled' || errorReason === 'auth' || childRevocationReason !== null;
 
+  const upcomingAgendaQueryKey = useMemo(
+    () => ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const upcomingAgendaQuery = useQuery<LoadedUpcomingAgenda, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: upcomingAgendaQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      const outcome = await loadUpcomingAgenda(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: listQueryKey,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && !listScopeBlocked,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: upcomingAgendaQueryKey, exact: true });
+    };
+  }, [qc, upcomingAgendaQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: upcomingAgendaQueryKey, exact: true });
+    }
+  }, [qc, upcomingAgendaQueryKey, isReadOnly, listScopeBlocked]);
+
   const prepQueryKey = useMemo(
     () => ['meetings', 'prep', serverUrl, orgSlug, userId ?? ''] as const,
     [serverUrl, orgSlug, userId],
@@ -547,14 +653,6 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (!ok) setWebFeedback(t('approvals.outcome.webError'));
   }
 
-  const handleRecordingUploaded = useCallback(() => {
-    void Promise.all([
-      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
-    ]);
-  }, [qc, serverUrl, orgSlug]);
-
   function handleOpenMeetingById(targetMeetingId: string) {
     const matched = displayedItems.find((item) => item.id === targetMeetingId) ?? null;
     setSelectedMeetingSummary(matched);
@@ -591,12 +689,31 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   function handleRefreshMeetings() {
     setChildRevocationReason(null);
     void meetingsQuery.refetch();
+    if (!isReadOnly && !isBlocked) {
+      void upcomingAgendaQuery.refetch();
+    }
     if (role !== 'viewer' && !isBlocked) {
       void prepQuery.refetch();
     }
     if (transcriptSearchEnabled) {
       void transcriptSearchQuery.refetch();
     }
+  }
+
+  const handleInitialPrefillConsumed = useCallback(() => {
+    setRecordPrefill(null);
+  }, []);
+
+  function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
+    if (role === 'viewer' || isReadOnly || isBlocked) return;
+    if (activeRecordingStore.get() !== null) return;
+    if (event.meetingId) {
+      handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    setRecordingOpen(true);
   }
 
   if (recordingOpen) {
@@ -611,7 +728,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         userId={userId}
         locale={locale}
         isReadOnly={isReadOnly}
-        onBack={() => setRecordingOpen(false)}
+        initialPrefill={recordPrefill}
+        onInitialPrefillConsumed={handleInitialPrefillConsumed}
+        onBack={() => {
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+        }}
         onRecordingUploaded={handleRecordingUploaded}
       />
     );
@@ -761,6 +883,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
   const prepErrorReason = prepQuery.isError ? (prepQuery.error.reason ?? null) : null;
   const prepIsOffline = isReadOnly || prepErrorReason === 'offline';
+  const upcomingAgendaData =
+    !isReadOnly &&
+    !isBlocked &&
+    debouncedQuery === '' &&
+    upcomingAgendaQuery.isSuccess &&
+    upcomingAgendaQuery.data.enabled &&
+    upcomingAgendaQuery.data.events.length > 0
+      ? upcomingAgendaQuery.data
+      : null;
+  const activeUpcomingEvents = upcomingAgendaData
+    ? filterActiveUpcomingAgendaEvents(upcomingAgendaData.events, Date.now())
+    : [];
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -798,7 +932,10 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                 {access.showRecordButton ? (
                   <PrimaryButton
                     label={t('meetings.recordButton')}
-                    onPress={() => setRecordingOpen(true)}
+                    onPress={() => {
+                      setRecordPrefill(null);
+                      setRecordingOpen(true);
+                    }}
                   />
                 ) : null}
                 {access.showSearchControls && rawQuery.length > 0 ? (
@@ -851,6 +988,19 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {upcomingAgendaData && activeUpcomingEvents.length > 0 ? (
+              <UpcomingMeetingsCard
+                events={activeUpcomingEvents}
+                more={upcomingAgendaData.more}
+                role={role}
+                locale={locale}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordUpcomingEvent}
+              />
             ) : null}
 
             {access.showPrepCard && debouncedQuery === '' ? (
