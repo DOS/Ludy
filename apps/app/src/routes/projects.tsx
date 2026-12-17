@@ -12,6 +12,7 @@ import {
   type ProjectCustomFieldFilter,
   type ProjectCustomFieldSortDirection,
   type ProjectCycleFilter,
+  type ProjectMetaField,
   type ProjectSavedViewFilters,
   type ProjectSavedViewMode,
   type ProjectSavedViewSort,
@@ -83,6 +84,7 @@ import { ProjectCalendarView } from '../components/projects/project-calendar-vie
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
 import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
+import { ProjectMetaFieldsDialog } from '../components/projects/project-meta-fields-dialog.tsx';
 import {
   ProjectCustomFieldTypedControl,
   ProjectCustomFieldsDialog,
@@ -157,6 +159,7 @@ import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
   PROJECT_LABEL_SWATCH,
+  PROJECT_LABEL_TONE,
   PROJECT_STATUSES,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
@@ -180,6 +183,7 @@ import {
   type TaskPlacement,
 } from '../lib/projects.ts';
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
+import { formatMetaFieldDisplayValue } from '../lib/project-meta-fields.ts';
 import { toast } from '../lib/toast.ts';
 import {
   EMPTY_TASK_FILTER,
@@ -250,10 +254,12 @@ function ProjectCardItem({
   slug,
   project,
   goalsEnabled,
+  metaFields,
 }: {
   slug: string;
   project: ProjectSummary;
   goalsEnabled: boolean;
+  metaFields?: readonly ProjectMetaField[] | undefined;
 }) {
   const t = useTranslations('projects');
   const f = useFormat();
@@ -262,6 +268,20 @@ function ProjectCardItem({
   const alignedGoals = goalsEnabled ? (project.goals ?? []) : [];
   const visibleGoals = alignedGoals.slice(0, 2);
   const overflowGoalCount = alignedGoals.length - visibleGoals.length;
+  const metaFieldById = new Map((metaFields ?? []).map((mf) => [mf.id, mf]));
+  const formattedMetaPills = (project.metaFieldValues ?? [])
+    .map((val) => {
+      const mf = metaFieldById.get(val.fieldId);
+      const formatted = formatMetaFieldDisplayValue(mf, val, {
+        money: f.money,
+        number: f.number,
+        date: f.date,
+      });
+      return formatted ? { val, mf, formatted } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const visibleMetaPills = formattedMetaPills.slice(0, 4);
+  const overflowMetaCount = formattedMetaPills.length - visibleMetaPills.length;
 
   return (
     <li className="min-w-0">
@@ -288,6 +308,38 @@ function ProjectCardItem({
             </div>
             {project.description && (
               <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{project.description}</p>
+            )}
+            {visibleMetaPills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-meta-pills">
+                {visibleMetaPills.map(({ val, formatted }) => (
+                  <Badge
+                    key={val.fieldId}
+                    variant="outline"
+                    className={cn(
+                      'max-w-full gap-1 text-xs tabular-nums text-foreground',
+                      formatted.option ? PROJECT_LABEL_TONE[formatted.option.colorToken] : '',
+                    )}
+                    data-testid={`project-card-meta-pill-${val.fieldId}`}
+                  >
+                    {formatted.option && (
+                      <span
+                        className={`size-1.5 shrink-0 rounded-full ${PROJECT_LABEL_SWATCH[formatted.option.colorToken]}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="max-w-44 truncate">{`${val.label}: ${formatted.text}`}</span>
+                  </Badge>
+                ))}
+                {overflowMetaCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className="text-xs tabular-nums"
+                    data-testid="project-card-meta-overflow"
+                  >
+                    {t('metaFields.cardOverflowBadge', { count: String(overflowMetaCount) })}
+                  </Badge>
+                )}
+              </div>
             )}
             {visibleGoals.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-goals">
@@ -363,6 +415,7 @@ export function ProjectsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const t = useTranslations('projects');
+  const f = useFormat();
   const [workspaceTab, setWorkspaceTab] = useState<'projects' | 'inbox' | 'goals' | 'workload' | 'triage' | 'roadmap'>(() => {
     if (typeof window === 'undefined' || !window.location) return 'projects';
     const tab = new URLSearchParams(window.location.search).get('tab');
@@ -381,6 +434,7 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
   const projectsViewContainerRef = useRef<HTMLDivElement>(null);
@@ -453,6 +507,10 @@ export function ProjectsPage() {
   });
   const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
   const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
+  const meQuery = useQuery(orpc.me.get.queryOptions());
+  const meOrgs = Array.isArray(meQuery.data?.orgs) ? meQuery.data.orgs : undefined;
+  const meRole = meOrgs?.find((o) => o.slug === slug)?.role;
+  const isOrgAdmin = meRole !== undefined ? (meRole === 'owner' || meRole === 'admin') : canToggleGoals;
   const goalsFilterQuery = useQuery({
     ...orpc.projects.goal.list.queryOptions({ input: { includeArchived: false, includeHrOptions: false } }),
     enabled: goalsEnabled && workspaceTab === 'projects' && projectsViewMode === 'cards',
@@ -461,6 +519,9 @@ export function ProjectsPage() {
 
   const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
   const projects = filterProjects(query.data?.projects ?? [], search);
+  const moneyRollups = (query.data?.metaFieldRollups ?? []).filter(
+    (rollup) => rollup.fieldType === 'money' && rollup.totalsByCurrency.length > 0,
+  );
   const filterTabs: readonly ProjectStatusFilter[] = ['open', ...PROJECT_STATUSES, 'all'];
 
   return (
@@ -469,8 +530,21 @@ export function ProjectsPage() {
         title={t('title')}
         subtitle={t('subtitle')}
         actions={
-          (canWrite && workspaceTab === 'projects') || canToggleGoals ? (
+          (canWrite && workspaceTab === 'projects') || canToggleGoals || (isOrgAdmin && workspaceTab === 'projects') ? (
             <div className="flex flex-wrap items-center gap-2">
+              {isOrgAdmin && workspaceTab === 'projects' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 gap-1.5 md:min-h-9"
+                  onClick={() => setMetaFieldsOpen(true)}
+                  data-testid="projects-meta-fields-button"
+                >
+                  <ProjectIcon name="tag" className="size-4 shrink-0" />
+                  <span>{t('metaFields.manageButton')}</span>
+                </Button>
+              )}
               {canToggleGoals && (
                 <Popover open={settingsPopoverOpen} onOpenChange={setSettingsPopoverOpen}>
                   <PopoverTrigger
@@ -593,6 +667,13 @@ export function ProjectsPage() {
         <ProjectRoadmapPanel orgSlug={slug} />
       ) : (
         <>
+          <ProjectMetaFieldsDialog
+            open={metaFieldsOpen}
+            onOpenChange={setMetaFieldsOpen}
+            orgSlug={slug}
+            canManage={isOrgAdmin}
+          />
+
           <CreateProjectDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
@@ -770,12 +851,74 @@ export function ProjectsPage() {
             />
           ) : (
             <>
+              {moneyRollups.length > 0 && (
+                <Card
+                  className="space-y-2 border-border bg-muted/20 p-3.5"
+                  data-testid="projects-meta-rollup-bar"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-foreground">{t('metaFields.rollupBarLabel')}</p>
+                    {search.trim().length > 0 && (
+                      <span
+                        className="text-xs text-muted-foreground"
+                        data-testid="projects-meta-rollup-search-note"
+                      >
+                        {t('metaFields.rollupSearchNote')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    {moneyRollups.map((rollup) => (
+                      <div
+                        key={rollup.fieldId}
+                        className="min-w-44 space-y-1 rounded-lg border border-border bg-card px-3 py-2"
+                        data-testid={`projects-meta-rollup-field-${rollup.fieldId}`}
+                      >
+                        <p className="text-xs font-medium text-muted-foreground">{rollup.label}</p>
+                        <div className="flex flex-wrap items-baseline gap-2.5">
+                          {rollup.totalsByCurrency.map((entry) => {
+                            const code = entry.currencyCode ?? rollup.currencyCode ?? 'VND';
+                            return (
+                              <div
+                                key={code}
+                                className="flex items-baseline gap-1.5 tabular-nums"
+                                data-testid={`projects-meta-rollup-sum-${rollup.fieldId}-${code}`}
+                              >
+                                <span className="text-sm font-semibold text-foreground">
+                                  {f.money(entry.sum, code)}
+                                </span>
+                                <span className="text-xs text-muted-foreground">
+                                  {`(${t('metaFields.rollupProjectsCount', { count: String(entry.count) })})`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {query.data?.truncated && (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="projects-meta-rollup-truncated"
+                    >
+                      {t('metaFields.rollupTruncatedNote', { count: String(query.data.projects.length) })}
+                    </p>
+                  )}
+                </Card>
+              )}
               {query.data?.truncated && (
                 <p className="text-xs text-muted-foreground">{t('truncated', { count: String(projects.length) })}</p>
               )}
               <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="projects-list">
                 {projects.map((project) => (
-                  <ProjectCardItem key={project.id} slug={slug} project={project} goalsEnabled={goalsEnabled} />
+                  <ProjectCardItem
+                    key={project.id}
+                    slug={slug}
+                    project={project}
+                    goalsEnabled={goalsEnabled}
+                    metaFields={query.data?.metaFields}
+                  />
                 ))}
               </ul>
             </>
@@ -4730,6 +4873,7 @@ export function ProjectDetailView({
       <ProjectSettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
+        orgSlug={slug}
         project={project}
         members={members}
         canConfigureGithub={canConfigureGithub}

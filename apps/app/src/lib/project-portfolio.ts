@@ -3,10 +3,12 @@
 import {
   PROJECT_HEALTH_STATUSES,
   type ProjectHealthStatus,
+  type ProjectMetaField,
   type ProjectPortfolioItem,
 } from '@ludy/kernel-contract';
 import { effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
 import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
+import { formatMetaFieldCsvValue } from './project-meta-fields.ts';
 
 export type PortfolioGanttZoom = 'month' | 'quarter';
 
@@ -356,7 +358,9 @@ export interface PortfolioCsvLabels {
 export function buildPortfolioCsv(
   projects: readonly ProjectPortfolioItem[],
   labels: PortfolioCsvLabels,
+  metaFields: readonly ProjectMetaField[] = [],
 ): string {
+  const activeMetaFields = metaFields.filter((f) => f.archivedAt === null);
   const headerCells = [
     labels.headers.project,
     labels.headers.status,
@@ -370,6 +374,7 @@ export function buildPortfolioCsv(
     labels.headers.overdue,
     labels.headers.budgetBurn,
     labels.headers.owner,
+    ...activeMetaFields.map((f) => f.label),
   ];
 
   const lines: string[] = [headerCells.map(sanitizeCsvCell).join(',')];
@@ -389,6 +394,7 @@ export function buildPortfolioCsv(
         ? effectiveProjectBudgetBurnFloorInt(project.budgetSummary)
         : null;
     const budgetBurnText = burnFloor !== null ? `${burnFloor}%` : '';
+    const metaValueByFieldId = new Map((project.metaFieldValues ?? []).map((v) => [v.fieldId, v]));
 
     const rowCells = [
       project.name,
@@ -403,6 +409,7 @@ export function buildPortfolioCsv(
       String(project.overdueTasks),
       budgetBurnText,
       project.ownerName ?? labels.unassignedOwner,
+      ...activeMetaFields.map((field) => formatMetaFieldCsvValue(field, metaValueByFieldId.get(field.id))),
     ];
 
     lines.push(rowCells.map(sanitizeCsvCell).join(','));
