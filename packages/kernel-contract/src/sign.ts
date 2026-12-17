@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { normalizeAccountCode } from './accounts.ts';
 import { zMcpWakeUrl } from './mcp.ts';
+import { zPublicPaymentCollectionView, type PublicPaymentCollectionView } from './payment-collection.ts';
 import { zAccountCode, zId } from './schemas.ts';
 import {
   zSignApprovalMode,
@@ -343,6 +344,7 @@ export interface SignPublicDepositSummary {
   signerNoticeNote: string | null;
   signerProofFilename: string | null;
   signerProofSha256: string | null;
+  paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
 
 export interface SignPublicCommentItem {
@@ -587,6 +589,7 @@ export interface SignPublicInstallmentItem {
   status: 'pending' | 'paid' | 'waived';
   paidAt: string | null;
   emvcoPayload?: string | null;
+  paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
 
 export interface SignPublicInstallmentBank {
@@ -1898,6 +1901,7 @@ export type ZSignPublicDepositSummaryShape = {
     signerNoticeNote: string | null;
     signerProofFilename: string | null;
     signerProofSha256: string | null;
+    paymentCollection?: PublicPaymentCollectionView | null | undefined;
   };
 export const zSignPublicDepositSummary: z.ZodType<ZSignPublicDepositSummaryShape, ZSignPublicDepositSummaryShape> = z.strictObject({
   amount: z.string(),
@@ -1915,6 +1919,7 @@ export const zSignPublicDepositSummary: z.ZodType<ZSignPublicDepositSummaryShape
   signerNoticeNote: z.string().nullable(),
   signerProofFilename: z.string().nullable(),
   signerProofSha256: z.string().nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable().optional(),
 });
 
 export type SignPublicDepositNoticeResult = {
