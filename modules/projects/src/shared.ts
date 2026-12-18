@@ -11,6 +11,8 @@ import {
   type ProjectCostAlertTier,
   type ProjectHealthStatus,
   type ProjectMarginSummary,
+  type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneBillingSummary,
   type ProjectSeat,
   type ProjectSeatHolder,
   type ProjectStatus,
@@ -20,6 +22,7 @@ import {
   Decimal,
   computeProjectBudgetSummaryFromTotals,
   computeProjectMarginSummaryFromTotals,
+  computeProjectMilestoneBillingSummary,
   money,
 } from '@ludy/l10n-vn';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -137,6 +140,81 @@ export function normalizeExpenseAmountInput(value: string): string {
 export function formatCostDecimalOutput(value: string | null): string | null {
   if (value === null) return null;
   return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeMilestoneBillableAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Giá trị thanh toán cột mốc không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Giá trị thanh toán cột mốc phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeMilestoneNonNegativeAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Số tiền thanh toán cột mốc không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.isNegative()) {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Số tiền thanh toán cột mốc không được âm');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function formatMilestoneMoneyOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export async function loadProjectMilestoneBillingSummary(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+): Promise<ProjectMilestoneBillingSummary> {
+  const [{ rows: clockRows }, rows] = await Promise.all([
+    sql<{ today_vn: string }>`SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today_vn`.execute(trx),
+    trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'status',
+        'billable_amount',
+        'billing_currency',
+        'billing_status',
+        'billing_due_on',
+        'billed_amount',
+        'collected_amount',
+      ])
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('status', '<>', 'archived')
+      .where('billable_amount', 'is not', null)
+      .execute(),
+  ]);
+
+  const todayIso = clockRows[0]?.today_vn;
+  return computeProjectMilestoneBillingSummary(
+    rows.map((r) => ({
+      status: r.status,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+    })),
+    todayIso ? { todayIso } : undefined,
+  );
 }
 
 export function assertValidProjectDateRange(startOn: string | null, targetOn: string | null): void {

@@ -134,7 +134,13 @@ import type {
 } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
-import { analyzeCompanyDossierFromBase64, getSharedTaxLookupLimiter, getSharedWebsiteProbe } from './crm-company-dossier.ts';
+import {
+  analyzeCompanyDossierFromBase64,
+  getSharedTaxLookupLimiter,
+  getSharedWebsiteProbe,
+  registerRuntimeCompanyDossierAi,
+  type CompanyDossierAi,
+} from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
@@ -1662,6 +1668,15 @@ export function createRpcHandler(
       : null,
     drafts,
   );
+  // Dy's partner pitch deck & company profile dossier draft (#9552 Slice 2c): shares drafts' rate budget and registers per-Runtime so both RPC and multipart HTTP upload invoke it under withAiScope + 'crm.company_dossier' meter.
+  const companyDossierAi: CompanyDossierAi = {
+    reader: conversationReader?.draftCompanyDossier
+      ? { draftCompanyDossier: conversationReader.draftCompanyDossier.bind(conversationReader) }
+      : null,
+    meter: aiMeter,
+    budget: drafts,
+  };
+  registerRuntimeCompanyDossierAi(runtime, companyDossierAi);
   // Dy's optional pipeline conversion funnel & lost-reason insights (#9084): strictly zero-PII aggregates, sharing drafts' rate budget.
   const pipelineInsightsCoworker = pipelineInsightsAi(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
@@ -5514,6 +5529,7 @@ export function createRpcHandler(
               taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
               defaultTaxLookupLimiter,
               websiteProbe: companyWebsiteProbe,
+              ai: companyDossierAi,
             }),
           ),
         ),
@@ -11482,6 +11498,7 @@ export function createRpcHandler(
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
         create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
         update: os.projects.milestones.update.handler(projectsCommand('projects.milestone.update')),
+        updateBilling: os.projects.milestones.updateBilling.handler(projectsCommand('projects.milestone.update_billing')),
         delete: os.projects.milestones.delete.handler(projectsCommand('projects.milestone.delete')),
       },
       roadmap: {

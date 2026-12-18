@@ -122,6 +122,23 @@ export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['
 type MeetingChatRecapWriteInput = Parameters<LudyClient['meetings']['chatRecap']['write']>[0];
 export type MeetingChatRecapStatus = Awaited<ReturnType<LudyClient['meetings']['chatRecap']['status']>>;
 export type MeetingChatRecapAnswer = Awaited<ReturnType<LudyClient['meetings']['chatRecap']['write']>>;
+export type MeetingFollowupDraftAsk = Parameters<LudyClient['meetings']['followup']['draft']>[0];
+export type MeetingFollowupDraft = Awaited<ReturnType<LudyClient['meetings']['followup']['draft']>>;
+export type MeetingFollowupRecipient = MeetingFollowupDraft['recipients'][number];
+export type MeetingFollowupFacts = MeetingFollowupDraft['facts'];
+export type MeetingFollowupStage = NonNullable<MeetingFollowupDraftAsk['stage']>;
+export type MeetingFollowupLanguage = MeetingFollowupDraft['lang'];
+export type MeetingFollowupWordingAsk = Parameters<LudyClient['meetings']['followup']['wording']>[0];
+export type MeetingFollowupWording = Awaited<ReturnType<LudyClient['meetings']['followup']['wording']>>;
+export type MeetingFollowupNoteStatus = Awaited<ReturnType<LudyClient['meetings']['followup']['noteStatus']>>;
+export type MeetingFollowupNoteAsk = Parameters<LudyClient['meetings']['followup']['note']>[0];
+export type MeetingFollowupNoteAnswer = Awaited<ReturnType<LudyClient['meetings']['followup']['note']>>;
+export type MeetingFollowupSendCall = Parameters<LudyClient['meetings']['followup']['send']>[0];
+export type MeetingFollowupStyle = NonNullable<MeetingFollowupSendCall['style']>;
+export type MeetingFollowupSent = Awaited<ReturnType<LudyClient['meetings']['followup']['send']>>;
+export type MeetingFollowupReplies = Awaited<ReturnType<LudyClient['meetings']['followup']['replies']>>;
+export type MeetingFollowupReplyStatus = Awaited<ReturnType<LudyClient['meetings']['followup']['replyStatus']>>;
+export type MeetingFollowupReplyCheckAnswer = Awaited<ReturnType<LudyClient['meetings']['followup']['replyCheck']>>;
 export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
 export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
 export type MeetingSpeakerNamed = Awaited<ReturnType<LudyClient['meetings']['results']['nameSpeaker']>>;
@@ -1599,6 +1616,25 @@ export type MeetingFailureReasonKey =
   | 'chat-recap-empty'
   | 'chat-recap-off'
   | 'chat-recap-busy'
+  | 'followup-no-published'
+  | 'followup-no-draft'
+  | 'followup-stale'
+  | 'followup-unpublished-unconfirmed'
+  | 'followup-not-reviewed'
+  | 'followup-text-invalid'
+  | 'followup-bilingual-style'
+  | 'followup-recipient-invalid'
+  | 'followup-too-many-recipients'
+  | 'followup-outsider-unconfirmed'
+  | 'followup-limit'
+  | 'followup-already-sent'
+  | 'followup-too-large'
+  | 'followup-version-not-found'
+  | 'followup-version-stage'
+  | 'followup-version-incomplete'
+  | 'followup-reply-no-inbox'
+  | 'followup-reply-auto-draft-off'
+  | 'followup-reply-busy'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1717,6 +1753,25 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.chatRecap.error.empty'
   | 'meetings.detail.chatRecap.error.off'
   | 'meetings.detail.chatRecap.error.busy'
+  | 'meetings.detail.followup.error.noPublished'
+  | 'meetings.detail.followup.error.noDraft'
+  | 'meetings.detail.followup.error.stale'
+  | 'meetings.detail.followup.error.unpublishedUnconfirmed'
+  | 'meetings.detail.followup.error.notReviewed'
+  | 'meetings.detail.followup.error.textInvalid'
+  | 'meetings.detail.followup.error.bilingualStyle'
+  | 'meetings.detail.followup.error.recipientInvalid'
+  | 'meetings.detail.followup.error.tooManyRecipients'
+  | 'meetings.detail.followup.error.outsiderUnconfirmed'
+  | 'meetings.detail.followup.error.limit'
+  | 'meetings.detail.followup.error.alreadySent'
+  | 'meetings.detail.followup.error.tooLarge'
+  | 'meetings.detail.followup.error.versionNotFound'
+  | 'meetings.detail.followup.error.versionStage'
+  | 'meetings.detail.followup.error.versionIncomplete'
+  | 'meetings.detail.followupReplies.error.noInbox'
+  | 'meetings.detail.followupReplies.error.autoDraftOff'
+  | 'meetings.detail.followupReplies.error.busy'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1933,6 +1988,44 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.chatRecap.error.off';
     case 'chat-recap-busy':
       return 'meetings.detail.chatRecap.error.busy';
+    case 'followup-no-published':
+      return 'meetings.detail.followup.error.noPublished';
+    case 'followup-no-draft':
+      return 'meetings.detail.followup.error.noDraft';
+    case 'followup-stale':
+      return 'meetings.detail.followup.error.stale';
+    case 'followup-unpublished-unconfirmed':
+      return 'meetings.detail.followup.error.unpublishedUnconfirmed';
+    case 'followup-not-reviewed':
+      return 'meetings.detail.followup.error.notReviewed';
+    case 'followup-text-invalid':
+      return 'meetings.detail.followup.error.textInvalid';
+    case 'followup-bilingual-style':
+      return 'meetings.detail.followup.error.bilingualStyle';
+    case 'followup-recipient-invalid':
+      return 'meetings.detail.followup.error.recipientInvalid';
+    case 'followup-too-many-recipients':
+      return 'meetings.detail.followup.error.tooManyRecipients';
+    case 'followup-outsider-unconfirmed':
+      return 'meetings.detail.followup.error.outsiderUnconfirmed';
+    case 'followup-limit':
+      return 'meetings.detail.followup.error.limit';
+    case 'followup-already-sent':
+      return 'meetings.detail.followup.error.alreadySent';
+    case 'followup-too-large':
+      return 'meetings.detail.followup.error.tooLarge';
+    case 'followup-version-not-found':
+      return 'meetings.detail.followup.error.versionNotFound';
+    case 'followup-version-stage':
+      return 'meetings.detail.followup.error.versionStage';
+    case 'followup-version-incomplete':
+      return 'meetings.detail.followup.error.versionIncomplete';
+    case 'followup-reply-no-inbox':
+      return 'meetings.detail.followupReplies.error.noInbox';
+    case 'followup-reply-auto-draft-off':
+      return 'meetings.detail.followupReplies.error.autoDraftOff';
+    case 'followup-reply-busy':
+      return 'meetings.detail.followupReplies.error.busy';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2058,6 +2151,10 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'series-open-items',
   'word-lookalikes-status',
   'chat-recap-status',
+  'followup-draft',
+  'followup-note-status',
+  'followup-replies',
+  'followup-reply-status',
   'redact-candidates',
 ]);
 
@@ -6265,6 +6362,21 @@ export async function invalidateMeetingQueriesAfterRedaction(
     exact: true,
   });
   qc.removeQueries({
+    queryKey: ['meetings', 'followup-draft', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'followup-note-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'followup-replies', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'followup-reply-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
     queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
   });
   if (scope.removeCachedMeetingData) {
@@ -8114,5 +8226,1218 @@ export function chatRecapBlockedReasonKey(
       return 'meetings.detail.chatRecap.blockedBudget';
     default:
       return null;
+  }
+}
+
+// --- Slice 3t: Post-Meeting Follow-up Email Composer & Reply Tracking (#9741, Refs #4889) ---
+
+/** Contract limits mirrored from kernel-contract (`meeting-followup.ts` & `meeting-followup-replies.ts`) and locked by `meetings-contract-sync.test.ts`. */
+export const FOLLOWUP_RECIPIENTS_MAX = 20;
+export const FOLLOWUP_SENDS_PER_MEETING_PER_DAY = 3;
+export const FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY = 50;
+export const FOLLOWUP_SUBJECT_MAX = 200;
+export const FOLLOWUP_GREETING_MAX = 200;
+export const FOLLOWUP_LEAD_MAX = 600;
+export const FOLLOWUP_CLOSING_MAX = 300;
+export const FOLLOWUP_HINT_MAX = 200;
+export const FOLLOWUP_NOTE_MAX = 4000;
+export const FOLLOWUP_STYLES: readonly MeetingFollowupStyle[] = ['structured', 'personal_note'] as const;
+export const FOLLOWUP_STAGES: readonly MeetingFollowupStage[] = ['published', 'draft'] as const;
+export const FOLLOWUP_REPLIES_MAX = 100;
+export const FOLLOWUP_REPLY_ITEMS_MAX = 20;
+export const FOLLOWUP_REPLY_MESSAGES_MAX = 10;
+export const FOLLOWUP_REPLY_MESSAGE_CHARS_MAX = 1500;
+export const FOLLOWUP_REPLY_QUOTE_CHARS_MAX = 240;
+
+const FOLLOWUP_MAIL_LOCAL_ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
+const FOLLOWUP_MAIL_LOCAL_RE = new RegExp(`^${FOLLOWUP_MAIL_LOCAL_ATOM}(?:\\.${FOLLOWUP_MAIL_LOCAL_ATOM})*$`);
+const FOLLOWUP_MAIL_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const FOLLOWUP_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const FOLLOWUP_AI_STATES_SET: ReadonlySet<string> = new Set(['used', 'off', 'busy', 'budget', 'failed']);
+const FOLLOWUP_NOTE_STATES_SET: ReadonlySet<string> = new Set(['used', 'none', 'off', 'busy', 'budget', 'failed']);
+const FOLLOWUP_NOTE_REASONS_SET: ReadonlySet<string> = new Set(['off', 'forbidden', 'paused', 'budget', 'not_recorder']);
+const FOLLOWUP_REPLY_REASONS_SET: ReadonlySet<string> = new Set([
+  'off',
+  'not_recorder',
+  'auto_draft_off',
+  'no_inbox_access',
+  'forbidden',
+  'paused',
+  'budget',
+]);
+const FOLLOWUP_REPLY_STATUSES_SET: ReadonlySet<string> = new Set(['confirmed', 'disputed', 'no_word']);
+const FOLLOWUP_REPLY_CHECK_STATES_SET: ReadonlySet<string> = new Set(['checked', 'none', 'failed']);
+
+export interface FollowupAiCostEstimate {
+  inputTokens: number;
+  outputTokens: number;
+  cost: string | null;
+}
+
+/**
+ * Normalizes and validates one single mailbox address matching `followupAddress` / `isMailAddress`
+ * in `kernel-contract` (RFC 5322 dot-atom local part, ASCII domain labels, max 254 chars).
+ */
+export function normalizeFollowupEmail(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toLowerCase();
+  if (value.length === 0 || value.length > 254) return null;
+  const at = value.indexOf('@');
+  if (at < 1 || at !== value.lastIndexOf('@')) return null;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  if (local.length > 64 || domain.length > 253 || !FOLLOWUP_MAIL_LOCAL_RE.test(local)) return null;
+  const labels = domain.split('.');
+  return labels.length >= 2 && labels.every((label) => FOLLOWUP_MAIL_LABEL_RE.test(label)) ? value : null;
+}
+
+/**
+ * Determines whether the meeting recorder may open the Follow-up Email Composer modal on Meeting Detail,
+ * mirroring web `meeting-results.tsx` eligibility and taint rules:
+ * - Recorder only (never viewer, never another member).
+ * - Requires either published minutes/items OR a reviewed/manual unpublished draft (blocks unreviewed AI-tainted drafts).
+ */
+export function canOpenMeetingFollowup(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+  resultsRestricted: boolean;
+  accessRevoked?: boolean;
+  results: MeetingResults | null | undefined;
+}): boolean {
+  if (
+    !options.isRecorder ||
+    options.role === 'viewer' ||
+    options.isModuleDisabled ||
+    options.isNotFound ||
+    options.isAuthError ||
+    options.resultsRestricted ||
+    options.accessRevoked ||
+    !options.results
+  ) {
+    return false;
+  }
+  const { published, draft, items } = options.results;
+  const hasPublished = published !== null || items.some((item) => item.stage === 'published');
+  if (hasPublished) return true;
+  const hasDraft = draft !== null || items.some((item) => item.stage === 'draft');
+  if (!hasDraft) return false;
+  const hasUnreviewedDraft =
+    draft?.tainted === true || items.some((item) => item.stage === 'draft' && item.tainted === true);
+  return !hasUnreviewedDraft;
+}
+
+/**
+ * Determines whether the recorder-only Follow-up Reply Tracking card may load and display on Meeting Detail.
+ */
+export function canShowFollowupReplies(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isModuleDisabled &&
+      !options.isNotFound &&
+      !options.isAuthError &&
+      !options.accessRevoked,
+  );
+}
+
+/**
+ * Builds the deterministic personal-note starter text from a loaded follow-up draft
+ * (matching web `buildPersonalNoteStarter`, works 100% with AI off).
+ */
+export function buildPersonalNoteStarter(draft: Pick<MeetingFollowupDraft, 'words' | 'facts'>): string {
+  const parts: string[] = [draft.words.greeting, '', draft.words.lead];
+  const summary = draft.facts.summary.trim();
+  if (summary !== '') {
+    parts.push('', summary);
+  }
+  const bullets = [
+    ...draft.facts.decisions.filter((d) => d.trim() !== '').map((d) => `- ${d.trim()}`),
+    ...draft.facts.items.map((item) => `- ${item.title.trim()}`).filter((line) => line !== '- '),
+  ];
+  if (bullets.length > 0) {
+    parts.push('', ...bullets);
+  }
+  parts.push('', draft.words.closing);
+  return Array.from(parts.join('\n')).slice(0, FOLLOWUP_NOTE_MAX).join('');
+}
+
+export interface FollowupRecipientClassification {
+  picked: string[];
+  overLimit: boolean;
+  outsiders: string[];
+  confirmedOutsiders: string[];
+  unconfirmedOutsiders: string[];
+  repeats: MeetingFollowupRecipient[];
+}
+
+/**
+ * Classifies selected follow-up recipients into deduplicated valid emails, recipient-cap status,
+ * outsider addresses requiring per-address confirmation, and already-sent repeat recipients.
+ */
+export function classifyFollowupRecipients(input: {
+  suggested: readonly MeetingFollowupRecipient[];
+  chosenEmails: readonly string[];
+  confirmedOutsiderEmails: readonly string[];
+  recorderEmail?: string | null;
+}): FollowupRecipientClassification {
+  const suggestedMap = new Map<string, MeetingFollowupRecipient>();
+  for (const recipient of input.suggested) {
+    const normalized = normalizeFollowupEmail(recipient.email);
+    if (normalized && !suggestedMap.has(normalized)) {
+      suggestedMap.set(normalized, { ...recipient, email: normalized });
+    }
+  }
+  const ownEmail = input.recorderEmail ? normalizeFollowupEmail(input.recorderEmail) : null;
+  const confirmedSet = new Set<string>();
+  for (const raw of input.confirmedOutsiderEmails) {
+    const normalized = normalizeFollowupEmail(raw);
+    if (normalized) confirmedSet.add(normalized);
+  }
+
+  const picked: string[] = [];
+  const seenPicked = new Set<string>();
+  for (const raw of input.chosenEmails) {
+    const normalized = normalizeFollowupEmail(raw);
+    if (!normalized || seenPicked.has(normalized)) continue;
+    seenPicked.add(normalized);
+    picked.push(normalized);
+  }
+
+  const outsiders = picked.filter((email) => !suggestedMap.has(email) && email !== ownEmail);
+  const confirmedOutsiders = outsiders.filter((email) => confirmedSet.has(email));
+  const unconfirmedOutsiders = outsiders.filter((email) => !confirmedSet.has(email));
+  const repeats: MeetingFollowupRecipient[] = [];
+  for (const recipient of suggestedMap.values()) {
+    if (recipient.alreadySent && seenPicked.has(recipient.email)) {
+      repeats.push(recipient);
+    }
+  }
+
+  return {
+    picked,
+    overLimit: picked.length > FOLLOWUP_RECIPIENTS_MAX,
+    outsiders,
+    confirmedOutsiders,
+    unconfirmedOutsiders,
+    repeats,
+  };
+}
+
+export type AddFollowupRecipientResult =
+  | {
+      ok: true;
+      address: string;
+      extra: string[];
+      chosen: string[];
+      wasSuggested: boolean;
+    }
+  | { ok: false; reason: 'invalid-email' | 'limit-reached' };
+
+/**
+ * Validates, deduplicates, and adds a manually typed recipient email while enforcing `FOLLOWUP_RECIPIENTS_MAX`.
+ */
+export function addFollowupExtraRecipient(input: {
+  rawEmail: string;
+  suggested: readonly Pick<MeetingFollowupRecipient, 'email'>[];
+  extra: readonly string[];
+  chosen: readonly string[];
+}): AddFollowupRecipientResult {
+  const address = normalizeFollowupEmail(input.rawEmail);
+  if (address === null) {
+    return { ok: false, reason: 'invalid-email' };
+  }
+  const suggestedSet = new Set(
+    input.suggested
+      .map((r) => normalizeFollowupEmail(r.email))
+      .filter((e): e is string => e !== null),
+  );
+  const chosenClean: string[] = [];
+  const chosenSet = new Set<string>();
+  for (const raw of input.chosen) {
+    const email = normalizeFollowupEmail(raw);
+    if (email && !chosenSet.has(email)) {
+      chosenSet.add(email);
+      chosenClean.push(email);
+    }
+  }
+  const extraClean: string[] = [];
+  const extraSet = new Set<string>();
+  for (const raw of input.extra) {
+    const email = normalizeFollowupEmail(raw);
+    if (email && !suggestedSet.has(email) && !extraSet.has(email)) {
+      extraSet.add(email);
+      extraClean.push(email);
+    }
+  }
+
+  const alreadyChosen = chosenSet.has(address);
+  if (!alreadyChosen && chosenClean.length >= FOLLOWUP_RECIPIENTS_MAX) {
+    return { ok: false, reason: 'limit-reached' };
+  }
+
+  const nextChosen = alreadyChosen ? chosenClean : [...chosenClean, address];
+  const wasSuggested = suggestedSet.has(address);
+  const nextExtra = wasSuggested || extraSet.has(address) ? extraClean : [...extraClean, address];
+  return {
+    ok: true,
+    address,
+    extra: nextExtra,
+    chosen: nextChosen,
+    wasSuggested,
+  };
+}
+
+function isFollowupLanguage(value: unknown): value is MeetingFollowupLanguage {
+  return value === 'vi' || value === 'en';
+}
+
+function isFollowupStage(value: unknown): value is MeetingFollowupStage {
+  return value === 'published' || value === 'draft';
+}
+
+function isFollowupStyle(value: unknown): value is MeetingFollowupStyle {
+  return value === 'structured' || value === 'personal_note';
+}
+
+export function buildFollowupDraftInput(input: {
+  meetingId: string;
+  stage?: MeetingFollowupStage;
+  versionLanguage?: MeetingFollowupLanguage;
+  bilingual?: boolean;
+}): { ok: true; payload: MeetingFollowupDraftAsk } | { ok: false; reason: 'invalid-input' | 'followup-version-stage' } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.stage !== undefined && !isFollowupStage(input.stage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.versionLanguage !== undefined && !isFollowupLanguage(input.versionLanguage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const isDraft = input.stage === 'draft';
+  if (isDraft && (input.versionLanguage !== undefined || input.bilingual === true)) {
+    return { ok: false, reason: 'followup-version-stage' };
+  }
+  const bilingual = !isDraft && input.bilingual === true;
+  const versionLanguage = !isDraft && !bilingual ? input.versionLanguage : undefined;
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      ...(input.stage ? { stage: input.stage } : {}),
+      ...(bilingual ? { bilingual: true } : versionLanguage ? { versionLanguage } : {}),
+    },
+  };
+}
+
+export function buildFollowupWordingInput(input: {
+  meetingId: string;
+  stage?: MeetingFollowupStage;
+  versionLanguage?: MeetingFollowupLanguage;
+  hint?: string;
+}): { ok: true; payload: MeetingFollowupWordingAsk } | { ok: false; reason: 'invalid-input' | 'followup-version-stage' } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.stage !== undefined && !isFollowupStage(input.stage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.versionLanguage !== undefined && !isFollowupLanguage(input.versionLanguage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.stage === 'draft' && input.versionLanguage !== undefined) {
+    return { ok: false, reason: 'followup-version-stage' };
+  }
+  if (typeof input.hint === 'string' && input.hint.includes('\u0000')) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const trimmedHint = typeof input.hint === 'string' ? input.hint.trim() : '';
+  if (Array.from(trimmedHint).length > FOLLOWUP_HINT_MAX) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      ...(input.stage ? { stage: input.stage } : {}),
+      ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
+      ...(trimmedHint.length > 0 ? { hint: trimmedHint } : {}),
+    },
+  };
+}
+
+export function buildFollowupNoteInput(input: {
+  meetingId: string;
+  stage?: MeetingFollowupStage;
+  versionLanguage?: MeetingFollowupLanguage;
+  hint?: string;
+}): { ok: true; payload: MeetingFollowupNoteAsk } | { ok: false; reason: 'invalid-input' | 'followup-version-stage' } {
+  return buildFollowupWordingInput(input);
+}
+
+export type BuildFollowupSendPayloadResult =
+  | { ok: true; payload: MeetingFollowupSendCall }
+  | {
+      ok: false;
+      reason:
+        | 'invalid-input'
+        | 'followup-bilingual-style'
+        | 'followup-version-stage'
+        | 'followup-unpublished-unconfirmed'
+        | 'followup-not-reviewed'
+        | 'followup-text-invalid'
+        | 'followup-recipient-invalid'
+        | 'followup-too-many-recipients'
+        | 'followup-outsider-unconfirmed'
+        | 'followup-already-sent'
+        | 'followup-limit';
+    };
+
+/**
+ * Validates all human safety gates and constructs the strict `meetings.followup.send` payload:
+ * - `confirmUnpublished` required when `stage === 'draft'`
+ * - `reviewed: true` required when `fromVy === true`
+ * - per-outsider `confirmedOutsiders` required for every non-suggested external recipient
+ * - `confirmRepeat: true` required when sending again to any already-sent address
+ * - `factsKey` and `idempotencyKey` (RFC 4122 UUID) required
+ * - recipient count bounded by `1..FOLLOWUP_RECIPIENTS_MAX`
+ */
+export function buildFollowupSendPayload(input: {
+  meetingId: string;
+  style: MeetingFollowupStyle;
+  stage: MeetingFollowupStage;
+  versionLanguage?: MeetingFollowupLanguage;
+  bilingual?: boolean;
+  factsKey: string;
+  subject: string;
+  greeting?: string;
+  lead?: string;
+  closing?: string;
+  body?: string;
+  fromVy: boolean;
+  reviewed: boolean;
+  confirmUnpublished: boolean;
+  suggestedRecipients: readonly MeetingFollowupRecipient[];
+  recipients: readonly string[];
+  confirmedOutsiders: readonly string[];
+  confirmRepeat: boolean;
+  requireRepeatConfirm?: boolean;
+  recorderEmail?: string | null;
+  sendsLeft?: number;
+  idempotencyKey: string;
+}): BuildFollowupSendPayloadResult {
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.idempotencyKey)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (!isFollowupStyle(input.style) || !isFollowupStage(input.stage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.versionLanguage !== undefined && !isFollowupLanguage(input.versionLanguage)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const factsKey = typeof input.factsKey === 'string' ? input.factsKey.trim() : '';
+  if (factsKey.length === 0 || factsKey.length > 100 || factsKey.includes('\u0000')) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (typeof input.sendsLeft === 'number' && input.sendsLeft <= 0) {
+    return { ok: false, reason: 'followup-limit' };
+  }
+  if ((input.versionLanguage !== undefined || input.bilingual === true) && input.stage !== 'published') {
+    return { ok: false, reason: 'followup-version-stage' };
+  }
+  if (input.bilingual === true && input.style === 'personal_note') {
+    return { ok: false, reason: 'followup-bilingual-style' };
+  }
+  if (input.stage === 'draft' && !input.confirmUnpublished) {
+    return { ok: false, reason: 'followup-unpublished-unconfirmed' };
+  }
+  if (input.fromVy && !input.reviewed) {
+    return { ok: false, reason: 'followup-not-reviewed' };
+  }
+
+  if (typeof input.subject !== 'string' || input.subject.includes('\u0000')) {
+    return { ok: false, reason: 'followup-text-invalid' };
+  }
+  const subjectTrimmed = input.subject.trim();
+  if (subjectTrimmed.length === 0 || Array.from(subjectTrimmed).length > FOLLOWUP_SUBJECT_MAX) {
+    return { ok: false, reason: 'followup-text-invalid' };
+  }
+
+  let greeting = '';
+  let lead = '';
+  let closing = '';
+  let body: string | undefined;
+
+  if (input.style === 'personal_note') {
+    const rawBody = input.body ?? '';
+    if (typeof rawBody !== 'string' || rawBody.includes('\u0000')) {
+      return { ok: false, reason: 'followup-text-invalid' };
+    }
+    const trimmedBody = rawBody.trim();
+    if (trimmedBody.length === 0 || Array.from(trimmedBody).length > FOLLOWUP_NOTE_MAX) {
+      return { ok: false, reason: 'followup-text-invalid' };
+    }
+    body = rawBody;
+  } else {
+    const rawGreeting = input.greeting ?? '';
+    const rawLead = input.lead ?? '';
+    const rawClosing = input.closing ?? '';
+    if (
+      typeof rawGreeting !== 'string' ||
+      typeof rawLead !== 'string' ||
+      typeof rawClosing !== 'string' ||
+      rawGreeting.includes('\u0000') ||
+      rawLead.includes('\u0000') ||
+      rawClosing.includes('\u0000')
+    ) {
+      return { ok: false, reason: 'followup-text-invalid' };
+    }
+    if (
+      rawGreeting.trim().length === 0 ||
+      rawLead.trim().length === 0 ||
+      rawClosing.trim().length === 0 ||
+      Array.from(rawGreeting.trim()).length > FOLLOWUP_GREETING_MAX ||
+      Array.from(rawLead.trim()).length > FOLLOWUP_LEAD_MAX ||
+      Array.from(rawClosing.trim()).length > FOLLOWUP_CLOSING_MAX
+    ) {
+      return { ok: false, reason: 'followup-text-invalid' };
+    }
+    greeting = rawGreeting;
+    lead = rawLead;
+    closing = rawClosing;
+  }
+
+  if (!Array.isArray(input.recipients) || input.recipients.length === 0) {
+    return { ok: false, reason: 'followup-recipient-invalid' };
+  }
+  const dedupedRecipients: string[] = [];
+  const seenRecipients = new Set<string>();
+  for (const raw of input.recipients) {
+    const normalized = normalizeFollowupEmail(raw);
+    if (normalized === null) {
+      return { ok: false, reason: 'followup-recipient-invalid' };
+    }
+    if (!seenRecipients.has(normalized)) {
+      seenRecipients.add(normalized);
+      dedupedRecipients.push(normalized);
+    }
+  }
+  if (dedupedRecipients.length > FOLLOWUP_RECIPIENTS_MAX) {
+    return { ok: false, reason: 'followup-too-many-recipients' };
+  }
+
+  const classified = classifyFollowupRecipients({
+    suggested: input.suggestedRecipients,
+    chosenEmails: dedupedRecipients,
+    confirmedOutsiderEmails: input.confirmedOutsiders,
+    recorderEmail: input.recorderEmail,
+  });
+  if (classified.unconfirmedOutsiders.length > 0) {
+    return { ok: false, reason: 'followup-outsider-unconfirmed' };
+  }
+  const needsRepeatConfirm = classified.repeats.length > 0 || input.requireRepeatConfirm === true;
+  if (needsRepeatConfirm && !input.confirmRepeat) {
+    return { ok: false, reason: 'followup-already-sent' };
+  }
+
+  const bilingual = input.bilingual === true && input.stage === 'published' && input.style === 'structured';
+  const versionLanguage =
+    !bilingual && input.stage === 'published' && input.versionLanguage ? input.versionLanguage : undefined;
+
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      style: input.style,
+      stage: input.stage,
+      ...(bilingual ? { bilingual: true } : versionLanguage ? { versionLanguage } : {}),
+      factsKey,
+      subject: input.subject,
+      ...(input.style === 'personal_note'
+        ? {
+            greeting: '',
+            lead: '',
+            closing: '',
+            body,
+          }
+        : {
+            greeting,
+            lead,
+            closing,
+          }),
+      confirmUnpublished: input.stage === 'draft' ? input.confirmUnpublished : false,
+      recipients: dedupedRecipients,
+      confirmedOutsiders: classified.confirmedOutsiders,
+      confirmRepeat: input.confirmRepeat,
+      fromVy: input.fromVy,
+      reviewed: input.reviewed,
+      idempotencyKey: input.idempotencyKey,
+    },
+  };
+}
+
+function sanitizeEmailBlockText(text: string): string {
+  return text
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2014]/gu, '-')
+    .replace(CHAT_RECAP_UUID_RE, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function formatFactsBlockForPlainText(facts: MeetingFollowupFacts, lang: MeetingFollowupLanguage): string[] {
+  const lines: string[] = [];
+  const summary = sanitizeEmailBlockText(facts.summary);
+  if (summary.length > 0) {
+    lines.push(lang === 'vi' ? 'Tóm tắt:' : 'Summary:');
+    lines.push(summary);
+  }
+  const decisions = facts.decisions
+    .map((d) => sanitizeEmailBlockText(d))
+    .filter((d) => d.length > 0);
+  if (decisions.length > 0) {
+    if (lines.length > 0) lines.push('');
+    lines.push(lang === 'vi' ? 'Quyết định:' : 'Decisions:');
+    for (const decision of decisions) {
+      lines.push(`- ${decision}`);
+    }
+  }
+  const items = facts.items
+    .map((item) => ({
+      title: sanitizeEmailBlockText(item.title),
+      who: sanitizeEmailBlockText(item.who),
+      when: sanitizeEmailBlockText(item.when),
+    }))
+    .filter((item) => item.title.length > 0);
+  if (items.length > 0) {
+    if (lines.length > 0) lines.push('');
+    lines.push(lang === 'vi' ? 'Việc cần làm:' : 'Action items:');
+    for (const item of items) {
+      const ownerLabel = lang === 'vi' ? 'Phụ trách' : 'Owner';
+      const dueLabel = lang === 'vi' ? 'Hạn' : 'Due';
+      const meta: string[] = [];
+      if (item.who.length > 0) meta.push(`${ownerLabel}: ${item.who}`);
+      if (item.when.length > 0) meta.push(`${dueLabel}: ${item.when}`);
+      lines.push(meta.length > 0 ? `- ${item.title} (${meta.join(', ')})` : `- ${item.title}`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Formats a clean, zero-UUID, zero-em-dash plain-text email fallback for 1-tap Copy/Share
+ * when outbound SMTP is not configured or the device is offline.
+ */
+export function formatFollowupPlainTextEmail(input: {
+  style: MeetingFollowupStyle;
+  lang: MeetingFollowupLanguage;
+  subject: string;
+  greeting?: string;
+  lead?: string;
+  closing?: string;
+  noteBody?: string;
+  facts?: MeetingFollowupFacts | null;
+  secondary?: { lang: MeetingFollowupLanguage; facts: MeetingFollowupFacts } | null;
+}): string {
+  const subject = sanitizeEmailBlockText(input.subject);
+  const subjectPrefix = input.lang === 'vi' ? 'Tiêu đề' : 'Subject';
+  const sections: string[] = [];
+  if (subject.length > 0) {
+    sections.push(`${subjectPrefix}: ${subject}`);
+  }
+
+  if (input.style === 'personal_note') {
+    const body = sanitizeEmailBlockText(input.noteBody ?? '');
+    if (body.length > 0) {
+      sections.push(body);
+    }
+    const footer =
+      input.lang === 'vi'
+        ? 'Thư này tóm tắt trao đổi từ cuộc họp gần đây. Nếu có điểm nào cần chỉnh, bạn vui lòng phản hồi lại.'
+        : 'This note summarizes our recent meeting. Please reply if anything needs adjustment.';
+    sections.push(footer);
+    return sections.join('\n\n').trim();
+  }
+
+  const greeting = sanitizeEmailBlockText(input.greeting ?? '');
+  const lead = sanitizeEmailBlockText(input.lead ?? '');
+  const closing = sanitizeEmailBlockText(input.closing ?? '');
+  if (greeting.length > 0) sections.push(greeting);
+  if (lead.length > 0) sections.push(lead);
+  if (input.facts) {
+    const primaryLines = formatFactsBlockForPlainText(input.facts, input.lang);
+    if (primaryLines.length > 0) {
+      sections.push(primaryLines.join('\n'));
+    }
+  }
+  if (input.secondary) {
+    const secondaryHeader = input.secondary.lang === 'en' ? '--- English ---' : '--- Tiếng Việt ---';
+    const secondaryLines = formatFactsBlockForPlainText(input.secondary.facts, input.secondary.lang);
+    if (secondaryLines.length > 0) {
+      sections.push(`${secondaryHeader}\n${secondaryLines.join('\n')}`);
+    }
+  }
+  if (closing.length > 0) sections.push(closing);
+  return sections.join('\n\n').trim();
+}
+
+/**
+ * Builds an offline plain-text email fallback directly from already-loaded `MeetingResults`
+ * without leaking raw UUIDs or unreviewed AI-tainted drafts.
+ */
+export function buildOfflineFollowupFallbackText(input: {
+  title: string;
+  heldAtLabel?: string | null;
+  results: MeetingResults | null | undefined;
+  orgMembers?: readonly OrgMemberSummary[];
+  locale: Locale;
+}): string | null {
+  const results = input.results;
+  if (!results) return null;
+  const hasPublished =
+    results.published !== null || results.items.some((item) => item.stage === 'published');
+  const stage: MeetingFollowupStage = hasPublished ? 'published' : 'draft';
+  if (stage === 'draft') {
+    const hasDraft = results.draft !== null || results.items.some((item) => item.stage === 'draft');
+    const unreviewed =
+      results.draft?.tainted === true ||
+      results.items.some((item) => item.stage === 'draft' && item.tainted === true);
+    if (!hasDraft || unreviewed) return null;
+  }
+  const sourceResult = stage === 'published' ? results.published : results.draft;
+  const sourceItems = results.items.filter(
+    (item) => item.stage === stage && item.status !== 'dismissed',
+  );
+  const facts: MeetingFollowupFacts = {
+    summary: sourceResult?.summary ?? '',
+    decisions: sourceResult?.decisions ?? [],
+    items: sourceItems.map((item) => ({
+      title: item.title,
+      who: resolveChatRecapAssignee(item, input.orgMembers) ?? '',
+      when: formatActionItemDue(item, input.locale) ?? '',
+    })),
+  };
+  const lang: MeetingFollowupLanguage = input.locale === 'en' ? 'en' : 'vi';
+  const cleanTitle = stripRecapUuids(input.title);
+  const cleanHeldAt = input.heldAtLabel ? stripRecapUuids(input.heldAtLabel) : '';
+  const subject =
+    lang === 'vi'
+      ? cleanTitle
+        ? `Tóm tắt cuộc họp: ${cleanTitle}${cleanHeldAt ? ` (${cleanHeldAt})` : ''}`
+        : `Tóm tắt cuộc họp${cleanHeldAt ? ` ${cleanHeldAt}` : ''}`
+      : cleanTitle
+        ? `Meeting summary: ${cleanTitle}${cleanHeldAt ? ` (${cleanHeldAt})` : ''}`
+        : `Meeting summary${cleanHeldAt ? `, ${cleanHeldAt}` : ''}`;
+  const greeting = lang === 'vi' ? 'Xin chào,' : 'Hello,';
+  const lead =
+    lang === 'vi'
+      ? 'Cảm ơn bạn đã dành thời gian cho cuộc họp. Dưới đây là tóm tắt, các quyết định và việc cần làm sau cuộc họp.'
+      : 'Thank you for your time in the meeting. Below are the summary, decisions and action items.';
+  const closing =
+    lang === 'vi'
+      ? 'Nếu có điều gì chưa đúng, bạn hãy báo lại để mình chỉnh. Cảm ơn bạn.'
+      : 'If anything looks wrong, please let me know. Thank you.';
+  return formatFollowupPlainTextEmail({
+    style: 'structured',
+    lang,
+    subject,
+    greeting,
+    lead,
+    closing,
+    facts,
+  });
+}
+
+/**
+ * Mirrors web `stageAfterLoadError`: if the recorder's chosen `draft` stage was published or removed,
+ * fall back to default stage instead of sticking on `NO_DRAFT_SUMMARY`.
+ */
+export function stageAfterFollowupLoadError(
+  choice: MeetingFollowupStage | undefined,
+  code: string | null | undefined,
+): MeetingFollowupStage | undefined {
+  return choice === 'draft' && code === 'NO_DRAFT_SUMMARY' ? undefined : choice;
+}
+
+/**
+ * Mirrors web `versionAfterLoadError`: resets to the original language if the chosen published version
+ * was removed, incomplete, or no longer valid for the stage.
+ */
+export function versionAfterFollowupLoadError(
+  choice: MeetingFollowupLanguage | undefined,
+  code: string | null | undefined,
+): MeetingFollowupLanguage | undefined {
+  return choice !== undefined &&
+    (code === 'MINUTES_VERSION_NOT_FOUND' ||
+      code === 'MINUTES_VERSION_STAGE' ||
+      code === 'MINUTES_VERSION_INCOMPLETE' ||
+      code === 'NO_PUBLISHED_SUMMARY')
+    ? undefined
+    : choice;
+}
+
+/**
+ * Mirrors web `bilingualAfterLoadError`: resets bilingual mode if the published second-language version
+ * is missing, incomplete, or stage fell back to draft.
+ */
+export function bilingualAfterFollowupLoadError(
+  choice: boolean,
+  code: string | null | undefined,
+): boolean {
+  return choice &&
+    (code === 'MINUTES_VERSION_NOT_FOUND' ||
+      code === 'MINUTES_VERSION_STAGE' ||
+      code === 'MINUTES_VERSION_INCOMPLETE' ||
+      code === 'NO_PUBLISHED_SUMMARY')
+    ? false
+    : choice;
+}
+
+function sanitizeFollowupFacts(raw: unknown): MeetingFollowupFacts {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const summary = typeof obj.summary === 'string' ? obj.summary : '';
+  const decisions = Array.isArray(obj.decisions)
+    ? obj.decisions.filter((d): d is string => typeof d === 'string')
+    : [];
+  const items = Array.isArray(obj.items)
+    ? obj.items.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.title !== 'string') return [];
+        return [
+          {
+            title: rec.title,
+            who: typeof rec.who === 'string' ? rec.who : '',
+            when: typeof rec.when === 'string' ? rec.when : '',
+          },
+        ];
+      })
+    : [];
+  return { summary, decisions, items };
+}
+
+export function extractOptionalFollowupEstimate(raw: unknown): FollowupAiCostEstimate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!obj.estimate || typeof obj.estimate !== 'object') return null;
+  const est = obj.estimate as Record<string, unknown>;
+  const inputTokens = asNonNegativeInt(est.inputTokens);
+  const outputTokens = asNonNegativeInt(est.outputTokens);
+  const cost = typeof est.cost === 'string' && /^\d+(?:\.\d+)?$/.test(est.cost.trim()) ? est.cost.trim() : null;
+  if (inputTokens === 0 && outputTokens === 0 && cost === null) return null;
+  return { inputTokens, outputTokens, cost };
+}
+
+export function sanitizeFollowupDraft(raw: unknown, fallbackMeetingId: string): MeetingFollowupDraft {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const lang: MeetingFollowupLanguage = obj.lang === 'en' ? 'en' : 'vi';
+  const org = typeof obj.org === 'string' ? obj.org : '';
+  const stage = isFollowupStage(obj.stage) ? obj.stage : undefined;
+  const hasPublished = typeof obj.hasPublished === 'boolean' ? obj.hasPublished : undefined;
+  const hasDraft = typeof obj.hasDraft === 'boolean' ? obj.hasDraft : undefined;
+  const availableVersions = Array.isArray(obj.availableVersions)
+    ? Array.from(
+        new Set(
+          obj.availableVersions.filter((v): v is MeetingFollowupLanguage => isFollowupLanguage(v)),
+        ),
+      )
+    : undefined;
+  const bilingual = typeof obj.bilingual === 'boolean' ? obj.bilingual : undefined;
+  let secondary: MeetingFollowupDraft['secondary'];
+  if (obj.secondary && typeof obj.secondary === 'object') {
+    const sec = obj.secondary as Record<string, unknown>;
+    if (isFollowupLanguage(sec.lang)) {
+      secondary = { lang: sec.lang, facts: sanitizeFollowupFacts(sec.facts) };
+    }
+  }
+  const factsKey = typeof obj.factsKey === 'string' ? obj.factsKey : '';
+  const facts = sanitizeFollowupFacts(obj.facts);
+  const rawWords = obj.words && typeof obj.words === 'object' ? (obj.words as Record<string, unknown>) : {};
+  const words = {
+    subject: typeof rawWords.subject === 'string' ? rawWords.subject : '',
+    greeting: typeof rawWords.greeting === 'string' ? rawWords.greeting : '',
+    lead: typeof rawWords.lead === 'string' ? rawWords.lead : '',
+    closing: typeof rawWords.closing === 'string' ? rawWords.closing : '',
+  };
+  const recipients: MeetingFollowupRecipient[] = [];
+  if (Array.isArray(obj.recipients)) {
+    const seen = new Set<string>();
+    for (const entry of obj.recipients) {
+      if (recipients.length >= FOLLOWUP_RECIPIENTS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const kind = rec.kind === 'attendee' || rec.kind === 'party' ? rec.kind : null;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const email = typeof rec.email === 'string' ? normalizeFollowupEmail(rec.email) : null;
+      if (!kind || !id || !email || seen.has(email)) continue;
+      seen.add(email);
+      recipients.push({
+        kind,
+        id,
+        name: typeof rec.name === 'string' ? rec.name : email,
+        email,
+        alreadySent: rec.alreadySent === true,
+      });
+    }
+  }
+  const sendsLeft = asNonNegativeInt(obj.sendsLeft);
+  return {
+    meetingId,
+    lang,
+    org,
+    ...(stage !== undefined ? { stage } : {}),
+    ...(hasPublished !== undefined ? { hasPublished } : {}),
+    ...(hasDraft !== undefined ? { hasDraft } : {}),
+    ...(availableVersions !== undefined ? { availableVersions } : {}),
+    ...(bilingual !== undefined ? { bilingual } : {}),
+    ...(secondary !== undefined ? { secondary } : {}),
+    factsKey,
+    facts,
+    words,
+    recipients,
+    sendsLeft,
+  };
+}
+
+export function sanitizeFollowupWording(raw: unknown): MeetingFollowupWording {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const ai =
+    typeof obj.ai === 'string' && FOLLOWUP_AI_STATES_SET.has(obj.ai)
+      ? (obj.ai as MeetingFollowupWording['ai'])
+      : 'failed';
+  let words: MeetingFollowupWording['words'] = null;
+  if (ai === 'used' && obj.words && typeof obj.words === 'object') {
+    const rec = obj.words as Record<string, unknown>;
+    if (typeof rec.lead === 'string' && typeof rec.closing === 'string') {
+      words = { lead: rec.lead, closing: rec.closing };
+    }
+  }
+  return {
+    ai: ai === 'used' && words === null ? 'failed' : ai,
+    words,
+  };
+}
+
+export function sanitizeFollowupNoteStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingFollowupNoteStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const reason =
+    typeof obj.reason === 'string' && FOLLOWUP_NOTE_REASONS_SET.has(obj.reason)
+      ? (obj.reason as MeetingFollowupNoteStatus['reason'])
+      : null;
+  const enabled = obj.enabled === true && reason === null;
+  return { meetingId, enabled, reason: enabled ? null : reason };
+}
+
+export function sanitizeFollowupNoteAnswer(raw: unknown): MeetingFollowupNoteAnswer {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const ai =
+    typeof obj.ai === 'string' && FOLLOWUP_NOTE_STATES_SET.has(obj.ai)
+      ? (obj.ai as MeetingFollowupNoteAnswer['ai'])
+      : 'failed';
+  const note = ai === 'used' && typeof obj.note === 'string' && obj.note.trim().length > 0 ? obj.note : null;
+  const errorCode =
+    typeof obj.errorCode === 'string' && FOLLOWUP_ERROR_CODE_RE.test(obj.errorCode.trim())
+      ? obj.errorCode.trim()
+      : null;
+  const dropped = Math.min(100, asNonNegativeInt(obj.dropped));
+  return {
+    ai: ai === 'used' && note === null ? 'failed' : ai,
+    errorCode,
+    note,
+    dropped,
+  };
+}
+
+export function sanitizeFollowupSent(raw: unknown, fallbackMeetingId: string): MeetingFollowupSent {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const batchId =
+    typeof obj.batchId === 'string' && isValidUuid(obj.batchId)
+      ? obj.batchId
+      : fallbackMeetingId;
+  return {
+    meetingId,
+    batchId,
+    queued: asNonNegativeInt(obj.queued),
+    suppressed: asNonNegativeInt(obj.suppressed),
+  };
+}
+
+export function sanitizeFollowupReplies(raw: unknown, fallbackMeetingId: string): MeetingFollowupReplies {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const inboxAccess = obj.inboxAccess === true;
+  const unverified = asNonNegativeInt(obj.unverified);
+  const recipients: MeetingFollowupReplies['recipients'] = [];
+  if (Array.isArray(obj.recipients)) {
+    for (const entry of obj.recipients) {
+      if (recipients.length >= FOLLOWUP_REPLIES_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const address = typeof rec.address === 'string' ? rec.address.trim() : '';
+      if (address.length < 3 || address.length > 320) continue;
+      const repliedAt =
+        typeof rec.repliedAt === 'string' && rec.repliedAt.trim().length > 0 ? rec.repliedAt.trim() : null;
+      const conversationId =
+        typeof rec.conversationId === 'string' && isValidUuid(rec.conversationId)
+          ? rec.conversationId
+          : null;
+      recipients.push({ address, repliedAt, conversationId });
+    }
+  }
+  return {
+    meetingId,
+    recipients,
+    inboxAccess,
+    unverified,
+  };
+}
+
+export function sanitizeFollowupReplyStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingFollowupReplyStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const reason =
+    typeof obj.reason === 'string' && FOLLOWUP_REPLY_REASONS_SET.has(obj.reason)
+      ? (obj.reason as MeetingFollowupReplyStatus['reason'])
+      : null;
+  const enabled = obj.enabled === true && reason === null;
+  return { meetingId, enabled, reason: enabled ? null : reason };
+}
+
+export function sanitizeFollowupReplyCheckAnswer(raw: unknown): MeetingFollowupReplyCheckAnswer {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const state =
+    typeof obj.state === 'string' && FOLLOWUP_REPLY_CHECK_STATES_SET.has(obj.state)
+      ? (obj.state as MeetingFollowupReplyCheckAnswer['state'])
+      : 'failed';
+  const errorCode =
+    typeof obj.errorCode === 'string' && obj.errorCode.trim().length > 0 ? obj.errorCode.trim() : null;
+  const dropped = asNonNegativeInt(obj.dropped);
+  const items: MeetingFollowupReplyCheckAnswer['items'] = [];
+  if (Array.isArray(obj.items)) {
+    for (const entry of obj.items) {
+      if (items.length >= FOLLOWUP_REPLY_ITEMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const itemId = typeof rec.itemId === 'string' && isValidUuid(rec.itemId) ? rec.itemId : null;
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      const status =
+        typeof rec.status === 'string' && FOLLOWUP_REPLY_STATUSES_SET.has(rec.status)
+          ? (rec.status as MeetingFollowupReplyCheckAnswer['items'][number]['status'])
+          : null;
+      if (!itemId || title.length === 0 || !status) continue;
+      const rawQuote = typeof rec.quote === 'string' ? rec.quote.trim() : '';
+      const quote =
+        rawQuote.length > 0
+          ? Array.from(rawQuote).slice(0, FOLLOWUP_REPLY_QUOTE_CHARS_MAX).join('')
+          : null;
+      const rawAddress = typeof rec.address === 'string' ? rec.address.trim() : '';
+      const address = rawAddress.length >= 3 && rawAddress.length <= 320 ? rawAddress : null;
+      const conversationId =
+        typeof rec.conversationId === 'string' && isValidUuid(rec.conversationId)
+          ? rec.conversationId
+          : null;
+      const repliedAt =
+        typeof rec.repliedAt === 'string' && rec.repliedAt.trim().length > 0
+          ? rec.repliedAt.trim()
+          : null;
+      items.push({
+        itemId,
+        title: title.slice(0, 300),
+        status,
+        quote,
+        address,
+        conversationId,
+        repliedAt,
+      });
+    }
+  }
+  const positiveInt = (value: unknown, max?: number): number | undefined => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+    const n = Math.trunc(value);
+    if (n < 1) return undefined;
+    return max !== undefined ? Math.min(max, n) : n;
+  };
+  const itemsCut = positiveInt(obj.itemsCut);
+  const repliesCut = positiveInt(obj.repliesCut);
+  const mailsCut = positiveInt(obj.mailsCut);
+  const repliesClipped = positiveInt(obj.repliesClipped, FOLLOWUP_REPLY_MESSAGES_MAX);
+  return {
+    state,
+    errorCode,
+    items,
+    dropped,
+    ...(itemsCut !== undefined ? { itemsCut } : {}),
+    ...(repliesCut !== undefined ? { repliesCut } : {}),
+    ...(mailsCut !== undefined ? { mailsCut } : {}),
+    ...(repliesClipped !== undefined ? { repliesClipped } : {}),
+  };
+}
+
+export interface FollowupRepliesSummary {
+  total: number;
+  repliedCount: number;
+  pendingCount: number;
+  unverifiedCount: number;
+  hasInboxAccess: boolean;
+}
+
+export function summarizeFollowupReplies(replies: MeetingFollowupReplies): FollowupRepliesSummary {
+  const total = replies.recipients.length;
+  const repliedCount = replies.recipients.filter((r) => r.repliedAt !== null).length;
+  return {
+    total,
+    repliedCount,
+    pendingCount: Math.max(0, total - repliedCount),
+    unverifiedCount: Math.max(0, replies.unverified),
+    hasInboxAccess: replies.inboxAccess,
+  };
+}
+
+export interface FollowupReplyCutNotice {
+  kind: 'itemsCut' | 'repliesCut' | 'mailsCut' | 'repliesClipped';
+  count: number;
+}
+
+/**
+ * Extracts active truncation/cap notices from a Vy reply-check answer so neither `checked` nor `none`
+ * results silently hide capped items, replies, sent mails, or clipped message bodies.
+ */
+export function followupReplyCutNotices(
+  answer: Pick<MeetingFollowupReplyCheckAnswer, 'itemsCut' | 'repliesCut' | 'mailsCut' | 'repliesClipped'>,
+): FollowupReplyCutNotice[] {
+  const notices: FollowupReplyCutNotice[] = [];
+  if (typeof answer.itemsCut === 'number' && answer.itemsCut > 0) {
+    notices.push({ kind: 'itemsCut', count: answer.itemsCut });
+  }
+  if (typeof answer.repliesCut === 'number' && answer.repliesCut > 0) {
+    notices.push({ kind: 'repliesCut', count: answer.repliesCut });
+  }
+  if (typeof answer.mailsCut === 'number' && answer.mailsCut > 0) {
+    notices.push({ kind: 'mailsCut', count: answer.mailsCut });
+  }
+  if (typeof answer.repliesClipped === 'number' && answer.repliesClipped > 0) {
+    notices.push({ kind: 'repliesClipped', count: answer.repliesClipped });
+  }
+  return notices;
+}
+
+export function followupWordingStateKey(
+  state: MeetingFollowupWording['ai'],
+):
+  | 'meetings.detail.followup.wordingState.used'
+  | 'meetings.detail.followup.wordingState.off'
+  | 'meetings.detail.followup.wordingState.busy'
+  | 'meetings.detail.followup.wordingState.budget'
+  | 'meetings.detail.followup.wordingState.failed' {
+  switch (state) {
+    case 'used':
+      return 'meetings.detail.followup.wordingState.used';
+    case 'off':
+      return 'meetings.detail.followup.wordingState.off';
+    case 'busy':
+      return 'meetings.detail.followup.wordingState.busy';
+    case 'budget':
+      return 'meetings.detail.followup.wordingState.budget';
+    case 'failed':
+      return 'meetings.detail.followup.wordingState.failed';
+  }
+}
+
+export function followupNoteStateKey(
+  state: MeetingFollowupNoteAnswer['ai'],
+):
+  | 'meetings.detail.followup.noteState.used'
+  | 'meetings.detail.followup.noteState.none'
+  | 'meetings.detail.followup.noteState.off'
+  | 'meetings.detail.followup.noteState.busy'
+  | 'meetings.detail.followup.noteState.budget'
+  | 'meetings.detail.followup.noteState.failed' {
+  switch (state) {
+    case 'used':
+      return 'meetings.detail.followup.noteState.used';
+    case 'none':
+      return 'meetings.detail.followup.noteState.none';
+    case 'off':
+      return 'meetings.detail.followup.noteState.off';
+    case 'busy':
+      return 'meetings.detail.followup.noteState.busy';
+    case 'budget':
+      return 'meetings.detail.followup.noteState.budget';
+    case 'failed':
+      return 'meetings.detail.followup.noteState.failed';
+  }
+}
+
+export function followupReplyRunErrorCodeKey(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.followupReplies.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.followupReplies.codes.AI_STOPPED'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_TIMEOUT'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_FAILED'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_TOO_LONG'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_BUSY'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_UNPARSABLE'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_AUTO_DRAFT_OFF'
+  | 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_NO_INBOX'
+  | 'meetings.detail.followupReplies.codes.default' {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.followupReplies.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.followupReplies.codes.AI_STOPPED';
+    case 'FOLLOWUP_REPLY_TIMEOUT':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_TIMEOUT';
+    case 'FOLLOWUP_REPLY_FAILED':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_FAILED';
+    case 'FOLLOWUP_REPLY_TOO_LONG':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_TOO_LONG';
+    case 'FOLLOWUP_REPLY_BUSY':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_BUSY';
+    case 'FOLLOWUP_REPLY_UNPARSABLE':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_UNPARSABLE';
+    case 'FOLLOWUP_REPLY_AUTO_DRAFT_OFF':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_AUTO_DRAFT_OFF';
+    case 'FOLLOWUP_REPLY_NO_INBOX':
+      return 'meetings.detail.followupReplies.codes.FOLLOWUP_REPLY_NO_INBOX';
+    default:
+      return 'meetings.detail.followupReplies.codes.default';
   }
 }

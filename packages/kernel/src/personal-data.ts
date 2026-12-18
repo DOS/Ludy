@@ -65,6 +65,7 @@ import {
   PROJECT_LABEL_DESCRIPTION_MAX,
   PROJECT_LABEL_NAME_MAX,
   PROJECT_MILESTONE_DESCRIPTION_MAX,
+  PROJECT_MILESTONE_INVOICE_REF_MAX,
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_NAME_MAX,
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
@@ -1274,6 +1275,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: "A project milestone's description, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.project_milestone.invoice_ref': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A project milestone's invoice reference, which may mention a person: mentions are replaced with a redaction marker",
   },
   'ludy_projects.project_goal.title': {
     kind: 'free_text',
@@ -4306,6 +4312,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_label.description',
   'ludy_projects.project_milestone.name',
   'ludy_projects.project_milestone.description',
+  'ludy_projects.project_milestone.invoice_ref',
   'ludy_projects.project_goal.title',
   'ludy_projects.project_goal.description',
   'ludy_projects.project_goal.last_checkin_note',
@@ -6589,7 +6596,8 @@ export const personalDataErase = defineCommand({
 
       const milestoneNameMatch = freeTextMatch(probe, sql.ref('pm.name'));
       const milestoneDescriptionMatch = freeTextMatch(probe, sql.ref('pm.description'));
-      const { rows: projectMilestones } = await sql<{ name: boolean; description: boolean }>`
+      const milestoneInvoiceRefMatch = freeTextMatch(probe, sql.ref('pm.invoice_ref'));
+      const { rows: projectMilestones } = await sql<{ name: boolean; description: boolean; invoice_ref: boolean }>`
         WITH matched AS (
           SELECT pm.org_id,
                  pm.id,
@@ -6597,6 +6605,7 @@ export const personalDataErase = defineCommand({
                  pm.status,
                  ${milestoneNameMatch} AS name_matched,
                  coalesce(${milestoneDescriptionMatch}, false) AS description_matched,
+                 coalesce(${milestoneInvoiceRefMatch}, false) AS invoice_ref_matched,
                  CASE
                    WHEN ${milestoneNameMatch}
                      THEN COALESCE(
@@ -6609,17 +6618,27 @@ export const personalDataErase = defineCommand({
                    WHEN pm.description IS NOT NULL AND ${milestoneDescriptionMatch}
                      THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pm.description'), REDACTED_MARK)}, ${PROJECT_MILESTONE_DESCRIPTION_MAX}::int)
                    ELSE pm.description
-                 END AS next_description
+                 END AS next_description,
+                 CASE
+                   WHEN pm.invoice_ref IS NOT NULL AND ${milestoneInvoiceRefMatch}
+                     THEN COALESCE(
+                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pm.invoice_ref'), REDACTED_MARK)}, ${PROJECT_MILESTONE_INVOICE_REF_MAX}::int)), ''),
+                       ${REDACTED_MARK}
+                     )
+                   ELSE pm.invoice_ref
+                 END AS next_invoice_ref
             FROM ludy_projects.project_milestone pm
            WHERE pm.org_id = ${ctx.orgId}::uuid
-             AND (${milestoneNameMatch} OR coalesce(${milestoneDescriptionMatch}, false))
+             AND (${milestoneNameMatch} OR coalesce(${milestoneDescriptionMatch}, false) OR coalesce(${milestoneInvoiceRefMatch}, false))
         ),
         deduped AS (
           SELECT m.org_id,
                  m.id,
                  m.name_matched,
                  m.description_matched,
+                 m.invoice_ref_matched,
                  m.next_description,
+                 m.next_invoice_ref,
                  CASE
                    WHEN m.name_matched AND m.status <> 'archived' AND (
                      EXISTS (
@@ -6651,13 +6670,15 @@ export const personalDataErase = defineCommand({
         UPDATE ludy_projects.project_milestone pm
            SET name = d.final_name,
                description = d.next_description,
+               invoice_ref = d.next_invoice_ref,
                updated_at = ${ctx.now}
           FROM deduped d
          WHERE pm.org_id = d.org_id
            AND pm.id = d.id
-         RETURNING d.name_matched AS name, d.description_matched AS description`.execute(ctx.trx);
+         RETURNING d.name_matched AS name, d.description_matched AS description, d.invoice_ref_matched AS invoice_ref`.execute(ctx.trx);
       add('ludy_projects.project_milestone.name', projectMilestones.filter((m) => m.name).length);
       add('ludy_projects.project_milestone.description', projectMilestones.filter((m) => m.description).length);
+      add('ludy_projects.project_milestone.invoice_ref', projectMilestones.filter((m) => m.invoice_ref).length);
 
       const goalTitleMatch = freeTextMatch(probe, sql.ref('pg.title'));
       const goalDescriptionMatch = freeTextMatch(probe, sql.ref('pg.description'));
