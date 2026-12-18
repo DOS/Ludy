@@ -83,7 +83,8 @@ import { isModuleOff } from '../lib/errors.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { dismissToast, toast } from '../lib/toast.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
-import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
+import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
+import { findNextFreeTimeboxSlot, vietnamHolidaysForDays } from '../lib/my-work-timebox.ts';
 import {
   applyOptimisticTodoComplete,
   applyOptimisticTodoQuickUpdate,
@@ -1721,6 +1722,7 @@ export function MyWorkPage() {
   activeSlugRef.current = slug;
   const isSameOrgSession = (originEpoch: number, originSlug: string): boolean => {
     if (getCacheEpoch(queryClient) !== originEpoch) return false;
+    if (!isSameOrgContext(originSlug, activeSlugRef)) return false;
     const sharedOrg = getCurrentOrg();
     if (sharedOrg !== null && sharedOrg !== originSlug) return false;
     return activeSlugRef.current === originSlug;
@@ -2045,12 +2047,16 @@ export function MyWorkPage() {
 
   const focusBlockMutation = useMutation({
     mutationFn: async (v: { title: string; dueOn: string; dueTime: string; durationMinutes: number }) => {
-      const created = await client.notes.todos.create({
+      const meta = callMetaByVarRef.current.get(v);
+      callMetaByVarRef.current.delete(v);
+      const originSlug = meta?.originSlug ?? slug;
+      const originClient = clientForOrg(originSlug);
+      const created = await originClient.notes.todos.create({
         title: v.title,
         dueOn: v.dueOn,
         timeZone: viewerTz,
       });
-      return client.notes.todos.timeblock({
+      return originClient.notes.todos.timeblock({
         todoId: created.todoId,
         revision: created.revision,
         dueOn: v.dueOn,
@@ -2059,15 +2065,43 @@ export function MyWorkPage() {
         timeZone: viewerTz,
       });
     },
-    onSuccess: (_res, v) => {
+    onMutate: (v) => {
+      const originSlug = slug;
+      callMetaByVarRef.current.set(v, { originSlug });
+      const originEpoch = getCacheEpoch(queryClient);
+      return { originEpoch, originSlug };
+    },
+    onSuccess: (_res, v, ctx) => {
+      if (ctx && !isSameOrgSession(ctx.originEpoch, ctx.originSlug)) return;
       setTimeblockPrompt(null);
       toast(t('calendar.focusBlockSavedToast', { time: v.dueTime, minutes: v.durationMinutes }), 'success');
     },
-    onError: (err) => {
-      toast(errorMessage(err), 'error');
+    onError: (err, _v, ctx) => {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
+        toast(errorMessage(err), 'error');
+      }
     },
-    onSettled: refresh,
+    onSettled: (_data, _err, _v, ctx) => {
+      if (!ctx || isSameOrgSession(ctx.originEpoch, ctx.originSlug)) {
+        refresh();
+      }
+    },
   });
+
+  const suggestFreeTimeForDay = (targetDay: string, durationMinutes: number): string => {
+    if (!calendarRange.days.includes(targetDay)) return '09:00';
+    const slot = findNextFreeTimeboxSlot(
+      [targetDay],
+      calendarItemsByDay,
+      calendarQuery.data?.hours,
+      vietnamHolidaysForDays([targetDay]),
+      durationMinutes,
+      targetDay,
+      Date.now(),
+      viewerTz,
+    );
+    return slot?.startTime ?? '09:00';
+  };
 
   const openTeamTaskFocusBlock = (item: MyWorkCalendarItem) => {
     const defaults = focusBlockDefaultsForTask(item);
@@ -2075,11 +2109,16 @@ export function MyWorkPage() {
     timeblockMutation.reset();
     untimeblockMutation.reset();
     focusBlockMutation.reset();
+    const itemStartMin = Number.isFinite(item.startMin) ? item.startMin : null;
+    const needsSmartTime = itemStartMin === null || itemStartMin <= 0 || itemStartMin >= 23 * 60 + 45;
+    const smartTime = needsSmartTime
+      ? suggestFreeTimeForDay(defaults.dueOn, defaults.durationMinutes)
+      : defaults.dueTime;
     setTimeblockPrompt({
       todo: null,
       title: defaults.title,
       dueOn: defaults.dueOn,
-      dueTime: defaults.dueTime,
+      dueTime: smartTime,
       durationMinutes: defaults.durationMinutes,
     });
   };
@@ -4033,6 +4072,7 @@ export function MyWorkPage() {
                 itemsByDay={calendarItemsByDay}
                 unscheduledTodos={unscheduledTodos}
                 teamTasks={filtered.tasks}
+                workingHours={calendarQuery.data?.hours}
                 writer={writer}
                 projectsActive={projectsActive}
                 timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending || isListTransitioning}
@@ -4064,6 +4104,8 @@ export function MyWorkPage() {
                   if (isListTransitioning) return;
                   meetingPrepMutation.mutate(item);
                 }}
+                onOpenVyPlanner={() => setVyOpen(true)}
+                onNoFreeSlot={() => toast(t('calendar.noFreeSlotToast'), 'error')}
               />
             </div>
           ) : view === 'upcoming' && upcoming ? (
@@ -4686,8 +4728,10 @@ export function MyWorkPage() {
             dayHeading={dayBucketHeading(splitRailDay)}
             items={splitRailItems}
             unscheduledTodos={unscheduledTodos}
+            workingHours={calendarQuery.data?.hours}
+            timeZone={viewerTz}
             loading={calendarQuery.isPending}
-            transitioning={isListTransitioning}
+            transitioning={isListTransitioning || timeblockMutation.isPending || focusBlockMutation.isPending}
             error={calendarQuery.error}
             writer={writer}
             vyOpen={vyOpen}
@@ -4710,11 +4754,13 @@ export function MyWorkPage() {
               if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.reset();
               untimeblockMutation.reset();
+              const targetDay = todo.dueOn ?? splitRailDay;
+              const duration = todo.durationMinutes ?? 30;
               setTimeblockPrompt({
                 todo,
-                dueOn: todo.dueOn ?? splitRailDay,
-                dueTime: todo.dueTime ?? '09:00',
-                durationMinutes: todo.durationMinutes ?? 30,
+                dueOn: targetDay,
+                dueTime: todo.dueTime ?? suggestFreeTimeForDay(targetDay, duration),
+                durationMinutes: duration,
               });
             }}
             onQuickSchedule={(todo, targetDay) => {
@@ -4722,13 +4768,25 @@ export function MyWorkPage() {
               timeblockMutation.reset();
               untimeblockMutation.reset();
               focusBlockMutation.reset();
+              const duration = todo.durationMinutes ?? 30;
               setTimeblockPrompt({
                 todo,
                 dueOn: targetDay,
-                dueTime: todo.dueTime ?? '09:00',
-                durationMinutes: todo.durationMinutes ?? 30,
+                dueTime: todo.dueTime ?? suggestFreeTimeForDay(targetDay, duration),
+                durationMinutes: duration,
               });
             }}
+            onSmartSchedule={({ todo, dueOn, dueTime, durationMinutes }) => {
+              if (isListTransitioning || timeblockMutation.isPending || isOptimisticTodoId(todo.id)) return;
+              timeblockMutation.mutate({
+                todoId: todo.id,
+                revision: todo.revision,
+                dueOn,
+                dueTime,
+                durationMinutes,
+              });
+            }}
+            onNoFreeSlot={() => toast(t('calendar.noFreeSlotToast'), 'error')}
             onScheduleTeamTask={(item) => {
               if (isListTransitioning) return;
               openTeamTaskFocusBlock(item);

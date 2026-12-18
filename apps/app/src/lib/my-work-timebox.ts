@@ -3,12 +3,17 @@
 // resize snapping, and Vietnamese public holiday lookup for My Work Hourly Timebox Calendar (#8566, Epic #8564).
 import {
   DEFAULT_TIME_ZONE,
+  DEFAULT_WORKING_HOURS,
   TODO_DURATION_MAX,
   TODO_DURATION_MIN,
+  addTodoLocalDays,
   isTimeZone,
   vietnamHolidays,
+  weekdayOf,
   zonedDate,
+  zonedInstant,
   type PublicHoliday,
+  type WorkingHours,
 } from '@ludy/kernel-contract';
 import {
   formatMinutesHm,
@@ -112,6 +117,397 @@ export type TimeboxDragPayload =
       title: string;
       durationMinutes: number;
     };
+
+export type DayCapacityStatus = 'off_day' | 'free' | 'balanced' | 'tight' | 'overloaded';
+
+export interface MinuteInterval {
+  start: number;
+  end: number;
+}
+
+export interface DayCapacityMetrics {
+  day: string;
+  workingMinutes: number;
+  busyMinutes: number;
+  plannedTodoMinutes: number;
+  totalLoadMinutes: number;
+  freeFocusMinutes: number;
+  utilizationPct: number;
+  status: DayCapacityStatus;
+  holidayName: string | null;
+  isOffDay: boolean;
+}
+
+export interface WeeklyCapacitySummary {
+  totalWorkingMinutes: number;
+  totalBusyMinutes: number;
+  totalPlannedTodoMinutes: number;
+  totalLoadMinutes: number;
+  totalFreeFocusMinutes: number;
+  utilizationPct: number;
+  overloadedDays: string[];
+  tightDays: string[];
+}
+
+export interface SmartFreeSlotResult {
+  day: string;
+  startTime: string;
+  endTime: string;
+  startMin: number;
+  endMin: number;
+  durationMinutes: number;
+}
+
+export const DAY_CAPACITY_TIGHT_PCT = 85;
+export const DAY_CAPACITY_BALANCED_PCT = 40;
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function mergeMinuteIntervals(intervals: readonly MinuteInterval[]): MinuteInterval[] {
+  const valid = intervals
+    .map((iv) => ({
+      start: Math.max(0, Math.min(24 * 60, Math.round(iv.start))),
+      end: Math.max(0, Math.min(24 * 60, Math.round(iv.end))),
+    }))
+    .filter((iv) => iv.end > iv.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const merged: MinuteInterval[] = [];
+  for (const iv of valid) {
+    const prev = merged[merged.length - 1];
+    if (!prev || iv.start > prev.end) {
+      merged.push({ start: iv.start, end: iv.end });
+    } else if (iv.end > prev.end) {
+      prev.end = iv.end;
+    }
+  }
+  return merged;
+}
+
+function sumMinuteIntervals(intervals: readonly MinuteInterval[]): number {
+  let total = 0;
+  for (const iv of intervals) {
+    total += Math.max(0, iv.end - iv.start);
+  }
+  return total;
+}
+
+function overlapMinuteIntervals(
+  first: readonly MinuteInterval[],
+  second: readonly MinuteInterval[],
+): number {
+  let total = 0;
+  let i = 0;
+  let j = 0;
+  while (i < first.length && j < second.length) {
+    const a = first[i]!;
+    const b = second[j]!;
+    const start = Math.max(a.start, b.start);
+    const end = Math.min(a.end, b.end);
+    if (end > start) total += end - start;
+    if (a.end < b.end) i += 1;
+    else j += 1;
+  }
+  return total;
+}
+
+function subtractMinuteIntervals(
+  windows: readonly MinuteInterval[],
+  occupied: readonly MinuteInterval[],
+): MinuteInterval[] {
+  const free: MinuteInterval[] = [];
+  for (const win of windows) {
+    let cursor = win.start;
+    for (const block of occupied) {
+      if (block.end <= cursor) continue;
+      if (block.start >= win.end) break;
+      if (block.start > cursor) {
+        free.push({ start: cursor, end: block.start });
+      }
+      if (block.end > cursor) {
+        cursor = Math.min(win.end, block.end);
+      }
+      if (cursor >= win.end) break;
+    }
+    if (cursor < win.end) {
+      free.push({ start: cursor, end: win.end });
+    }
+  }
+  return free;
+}
+
+const MINUTE_MS = 60_000;
+
+/**
+ * Resolves normalized working-hour minute windows for a local `YYYY-MM-DD` day in `timeZone`
+ * (empty on VN holidays/off days). When `workingHours.timeZone` differs from `timeZone`, converts
+ * windows via UTC instants into `timeZone`'s local day bounds.
+ */
+export function workingWindowsForDay(
+  day: string,
+  workingHours: WorkingHours | null | undefined,
+  holiday?: PublicHoliday | null | undefined,
+  timeZone?: string | null | undefined,
+): MinuteInterval[] {
+  if (!ISO_DATE_RE.test(day)) return [];
+  if (holiday) return [];
+  const effectiveHours = workingHours ?? DEFAULT_WORKING_HOURS;
+  const viewerZone = timeZone && isTimeZone(timeZone) ? timeZone : effectiveHours.timeZone;
+
+  if (
+    workingHours
+    && isTimeZone(workingHours.timeZone)
+    && workingHours.timeZone !== viewerZone
+  ) {
+    const dayStartMs = zonedInstant(viewerZone, day, 0);
+    const dayEndMs = zonedInstant(viewerZone, addTodoLocalDays(day, 1), 0);
+    if (dayEndMs <= dayStartMs) return [];
+    const zoneStartDate = zonedDate(workingHours.timeZone, dayStartMs);
+    const zoneEndDate = zonedDate(workingHours.timeZone, dayEndMs - 1);
+    const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
+    const converted: MinuteInterval[] = [];
+    for (const d of candidateDates) {
+      const wd = weekdayOf(d);
+      for (const w of workingHours.windows) {
+        if (w.weekday !== wd) continue;
+        if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.end <= w.start) continue;
+        const startMs = Math.max(dayStartMs, zonedInstant(workingHours.timeZone, d, w.start));
+        const endMs = Math.min(dayEndMs, zonedInstant(workingHours.timeZone, d, w.end));
+        if (endMs > startMs) {
+          const startMin = Math.max(0, Math.min(24 * 60, Math.round((startMs - dayStartMs) / MINUTE_MS)));
+          const endMin = Math.max(0, Math.min(24 * 60, Math.round((endMs - dayStartMs) / MINUTE_MS)));
+          if (endMin > startMin) converted.push({ start: startMin, end: endMin });
+        }
+      }
+    }
+    return mergeMinuteIntervals(converted);
+  }
+
+  const weekday = weekdayOf(day);
+  const raw: MinuteInterval[] = [];
+  for (const w of effectiveHours.windows) {
+    if (w.weekday !== weekday) continue;
+    if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.end <= w.start) continue;
+    raw.push({ start: w.start, end: w.end });
+  }
+  return mergeMinuteIntervals(raw);
+}
+
+/**
+ * Returns true when `[startMin, endMin)` lies completely inside the member's working hours on `day`,
+ * and false for before/after-hours, lunch gaps, weekends, and Vietnamese public holidays.
+ */
+export function isSlotWithinWorkingHours(
+  day: string,
+  startMin: number,
+  endMin: number,
+  workingHours: WorkingHours | null | undefined,
+  holidaysByDay?: Readonly<Record<string, PublicHoliday | undefined>> | null,
+  timeZone?: string | null | undefined,
+): boolean {
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return false;
+  const holiday = holidaysByDay?.[day] ?? null;
+  const windows = workingWindowsForDay(day, workingHours, holiday, timeZone);
+  return windows.some((w) => w.start <= startMin && endMin <= w.end);
+}
+
+/**
+ * Computes daily capacity metrics for `day`:
+ * - `workingMinutes`: total working-hour minutes (0 on weekends and VN holidays)
+ * - `busyMinutes`: meetings, bookings, time_off, and external/manual busy clipped to working hours
+ * - `plannedTodoMinutes`: gross planned minutes across personal to-do timeblocks
+ * - `freeFocusMinutes`: remaining focus minutes (`max(0, workingMinutes - busyMinutes - plannedTodoMinutes)`)
+ * - `status`: `'off_day'` | `'free'` (<40%) | `'balanced'` (40..84%) | `'tight'` (85..100%) | `'overloaded'` (>100%)
+ */
+export function computeDayCapacityMetrics(
+  day: string,
+  items: readonly MyWorkCalendarItem[],
+  workingHours: WorkingHours | null | undefined,
+  holiday?: PublicHoliday | null | undefined,
+  timeZone?: string | null | undefined,
+): DayCapacityMetrics {
+  const dayItems = items.filter((item) => item.day === day);
+  const workWindows = workingWindowsForDay(day, workingHours, holiday ?? null, timeZone);
+  const workingMinutes = sumMinuteIntervals(workWindows);
+
+  let plannedTodoMinutes = 0;
+  const busyIntervals: MinuteInterval[] = [];
+  for (const item of dayItems) {
+    if (item.source === 'todo') {
+      const mins = Number.isFinite(item.durationMinutes) ? Math.max(0, Math.round(item.durationMinutes)) : 0;
+      plannedTodoMinutes += mins;
+      continue;
+    }
+    if (conflictKindOfCalendarItem(item) !== null && Number.isFinite(item.startMin) && Number.isFinite(item.endMin) && item.endMin > item.startMin) {
+      busyIntervals.push({ start: item.startMin, end: item.endMin });
+    }
+  }
+
+  const mergedBusy = workWindows.length > 0 ? mergeMinuteIntervals(busyIntervals) : [];
+  const busyMinutes = workWindows.length > 0 ? overlapMinuteIntervals(workWindows, mergedBusy) : 0;
+  const totalLoadMinutes = busyMinutes + plannedTodoMinutes;
+
+  if (workingMinutes <= 0) {
+    return {
+      day,
+      workingMinutes: 0,
+      busyMinutes: 0,
+      plannedTodoMinutes,
+      totalLoadMinutes: plannedTodoMinutes,
+      freeFocusMinutes: 0,
+      utilizationPct: 0,
+      status: 'off_day',
+      holidayName: holiday?.name ?? null,
+      isOffDay: true,
+    };
+  }
+
+  const freeFocusMinutes = Math.max(0, workingMinutes - totalLoadMinutes);
+  const overloaded = totalLoadMinutes > workingMinutes;
+  const rawPct = (totalLoadMinutes / workingMinutes) * 100;
+  const roundedPct = Math.round(rawPct);
+  const utilizationPct = overloaded ? Math.max(101, roundedPct) : Math.min(100, roundedPct);
+  const status: DayCapacityStatus = overloaded
+    ? 'overloaded'
+    : utilizationPct >= DAY_CAPACITY_TIGHT_PCT
+      ? 'tight'
+      : utilizationPct >= DAY_CAPACITY_BALANCED_PCT
+        ? 'balanced'
+        : 'free';
+
+  return {
+    day,
+    workingMinutes,
+    busyMinutes,
+    plannedTodoMinutes,
+    totalLoadMinutes,
+    freeFocusMinutes,
+    utilizationPct,
+    status,
+    holidayName: holiday?.name ?? null,
+    isOffDay: false,
+  };
+}
+
+/** Aggregates weekly capacity totals and lists overloaded/tight days in chronological order. */
+export function computeWeeklyCapacitySummary(
+  days: readonly string[],
+  metricsByDay: Readonly<Record<string, DayCapacityMetrics | undefined>>,
+): WeeklyCapacitySummary {
+  let totalWorkingMinutes = 0;
+  let totalBusyMinutes = 0;
+  let totalPlannedTodoMinutes = 0;
+  let totalFreeFocusMinutes = 0;
+  const overloadedDays: string[] = [];
+  const tightDays: string[] = [];
+
+  for (const day of days) {
+    const m = metricsByDay[day];
+    if (!m) continue;
+    totalWorkingMinutes += m.workingMinutes;
+    totalBusyMinutes += m.busyMinutes;
+    totalPlannedTodoMinutes += m.plannedTodoMinutes;
+    totalFreeFocusMinutes += m.freeFocusMinutes;
+    if (m.status === 'overloaded') overloadedDays.push(day);
+    else if (m.status === 'tight') tightDays.push(day);
+  }
+
+  const totalLoadMinutes = totalBusyMinutes + totalPlannedTodoMinutes;
+  const overloaded = totalWorkingMinutes > 0 && totalLoadMinutes > totalWorkingMinutes;
+  const utilizationPct =
+    totalWorkingMinutes > 0
+      ? overloaded
+        ? Math.max(101, Math.round((totalLoadMinutes / totalWorkingMinutes) * 100))
+        : Math.min(100, Math.round((totalLoadMinutes / totalWorkingMinutes) * 100))
+      : 0;
+
+  return {
+    totalWorkingMinutes,
+    totalBusyMinutes,
+    totalPlannedTodoMinutes,
+    totalLoadMinutes,
+    totalFreeFocusMinutes,
+    utilizationPct,
+    overloadedDays,
+    tightDays,
+  };
+}
+
+/** Formats minutes as a compact decimal hour string (e.g. 480 -> "8", 390 -> "6.5", 0 -> "0"). */
+export function formatCapacityHoursNumber(minutes: number): string {
+  const safe = Number.isFinite(minutes) ? Math.max(0, minutes) : 0;
+  const rounded = Math.round((safe / 60) * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/**
+ * Finds the earliest conflict-free working-hour slot of `durationMinutes` across `days` on or after
+ * `minStartDay` and `nowMs` (in `timeZone`). Skips VN public holidays, off days, lunch gaps,
+ * meetings/bookings/time-off/external busy events, and already-scheduled personal to-dos.
+ */
+export function findNextFreeTimeboxSlot(
+  days: readonly string[],
+  itemsByDay: Readonly<Record<string, readonly MyWorkCalendarItem[] | undefined>>,
+  workingHours: WorkingHours | null | undefined,
+  holidaysByDay?: Readonly<Record<string, PublicHoliday | undefined>> | null,
+  durationMinutes: number = TIMEBOX_DEFAULT_DURATION_MINUTES,
+  minStartDay?: string | null,
+  nowMs?: number | null,
+  timeZone: string = DEFAULT_TIME_ZONE,
+): SmartFreeSlotResult | null {
+  const duration = snapDurationMinutes(durationMinutes);
+  const zone = isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
+  const hasNow = typeof nowMs === 'number' && Number.isFinite(nowMs);
+  const nowDay = hasNow ? zonedDate(zone, nowMs) : null;
+  const nowMin = hasNow ? (parseHmMinutes(localTimeHm(new Date(nowMs).toISOString(), zone)) ?? 0) : null;
+  const minNowSlot =
+    nowMin !== null
+      ? Math.ceil(Math.max(0, nowMin) / TIMEBOX_RESIZE_STEP_MINUTES) * TIMEBOX_RESIZE_STEP_MINUTES
+      : 0;
+  const normalizedMinDay = minStartDay && ISO_DATE_RE.test(minStartDay) ? minStartDay : null;
+
+  for (const day of days) {
+    if (!ISO_DATE_RE.test(day)) continue;
+    if (normalizedMinDay !== null && day < normalizedMinDay) continue;
+    if (nowDay !== null && day < nowDay) continue;
+
+    const holiday = holidaysByDay?.[day] ?? null;
+    const workWindows = workingWindowsForDay(day, workingHours, holiday, zone);
+    if (workWindows.length === 0) continue;
+
+    const dayItems = (itemsByDay[day] ?? []).filter((item) => item.day === day);
+    const occupiedIntervals: MinuteInterval[] = [];
+    for (const item of dayItems) {
+      if (item.source === 'todo' || conflictKindOfCalendarItem(item) !== null) {
+        if (Number.isFinite(item.startMin) && Number.isFinite(item.endMin) && item.endMin > item.startMin) {
+          occupiedIntervals.push({ start: item.startMin, end: item.endMin });
+        }
+      }
+    }
+
+    const freeGaps = subtractMinuteIntervals(workWindows, mergeMinuteIntervals(occupiedIntervals));
+    const dayMinStart = nowDay !== null && day === nowDay ? minNowSlot : 0;
+
+    for (const gap of freeGaps) {
+      const effectiveStart = Math.max(gap.start, dayMinStart);
+      const candidateStart =
+        Math.ceil(effectiveStart / TIMEBOX_RESIZE_STEP_MINUTES) * TIMEBOX_RESIZE_STEP_MINUTES;
+      const candidateEnd = candidateStart + duration;
+      if (candidateEnd <= gap.end && candidateEnd <= 24 * 60) {
+        return {
+          day,
+          startTime: formatMinutesHm(candidateStart),
+          endTime: formatMinutesHm(candidateEnd),
+          startMin: candidateStart,
+          endMin: candidateEnd,
+          durationMinutes: duration,
+        };
+      }
+    }
+  }
+
+  return null;
+}
 
 /**
  * Lays out a single day's calendar items onto the 07:00-21:00 timegrid with side-by-side lanes
