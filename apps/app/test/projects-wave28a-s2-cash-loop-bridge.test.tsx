@@ -67,6 +67,10 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: queryClientState.current,
     errorMessage: String,
     getCurrentOrg: () => 'demo-org',
+    client: undefined,
+    clientForOrg: undefined,
+    uploadFiles: undefined,
+    fetchFile: undefined,
   };
 });
 
