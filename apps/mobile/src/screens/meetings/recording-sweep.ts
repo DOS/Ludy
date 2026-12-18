@@ -89,7 +89,7 @@ export function createDroppedFileCleaner(deps: {
       for (const item of items) {
         if (!item.uri || !isSafeLocalReceiptUri(item.uri) || named.has(fileKeyOf(item.uri))) continue;
         // A recording may have started, or been held, while the queue was read.
-        if (deps.isBusy?.() || (deps.heldUris?.() ?? []).some((uri) => fileKeyOf(uri) === fileKeyOf(item.uri as string))) return;
+        if (deps.isBusy?.() || (deps.heldUris?.() ?? []).some((uri) => fileKeyOf(uri) === fileKeyOf(item.uri))) return;
         await deps.deleteFile(item.uri).catch(() => undefined);
       }
     })().catch(() => undefined);

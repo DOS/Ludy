@@ -289,7 +289,7 @@ describe('meetings persisted tenant-scoped read cache', () => {
 
       const cache = createMeetingsCache(store, { now: () => savedAt + MAX_DETAIL_AGE_MS + 1 });
       const realGet = store.get.bind(store);
-      let cleared: Promise<void> | null = null;
+      let cleared = null as Promise<void> | null;
       // The clear lands after the load has read the copy and before it writes the pruned one back.
       store.get = async (key: string) => {
         const value = await realGet(key);
