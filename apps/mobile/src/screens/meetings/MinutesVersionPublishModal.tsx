@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Recorder Bilingual Minutes Review & Publish modal (issue #9775, Refs #4889, Slice 3x):
+// Loads `meetings.translation.source` (100% AI-off), prefills editable per-segment inputs from
+// fresh private translation or existing published version (or blank manual typing with 1-tap
+// "Copy original" per segment), validates completeness/hidden chars/size, and publishes via
+// `meetings.minutesVersion.publish`.
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Modal, ScrollView, Text, TextInput, View } from 'react-native';
+import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  ChoiceChip,
+  PrimaryButton,
+  SecondaryButton,
+  Title,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  loadMeetingTranslationSource,
+  publishMeetingMinutesVersion,
+  type MeetingActionFailureReason,
+} from './actions.ts';
+import {
+  buildMinutesVersionPublishPayload,
+  prefillMinutesVersionDraft,
+  safeMeetingErrorKey,
+  TRANSLATION_SEGMENT_TEXT_MAX,
+  translationLanguageNameKey,
+  type MinutesVersion,
+  type TranslationSource,
+  type TranslationTarget,
+  type TranslationView,
+} from './model.ts';
+
+interface MinutesVersionPublishModalProps {
+  visible: boolean;
+  meetingId: string;
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  isRecorder: boolean;
+  hasPublishedMinutes: boolean;
+  resultsRestricted: boolean;
+  isReadOnly: boolean;
+  accessRevoked: boolean;
+  targetLanguages: readonly TranslationTarget[];
+  initialLanguage: TranslationTarget;
+  freshTranslations: readonly TranslationView[];
+  publishedVersions: readonly MinutesVersion[];
+  runIdsByLanguage: Readonly<Record<string, string>>;
+  onPublished: (language: TranslationTarget) => void;
+  onClose: () => void;
+  onScopeRevoked: () => void;
+  onMeetingNotFound: () => void;
+}
+
+function formatPublishError(outcome: {
+  reason: MeetingActionFailureReason;
+  code?: string | null;
+}): string {
+  if (outcome.reason === 'followup-version-incomplete' || outcome.code === 'MINUTES_VERSION_INCOMPLETE') {
+    return t('meetings.detail.minutesVersion.modal.error.incomplete');
+  }
+  if (outcome.reason === 'minutes-not-published') {
+    return t('meetings.detail.minutesVersion.modal.error.notPublished');
+  }
+  return t(safeMeetingErrorKey(outcome.reason));
+}
+
+function segmentTitleLabel(key: string, decisionOrdinal: number, itemOrdinal: number): string {
+  if (key === 'summary') return t('meetings.detail.minutesVersion.modal.segmentSummary');
+  if (key.startsWith('decision:')) {
+    return t('meetings.detail.minutesVersion.modal.segmentDecision', {
+      index: String(decisionOrdinal),
+    });
+  }
+  return t('meetings.detail.minutesVersion.modal.segmentItem', {
+    index: String(itemOrdinal),
+  });
+}
+
+export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProps) {
+  const {
+    visible,
+    meetingId,
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    isRecorder,
+    hasPublishedMinutes,
+    resultsRestricted,
+    isReadOnly,
+    accessRevoked,
+    targetLanguages,
+    initialLanguage,
+    freshTranslations,
+    publishedVersions,
+    runIdsByLanguage,
+    onPublished,
+    onClose,
+    onScopeRevoked,
+    onMeetingNotFound,
+  } = props;
+
+  const palette = usePalette();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+
+  const [selectedLang, setSelectedLang] = useState<TranslationTarget>(initialLanguage);
+  const [source, setSource] = useState<TranslationSource | null>(null);
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isStaleError, setIsStaleError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const mountedRef = useRef(true);
+  const sourceLoadSeqRef = useRef(0);
+  const publishActingRef = useRef(false);
+  const publishSeqRef = useRef(0);
+  const scopeRef = useRef(currentScope);
+  const onPublishedRef = useRef(onPublished);
+  const onCloseRef = useRef(onClose);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    onPublishedRef.current = onPublished;
+  }, [onPublished]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    sourceLoadSeqRef.current += 1;
+    publishSeqRef.current += 1;
+    publishActingRef.current = false;
+    setSource(null);
+    setSourceLoading(false);
+    setSourceError(null);
+    setDraft({});
+    setSubmitting(false);
+    setSubmitError(null);
+    setIsStaleError(false);
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (visible) {
+      setSelectedLang(initialLanguage);
+      setSubmitError(null);
+      setIsStaleError(false);
+    }
+  }, [visible, initialLanguage]);
+
+  const activeFresh = useMemo(
+    () =>
+      freshTranslations.find(
+        (tr) => tr.stage === 'published' && !tr.stale && tr.to === selectedLang,
+      ) ?? null,
+    [freshTranslations, selectedLang],
+  );
+
+  const activePublished = useMemo(
+    () => publishedVersions.find((ver) => ver.language === selectedLang) ?? null,
+    [publishedVersions, selectedLang],
+  );
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  useEffect(() => {
+    if (!visible || !isRecorder || role === 'viewer' || isReadOnly || accessRevoked) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const seq = ++sourceLoadSeqRef.current;
+    setSourceLoading(true);
+    setSourceError(null);
+    setSubmitError(null);
+    setIsStaleError(false);
+
+    void loadMeetingTranslationSource(
+      {
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      },
+      {
+        meetingId,
+        stage: 'published',
+        to: selectedLang,
+        role,
+        isRecorder,
+        accessRevoked,
+      },
+    ).then((outcome) => {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        sourceLoadSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setSourceLoading(false);
+      if (!isSameOnlineTenantEpoch(startEpoch)) return;
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevokedRef.current();
+          onCloseRef.current();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          onMeetingNotFoundRef.current();
+          onCloseRef.current();
+          return;
+        }
+        setSource(null);
+        setSourceError(formatPublishError(outcome));
+        return;
+      }
+      setSource(outcome.value);
+      setDraft(
+        prefillMinutesVersionDraft({
+          sourceSegments: outcome.value.segments,
+          freshTranslation: activeFresh,
+          existingVersion: activePublished,
+        }),
+      );
+    });
+  }, [
+    visible,
+    selectedLang,
+    reloadTick,
+    currentScope,
+    client,
+    meetingId,
+    role,
+    isRecorder,
+    isReadOnly,
+    accessRevoked,
+    activeFresh,
+    activePublished,
+  ]);
+
+  const missingCount = useMemo(() => {
+    if (!source) return 0;
+    return source.segments.filter((seg) => (draft[seg.key] ?? '').trim() === '').length;
+  }, [source, draft]);
+
+  async function handleSubmit() {
+    if (
+      !source ||
+      submitting ||
+      publishActingRef.current ||
+      isReadOnly ||
+      !isRecorder ||
+      role === 'viewer'
+    ) {
+      return;
+    }
+
+    const runId = activeFresh ? (runIdsByLanguage[selectedLang] ?? null) : null;
+    const precheck = buildMinutesVersionPublishPayload({
+      meetingId,
+      language: source.to,
+      hash: source.hash,
+      runId,
+      sourceSegments: source.segments,
+      draft,
+    });
+    if (!precheck.ok) {
+      if (precheck.reason === 'incomplete') {
+        setSubmitError(
+          t('meetings.detail.minutesVersion.modal.missingNotice', {
+            count: String(precheck.missingCount ?? missingCount),
+          }),
+        );
+      } else if (precheck.reason === 'hidden-chars') {
+        setSubmitError(t('meetings.detail.minutesVersion.modal.hiddenCharsError'));
+      } else if (precheck.reason === 'segment-too-long') {
+        setSubmitError(
+          t('meetings.detail.minutesVersion.modal.segmentTooLongError', {
+            max: String(TRANSLATION_SEGMENT_TEXT_MAX),
+          }),
+        );
+      } else if (precheck.reason === 'too-large') {
+        setSubmitError(t('meetings.detail.minutesVersion.modal.tooLargeError'));
+      } else {
+        setSubmitError(t('meetings.detail.error.invalidInput'));
+      }
+      return;
+    }
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const seq = ++publishSeqRef.current;
+    publishActingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+    setIsStaleError(false);
+
+    try {
+      const outcome = await publishMeetingMinutesVersion(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          language: source.to,
+          hash: source.hash,
+          runId,
+          sourceSegments: source.segments,
+          draft,
+          role,
+          isRecorder,
+          hasPublishedMinutes,
+          resultsRestricted,
+          accessRevoked,
+        },
+      );
+
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        publishSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (!isSameOnlineTenantEpoch(startEpoch)) return;
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevokedRef.current();
+          onCloseRef.current();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          onMeetingNotFoundRef.current();
+          onCloseRef.current();
+          return;
+        }
+        if (
+          outcome.reason === 'minutes-version-stale' ||
+          outcome.reason === 'minutes-version-segments-invalid'
+        ) {
+          setIsStaleError(true);
+        }
+        setSubmitError(formatPublishError(outcome));
+        return;
+      }
+
+      onPublishedRef.current(outcome.value.language);
+      onCloseRef.current();
+    } finally {
+      if (scopeRef.current === activeScope && publishSeqRef.current === seq) {
+        publishActingRef.current = false;
+        if (mountedRef.current) {
+          setSubmitting(false);
+        }
+      }
+    }
+  }
+
+  let decisionIndex = 0;
+  let itemIndex = 0;
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={() => {
+        if (!submitting) onClose();
+      }}
+    >
+      <View style={{ flex: 1, backgroundColor: palette.background }}>
+        <ScrollView
+          style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.row}>
+            <View style={{ flex: 1 }}>
+              <Title>{t('meetings.detail.minutesVersion.modal.title')}</Title>
+            </View>
+            <SecondaryButton
+              label={t('meetings.detail.minutesVersion.modal.close')}
+              disabled={submitting}
+              onPress={onClose}
+            />
+          </View>
+
+          <Body tone="muted">
+            {activeFresh
+              ? t('meetings.detail.minutesVersion.modal.reviewHint')
+              : t('meetings.detail.minutesVersion.modal.manualHint')}
+          </Body>
+
+          {targetLanguages.length > 1 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                {t('meetings.detail.minutesVersion.modal.languageLabel')}
+              </Text>
+              <View style={styles.actionsRow}>
+                {targetLanguages.map((lang) => (
+                  <ChoiceChip
+                    key={lang}
+                    label={t(translationLanguageNameKey(lang))}
+                    selected={selectedLang === lang}
+                    disabled={submitting || sourceLoading}
+                    onPress={() => {
+                      setSelectedLang(lang);
+                      setSubmitError(null);
+                      setIsStaleError(false);
+                    }}
+                  />
+                ))}
+              </View>
+            </View>
+          ) : (
+            <View style={styles.actionsRow}>
+              <Badge label={t(translationLanguageNameKey(selectedLang))} tone="info" />
+            </View>
+          )}
+
+          {sourceLoading ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 16 }}>
+              <ActivityIndicator
+                accessibilityLabel={t('meetings.detail.minutesVersion.modal.loadingSource')}
+              />
+              <Body tone="muted">{t('meetings.detail.minutesVersion.modal.loadingSource')}</Body>
+            </View>
+          ) : sourceError ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="danger">
+                <Body tone="danger">{sourceError}</Body>
+              </Banner>
+              <View style={{ alignSelf: 'flex-start' }}>
+                <SecondaryButton
+                  label={t('meetings.detail.minutesVersion.modal.reloadSource')}
+                  onPress={() => setReloadTick((n) => n + 1)}
+                />
+              </View>
+            </View>
+          ) : source ? (
+            <View style={{ gap: 12 }}>
+              {source.segments.map((seg) => {
+                if (seg.key.startsWith('decision:')) decisionIndex += 1;
+                if (seg.key.startsWith('item:')) itemIndex += 1;
+                const heading = segmentTitleLabel(seg.key, decisionIndex, itemIndex);
+                const aiSeg = activeFresh?.segments.find((s) => s.key === seg.key) ?? null;
+
+                return (
+                  <View
+                    key={seg.key}
+                    style={[
+                      styles.card,
+                      {
+                        borderColor: palette.border,
+                        backgroundColor: palette.surface,
+                        gap: 8,
+                      },
+                    ]}
+                  >
+                    <View style={styles.row}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                        {heading}
+                      </Text>
+                      <SecondaryButton
+                        label={t('meetings.detail.minutesVersion.modal.copyOriginal')}
+                        disabled={submitting || isReadOnly}
+                        onPress={() => {
+                          setDraft((prev) => ({ ...prev, [seg.key]: seg.text }));
+                          if (submitError) setSubmitError(null);
+                        }}
+                      />
+                    </View>
+
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {`${t('meetings.detail.minutesVersion.modal.originalLabel')} ${seg.text}`}
+                    </Text>
+
+                    {aiSeg?.state === 'warn' ? (
+                      <Banner tone="warn">
+                        <Body tone="warning">
+                          {t('meetings.detail.minutesVersion.modal.warnHint')}
+                        </Body>
+                      </Banner>
+                    ) : aiSeg?.state === 'refused' ? (
+                      <Banner tone="warn">
+                        <Body tone="warning">
+                          {t('meetings.detail.minutesVersion.modal.refusedHint')}
+                        </Body>
+                      </Banner>
+                    ) : null}
+
+                    <TextInput
+                      accessibilityLabel={heading}
+                      value={draft[seg.key] ?? ''}
+                      onChangeText={(next) => {
+                        setDraft((prev) => ({ ...prev, [seg.key]: next }));
+                        if (submitError) setSubmitError(null);
+                      }}
+                      multiline
+                      textAlignVertical="top"
+                      editable={!submitting && !isReadOnly}
+                      placeholder={t('meetings.detail.minutesVersion.modal.inputPlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      style={[
+                        styles.input,
+                        {
+                          minHeight: seg.key === 'summary' ? 110 : 68,
+                          borderColor: palette.border,
+                          color: palette.text,
+                          backgroundColor: palette.background,
+                        },
+                      ]}
+                    />
+                  </View>
+                );
+              })}
+
+              {missingCount > 0 ? (
+                <Banner tone="info">
+                  <Body tone="muted">
+                    {t('meetings.detail.minutesVersion.modal.missingNotice', {
+                      count: String(missingCount),
+                    })}
+                  </Body>
+                </Banner>
+              ) : null}
+
+              {submitError ? (
+                <Banner tone="danger">
+                  <View style={{ gap: 8 }}>
+                    <Body tone="danger">{submitError}</Body>
+                    {isStaleError ? (
+                      <View style={{ alignSelf: 'flex-start' }}>
+                        <SecondaryButton
+                          label={t('meetings.detail.minutesVersion.modal.reloadSource')}
+                          disabled={submitting || sourceLoading}
+                          onPress={() => setReloadTick((n) => n + 1)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                </Banner>
+              ) : null}
+
+              <View style={styles.actionsRow}>
+                <PrimaryButton
+                  label={
+                    submitting
+                      ? t('meetings.detail.minutesVersion.modal.submitting')
+                      : t('meetings.detail.minutesVersion.modal.submit')
+                  }
+                  busy={submitting}
+                  disabled={submitting || isReadOnly || missingCount > 0}
+                  onPress={() => void handleSubmit()}
+                />
+                <SecondaryButton
+                  label={t('meetings.detail.minutesVersion.modal.cancel')}
+                  disabled={submitting}
+                  onPress={onClose}
+                />
+              </View>
+            </View>
+          ) : null}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}

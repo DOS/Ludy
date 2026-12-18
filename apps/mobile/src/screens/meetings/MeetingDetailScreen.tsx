@@ -47,6 +47,7 @@ import {
   createMeetingActionItem,
   deleteMeetingActionItem,
   downloadMeetingTranscriptExport,
+  draftVoiceCues,
   editMeetingActionItem,
   loadMeetingDetail,
   loadMeetingHighlights,
@@ -54,6 +55,7 @@ import {
   loadMeetingTranscript,
   removeMeetingHighlight,
   renameMeetingTitle,
+  setMeetingPlace,
   type LoadedMeetingDetail,
   type MeetingActionFailureReason,
 } from './actions.ts';
@@ -61,6 +63,7 @@ import type { CachedMeetingDetail } from './cache.ts';
 import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
+import { CatchUpCard } from './CatchUpCard.tsx';
 import { ChatRecapModal } from './ChatRecapModal.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { DraftWordReplaceModal } from './DraftWordReplaceModal.tsx';
@@ -85,6 +88,7 @@ import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MeetingTrackerHitsCard } from './MeetingTrackerHitsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
+import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
@@ -114,7 +118,9 @@ import {
   canCorrectDraftTranscriptSegment,
   canCreateActionItem,
   canDeleteActionItem,
+  canDraftVoiceCues,
   canEditActionItem,
+  canEditMeetingPlace,
   canExportMeetingTranscript,
   canOpenMeetingChatRecap,
   canOpenMeetingFollowup,
@@ -139,6 +145,7 @@ import {
   formatTranscriptClock,
   invalidateMeetingQueriesAfterTranscriptCorrect,
   ITEMS_PER_MEETING_MAX,
+  MEETING_PLACE_MAX,
   MEETING_TITLE_MAX,
   meetingStatusLabelKey,
   meetingVisibilityLabelKey,
@@ -153,8 +160,10 @@ import {
   selectCleanActionItems,
   shouldCloseMeetingEditors,
   TRANSCRIPT_WINDOW_STEP,
+  updateMeetingPlaceInCaches,
   updateMeetingTitleInCaches,
   updateTranscriptSearchSpeakerCache,
+  validateMeetingPlace,
   validateMeetingRenameTitle,
   type ActionItemEditBaseline,
   type ActionItemEditDraft,
@@ -170,6 +179,7 @@ import {
   type MeetingTranscriptSegment,
   type MobileTranscriptExportFormat,
   type OrgMemberSummary,
+  type VoiceCueDraftedResult,
 } from './model.ts';
 
 interface MeetingDetailScreenProps {
@@ -753,6 +763,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const [renamingPending, setRenamingPending] = useState(false);
   const [renameErrorText, setRenameErrorText] = useState<string | null>(null);
   const [renameSuccessNotice, setRenameSuccessNotice] = useState<string | null>(null);
+  const [editingPlace, setEditingPlace] = useState(false);
+  const [placeDraft, setPlaceDraft] = useState('');
+  const [placePending, setPlacePending] = useState(false);
+  const [placeErrorText, setPlaceErrorText] = useState<string | null>(null);
+  const [placeStaleError, setPlaceStaleError] = useState(false);
+  const [placeSuccessNotice, setPlaceSuccessNotice] = useState<string | null>(null);
+  const [voiceCuePending, setVoiceCuePending] = useState(false);
+  const [voiceCueFeedback, setVoiceCueFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
   const [createItemOpen, setCreateItemOpen] = useState(false);
   const [creatingItem, setCreatingItem] = useState(false);
   const [createTitle, setCreateTitle] = useState('');
@@ -827,6 +848,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const deletingItemRef = useRef<string | null>(null);
   const renameActingRef = useRef(false);
   const renameSeqRef = useRef(0);
+  const placeActingRef = useRef(false);
+  const placeSeqRef = useRef(0);
+  const voiceCueActingRef = useRef(false);
+  const voiceCueSeqRef = useRef(0);
   const createActingRef = useRef(false);
   const createSeqRef = useRef(0);
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
@@ -848,6 +873,23 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setTitleDraft('');
     setRenamingPending(false);
     setRenameErrorText(null);
+  }, []);
+
+  const resetPlaceEditor = useCallback(() => {
+    placeActingRef.current = false;
+    placeSeqRef.current += 1;
+    setEditingPlace(false);
+    setPlaceDraft('');
+    setPlacePending(false);
+    setPlaceErrorText(null);
+    setPlaceStaleError(false);
+  }, []);
+
+  const resetVoiceCueState = useCallback(() => {
+    voiceCueActingRef.current = false;
+    voiceCueSeqRef.current += 1;
+    setVoiceCuePending(false);
+    setVoiceCueFeedback(null);
   }, []);
 
   const resetActionEditors = useCallback(() => {
@@ -927,6 +969,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setFollowupSentNotice(null);
     setLastRedactedSummary(null);
     setRenameSuccessNotice(null);
+    setPlaceSuccessNotice(null);
     setActionSectionNotice(null);
     transcriptExportActingRef.current = false;
     highlightActingRef.current = false;
@@ -947,6 +990,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setExportingTranscriptFormat(null);
     setTranscriptExportFeedback(null);
     resetRenameEditor();
+    resetPlaceEditor();
+    resetVoiceCueState();
     resetActionEditors();
 
     if (!userId) {
@@ -1484,6 +1529,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       role,
       isReadOnly: effectiveReadOnly,
     }) && !accessRevoked;
+  const canEditPlace =
+    canEditMeetingPlace({
+      isRecorder: effectiveIsRecorder,
+      role,
+      isReadOnly: effectiveReadOnly,
+    }) && !accessRevoked;
+  const canScanVoiceCues =
+    canDraftVoiceCues({
+      isRecorder: effectiveIsRecorder,
+      role,
+      hasTranscript: Boolean(meeting?.hasTranscript || transcriptSegments.length > 0),
+      isReadOnly: effectiveReadOnly,
+    }) && !accessRevoked;
   const canCreateItem =
     canCreateActionItem({
       isRecorder: effectiveIsRecorder,
@@ -1510,7 +1568,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   useEffect(() => {
     if (!shouldCloseRename) return;
     resetRenameEditor();
-  }, [shouldCloseRename, resetRenameEditor]);
+    resetPlaceEditor();
+    resetVoiceCueState();
+  }, [shouldCloseRename, resetRenameEditor, resetPlaceEditor, resetVoiceCueState]);
 
   useEffect(() => {
     if (!shouldCloseActionEditors) return;
@@ -1529,10 +1589,12 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         (bound === null || bound === userId);
       if (!stillValid && mountedRef.current) {
         resetRenameEditor();
+        resetPlaceEditor();
+        resetVoiceCueState();
         resetActionEditors();
       }
     });
-  }, [serverUrl, orgSlug, userId, resetRenameEditor, resetActionEditors]);
+  }, [serverUrl, orgSlug, userId, resetRenameEditor, resetPlaceEditor, resetVoiceCueState, resetActionEditors]);
 
   const orgMembersQueryKey = useMemo(
     () => ['meetings', 'org-members', serverUrl, orgSlug, userId ?? ''] as const,
@@ -2611,6 +2673,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
       resetRenameEditor();
+      resetPlaceEditor();
+      resetVoiceCueState();
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
@@ -2637,6 +2701,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     if (mountedRef.current && scopeRef.current === activeScope) {
       resetRenameEditor();
+      resetPlaceEditor();
+      resetVoiceCueState();
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
@@ -2698,6 +2764,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     onMeetingNotFound?.(deletedId);
     if (mountedRef.current && scopeRef.current === activeScope) {
       resetRenameEditor();
+      resetPlaceEditor();
+      resetVoiceCueState();
       resetActionEditors();
       setRenameTargetLabel(null);
       setEditingSegment(null);
@@ -2733,6 +2801,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     qc.removeQueries({
       queryKey: ['meetings', 'brief-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'translations', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'translation-status', serverUrl, orgSlug, userId ?? '', meetingId],
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
     setEditingSegment(null);
@@ -2785,6 +2868,21 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     void qc.invalidateQueries({
       queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'translations', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'translation-status', serverUrl, orgSlug, userId ?? '', meetingId],
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
     void qc.invalidateQueries({
@@ -3030,6 +3128,241 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         renameActingRef.current = false;
         if (mountedRef.current) {
           setRenamingPending(false);
+        }
+      }
+    }
+  }
+
+  function handleStartEditPlace() {
+    if (!meeting || !canEditPlace || placePending) return;
+    setPlaceDraft(meeting.place ?? '');
+    setPlaceErrorText(null);
+    setPlaceStaleError(false);
+    setPlaceSuccessNotice(null);
+    setEditingPlace(true);
+  }
+
+  function handleCancelEditPlace() {
+    if (placePending) return;
+    setEditingPlace(false);
+    setPlaceDraft(meeting?.place ?? '');
+    setPlaceErrorText(null);
+    setPlaceStaleError(false);
+  }
+
+  async function handleReloadForStalePlace() {
+    if (placePending) return;
+    setPlaceErrorText(null);
+    setPlaceStaleError(false);
+    const refreshed = await detailQuery.refetch();
+    if (!mountedRef.current) return;
+    if (!refreshed.isError && refreshed.data?.meeting) {
+      setPlaceDraft(refreshed.data.meeting.place ?? '');
+    }
+  }
+
+  async function handleSubmitPlace(explicitPlace?: string | null) {
+    if (!meeting || !canEditPlace || placePending || placeActingRef.current) return;
+    const rawTarget = explicitPlace !== undefined ? explicitPlace : placeDraft;
+    const validated = validateMeetingPlace(rawTarget, meeting.place);
+    if (!validated.ok) {
+      setPlaceErrorText(
+        t('meetings.detail.place.validation.tooLong', { max: String(MEETING_PLACE_MAX) }),
+      );
+      return;
+    }
+    if (validated.unchanged) {
+      setEditingPlace(false);
+      setPlaceErrorText(null);
+      setPlaceStaleError(false);
+      return;
+    }
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const seq = ++placeSeqRef.current;
+    placeActingRef.current = true;
+    setPlacePending(true);
+    setPlaceErrorText(null);
+    setPlaceStaleError(false);
+    setPlaceSuccessNotice(null);
+
+    try {
+      const outcome = await setMeetingPlace(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          place: validated.place,
+          basedOn: meeting.updatedAt,
+          isRecorder: effectiveIsRecorder,
+          role,
+          accessRevoked,
+        },
+      );
+
+      if (!isSameTenantEpoch(activeScope, startEpoch) || placeSeqRef.current !== seq) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        if (outcome.reason === 'place-stale') {
+          setPlaceStaleError(true);
+        }
+        setPlaceErrorText(formatMeetingOutcomeMessage(outcome));
+        return;
+      }
+
+      const savedPlace = outcome.value.place;
+      setEditingPlace(false);
+      setPlaceDraft(savedPlace ?? '');
+      setPlaceErrorText(null);
+      setPlaceStaleError(false);
+      setPlaceSuccessNotice(
+        savedPlace ? t('meetings.detail.place.saved') : t('meetings.detail.place.cleared'),
+      );
+
+      updateMeetingPlaceInCaches(qc, {
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId,
+        place: savedPlace,
+      });
+
+      setCachedDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              meeting: {
+                ...prev.meeting,
+                place: savedPlace,
+              },
+            }
+          : prev,
+      );
+
+      if (userId && 'consentMethod' in meeting) {
+        void meetingsCache
+          .upsertDetail({
+            serverUrl,
+            orgSlug,
+            userId,
+            savedAt: Date.now(),
+            meeting: { ...meeting, place: savedPlace },
+            results: results ?? null,
+            expectedEpoch: startEpoch,
+          })
+          .catch(() => undefined);
+      }
+
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (scopeRef.current === activeScope && placeSeqRef.current === seq) {
+        placeActingRef.current = false;
+        if (mountedRef.current) {
+          setPlacePending(false);
+        }
+      }
+    }
+  }
+
+  function formatVoiceCueResultText(result: VoiceCueDraftedResult): string {
+    if (result.found === 0) return t('meetings.detail.voiceCues.none');
+    const parts = [
+      result.created > 0
+        ? t('meetings.detail.voiceCues.created', { count: String(result.created) })
+        : t('meetings.detail.voiceCues.nothingNew'),
+    ];
+    const skipped = [
+      result.duplicate > 0
+        ? t('meetings.detail.voiceCues.duplicate', { count: String(result.duplicate) })
+        : '',
+      result.empty > 0
+        ? t('meetings.detail.voiceCues.empty', { count: String(result.empty) })
+        : '',
+      result.full > 0
+        ? t('meetings.detail.voiceCues.full', { count: String(result.full) })
+        : '',
+    ].filter((entry) => entry !== '');
+    if (skipped.length > 0) {
+      parts.push(t('meetings.detail.voiceCues.left', { list: skipped.join(', ') }));
+    }
+    return parts.join(' ');
+  }
+
+  async function handleDraftVoiceCues() {
+    if (!canScanVoiceCues || voiceCuePending || voiceCueActingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const seq = ++voiceCueSeqRef.current;
+    voiceCueActingRef.current = true;
+    setVoiceCuePending(true);
+    setVoiceCueFeedback(null);
+
+    try {
+      const outcome = await draftVoiceCues(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          meetingId,
+          role,
+          isRecorder: effectiveIsRecorder,
+          hasTranscript: Boolean(meeting?.hasTranscript || transcriptSegments.length > 0),
+          accessRevoked,
+        },
+      );
+
+      if (!isSameTenantEpoch(activeScope, startEpoch) || voiceCueSeqRef.current !== seq) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          handleScopeRevokedFromDraft();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          handleMeetingNotFoundFromDraft();
+          return;
+        }
+        setVoiceCueFeedback({ tone: 'danger', text: formatMeetingOutcomeMessage(outcome) });
+        return;
+      }
+
+      setVoiceCueFeedback({
+        tone: 'info',
+        text: formatVoiceCueResultText(outcome.value),
+      });
+
+      if (outcome.value.created > 0) {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }),
+          qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+        ]);
+      }
+    } finally {
+      if (scopeRef.current === activeScope && voiceCueSeqRef.current === seq) {
+        voiceCueActingRef.current = false;
+        if (mountedRef.current) {
+          setVoiceCuePending(false);
         }
       }
     }
@@ -3803,10 +4136,102 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 {`${t('meetings.detail.duration')}: ${durationLabel}`}
               </Text>
             ) : null}
-            {meeting.place ? (
-              <Text style={[styles.meta, { color: palette.muted }]}>
-                {`${t('meetings.detail.place')}: ${meeting.place}`}
-              </Text>
+            {editingPlace ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                  {t('meetings.detail.place.inputLabel')}
+                </Text>
+                <TextInput
+                  accessibilityLabel={t('meetings.detail.place.inputLabel')}
+                  value={placeDraft}
+                  onChangeText={(next) => {
+                    setPlaceDraft(next);
+                    if (placeErrorText) setPlaceErrorText(null);
+                    if (placeStaleError) setPlaceStaleError(false);
+                  }}
+                  maxLength={MEETING_PLACE_MAX + 50}
+                  editable={!placePending && !isReadOnly}
+                  returnKeyType="done"
+                  onSubmitEditing={() => void handleSubmitPlace()}
+                  placeholder={t('meetings.detail.place.placeholder')}
+                  placeholderTextColor={palette.muted}
+                  style={[
+                    styles.input,
+                    {
+                      borderColor: palette.border,
+                      color: palette.text,
+                      backgroundColor: palette.background,
+                    },
+                  ]}
+                />
+                {placeErrorText ? (
+                  <Banner tone="danger">
+                    <View style={{ gap: 8 }}>
+                      <Body tone="danger">{placeErrorText}</Body>
+                      {placeStaleError ? (
+                        <View style={{ alignSelf: 'flex-start' }}>
+                          <SecondaryButton
+                            label={t('meetings.detail.place.reloadButton')}
+                            disabled={placePending}
+                            onPress={() => void handleReloadForStalePlace()}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  </Banner>
+                ) : null}
+                <View style={styles.actionsRow}>
+                  <PrimaryButton
+                    label={
+                      placePending
+                        ? t('meetings.detail.place.saving')
+                        : t('meetings.detail.place.save')
+                    }
+                    busy={placePending}
+                    disabled={placePending || isReadOnly}
+                    onPress={() => void handleSubmitPlace()}
+                  />
+                  {meeting.place ? (
+                    <SecondaryButton
+                      label={t('meetings.detail.place.clear')}
+                      disabled={placePending || isReadOnly}
+                      onPress={() => void handleSubmitPlace(null)}
+                    />
+                  ) : null}
+                  <SecondaryButton
+                    label={t('meetings.detail.place.cancel')}
+                    disabled={placePending}
+                    onPress={handleCancelEditPlace}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  {meeting.place ? (
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {`${t('meetings.detail.place')}: ${meeting.place}`}
+                    </Text>
+                  ) : null}
+                </View>
+                {canEditPlace ? (
+                  <SecondaryButton
+                    label={
+                      meeting.place
+                        ? t('meetings.detail.place.editButton')
+                        : t('meetings.detail.place.addButton')
+                    }
+                    accessibilityLabel={t('meetings.detail.place.editButtonA11y')}
+                    expanded={editingPlace}
+                    onPress={handleStartEditPlace}
+                  />
+                ) : null}
+              </View>
+            )}
+            {placeSuccessNotice && !editingPlace ? (
+              <Banner tone="info">
+                <Body>{placeSuccessNotice}</Body>
+              </Banner>
             ) : null}
           </View>
 
@@ -3934,6 +4359,60 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </View>
                 ) : null}
               </View>
+
+              {!effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
+                <CatchUpCard
+                  key={`catch-up:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={effectiveIsRecorder}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  resultsRestricted={resultsRestricted}
+                  locale={locale}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  hasLiveDetail={Boolean(liveData?.meeting)}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
+
+              {role !== 'viewer' &&
+              !resultsRestricted &&
+              (hasPublishedMinutes || (effectiveIsRecorder && minutesView.hasDraft)) ? (
+                <MinutesTranslationCard
+                  key={`translation:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  meetingLanguage={meeting.language === 'en' ? 'en' : 'vi'}
+                  meetingPlace={meeting.place ?? null}
+                  heldAtLabel={dateLabel || null}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={effectiveIsRecorder}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  hasDraftMinutes={minutesView.hasDraft}
+                  resultsRestricted={resultsRestricted}
+                  locale={locale}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  hasLiveDetail={Boolean(liveData?.meeting)}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onOpenWeb={() => void handleOpenWeb()}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
 
               {canShowFollowupRepliesCard ? (
                 <FollowupRepliesCard
@@ -4579,6 +5058,43 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         setWordReplaceModalOpen(true);
                       }}
                     />
+                  </View>
+                ) : null}
+
+                {canScanVoiceCues ? (
+                  <View
+                    style={{
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                      borderRadius: 10,
+                      padding: 10,
+                      backgroundColor: palette.background,
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                      {t('meetings.detail.voiceCues.title')}
+                    </Text>
+                    <Body tone="muted">{t('meetings.detail.voiceCues.desc')}</Body>
+                    <View style={{ alignSelf: 'flex-start' }}>
+                      <SecondaryButton
+                        label={
+                          voiceCuePending
+                            ? t('meetings.detail.voiceCues.running')
+                            : t('meetings.detail.voiceCues.button')
+                        }
+                        busy={voiceCuePending}
+                        disabled={voiceCuePending || effectiveReadOnly}
+                        onPress={() => void handleDraftVoiceCues()}
+                      />
+                    </View>
+                    {voiceCueFeedback ? (
+                      <Banner tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'info'}>
+                        <Body tone={voiceCueFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                          {voiceCueFeedback.text}
+                        </Body>
+                      </Banner>
+                    ) : null}
                   </View>
                 ) : null}
 
