@@ -71,6 +71,12 @@ export const captureQueueStore: CaptureQueueStore = createCaptureQueueStore(secu
 const droppedFiles = createDroppedFileCleaner({
   snapshot: () => meetingRecordingQueueStore.snapshot(),
   deleteFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
+  // Read only when a drop is reported, after the module has finished loading.
+  heldUris: () => {
+    const uri = heldRecordingStore.get()?.asset.uri;
+    return uri ? [uri] : [];
+  },
+  isBusy: () => activeRecordingStore.get() !== null || meetingRecordingController.isBusy(),
 });
 export const meetingRecordingQueueStore: MeetingRecordingQueueStore = createMeetingRecordingQueueStore(secureKeyValue, {
   onDropped: (items) => droppedFiles(items),
