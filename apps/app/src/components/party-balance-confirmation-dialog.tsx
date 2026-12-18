@@ -177,7 +177,7 @@ export function BalanceConfirmationLyTriageCard({
       <CoworkerAttribution
         coworker="finance"
         title={t('triageHeading')}
-        titleAs="h4"
+        titleAs="p"
         tag={triage ? (triage.aiUsed ? 'ai' : 'rule') : undefined}
         badgeLabel={
           row.triageStatus === 'pending'
@@ -854,7 +854,7 @@ export function PartyBalanceConfirmationDialog({
                             <BalanceConfirmationLyTriageCard
                               row={row}
                               orgSlug={orgSlug}
-                              retrying={triageMutation.isPending}
+                              retrying={triageMutation.isPending && triageMutation.variables === row.id}
                               onRetryTriage={(requestId) => triageMutation.mutate(requestId)}
                             />
                           )}
@@ -1007,7 +1007,7 @@ export function PartyBalanceConfirmationDialog({
                       </TableBody>
                     </Table>
                   )}
-                  {data.summary.unlinkedBalance !== '0' && (
+                  {balanceSide(data.summary.unlinkedBalance).side !== null && (
                     <p className="text-xs text-muted-foreground">
                       {t('unlinkedBalanceNote', { amount: f.money(data.summary.unlinkedBalance, data.currency) })}
                     </p>

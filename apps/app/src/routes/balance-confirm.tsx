@@ -428,7 +428,7 @@ export function BalanceConfirmView({
                   </TableBody>
                 </Table>
               )}
-              {data.unlinkedBalance !== '0' && (
+              {balanceSide(data.unlinkedBalance).side !== null && (
                 <p className="text-xs text-muted-foreground">
                   {tBal('unlinkedBalanceNote', { amount: f.money(data.unlinkedBalance, data.currency) })}
                 </p>
@@ -655,6 +655,7 @@ export function BalanceConfirmPage() {
   const state = balanceConfirmViewOf(token, query);
   return (
     <BalanceConfirmView
+      key={token ?? 'none'}
       state={state}
       submitting={submitting}
       submitError={submitError}
