@@ -619,7 +619,7 @@ suite('Wave 29B Slice 3: Metered @Vy Client-Safe Portal Reply Drafter (#9788)', 
       { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'test', model: 'test-model' },
       {
         projectPortalReplyDraft: async () => {
-          throw new AiBudgetExhaustedError('projects', null);
+          throw new AiBudgetExhaustedError('module', 'projects');
         },
       },
     );
