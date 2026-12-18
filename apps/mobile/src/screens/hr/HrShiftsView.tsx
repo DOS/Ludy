@@ -901,7 +901,8 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               const branchBadge = formatShiftBranchBadge(slot);
               const slotOtWarnings = slot.otCapWarnings ?? [];
               const shouldCheckRest =
-                slot.claimStatus !== 'approved' && slot.ineligibleReason !== 'already_assigned';
+                slot.claimStatus !== 'approved' &&
+                (slot.ineligibleReason === null || slot.ineligibleReason === 'short_rest');
               const restConflict = shouldCheckRest
                 ? detectAdjacentShortRestConflict(
                     {

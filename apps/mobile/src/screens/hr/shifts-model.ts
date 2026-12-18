@@ -425,12 +425,15 @@ function shiftIntervalMinutes(shift: {
   crossesMidnight: boolean;
 }): { start: number; end: number } | null {
   if (!isValidShiftDate(shift.workDate)) return null;
-  const dayIndex = Math.trunc(Date.parse(`${shift.workDate.trim()}T00:00:00Z`) / DAY_MS);
+  if (!Number.isFinite(shift.startMinute) || !Number.isFinite(shift.endMinute)) return null;
+  const parsedMs = Date.parse(`${shift.workDate.trim()}T00:00:00Z`);
+  if (!Number.isFinite(parsedMs)) return null;
+  const dayIndex = Math.trunc(parsedMs / DAY_MS);
   const start = dayIndex * 1440 + Math.trunc(shift.startMinute);
   const duration = shift.crossesMidnight
     ? 1440 - Math.trunc(shift.startMinute) + Math.trunc(shift.endMinute)
     : Math.trunc(shift.endMinute) - Math.trunc(shift.startMinute);
-  if (duration <= 0) return null;
+  if (!Number.isFinite(duration) || duration <= 0) return null;
   return { start, end: start + duration };
 }
 

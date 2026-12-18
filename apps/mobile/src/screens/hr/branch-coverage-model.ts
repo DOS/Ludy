@@ -24,7 +24,6 @@ export type HrBranchSummaryLaborCost = NonNullable<HrBranchSummaryTotals['laborC
 export type HrShiftCoverageBranchGapsResult = Awaited<
   ReturnType<LudyClient['hr']['shifts']['coverage']['branchGaps']>
 >;
-export type HrShiftCoverageBranchGap = HrShiftCoverageBranchGapsResult['gaps'][number];
 
 export type SalaryFreeBranchSummaryItem = Omit<HrBranchSummaryItem, 'laborCost'>;
 export type SalaryFreeBranchSummaryTotals = Omit<HrBranchSummaryTotals, 'laborCost'>;
@@ -60,10 +59,12 @@ type BranchCostQueryClientPort = Pick<QueryClient, 'removeQueries'> &
   Partial<Pick<QueryClient, 'cancelQueries'>>;
 
 export function purgeOpsBranchCostQueries(qc: BranchCostQueryClientPort): void {
-  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_OPS_BRANCH_COST_QUERY_PREFIX })).catch(
-    () => undefined,
-  );
   qc.removeQueries({ queryKey: HR_OPS_BRANCH_COST_QUERY_PREFIX });
+  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_OPS_BRANCH_COST_QUERY_PREFIX }))
+    .catch(() => undefined)
+    .finally(() => {
+      qc.removeQueries({ queryKey: HR_OPS_BRANCH_COST_QUERY_PREFIX });
+    });
 }
 
 export function createBranchCostGate(deps: {
