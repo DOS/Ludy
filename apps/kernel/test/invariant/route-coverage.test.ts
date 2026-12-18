@@ -191,6 +191,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/finance/balance-confirm/view':
+    'public Finance online balance confirmation link view (#9888, Wave 5B-1 Step 0): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers, and frozen snapshot projection without internal IDs',
+  '/api/finance/balance-confirm/respond':
+    'public Finance online balance confirmation link response (#9888, Wave 5B-1 Step 0): POST JSON body with mandatory x-balance-confirm-token header before body parsing, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencyLimiter({ total: 4, perKey: 2 }), 8 KiB JSON cap, single-response already_responded 409 lock, and writes exclusively via ludy_finance.balance_confirmation_public_respond',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

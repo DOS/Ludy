@@ -178,6 +178,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9888 (Wave 5B-1, Step 0): online balance confirmation request table. Lands before its table.
+  'ludy_finance.balance_confirmation_request',
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
@@ -3487,6 +3489,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #5427 (step 0): a learned bank-line account rule: the keyed hash and version of a statement line's words, the account it points at and
   // the voucher whose approval taught it (one voucher with its entry, as the cash_voucher and bank_party_rule cases seed it). The entity is the
   // org's default, by its trigger.
+  // #9888 (Wave 5B-1): Online balance confirmation request (131/331) with frozen snapshot and optional public link.
+  'ludy_finance.balance_confirmation_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          direction: '131',
+          from_date: '2026-10-01',
+          as_of_date: '2026-10-31',
+          currency: 'VND',
+          entity_name: 'RLS Matrix Entity',
+          party_name: `RLS matrix party ${tag()}`,
+          opening_balance: '0',
+          period_debit: '0',
+          period_credit: '0',
+          closing_balance: '0',
+          unlinked_balance: '0',
+          status: 'draft',
+        },
+      };
+    },
+  },
   'ludy_finance.bank_account_rule': {
     make: (o) => {
       const voucher = randomUUID();
