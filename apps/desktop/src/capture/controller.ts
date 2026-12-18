@@ -375,10 +375,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let agendaEvents: AgendaEvent[] = [];
   let suggestedEventId: string | null = null;
   let agendaSessionKey: string | null = null;
-  let latestAgendaRefresh: Promise<AgendaSuggestionView> | null = null;
+  let latestAgendaRefresh: { seq: number; promise: Promise<AgendaSuggestionView> } | null = null;
   let linkTargets: DesktopLinkTargets = { projects: [], parties: [] };
   let linkTargetsSessionKey: string | null = null;
-  let latestLinkTargetsRefresh: Promise<DesktopLinkTargets> | null = null;
+  let latestLinkTargetsRefresh: { seq: number; promise: Promise<DesktopLinkTargets> } | null = null;
   let strictConsentKey: string | null = null;
   let rememberedSummaryTemplate: BuiltInSummaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   let active: {
@@ -472,14 +472,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       latestAgendaRefresh = null;
       return { events: [], suggestedId: null };
     }
-    const pending: Promise<AgendaSuggestionView> = (async () => {
+    const promise: Promise<AgendaSuggestionView> = (async () => {
       const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
       if (sessionKeyOf(deps.getSession()) !== key) {
         return { events: [], suggestedId: null };
       }
       if (seq !== agendaRefreshSeq) {
-        if (latestAgendaRefresh && latestAgendaRefresh !== pending) {
-          return await latestAgendaRefresh;
+        if (latestAgendaRefresh && latestAgendaRefresh.seq !== seq) {
+          return await latestAgendaRefresh.promise;
         }
         return agendaSessionKey === key
           ? { events: agendaEvents, suggestedId: suggestedEventId }
@@ -490,12 +490,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       agendaSessionKey = key;
       return { events: agendaEvents, suggestedId: suggestedEventId };
     })().finally(() => {
-      if (latestAgendaRefresh === pending) {
+      if (latestAgendaRefresh?.seq === seq) {
         latestAgendaRefresh = null;
       }
     });
-    latestAgendaRefresh = pending;
-    return await pending;
+    latestAgendaRefresh = { seq, promise };
+    return await promise;
   }
 
   async function refreshLinkTargets(): Promise<DesktopLinkTargets> {
@@ -508,14 +508,14 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       latestLinkTargetsRefresh = null;
       return linkTargets;
     }
-    const pending: Promise<DesktopLinkTargets> = (async () => {
+    const promise: Promise<DesktopLinkTargets> = (async () => {
       const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
       if (sessionKeyOf(deps.getSession()) !== key) {
         return { projects: [], parties: [] };
       }
       if (seq !== linkTargetsRefreshSeq) {
-        if (latestLinkTargetsRefresh && latestLinkTargetsRefresh !== pending) {
-          return await latestLinkTargetsRefresh;
+        if (latestLinkTargetsRefresh && latestLinkTargetsRefresh.seq !== seq) {
+          return await latestLinkTargetsRefresh.promise;
         }
         return linkTargetsSessionKey === key ? linkTargets : { projects: [], parties: [] };
       }
@@ -523,12 +523,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       linkTargetsSessionKey = key;
       return linkTargets;
     })().finally(() => {
-      if (latestLinkTargetsRefresh === pending) {
+      if (latestLinkTargetsRefresh?.seq === seq) {
         latestLinkTargetsRefresh = null;
       }
     });
-    latestLinkTargetsRefresh = pending;
-    return await pending;
+    latestLinkTargetsRefresh = { seq, promise };
+    return await promise;
   }
 
   const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number =>
