@@ -24,10 +24,15 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(turns = 8): Promise<void> {
+async function flushMicrotasks(turns = 24): Promise<void> {
   for (let i = 0; i < turns; i += 1) {
     await Promise.resolve();
   }
+}
+
+async function settle(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await flushMicrotasks(24);
 }
 
 const MEETING_ID = '99540000-0000-4000-8000-000000000001';
@@ -101,7 +106,7 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     vi.resetModules();
     vi.useFakeTimers();
 
-    let lostCallback: ((reason: 'tab_closed' | 'unknown' | 'storage_full') => void) | null = null;
+    const lostHolder: { cb: ((reason: 'tab_closed' | 'unknown' | 'storage_full') => void) | null } = { cb: null };
     let startCalls = 0;
     let stopCalls = 0;
     const stopDeferred = createDeferred<{ uploaded: boolean; meetingId: string }>();
@@ -123,7 +128,7 @@ describe('offscreen capture lifecycle races (#9954)', () => {
             pause: async () => ({ paused: true, elapsedMs: 5_000 }),
             resume: async () => ({ paused: false, elapsedMs: 5_000, resumedAt: 1_700_000_005_000 }),
             onLost: (cb: (reason: 'tab_closed' | 'unknown' | 'storage_full') => void) => {
-              lostCallback = cb;
+              lostHolder.cb = cb;
             },
             stop: async () => {
               stopCalls += 1;
@@ -178,7 +183,7 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     expect(sentMessages).toHaveLength(1);
 
     // onLost firing during slow upload must neither double-stop nor emit false lost.
-    lostCallback?.('tab_closed');
+    lostHolder.cb?.('tab_closed');
     await flushMicrotasks();
     expect(stopCalls).toBe(1);
     expect(sentMessages.filter((m) => (m as { type?: string }).type === 'lost')).toEqual([]);
@@ -285,7 +290,7 @@ describe('offscreen capture lifecycle races (#9954)', () => {
 
   it('still delivers onLost for a capture whose previous capture-stop rejected', async () => {
     vi.resetModules();
-    let lostCallback: ((reason: 'tab_closed' | 'unknown' | 'storage_full') => void) | null = null;
+    const lostHolder: { cb: ((reason: 'tab_closed' | 'unknown' | 'storage_full') => void) | null } = { cb: null };
     let stopCalls = 0;
     const sentMessages: unknown[] = [];
     const listeners: RuntimeListener[] = [];
@@ -299,7 +304,7 @@ describe('offscreen capture lifecycle races (#9954)', () => {
           micMissing: false,
           elapsedMs: () => 4_000,
           onLost: (cb: (reason: 'tab_closed' | 'unknown' | 'storage_full') => void) => {
-            lostCallback = cb;
+            lostHolder.cb = cb;
           },
           stop: async () => {
             stopCalls += 1;
@@ -333,8 +338,8 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     expect(await sendOffscreen(baseCaptureStart())).toMatchObject({ ok: true, meetingId: MEETING_ID });
     expect(await sendOffscreen({ target: 'offscreen', type: 'capture-stop' })).toEqual({ ok: false, reason: 'error' });
 
-    lostCallback?.('tab_closed');
-    await flushMicrotasks();
+    lostHolder.cb?.('tab_closed');
+    await settle();
     expect(stopCalls).toBe(2);
     expect(sentMessages).toContainEqual({
       type: 'lost',
@@ -559,12 +564,16 @@ describe('background worker lifecycle races (#9954)', () => {
   }
 
   it('prevents rapid Pause/Resume + Stop from resurrecting RECORDING_KEY or ||/REC badge after runStop clears them', async () => {
+    const pauseSent = createDeferred<void>();
     const pauseReplyDeferred = createDeferred<{ ok: true; paused: boolean; elapsedMs: number }>();
 
     const bg = await bootBackground({
       storage: { [RECORDING_KEY]: baseRecordingState() },
       sendMessage: async (msg) => {
-        if (msg.type === 'capture-pause') return pauseReplyDeferred.promise;
+        if (msg.type === 'capture-pause') {
+          pauseSent.resolve();
+          return pauseReplyDeferred.promise;
+        }
         if (msg.type === 'capture-stop') return { ok: true, uploaded: true, meetingId: MEETING_ID };
         return { ok: false, reason: 'idle' };
       },
@@ -572,7 +581,7 @@ describe('background worker lifecycle races (#9954)', () => {
 
     const pausePromise = bg.sendAsync({ type: 'pause' });
     const resumePromise = bg.sendAsync({ type: 'resume' });
-    await flushMicrotasks();
+    await pauseSent.promise;
 
     // Stop completes before the in-flight pause reply arrives.
     const stopReply = await bg.sendAsync({ type: 'stop' });
@@ -592,6 +601,7 @@ describe('background worker lifecycle races (#9954)', () => {
   });
 
   it('cleans up ghost RECORDING_KEY if pause storage.set lands during closed-offscreen stop and records stopped ID', async () => {
+    const pauseSetEntered = createDeferred<void>();
     const pauseSetDeferred = createDeferred<void>();
     let interceptedPauseSet = false;
 
@@ -606,6 +616,7 @@ describe('background worker lifecycle races (#9954)', () => {
       onStorageSet: async (items, fallback) => {
         if (RECORDING_KEY in items && !interceptedPauseSet) {
           interceptedPauseSet = true;
+          pauseSetEntered.resolve();
           await pauseSetDeferred.promise;
         }
         await fallback();
@@ -613,7 +624,7 @@ describe('background worker lifecycle races (#9954)', () => {
     });
 
     const pausePromise = bg.sendAsync({ type: 'pause' });
-    await flushMicrotasks();
+    await pauseSetEntered.promise;
     expect(interceptedPauseSet).toBe(true);
 
     // Closed-offscreen stop cleans up RECORDING_KEY and records stoppedRecordingIds while pause is mid-storage.set.
@@ -631,11 +642,12 @@ describe('background worker lifecycle races (#9954)', () => {
     // Even if a stale RECORDING_KEY were read for that closed-offscreen meeting, tick must stay suppressed.
     bg.storageData[RECORDING_KEY] = baseRecordingState();
     bg.sendFireAndForget({ type: 'tick', elapsedMs: 20_000 });
-    await flushMicrotasks();
+    await settle();
     expect(bg.badgeState.text).toBe('');
   });
 
   it('guards async tick handler against stopInFlight, stoppedRecordingIds, badgeGeneration changes, and storage rejections', async () => {
+    const tickGetEntered = createDeferred<void>();
     const tickGetDeferred = createDeferred<Record<string, unknown>>();
     let deferNextRecordingGet = true;
     let rejectNextRecordingGet = false;
@@ -653,6 +665,7 @@ describe('background worker lifecycle races (#9954)', () => {
         }
         if (keys === RECORDING_KEY && deferNextRecordingGet) {
           deferNextRecordingGet = false;
+          tickGetEntered.resolve();
           return tickGetDeferred.promise;
         }
         return fallback();
@@ -661,7 +674,7 @@ describe('background worker lifecycle races (#9954)', () => {
 
     // Tick starts async storage.get(RECORDING_KEY).
     bg.sendFireAndForget({ type: 'tick', elapsedMs: 15_000 });
-    await flushMicrotasks();
+    await tickGetEntered.promise;
 
     // Stop finishes and clears badge to ''.
     const stopReply = await bg.sendAsync({ type: 'stop' });
@@ -670,14 +683,14 @@ describe('background worker lifecycle races (#9954)', () => {
 
     // Stale tick's storage.get now resolves with the pre-stop RecordingState -> must NOT resurrect red REC badge.
     tickGetDeferred.resolve({ [RECORDING_KEY]: baseRecordingState() });
-    await flushMicrotasks();
+    await settle();
     expect(bg.badgeState.text).toBe('');
     expect(bg.badgeState.textHistory).not.toContain('REC');
 
     // Storage rejection inside tick handler is absorbed cleanly without throwing.
     rejectNextRecordingGet = true;
     bg.sendFireAndForget({ type: 'tick', elapsedMs: 16_000 });
-    await flushMicrotasks();
+    await settle();
     expect(bg.badgeState.text).toBe('');
   });
 
@@ -801,7 +814,10 @@ describe('background worker lifecycle races (#9954)', () => {
       title: 'Weekly Sync',
       uploaded: true,
     });
-    await flushMicrotasks(12);
+    await vi.waitFor(() => {
+      expect(bg.badgeState.text).toBe('!');
+      expect(bg.badgeState.title).toBe(VIETNAMESE.lostTitle);
+    });
 
     expect(bg.storageData[LOST_KEY]).toMatchObject({ meetingId: MEETING_ID, reason: 'tab_closed', uploaded: true });
     expect(bg.storageData[RECORDING_KEY]).toBeUndefined();
@@ -813,7 +829,7 @@ describe('background worker lifecycle races (#9954)', () => {
     // must preserve amber '!' instead of aborting or wiping it blank.
     bg.storageData[RECORDING_KEY] = baseRecordingState();
     const stopAfterLost = await bg.sendAsync({ type: 'stop' });
-    await flushMicrotasks(12);
+    await settle();
     expect(stopAfterLost).toEqual({ ok: false, reason: 'idle' });
     expect(bg.badgeState.text).toBe('!');
     expect(bg.badgeState.color).toBe('#b54708');
@@ -823,7 +839,7 @@ describe('background worker lifecycle races (#9954)', () => {
     // Late tick or pause for the lost recording (even if a stale RECORDING_KEY existed) cannot resurrect REC or || badge.
     bg.storageData[RECORDING_KEY] = baseRecordingState();
     bg.sendFireAndForget({ type: 'tick', elapsedMs: 25_000 });
-    await flushMicrotasks();
+    await settle();
     expect(bg.badgeState.text).toBe('!');
 
     const latePause = await bg.sendAsync({ type: 'pause' });
@@ -880,18 +896,22 @@ describe('background worker lifecycle races (#9954)', () => {
       return new Response('{}', { status: 404 });
     };
 
+    const captureStartSent = createDeferred<void>();
     const startReplyDeferred = createDeferred<{ ok: true; meetingId: string; startedAt: number; micMissing: boolean }>();
     const bg = await bootBackground({
       contexts: [],
       fetchMock: fetchOk,
       sendMessage: async (msg) => {
-        if (msg.type === 'capture-start') return startReplyDeferred.promise;
+        if (msg.type === 'capture-start') {
+          captureStartSent.resolve();
+          return startReplyDeferred.promise;
+        }
         return { ok: false, reason: 'idle' };
       },
     });
 
     const startPromise = bg.sendAsync(baseStartRequest('stream-early-lost'));
-    await flushMicrotasks();
+    await captureStartSent.promise;
 
     // Early lost event for the same meetingId arrives before capture-start response settles.
     bg.sendFireAndForget({
@@ -901,7 +921,9 @@ describe('background worker lifecycle races (#9954)', () => {
       title: 'Weekly Sync',
       uploaded: false,
     });
-    await flushMicrotasks(12);
+    await vi.waitFor(() => {
+      expect(bg.badgeState.text).toBe('!');
+    });
     expect(bg.storageData[LOST_KEY]).toMatchObject({ meetingId: MEETING_ID, reason: 'tab_closed' });
     expect(bg.badgeState.text).toBe('!');
 
