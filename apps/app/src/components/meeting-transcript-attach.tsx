@@ -4,7 +4,7 @@
 // parses it again and decides; the lines land as the recorder's own draft, tainted, and nothing is published or sent anywhere. No AI is used. A meeting that has text, a running transcription, a waiting platform transcript or
 // a recording in progress refuses, and the refusal is said in words.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -12,6 +12,7 @@ import { Label } from '@ludy/ui/components/label';
 import { ErrorText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient } from '../lib/api.ts';
+import { buildTranscriptFileSummary } from '../lib/meeting-notes-focus-workbench.ts';
 import {
   checkDocxTranscriptSize,
   needsServerTranscriptExtract,
@@ -26,24 +27,44 @@ import {
 const TRANSCRIPT_ACCEPT =
   '.vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf';
 
+type AttachTranscriptVars = { meetingId: string; file: PickedTranscriptFile };
+type PickedState = { meetingId: string; file: PickedTranscriptFile; rawBytes: number } | null;
+type ProblemState = { meetingId: string; problem: TranscriptFileProblem } | null;
+
 export function TranscriptAttach({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings');
   const { locale } = useLocaleSetting();
   const inputId = useId();
-  const [picked, setPicked] = useState<PickedTranscriptFile | null>(null);
-  const [problem, setProblem] = useState<TranscriptFileProblem | null>(null);
-  const [reading, setReading] = useState(false);
-  const [extracting, setExtracting] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [pickedState, setPickedState] = useState<PickedState>(null);
+  const [problemState, setProblemState] = useState<ProblemState>(null);
+  const [readingMeetingId, setReadingMeetingId] = useState<string | null>(null);
+  const [extractingMeetingId, setExtractingMeetingId] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  const latestMeetingIdRef = useRef(meetingId);
+  latestMeetingIdRef.current = meetingId;
+  const lastMeetingIdRef = useRef(meetingId);
   const pickSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pickSeq.current += 1;
       abortRef.current?.abort();
-    },
-    [],
-  );
+      abortRef.current = null;
+    };
+  }, []);
+
   const attach = useMutation({
-    mutationFn: (file: PickedTranscriptFile) => orpc.meetings.transcript.attachFile.call({ meetingId, format: file.format, text: file.text }),
+    mutationFn: (vars: AttachTranscriptVars) =>
+      orpc.meetings.transcript.attachFile.call({
+        meetingId: vars.meetingId,
+        format: vars.file.format,
+        text: vars.file.text,
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key() });
@@ -51,22 +72,67 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
     },
   });
+
+  const attachResetRef = useRef(attach.reset);
+  attachResetRef.current = attach.reset;
+
+  useEffect(() => {
+    if (lastMeetingIdRef.current !== meetingId) {
+      lastMeetingIdRef.current = meetingId;
+      pickSeq.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setPickedState(null);
+      setProblemState(null);
+      setReadingMeetingId(null);
+      setExtractingMeetingId(null);
+      attachResetRef.current();
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }, [meetingId]);
+
+  const picked = pickedState?.meetingId === meetingId ? pickedState.file : null;
+  const pickedBytes = pickedState?.meetingId === meetingId ? pickedState.rawBytes : null;
+  const problem = problemState?.meetingId === meetingId ? problemState.problem : null;
+  const reading = readingMeetingId === meetingId;
+  const extracting = extractingMeetingId === meetingId;
+  const attachMatches = attach.variables?.meetingId === meetingId;
+  const attachPending = attach.isPending && attachMatches;
+  const attachSuccess = attach.isSuccess && attachMatches;
+  const attachError = attachMatches && attach.isError ? attach.error : null;
+
+  function clearSelection(focusInput: boolean) {
+    pickSeq.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    attach.reset();
+    setPickedState(null);
+    setProblemState(null);
+    setReadingMeetingId(null);
+    setExtractingMeetingId(null);
+    if (inputRef.current) {
+      inputRef.current.value = '';
+      if (focusInput) inputRef.current.focus();
+    }
+  }
+
   async function pick(file: File | null) {
+    const targetMeetingId = meetingId;
     const seq = (pickSeq.current += 1);
     abortRef.current?.abort();
     abortRef.current = null;
     attach.reset();
-    setPicked(null);
-    setProblem(null);
-    setExtracting(false);
+    setPickedState(null);
+    setProblemState(null);
+    setExtractingMeetingId(null);
     if (file === null) {
-      setReading(false);
+      setReadingMeetingId(null);
       return;
     }
     const unsupported = unsupportedDocumentProblem(file.name);
     if (unsupported !== null) {
-      setReading(false);
-      setProblem(unsupported);
+      setReadingMeetingId(null);
+      setProblemState({ meetingId: targetMeetingId, problem: unsupported });
       return;
     }
     const defaultSpeaker = locale === 'vi' ? 'Người nói' : 'Speaker';
@@ -74,38 +140,47 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
     if (needsServerTranscriptExtract(file.name)) {
       const sizeProblem = checkDocxTranscriptSize(file);
       if (sizeProblem !== null) {
-        setReading(false);
-        setProblem(sizeProblem);
+        setReadingMeetingId(null);
+        setProblemState({ meetingId: targetMeetingId, problem: sizeProblem });
         return;
       }
       const controller = new AbortController();
       abortRef.current = controller;
-      setReading(true);
-      setExtracting(true);
+      setReadingMeetingId(targetMeetingId);
+      setExtractingMeetingId(targetMeetingId);
       try {
         const extracted = await extractMeetingTranscriptDocx(file, { signal: controller.signal });
-        if (seq !== pickSeq.current) return;
+        if (!mountedRef.current || seq !== pickSeq.current || latestMeetingIdRef.current !== targetMeetingId) return;
         read = parseExtractedTranscriptText(file.name, extracted.text, defaultSpeaker);
       } catch (error) {
-        if (seq !== pickSeq.current || controller.signal.aborted) return;
+        if (!mountedRef.current || seq !== pickSeq.current || controller.signal.aborted || latestMeetingIdRef.current !== targetMeetingId) {
+          return;
+        }
         read = { ok: false, problem: transcriptExtractProblemOf(error) };
       } finally {
         if (abortRef.current === controller) abortRef.current = null;
       }
     } else {
-      setReading(true);
+      setReadingMeetingId(targetMeetingId);
       try {
         read = await readTranscriptFile(file, defaultSpeaker);
       } catch {
         read = { ok: false, problem: 'read' };
       }
     }
-    if (seq !== pickSeq.current) return;
-    setReading(false);
-    setExtracting(false);
-    if (read.ok) setPicked(read.file);
-    else setProblem(read.problem);
+    if (!mountedRef.current || seq !== pickSeq.current || latestMeetingIdRef.current !== targetMeetingId) return;
+    setReadingMeetingId(null);
+    setExtractingMeetingId(null);
+    if (read.ok) setPickedState({ meetingId: targetMeetingId, file: read.file, rawBytes: file.size });
+    else setProblemState({ meetingId: targetMeetingId, problem: read.problem });
   }
+
+  const fileSummary = useMemo(
+    () => (picked !== null && !attachSuccess ? buildTranscriptFileSummary(picked, pickedBytes) : null),
+    [picked, pickedBytes, attachSuccess],
+  );
+  const showClear = (picked !== null || problem !== null || reading || extracting) && !attachPending && !attachSuccess;
+
   return (
     <section className="space-y-2 text-sm" aria-labelledby={`${inputId}-title`} data-testid="transcript-attach">
       <h3 id={`${inputId}-title`} className="text-xs font-medium text-muted-foreground">
@@ -114,12 +189,13 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
       <div className="space-y-1">
         <Label htmlFor={inputId}>{t('transcript.attach.label')}</Label>
         <Input
+          ref={inputRef}
           id={inputId}
           type="file"
           accept={TRANSCRIPT_ACCEPT}
           aria-describedby={`${inputId}-hint${problem !== null ? ` ${inputId}-error` : ''}`}
           aria-invalid={problem !== null}
-          disabled={attach.isPending}
+          disabled={attachPending}
           onChange={(e) => void pick(e.target.files?.[0] ?? null)}
         />
         <p id={`${inputId}-hint`} className="text-xs text-muted-foreground">
@@ -134,23 +210,67 @@ export function TranscriptAttach({ meetingId }: { meetingId: string }) {
             {t('form.transcriptFileExtracting')}
           </p>
         )}
-        {picked !== null && !attach.isSuccess && (
+        {picked !== null && !attachSuccess && (
           <p className="text-xs text-foreground" data-testid="transcript-attach-ready">
             {t('form.transcriptFileReady', { count: picked.count })}
             {picked.estimated ? ` ${t('form.transcriptFileEstimated')}` : ''}
           </p>
         )}
-        {attach.isSuccess && <p data-testid="transcript-attach-done">{t('transcript.attach.done')}</p>}
+        {attachSuccess && <p data-testid="transcript-attach-done">{t('transcript.attach.done')}</p>}
       </div>
-      {attach.isError && <ErrorText>{errorMessage(attach.error)}</ErrorText>}
-      <Button
-        size="sm"
-        loading={attach.isPending}
-        disabled={reading || extracting || attach.isPending || picked === null || attach.isSuccess}
-        onClick={() => picked !== null && attach.mutate(picked)}
-      >
-        {t('transcript.attach.submit')}
-      </Button>
+      {fileSummary !== null && (
+        <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2.5 text-xs" data-testid="transcript-attach-preview">
+          <p className="font-medium text-foreground" data-testid="transcript-attach-meta">
+            {t('transcript.attach.workbench.meta', {
+              name: fileSummary.name,
+              format: fileSummary.formatLabel,
+              size: fileSummary.sizeLabel,
+              count: fileSummary.linesCount,
+            })}
+          </p>
+          {fileSummary.previewLines.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-muted-foreground">{t('transcript.attach.workbench.previewTitle')}</p>
+              <ul className="space-y-0.5 font-mono text-xs text-foreground">
+                {fileSummary.previewLines.map((line, idx) => (
+                  <li key={idx} className="truncate" data-testid="transcript-attach-preview-line">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+              {fileSummary.truncated && (
+                <p className="text-muted-foreground">{t('transcript.attach.workbench.previewMore')}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {attachError && <ErrorText>{errorMessage(attachError)}</ErrorText>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={attachPending}
+          disabled={reading || extracting || attachPending || picked === null || attachSuccess}
+          onClick={() => picked !== null && attach.mutate({ meetingId, file: picked })}
+          data-testid="transcript-attach-submit"
+        >
+          {t('transcript.attach.submit')}
+        </Button>
+        {showClear && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            onClick={() => clearSelection(true)}
+            data-testid="transcript-attach-clear"
+          >
+            {t('transcript.attach.workbench.clearFile')}
+          </Button>
+        )}
+      </div>
     </section>
   );
 }
