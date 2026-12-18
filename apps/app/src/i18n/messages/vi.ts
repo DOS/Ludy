@@ -50264,6 +50264,7 @@ export const vi = {
     sendNowBtn: 'Xếp hàng gửi mẫu',
     sending: 'Đang xếp hàng...',
     sendQueued: 'Đã xếp hàng gửi mẫu (mã {id}).',
+    sendDeduplicated: 'Mẫu này đã được gửi hoặc đang chờ gửi trước đó (mã {id}); không tạo lượt gửi trùng.',
     recentSendsTitle: 'Lịch sử gửi gần đây',
     sendStatus: {
       queued: 'Đang chờ gửi',

@@ -61,7 +61,7 @@ export const crmManifest = defineModule({
       shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
       whatsapp_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_name', 'language_code', 'display_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       whatsapp_template_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'monthly_cap_vnd', 'default_unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
-      whatsapp_template_send: columns(['org_id', 'id', 'notice_type', 'party_id', 'booking_id', 'order_id', 'channel_connection_id', 'template_name', 'language_code', 'month_key', 'idempotency_key', 'cost_vnd', 'status', 'transport_mode', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'phone_hash', 'created_at', 'claimed_at', 'settled_at']),
+      whatsapp_template_send: columns(['org_id', 'id', 'notice_type', 'party_id', 'booking_id', 'order_id', 'channel_connection_id', 'template_name', 'language_code', 'month_key', 'idempotency_key', 'cost_vnd', 'receipt_amount_vnd', 'receipt_date', 'status', 'transport_mode', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'phone_hash', 'created_at', 'claimed_at', 'settled_at']),
     },
   },
   // It owns no permission: no command of the module declares one and no role grants one.

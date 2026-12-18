@@ -111,13 +111,12 @@ const DEFAULT_TEMPLATES: Record<
     templateName: 'ludy_payment_receipt_v1',
     languageCode: 'vi',
     displayName: 'Biên nhận thanh toán',
-    templatePreview: 'Xin chào {{1}}, {{2}} đã nhận thanh toán {{3}} cho chứng từ {{4}} ngày {{5}}.',
+    templatePreview: 'Xin chào {{1}}, {{2}} đã nhận thanh toán {{3}} cho đơn hàng {{4}}.',
     paramMap: {
       '1': 'customer_name',
       '2': 'business_name',
       '3': 'payment_amount',
       '4': 'receipt_reference',
-      '5': 'payment_date',
     },
   },
 };
@@ -126,7 +125,8 @@ const ALLOWED_SOURCES_BY_NOTICE: Record<WhatsAppTemplateNoticeType, readonly Wha
   booking_confirmation: ['customer_name', 'business_name', 'booking_time', 'booking_title'],
   booking_reminder: ['customer_name', 'business_name', 'booking_time', 'booking_title'],
   order_confirmation: ['customer_name', 'business_name', 'order_number', 'order_total', 'order_date'],
-  payment_receipt: ['customer_name', 'business_name', 'order_number', 'order_total', 'order_date', 'payment_amount', 'payment_date', 'receipt_reference'],
+  // payment_date is intentionally excluded until Accounting settlement exposes an authoritative payment date.
+  payment_receipt: ['customer_name', 'business_name', 'order_number', 'order_total', 'order_date', 'payment_amount', 'receipt_reference'],
 };
 
 function parseParamMap(raw: unknown, noticeType: WhatsAppTemplateNoticeType): WhatsAppTemplateParamMap {
@@ -789,6 +789,7 @@ export const whatsappTemplateSend = defineCommand({
     let rawPartyId: string | null = null;
     let receiptAmountVnd: string | null = null;
     let receiptDate: string | null = null;
+    let defaultVersionSuffix: string | null = null;
 
     if (input.bookingId) {
       bookingId = input.bookingId.toLowerCase();
@@ -805,6 +806,7 @@ export const whatsappTemplateSend = defineCommand({
       if (new Date(booking.starts_at).getTime() <= ctx.now.getTime()) {
         throw new DomainError('WHATSAPP_BOOKING_PAST', 409, 'Không thể gửi thông báo lịch hẹn WhatsApp cho lịch đã bắt đầu hoặc đã qua');
       }
+      defaultVersionSuffix = new Date(booking.starts_at).toISOString();
       rawPartyId = booking.party_id;
     } else if (input.orderId) {
       orderId = input.orderId.toLowerCase();
@@ -844,6 +846,7 @@ export const whatsappTemplateSend = defineCommand({
         }
         receiptAmountVnd = formatMoney2(paidAmount);
         receiptDate = formatVnDate(ctx.now);
+        defaultVersionSuffix = receiptAmountVnd;
       }
       rawPartyId = order.party_id;
     }
@@ -873,9 +876,10 @@ export const whatsappTemplateSend = defineCommand({
     const monthKey = znsMonthKey(ctx.now);
     const targetId = bookingId ?? (orderId as string);
     // Always scope caller-supplied idempotency keys to noticeType + targetId so reusing a key across different orders or bookings never suppresses a real send.
+    // Default keys include target version (booking startsAt or verified receipt paid amount) so rescheduled bookings or new partial payments send cleanly.
     const idempotencyKey = input.idempotencyKey
       ? `${input.noticeType}:${targetId}:${input.idempotencyKey}`
-      : `${input.noticeType}:${targetId}:${monthKey}`;
+      : `${input.noticeType}:${targetId}:${defaultVersionSuffix ?? monthKey}`;
 
     const existing = await ctx.trx
       .selectFrom('ludy_crm.whatsapp_template_send')

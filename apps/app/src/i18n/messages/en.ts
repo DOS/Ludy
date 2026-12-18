@@ -50260,6 +50260,7 @@ export const en = {
     sendNowBtn: 'Queue template send',
     sending: 'Queueing...',
     sendQueued: 'Queued template send (id {id}).',
+    sendDeduplicated: 'Already sent or queued earlier (id {id}); no duplicate send created.',
     recentSendsTitle: 'Recent sends',
     sendStatus: {
       queued: 'Queued',

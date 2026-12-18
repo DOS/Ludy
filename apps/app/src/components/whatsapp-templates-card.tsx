@@ -53,7 +53,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
   const [sendNoticeType, setSendNoticeType] = useState<WhatsAppTemplateNoticeType>('order_confirmation');
   const [sendTargetId, setSendTargetId] = useState('');
-  const [sendSuccessId, setSendSuccessId] = useState<string | null>(null);
+  const [sendResult, setSendResult] = useState<{ id: string; deduplicated: boolean } | null>(null);
 
   useEffect(() => {
     const d = config.data;
@@ -114,7 +114,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
   const sendManual = useMutation(
     orpc.crm.whatsappTemplates.send.mutationOptions({
       onSuccess: (res) => {
-        setSendSuccessId(res.sendId);
+        setSendResult({ id: res.sendId, deduplicated: res.deduplicated });
         void invalidateConfig();
       },
     }),
@@ -162,7 +162,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
   const onSendManual = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSendSuccessId(null);
+    setSendResult(null);
     const id = sendTargetId.trim();
     if (!id) return;
     const isBooking = sendNoticeType === 'booking_confirmation' || sendNoticeType === 'booking_reminder';
@@ -501,12 +501,18 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               value={sendTargetId}
               onChange={(e) => {
                 setSendTargetId(e.target.value);
-                setSendSuccessId(null);
+                setSendResult(null);
               }}
             />
           </div>
           {sendManual.isError ? <ErrorText message={errorMessage(sendManual.error)} /> : null}
-          {sendSuccessId ? <p className="text-xs text-primary">{t('sendQueued', { id: sendSuccessId.slice(0, 8) })}</p> : null}
+          {sendResult ? (
+            <p className="text-xs text-primary">
+              {sendResult.deduplicated
+                ? t('sendDeduplicated', { id: sendResult.id.slice(0, 8) })
+                : t('sendQueued', { id: sendResult.id.slice(0, 8) })}
+            </p>
+          ) : null}
           <Button type="submit" className="max-md:min-h-11" disabled={!sendTargetId.trim() || sendManual.isPending}>
             {sendManual.isPending ? t('sending') : t('sendNowBtn')}
           </Button>
