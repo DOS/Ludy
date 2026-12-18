@@ -457,6 +457,17 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: 'Email address used to request missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
   },
+  // Online balance confirmation snapshots (#9888): frozen entity and counterparty tax codes on accounting balance confirmation letters, kept with accounting records and deleted on org purge.
+  'ludy_finance.balance_confirmation_request.entity_tax_code': {
+    kind: 'tax_code',
+    handling: 'keep_org',
+    reason: "The legal entity's own tax code frozen on a balance confirmation letter (#9888)",
+  },
+  'ludy_finance.balance_confirmation_request.party_tax_code': {
+    kind: 'tax_code',
+    handling: 'keep_legal',
+    reason: 'Frozen tax code of a customer or supplier on an accounting balance confirmation letter (#9888); part of accounting records and deleted on org purge',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {

@@ -49,6 +49,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS balance_confirmation_request_token_hash_uq
   ON ludy_finance.balance_confirmation_request (link_token_hash)
   WHERE link_token_hash IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS balance_confirmation_request_org_party_idx
+  ON ludy_finance.balance_confirmation_request (org_id, party_id);
+
 CREATE INDEX IF NOT EXISTS balance_confirmation_request_party_idx
   ON ludy_finance.balance_confirmation_request (org_id, legal_entity_id, party_id, created_at DESC, id DESC);
 

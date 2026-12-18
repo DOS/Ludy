@@ -36,7 +36,12 @@ const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
 const DEFAULT_LINK_EXPIRY_DAYS = 30;
 const MAX_TRIAGE_CANDIDATES = 25;
+type DecimalValue = InstanceType<typeof Decimal>;
 const DELTA_TOLERANCE_VND = new Decimal('1');
+
+function canonicalStr(value: string): string {
+  return canonical(new Decimal(value));
+}
 
 function mintConfirmToken(): string {
   return randomBytes(32).toString('base64url');
@@ -135,11 +140,11 @@ function mapRow(row: RawBalanceConfirmationSelect): BalanceConfirmationRow {
     entityTaxCode: row.entity_tax_code,
     partyName: row.party_name,
     partyTaxCode: row.party_tax_code,
-    openingBalance: canonical(row.opening_balance),
-    periodDebit: canonical(row.period_debit),
-    periodCredit: canonical(row.period_credit),
-    closingBalance: canonical(row.closing_balance),
-    unlinkedBalance: canonical(row.unlinked_balance),
+    openingBalance: canonicalStr(row.opening_balance),
+    periodDebit: canonicalStr(row.period_debit),
+    periodCredit: canonicalStr(row.period_credit),
+    closingBalance: canonicalStr(row.closing_balance),
+    unlinkedBalance: canonicalStr(row.unlinked_balance),
     openInvoices: parseOpenInvoices(row.open_invoices),
     status: row.status,
     hasActiveLink: computeHasActiveLink(row),
@@ -149,7 +154,7 @@ function mapRow(row: RawBalanceConfirmationSelect): BalanceConfirmationRow {
     respondedAt: toIsoStringOrNull(row.responded_at),
     responderName: row.responder_name,
     disputeNote: row.dispute_note,
-    disputeClaimedAmount: row.dispute_claimed_amount !== null ? canonical(row.dispute_claimed_amount) : null,
+    disputeClaimedAmount: row.dispute_claimed_amount !== null ? canonicalStr(row.dispute_claimed_amount) : null,
     triageStatus: row.triage_status,
     triageResult: parseTriageResult(row.triage_result),
     triagedAt: toIsoStringOrNull(row.triaged_at),
@@ -185,7 +190,7 @@ function normalizePartyTokens(partyName: string): string[] {
     .slice(0, 6);
 }
 
-function amountMatchesDelta(candidate: string | null | undefined, absDelta: Decimal | null): boolean {
+function amountMatchesDelta(candidate: string | null | undefined, absDelta: DecimalValue | null): boolean {
   if (!candidate || !absDelta || absDelta.isZero()) return false;
   try {
     const d = new Decimal(candidate).abs();
@@ -580,10 +585,10 @@ export const balanceConfirmationTriageDispute = defineCommand({
       );
     }
 
-    const bookClosing = canonical(req.closing_balance);
-    const claimed = req.dispute_claimed_amount !== null ? canonical(req.dispute_claimed_amount) : null;
+    const bookClosing = canonicalStr(req.closing_balance);
+    const claimed = req.dispute_claimed_amount !== null ? canonicalStr(req.dispute_claimed_amount) : null;
     const deltaDec = claimed !== null ? new Decimal(claimed).minus(bookClosing) : null;
-    const delta = deltaDec !== null ? canonical(deltaDec.toString()) : null;
+    const delta = deltaDec !== null ? canonical(deltaDec) : null;
     const absDelta = deltaDec !== null ? deltaDec.abs() : null;
 
     const openInvoices = parseOpenInvoices(req.open_invoices);
@@ -636,7 +641,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
           id: line.id,
           matchReason,
           date: line.value_date,
-          amount: canonical(line.amount),
+          amount: canonicalStr(line.amount),
           label: line.description.slice(0, 160),
         });
       }
@@ -672,7 +677,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
           id: item.id,
           matchReason,
           date: toIsoString(item.created_at).slice(0, 10),
-          amount: matchedAmt ? canonical(matchedAmt) : (amounts[0] ? canonical(amounts[0]) : null),
+          amount: matchedAmt ? canonicalStr(matchedAmt) : (amounts[0] ? canonicalStr(amounts[0]) : null),
           label: item.filename.slice(0, 160),
         });
       }
@@ -709,7 +714,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
           id: prop.id,
           matchReason,
           date: toIsoString(prop.created_at).slice(0, 10),
-          amount: matchedAmt ? canonical(matchedAmt) : (amounts[0] ? canonical(amounts[0]) : null),
+          amount: matchedAmt ? canonicalStr(matchedAmt) : (amounts[0] ? canonicalStr(amounts[0]) : null),
           label: prop.title.slice(0, 160),
         });
       }

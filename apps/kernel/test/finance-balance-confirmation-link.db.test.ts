@@ -9,7 +9,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { BALANCE_CONFIRMATION_TOKEN_PATTERN } from '@ludy/kernel-contract';
-import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, summarizeBalanceDisputeWithAi } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { BALANCE_CONFIRM_TOKEN_HEADER } from '../src/balance-confirm-link.ts';
@@ -146,10 +146,9 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
 
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
-      contextToken: () => mintContextToken(),
     }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
 
     store = new MemoryStore();
@@ -157,14 +156,12 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       DATABASE_URL: appUrl.toString(),
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
       CORS_ALLOWED_ORIGINS: 'https://app.example.test',
     });
-    const authenticate = createAuthenticator({
-      secret: SECRET,
-      issuer: ISSUER,
-      db,
-      pool,
-    });
+    const authenticate = createAuthenticator(config, db);
     app = createHttpApp({
       config,
       runtime: rt,
