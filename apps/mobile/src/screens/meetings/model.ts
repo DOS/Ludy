@@ -7488,7 +7488,7 @@ export { isLikelyNetworkError };
 // Slice 3s (#9718): 1-Tap Zalo / Group Chat Recap & Deterministic AI-Off Share
 // ---------------------------------------------------------------------------
 
-/** Contract limits mirrored from `@ludy/kernel-contract` (`meeting-chat-recap.ts`) and locked by `meetings-contract-sync.test.ts`. */
+/** Contract limits mirrored from kernel-contract (`meeting-chat-recap.ts`) and locked by `meetings-contract-sync.test.ts`. */
 export const CHAT_RECAP_LINES_MAX = 6;
 export const CHAT_RECAP_SHORT_LINES_MAX = 3;
 export const CHAT_RECAP_LINE_MAX = 250;

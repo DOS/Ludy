@@ -57,9 +57,9 @@ const ITEM_3 = '00000000-0000-4000-8000-000000000403';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 const ORG_MEMBERS: OrgMemberSummary[] = [
-  { userId: USER_1, displayName: 'Minh An', email: 'an@company.vn', role: 'owner' },
-  { userId: USER_2, displayName: 'Thanh Bình', email: 'binh@company.vn', role: 'member' },
-  { userId: USER_3, displayName: '   ', email: 'secret@company.vn', role: 'member' },
+  { userId: USER_1, displayName: 'Minh An', email: 'an@example.com', role: 'owner' },
+  { userId: USER_2, displayName: 'Thanh Bình', email: 'binh@example.com', role: 'member' },
+  { userId: USER_3, displayName: '   ', email: 'secret@example.com', role: 'member' },
 ];
 
 function makeActionItem(overrides: Partial<MeetingActionItem> = {}): MeetingActionItem {
@@ -161,7 +161,7 @@ describe('Slice 3s - Deterministic AI-off Zalo / Group Chat recap formatting', (
       resolveChatRecapAssignee({ who: USER_1, whoUserId: null }, ORG_MEMBERS),
     ).toBeNull();
     expect(
-      resolveChatRecapAssignee({ who: 'an@company.vn', whoUserId: null }, ORG_MEMBERS),
+      resolveChatRecapAssignee({ who: 'an@example.com', whoUserId: null }, ORG_MEMBERS),
     ).toBeNull();
     expect(
       resolveChatRecapAssignee({ who: '', whoUserId: USER_3 }, ORG_MEMBERS),
@@ -198,7 +198,7 @@ describe('Slice 3s - Deterministic AI-off Zalo / Group Chat recap formatting', (
 
     expect(recap.ready).toBe(true);
     expect(UUID_RE.test(recap.text)).toBe(false);
-    expect(recap.text).not.toContain('secret@company.vn');
+    expect(recap.text).not.toContain('secret@example.com');
     expect(recap.text).toContain('Summary:');
   });
 
