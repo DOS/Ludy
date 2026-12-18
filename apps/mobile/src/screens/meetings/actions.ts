@@ -30,17 +30,25 @@ import {
   normalizeDigestDays,
   buildRedactionPayload,
   buildSaveSummaryPayload,
+  buildSeriesSetPayload,
   buildSetTemplatePayload,
   buildTranscriptCorrectPayload,
+  buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
+  buildTranscriptWordLookalikesInput,
+  buildTranscriptWordMatchesInput,
   buildUpcomingPrepCards,
+  canBulkReplaceDraftTranscript,
   canCorrectDraftTranscriptSegment,
   canEditActionItem,
   canManageMeetingMinutesLinks,
+  canManageMeetingSeries,
+  canViewMeetingSeries,
   cleanMeetingLabelText,
   cleanSpeakerDisplayName,
   decodeTranscriptExportPayload,
   filterActiveOrgTemplates,
+  filterEligibleSeriesPreviousMeetings,
   hasDuplicateMeetingLabel,
   isLikelyNetworkError,
   isMeetingForbiddenError,
@@ -66,8 +74,13 @@ import {
   sanitizeAgendaPrep,
   sanitizeRedactedResult,
   sanitizeRedactionCandidatesResponse,
+  sanitizeSeriesOpenItemsResponse,
+  sanitizeTranscriptWordLookalikesAnswer,
+  sanitizeTranscriptWordLookalikesStatus,
+  sanitizeTranscriptWordMatches,
   sanitizeUpcomingAgendaList,
   selectCleanActionItems,
+  SERIES_PICKER_LIST_LIMIT,
   validateMeetingAskQuestion,
   validateMeetingLabel,
   validateMeetingRenameTitle,
@@ -127,6 +140,8 @@ import {
   type MeetingResultSaved,
   type MeetingSearchResult,
   type MeetingSeatOption,
+  type MeetingSeriesOpenItems,
+  type MeetingSeriesSetResult,
   type MeetingSpeakerNamed,
   type MeetingSpeakerSuggestions,
   type MeetingSummarized,
@@ -137,6 +152,11 @@ import {
   type MeetingTranscript,
   type MeetingTranscriptCorrected,
   type MeetingTranscriptRedacted,
+  type MeetingTranscriptWordLookalikesAnswer,
+  type MeetingTranscriptWordLookalikesStatus,
+  type MeetingTranscriptWordMatch,
+  type MeetingTranscriptWordMatches,
+  type MeetingTranscriptWordReplaced,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
@@ -440,6 +460,54 @@ function mapMeetingError<T>(
   }
   if (code === 'REDACTION_TOO_LONG') {
     return { ok: false, reason: 'redaction-too-long', code };
+  }
+  if (code === 'SERIES_SELF') {
+    return { ok: false, reason: 'series-self', code };
+  }
+  if (code === 'SERIES_ORDER') {
+    return { ok: false, reason: 'series-order', code };
+  }
+  if (code === 'SERIES_CONFLICT') {
+    return { ok: false, reason: 'series-conflict', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_INVALID') {
+    return { ok: false, reason: 'transcript-word-invalid', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_UNCHANGED') {
+    return { ok: false, reason: 'transcript-word-unchanged', code };
+  }
+  if (code === 'TRANSCRIPT_NOT_DRAFT') {
+    return { ok: false, reason: 'transcript-not-draft', code };
+  }
+  if (code === 'TRANSCRIPT_SEGMENT_STALE') {
+    return { ok: false, reason: 'transcript-segment-stale', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_NOT_FOUND') {
+    return { ok: false, reason: 'transcript-word-not-found', code };
+  }
+  if (code === 'TRANSCRIPT_TEXT_TOO_LONG') {
+    return { ok: false, reason: 'transcript-text-too-long', code };
+  }
+  if (code === 'TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA') {
+    return { ok: false, reason: 'transcript-replacement-personal-data', code };
+  }
+  if (code === 'WORD_LOOKALIKES_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'word-lookalikes-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'WORD_LOOKALIKES_TOO_LONG') {
+    return { ok: false, reason: 'word-lookalikes-too-long', code };
+  }
+  if (code === 'WORD_LOOKALIKES_TIMEOUT') {
+    return { ok: false, reason: 'word-lookalikes-timeout', code };
+  }
+  if (code === 'WORD_LOOKALIKES_FAILED') {
+    return { ok: false, reason: 'word-lookalikes-failed', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -3330,6 +3398,381 @@ export async function redactMeetingDraft(
     return {
       ok: true,
       value: sanitizeRedactedResult(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3r: Recurring Series Follow-Through & Draft Bulk Exact-Word Replace with Vy Look-Alikes (#9709, Refs #4889) ---
+
+/**
+ * Loads recurring series status and carried-over open items from the previous meeting in the
+ * series (`meetings.series.openItems`). Audited sensitive read; excludes viewers; zero AI.
+ */
+export async function loadMeetingSeriesOpenItems(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingSeriesOpenItems>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canViewMeetingSeries({ role: input.role })) return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.series.openItems({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: sanitizeSeriesOpenItemsResponse(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads eligible earlier meetings for the Series Picker using `meetings.list({ limit: 100 })`
+ * (never calling a non-existent `meetings.series.list` RPC) and filters client-side to earlier
+ * meetings recorded by the same recorder.
+ */
+export async function loadEligibleSeriesPreviousMeetings(
+  deps: MeetingActionDeps,
+  input: {
+    currentMeetingId: string;
+    currentStartedAt: string | null | undefined;
+    currentCreatedAt?: string | null | undefined;
+    recorderUserId: string | null | undefined;
+    role: OrgRole;
+    isRecorder: boolean;
+  },
+): Promise<MeetingActionOutcome<{ items: MeetingListItem[]; truncated: boolean }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingSeries({ role: input.role, isRecorder: input.isRecorder, isReadOnly: false })) {
+    return { ok: false, reason: 'auth' };
+  }
+  if (!isValidUuid(input.currentMeetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const rawList = await deps.client.meetings.list({ limit: SERIES_PICKER_LIST_LIMIT });
+    const list = Array.isArray(rawList) ? rawList : [];
+    const eligible = filterEligibleSeriesPreviousMeetings({
+      meetings: list,
+      currentMeetingId: input.currentMeetingId,
+      currentStartedAt: input.currentStartedAt,
+      currentCreatedAt: input.currentCreatedAt,
+      recorderUserId: input.recorderUserId,
+    });
+    return {
+      ok: true,
+      value: {
+        items: eligible,
+        truncated: list.length >= SERIES_PICKER_LIST_LIMIT,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Links, switches, or unlinks the meeting's recurring series via `meetings.series.set`.
+ * Recorder-only, non-viewer, online. When switching from an existing series to a different
+ * earlier meeting, unlinks first (`previousMeetingId: null`) before linking the new prior meeting
+ * so two separate series are never merged inadvertently or rejected with `SERIES_CONFLICT`.
+ */
+export async function setMeetingSeries(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    previousMeetingId: string | null;
+    currentInSeries?: boolean;
+    currentPreviousMeetingId?: string | null;
+    role: OrgRole;
+    isRecorder: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingSeriesSetResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingSeries({ role: input.role, isRecorder: input.isRecorder, isReadOnly: false })) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildSeriesSetPayload({
+    meetingId: input.meetingId,
+    previousMeetingId: input.previousMeetingId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  if (
+    built.payload.previousMeetingId !== null &&
+    input.currentInSeries === true &&
+    typeof input.currentPreviousMeetingId === 'string' &&
+    input.currentPreviousMeetingId.toLowerCase() === built.payload.previousMeetingId.toLowerCase()
+  ) {
+    return {
+      ok: true,
+      value: { meetingId: built.payload.meetingId, inSeries: true },
+    };
+  }
+
+  let didUnlink = false;
+  try {
+    if (built.payload.previousMeetingId !== null && input.currentInSeries === true) {
+      await deps.client.meetings.series.set({
+        meetingId: built.payload.meetingId,
+        previousMeetingId: null,
+      });
+      didUnlink = true;
+    }
+    const result = await deps.client.meetings.series.set(built.payload);
+    return { ok: true, value: result };
+  } catch (error) {
+    if (
+      didUnlink &&
+      typeof input.currentPreviousMeetingId === 'string' &&
+      isValidUuid(input.currentPreviousMeetingId)
+    ) {
+      await deps.client.meetings.series
+        .set({
+          meetingId: built.payload.meetingId,
+          previousMeetingId: input.currentPreviousMeetingId,
+        })
+        .catch(() => undefined);
+    }
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Deterministic exact-word match preview across draft transcript lines (`meetings.transcript.wordMatches`).
+ * Works 100% with AI off; strictly recorder-only, non-viewer, online, draft stage.
+ */
+export async function previewDraftWordMatches(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordMatches>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+
+  const built = buildTranscriptWordMatchesInput({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+  });
+  if (!built.ok) {
+    return {
+      ok: false,
+      reason: built.reason === 'word-invalid' ? 'transcript-word-invalid' : 'invalid-input',
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordMatches(built.payload);
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordMatches(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Applies deterministic bulk exact-word replacement to human-selected draft lines
+ * (`meetings.transcript.replaceWord`). Works 100% with AI off; requires explicit
+ * `confirmed: true`, recorder-only, non-viewer, online, and draft stage.
+ */
+export async function replaceDraftTranscriptWord(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    rawTo: string;
+    matches: readonly MeetingTranscriptWordMatch[];
+    selectedVersions: ReadonlyMap<string, string>;
+    confirmed: boolean;
+    idempotencyKey?: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordReplaced>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (input.confirmed !== true) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  const built = buildTranscriptReplaceWordPayload({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+    rawTo: input.rawTo,
+    matches: input.matches,
+    selectedVersions: input.selectedVersions,
+    idempotencyKey: input.idempotencyKey,
+  });
+  if (!built.ok) {
+    if (built.reason === 'word-invalid') {
+      return { ok: false, reason: 'transcript-word-invalid' };
+    }
+    if (built.reason === 'unchanged') {
+      return { ok: false, reason: 'transcript-word-unchanged' };
+    }
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const replaced = await deps.client.meetings.transcript.replaceWord(built.payload);
+    return { ok: true, value: replaced };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether optional Vy look-alike mishearing suggestions are available for this draft
+ * (`meetings.transcript.wordLookalikesStatus`). Returns `available: false, reason: 'off'`
+ * locally without an RPC call when `aiEnabled === false`.
+ */
+export async function loadWordLookalikesStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordLookalikesStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: {
+        meetingId: input.meetingId,
+        available: false,
+        reason: 'off',
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordLookalikesStatus({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordLookalikesStatus(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in on-demand Vy look-alike suggestion call (`meetings.transcript.wordLookalikes`).
+ * Results are tainted candidates only and MUST NEVER auto-apply without human preview + confirmation.
+ */
+export async function fetchWordLookalikeSuggestions(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    rawTo: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordLookalikesAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (!input.aiEnabled) {
+    return { ok: false, reason: 'summary-off' };
+  }
+
+  const built = buildTranscriptWordLookalikesInput({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+    rawTo: input.rawTo,
+  });
+  if (!built.ok) {
+    if (built.reason === 'word-invalid') {
+      return { ok: false, reason: 'transcript-word-invalid' };
+    }
+    if (built.reason === 'unchanged') {
+      return { ok: false, reason: 'transcript-word-unchanged' };
+    }
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordLookalikes(built.payload);
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordLookalikesAnswer(raw),
     };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
