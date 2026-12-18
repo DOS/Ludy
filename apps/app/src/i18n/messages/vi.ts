@@ -14541,6 +14541,20 @@ export const vi = {
       followApply: 'Nối tiếp',
       leave: 'Bỏ khỏi chuỗi',
       inSeries: 'Buổi này nằm trong một chuỗi cuộc họp.',
+      overdue: 'Quá hạn',
+      triageLabel: 'Lọc việc còn dở',
+      triage: { all: 'Tất cả ({count})', mine: 'Của tôi ({count})', overdue: 'Quá hạn ({count})' },
+      triageEmpty: 'Không có việc nào khớp bộ lọc này.',
+      triageReset: 'Xem tất cả',
+      copyOpen: 'Sao chép việc còn mở',
+      copied: 'Đã sao chép.',
+      copyFailed: 'Không sao chép được. Hãy chọn và sao chép bằng tay.',
+      carryAll: 'Chuyển tất cả vào ghi chú',
+      carryAllDone: '{count, plural, other {Đã thêm # việc vào ghi chú.}}',
+      carryAllNone: 'Các việc này đã có trong ghi chú.',
+      carryAllFull: 'Ghi chú không đủ chỗ cho các việc này. Hãy xóa bớt dòng rồi thử lại.',
+      followSearch: 'Tìm cuộc họp trước',
+      followSearchNone: 'Không thấy cuộc họp nào khớp.',
     },
     // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
     contextHistory: {
@@ -14557,6 +14571,9 @@ export const vi = {
       decisionsCut: 'Chỉ hiện {count} quyết định đầu tiên; mở cuộc họp để xem thêm.',
       openItemsHeading: 'Việc còn mở',
       moreAvailable: 'Đang hiện {count} buổi họp trước gần nhất có quyết định hoặc việc còn mở.',
+      copyContext: 'Sao chép ngữ cảnh trước đó',
+      copied: 'Đã sao chép.',
+      copyFailed: 'Không sao chép được. Hãy chọn và sao chép bằng tay.',
     },
     // "Ghi chú của tôi" and "Viết lại đầy đủ" (Meetings A5, #3163).
     notes: {
