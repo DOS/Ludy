@@ -242,6 +242,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional per-rep default sign-off text in Dy writing style preferences that may hold a person name, phone, or email (#9314)',
   },
+  // Org Uy ad-draft style optional brand-voice tagline (#2474): user-typed short tagline (<= 120 chars) that may hold a person's name, phone, or email.
+  'ludy_ads.ad_style_profile.brand_tagline': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional org brand-voice tagline in Uy ad-draft style preferences that may hold a person name, phone, or email (#2474)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',
@@ -4395,6 +4401,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
   'ludy_crm.rep_style_profile.default_sign_off',
+  'ludy_ads.ad_style_profile.brand_tagline',
   'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
@@ -7774,6 +7781,18 @@ export const personalDataErase = defineCommand({
            AND ${repSignOffPred}
          RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
+
+      // Org Uy ad-draft style optional brand-voice tagline (#2474): clear when mentioning an erased person's name/contact (guarded against short numbers).
+      const adTaglinePred = freeTextMatch(probe, sql.ref('asp.brand_tagline'));
+      const { rows: clearedAdTaglines } = await sql<{ id: string }>`
+        UPDATE ludy_ads.ad_style_profile asp
+           SET brand_tagline = NULL,
+               updated_at = ${ctx.now}
+         WHERE asp.org_id = ${ctx.orgId}::uuid
+           AND asp.brand_tagline IS NOT NULL
+           AND ${adTaglinePred}
+         RETURNING asp.id`.execute(ctx.trx);
+      add('ludy_ads.ad_style_profile.brand_tagline', clearedAdTaglines.length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

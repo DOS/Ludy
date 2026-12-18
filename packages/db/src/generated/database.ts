@@ -26,6 +26,7 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_org_setting': AdsAdOrgSettingTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
 }
@@ -845,6 +846,20 @@ export interface AdsAdSpendDayTable {
   results: ColumnType<unknown, string | undefined, string>;
   fetched_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_ads.ad_style_profile */
+export interface AdsAdStyleProfileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  tone: Generated<string>;
+  headline_length: Generated<string>;
+  cta_style: Generated<string>;
+  brand_tagline: string | null;
+  style_hints: Generated<string[]>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_ads.ad_sync_run */
