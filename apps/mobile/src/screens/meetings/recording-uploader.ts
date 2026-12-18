@@ -276,6 +276,7 @@ async function uploadDirectAudio(params: {
   bytes: Uint8Array | null;
   streamLocalFileInFormData: boolean;
   fetchFn: typeof fetch;
+  isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
 }): Promise<MeetingRecordingUploadOutcome | { retryWithStaged: true }> {
   const form = new FormData();
@@ -283,7 +284,14 @@ async function uploadDirectAudio(params: {
   if (params.item.lengthSeconds !== null && params.item.lengthSeconds > 0) {
     form.append('lengthSeconds', String(params.item.lengthSeconds));
   }
-  appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
+  try {
+    appendAudioFormFile(form, params.item, params.bytes, params.streamLocalFileInFormData);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LOCAL_FILE_MISSING') {
+      return { ok: false, kind: 'permanent', code: 'LOCAL_FILE_MISSING', retryAfterSeconds: null };
+    }
+    throw error;
+  }
 
   let response: Response;
   try {
@@ -296,12 +304,19 @@ async function uploadDirectAudio(params: {
       redirect: 'error',
     });
   } catch (error) {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return {
       ok: false,
       kind: 'transient',
       code: isLikelyNetworkError(error) ? 'NETWORK_ERROR' : 'REQUEST_ERROR',
       retryAfterSeconds: null,
     };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!response.ok) {
@@ -334,6 +349,7 @@ async function uploadStagedAudio(params: {
   bytes: Uint8Array | null;
   streamLocalFileInFormData: boolean;
   fetchFn: typeof fetch;
+  isActive?: () => boolean;
   onKernelError?: (error: unknown) => void;
 }): Promise<MeetingRecordingUploadOutcome> {
   let grantRes: Response;
@@ -347,7 +363,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!grantRes.ok) {
@@ -356,6 +379,9 @@ async function uploadStagedAudio(params: {
   }
 
   const grantRaw: unknown = await grantRes.json().catch(() => null);
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+  }
   const grantObj =
     grantRaw && typeof grantRaw === 'object' && !Array.isArray(grantRaw)
       ? (grantRaw as Record<string, unknown>)
@@ -378,7 +404,14 @@ async function uploadStagedAudio(params: {
   for (const [k, v] of Object.entries(fieldsRaw as Record<string, unknown>)) {
     if (typeof v === 'string') bucketForm.append(k, v);
   }
-  appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
+  try {
+    appendAudioFormFile(bucketForm, params.item, params.bytes, params.streamLocalFileInFormData);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'LOCAL_FILE_MISSING') {
+      return { ok: false, kind: 'permanent', code: 'LOCAL_FILE_MISSING', retryAfterSeconds: null };
+    }
+    throw error;
+  }
 
   let bucketRes: Response;
   try {
@@ -390,7 +423,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'STORAGE_NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!bucketRes.ok) {
@@ -419,7 +459,14 @@ async function uploadStagedAudio(params: {
       redirect: 'error',
     });
   } catch {
+    if (params.isActive && !params.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
     return { ok: false, kind: 'transient', code: 'NETWORK_ERROR', retryAfterSeconds: null };
+  }
+
+  if (params.isActive && !params.isActive()) {
+    return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
   }
 
   if (!completeRes.ok) {
@@ -637,6 +684,9 @@ export async function uploadMeetingRecordingToServer(
     const getServerConfig =
       deps.getServerConfig ?? ((url: string) => fetchCaptureServerConfig(url, { fetchFn: deps.fetchFn, now: deps.now }));
     const serverConfig = await getServerConfig(origin);
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
 
     let mediaOutcome: MeetingRecordingUploadOutcome;
     if (serverConfig.uploads === 'presigned' && audioSizeBytes > DIRECT_MEETING_UPLOAD_MAX_BYTES) {
@@ -648,6 +698,7 @@ export async function uploadMeetingRecordingToServer(
         bytes: audioBytes,
         streamLocalFileInFormData: useStreamUri,
         fetchFn: deps.fetchFn,
+        ...(input.isActive ? { isActive: input.isActive } : {}),
         onKernelError: deps.onKernelError,
       });
     } else {
@@ -659,10 +710,14 @@ export async function uploadMeetingRecordingToServer(
         bytes: audioBytes,
         streamLocalFileInFormData: useStreamUri,
         fetchFn: deps.fetchFn,
+        ...(input.isActive ? { isActive: input.isActive } : {}),
         onKernelError: deps.onKernelError,
       });
 
       if ('retryWithStaged' in direct) {
+        if (input.isActive && !input.isActive()) {
+          return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+        }
         mediaOutcome = await uploadStagedAudio({
           origin,
           headers,
@@ -671,11 +726,18 @@ export async function uploadMeetingRecordingToServer(
           bytes: audioBytes,
           streamLocalFileInFormData: useStreamUri,
           fetchFn: deps.fetchFn,
+          ...(input.isActive ? { isActive: input.isActive } : {}),
           onKernelError: deps.onKernelError,
         });
       } else {
         mediaOutcome = direct;
       }
+    }
+
+    // Never mutate queue state via onMediaUploaded on a stale session; if the server already recorded the media,
+    // the next active retry recovers cleanly via the 409 MEDIA_ALREADY_RECORDED handler.
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
 
     if (!mediaOutcome.ok) {
@@ -1398,9 +1460,11 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         },
         writeOpts(scope, startEpoch),
       );
-      if (res.saved) emit();
-      if (!options?.isOffline && !options?.isReadOnly) {
-        void drain(scope, { force: true });
+      if (res.saved) {
+        emit();
+        if (!options?.isOffline && !options?.isReadOnly) {
+          void drain(scope, { force: true });
+        }
       }
       return res.items;
     },
