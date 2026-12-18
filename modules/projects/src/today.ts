@@ -1316,11 +1316,11 @@ export const projectsToday = defineQuery({
           maxActiveTasks: r.max_active_tasks === null ? null : Number(r.max_active_tasks),
         })),
         holidays:
-          hrAvailability !== null
-            ? hrAvailability.holidays
+          hrAvailability !== null && hrAvailability.status === 'ok'
+            ? hrAvailability.value.holidays
             : listVietnamHolidaysInWindow(currentWeekStart, currentWeekEnd),
-        leaves: hrAvailability !== null ? hrAvailability.leaves : [],
-        leaveScope: hrAvailability !== null ? hrAvailability.scope : null,
+        leaves: hrAvailability !== null && hrAvailability.status === 'ok' ? hrAvailability.value.leaves : [],
+        leaveScope: hrAvailability !== null && hrAvailability.status === 'ok' ? hrAvailability.value.scope : null,
       };
     }
 

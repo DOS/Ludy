@@ -538,12 +538,12 @@ async function computeWorkloadSummaryData(
 
     const hrAvailability = await fetchHrWorkloadAvailability(ctx, startDate, endDate);
     const hrSyncStatus: ProjectWorkloadHrSyncStatus =
-      !hrAvailability || hrAvailability.status !== 'success' ? 'hr_unavailable' : hrAvailability.value.scope === 'org' ? 'synced' : 'self_only';
+      !hrAvailability || hrAvailability.status !== 'ok' ? 'hr_unavailable' : hrAvailability.value.scope === 'org' ? 'synced' : 'self_only';
     const windowHolidays: ProjectWorkloadHoliday[] =
-      hrAvailability && hrAvailability.status === 'success' ? hrAvailability.value.holidays : listVietnamHolidaysInWindow(startDate, endDate);
+      hrAvailability && hrAvailability.status === 'ok' ? hrAvailability.value.holidays : listVietnamHolidaysInWindow(startDate, endDate);
     const holidayOnlyDateSet = new Set(windowHolidays.filter((h) => h.kind === 'holiday').map((h) => h.date));
     const leavesByUser = new Map<string, HrWorkloadApprovedLeave[]>();
-    if (hrAvailability && hrAvailability.status === 'success') {
+    if (hrAvailability && hrAvailability.status === 'ok') {
       for (const leave of hrAvailability.value.leaves) {
         const list = leavesByUser.get(leave.userId) ?? [];
         list.push(leave);
