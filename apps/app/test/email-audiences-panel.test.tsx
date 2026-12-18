@@ -194,7 +194,7 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     client.current.setQueryData(['email', 'audiences', { includeArchived: false }], { audiences: [] });
     client.current.setQueryData(['email', 'previewAudienceCount', { filter: {} }], preview);
     client.current.setQueryData(['crm', 'pipeline', 'stages', {}], [
-      { id: '00000000-0000-7000-8000-000000000021', name: 'Báo giá', kind: 'open', position: 1 },
+      { id: '00000000-0000-7000-8000-000000000021', name: 'Báo giá', kind: 'open', position: 1, winProbability: 0 },
     ]);
     client.current.setQueryData(['crm', 'parties', 'search', { q: '', limit: PARTY_SEARCH_LIMIT }], [
       { id: '00000000-0000-7000-8000-000000000031', name: 'Công ty TNHH Sao Mai', kind: 'organization', taxCode: '0101234567' },

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The deal board's pure part (#2226): where a card sits once it is dropped, before the server answers.
-import { vietnamToday, type Board, type Deal } from '@ludy/kernel-contract';
+import { vietnamToday, type Board, type BoardColumn, type Deal } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
 
 // The three ways to look at the deals. `?tab=` of the screen keeps the one in use through a reload (#3647), and the Home list links to `?tab=next`.
@@ -38,6 +39,19 @@ export const isDealOverdue = (deal: Pick<Deal, 'stageKind' | 'expectedClose'>, t
 
 // No deal on the board and no filter in use: five empty columns, which the screen replaces with the one action (#3647). A deal closed more than 30 days ago is not on the board.
 export const isEmptyBoard = (board: Board | undefined): boolean => board !== undefined && board.columns.length > 0 && board.columns.every((c) => c.count === 0 && c.cards.length === 0);
+
+// The weighted forecast of one open column (#9551): what its deals add up to times the stage's win probability, rounded
+// to whole đồng. A closed column forecasts nothing: Won is already revenue, Lost never will be. decimal.js, never a JS number.
+export function columnForecast(column: Pick<BoardColumn, 'stage' | 'total'>): string {
+  if (column.stage.kind !== 'open') return '0';
+  return money(column.total).times(column.stage.winProbability).dividedBy(100).toDecimalPlaces(0).toFixed();
+}
+
+// The board's weighted forecast (#9551): the open columns' forecasts added up. The totals are the server's over the deals
+// the filter leaves, so the forecast follows the filter in use.
+export function boardForecast(board: Board): string {
+  return board.columns.reduce((acc, column) => acc.plus(columnForecast(column)), money(0)).toFixed();
+}
 
 export interface Drop {
   stageId: string;

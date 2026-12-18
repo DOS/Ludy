@@ -123,7 +123,7 @@ import { targetCommands, targetQueries } from './targets.ts';
 export { activityCommands, activityCreate, activityDelete, activityQueries, activityUpdate, dealTimeline, partyActivityList } from './activity-log.ts';
 export { dealMeetingUpdateApply, dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealTitles, dealUpdate, partyConversations, partyDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
-export { boardQueries, dealBoard, stageAdd, stageCommands, stageRemove, stageRename, stageReorder } from './stages.ts';
+export { boardQueries, dealBoard, stageAdd, stageCommands, stageRemove, stageRename, stageReorder, stageSetProbability } from './stages.ts';
 export * from './event-types.ts';
 export * from './bookings.ts';
 export * from './booking-zns.ts';

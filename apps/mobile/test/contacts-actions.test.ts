@@ -132,7 +132,7 @@ describe('loadContactLookupDetail read aggregator and AI-off isolation', () => {
           list: async () => ({ items: [fakeOpenDeal()], next: null }),
         },
         pipeline: {
-          stages: async () => [{ id: '00000000-0000-4000-8000-000000000701', name: 'Báo giá', kind: 'open', position: 2 }],
+          stages: async () => [{ id: '00000000-0000-4000-8000-000000000701', name: 'Báo giá', kind: 'open', position: 2, winProbability: 0 }],
         },
       },
       conversations: {

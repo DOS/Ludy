@@ -119,6 +119,9 @@ export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['
 export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
 export type MeetingAskAnswer = Awaited<ReturnType<LudyClient['meetings']['ask']['ask']>>;
 export type MeetingAskLines = Awaited<ReturnType<LudyClient['meetings']['ask']['lines']>>;
+type MeetingChatRecapWriteInput = Parameters<LudyClient['meetings']['chatRecap']['write']>[0];
+export type MeetingChatRecapStatus = Awaited<ReturnType<LudyClient['meetings']['chatRecap']['status']>>;
+export type MeetingChatRecapAnswer = Awaited<ReturnType<LudyClient['meetings']['chatRecap']['write']>>;
 export type MeetingSpeakerSuggestions = Awaited<ReturnType<LudyClient['meetings']['results']['speakerSuggestions']>>;
 export type MeetingSpeakerSuggestion = MeetingSpeakerSuggestions['suggestions'][number];
 export type MeetingSpeakerNamed = Awaited<ReturnType<LudyClient['meetings']['results']['nameSpeaker']>>;
@@ -1591,6 +1594,11 @@ export type MeetingFailureReasonKey =
   | 'word-lookalikes-too-long'
   | 'word-lookalikes-timeout'
   | 'word-lookalikes-failed'
+  | 'chat-recap-not-published'
+  | 'chat-recap-redacted'
+  | 'chat-recap-empty'
+  | 'chat-recap-off'
+  | 'chat-recap-busy'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1704,6 +1712,11 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.wordReplace.error.lookalikesTooLong'
   | 'meetings.detail.wordReplace.error.lookalikesTimeout'
   | 'meetings.detail.wordReplace.error.lookalikesFailed'
+  | 'meetings.detail.chatRecap.error.notPublished'
+  | 'meetings.detail.chatRecap.error.redacted'
+  | 'meetings.detail.chatRecap.error.empty'
+  | 'meetings.detail.chatRecap.error.off'
+  | 'meetings.detail.chatRecap.error.busy'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1910,6 +1923,16 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.wordReplace.error.lookalikesTimeout';
     case 'word-lookalikes-failed':
       return 'meetings.detail.wordReplace.error.lookalikesFailed';
+    case 'chat-recap-not-published':
+      return 'meetings.detail.chatRecap.error.notPublished';
+    case 'chat-recap-redacted':
+      return 'meetings.detail.chatRecap.error.redacted';
+    case 'chat-recap-empty':
+      return 'meetings.detail.chatRecap.error.empty';
+    case 'chat-recap-off':
+      return 'meetings.detail.chatRecap.error.off';
+    case 'chat-recap-busy':
+      return 'meetings.detail.chatRecap.error.busy';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2034,6 +2057,7 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'context-history',
   'series-open-items',
   'word-lookalikes-status',
+  'chat-recap-status',
   'redact-candidates',
 ]);
 
@@ -6237,6 +6261,10 @@ export async function invalidateMeetingQueriesAfterRedaction(
     exact: true,
   });
   qc.removeQueries({
+    queryKey: ['meetings', 'chat-recap-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
     queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
   });
   if (scope.removeCachedMeetingData) {
@@ -7455,3 +7483,636 @@ export async function invalidateMeetingQueriesAfterWordReplace(
 }
 
 export { isLikelyNetworkError };
+
+// ---------------------------------------------------------------------------
+// Slice 3s (#9718): 1-Tap Zalo / Group Chat Recap & Deterministic AI-Off Share
+// ---------------------------------------------------------------------------
+
+/** Contract limits mirrored from kernel-contract (`meeting-chat-recap.ts`) and locked by `meetings-contract-sync.test.ts`. */
+export const CHAT_RECAP_LINES_MAX = 6;
+export const CHAT_RECAP_SHORT_LINES_MAX = 3;
+export const CHAT_RECAP_LINE_MAX = 250;
+export const CHAT_RECAP_DECISIONS_MAX = 40;
+export const CHAT_RECAP_ITEMS_MAX = 60;
+
+const CHAT_RECAP_TOTAL_MAX = 1000;
+const CHAT_RECAP_SHORT_SUMMARY_MAX = 140;
+const CHAT_RECAP_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const CHAT_RECAP_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const CHAT_RECAP_SINGLE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const CHAT_RECAP_REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
+const CHAT_RECAP_NOT_READY_REASONS: ReadonlySet<string> = new Set(['not_published', 'redacted', 'empty']);
+const CHAT_RECAP_BLOCKED_REASONS: ReadonlySet<string> = new Set(['off', 'forbidden', 'paused', 'budget']);
+
+export type MeetingChatRecapNotReadyReason =
+  | 'not_published'
+  | 'unreviewed_tainted'
+  | 'redacted'
+  | 'empty';
+
+export interface DeterministicChatRecapInput {
+  title: string;
+  heldAtLabel?: string | null;
+  results: MeetingResults | null | undefined;
+  orgMembers?: readonly OrgMemberSummary[];
+  locale: Locale;
+  shorter?: boolean;
+}
+
+export interface DeterministicChatRecapResult {
+  ready: boolean;
+  notReadyReason: MeetingChatRecapNotReadyReason | null;
+  text: string;
+  lines: string[];
+  totalBulletCount: number;
+  shownBulletCount: number;
+  omittedContactCount: number;
+  omittedTaintedItemCount: number;
+}
+
+function collapseRecapLine(text: string): string {
+  return text
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/[\u2010-\u2015\u2212]/gu, '-')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function stripRecapUuids(text: string): string {
+  return collapseRecapLine(text.replace(CHAT_RECAP_UUID_RE, ' '));
+}
+
+function truncateRecapLine(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return `${chars.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…`;
+}
+
+function hasRecapEmail(text: string): boolean {
+  for (const token of text.split(/\s+/u)) {
+    const parts = token.split('@');
+    for (let i = 1; i < parts.length; i += 1) {
+      const before = parts[i - 1] ?? '';
+      const after = parts[i] ?? '';
+      const dot = after.indexOf('.', 1);
+      if (before.length > 0 && dot > 0 && dot < after.length - 1) return true;
+    }
+  }
+  return false;
+}
+
+function isRecapDateOrYearRange(run: string): boolean {
+  const ymd = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/.exec(run);
+  if (ymd) {
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  }
+  const dmy = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(run);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  }
+  const years = /^((?:19|20)\d{2}) ?- ?((?:19|20)\d{2})$/.exec(run);
+  if (years) {
+    const first = Number(years[1]);
+    const second = Number(years[2]);
+    return second > first && second - first <= 10;
+  }
+  return false;
+}
+
+function isRecapCurrencyAmount(text: string, start: number, last: number): boolean {
+  const run = text.slice(start, last + 1);
+  if (run.startsWith('0') || (run.includes('.') && run.includes(' '))) return false;
+  if (!/^(?:[1-9]\d*|[1-9]\d{0,2}(?:\.\d{3})+)$/.test(run)) return false;
+  const before = text.slice(Math.max(0, start - 12), start).toLowerCase();
+  if (before.includes('+') || /\b(?:tel|sđt|sdt|hotline|zalo|phone)\b/.test(before)) return false;
+  const digits = run.replace(/\D/g, '');
+  if (
+    digits.startsWith('0') ||
+    digits.startsWith('84') ||
+    digits.startsWith('1900') ||
+    digits.startsWith('1800')
+  ) {
+    return false;
+  }
+  const after = text.slice(last + 1, last + 10);
+  const hasCurrency = /^ {0,2}(?:đ|₫|vnd|vnđ|đồng|dong|usd|eur|\$|€)(?![\p{L}\p{N}])/iu.test(after);
+  if (digits.length > 12) return false;
+  if (digits.length >= 9) return run.includes('.') && (digits.endsWith('000000') || hasCurrency);
+  if (digits.length >= 7) return run.includes('.') && (hasCurrency || digits.endsWith('000'));
+  return run.includes('.') || hasCurrency;
+}
+
+function hasRecapPhone(text: string): boolean {
+  const normalized = text
+    .replace(/\p{Cf}+/gu, '')
+    .normalize('NFKC')
+    .replace(/[\u2010-\u2015\u2212]/gu, '-')
+    .replace(/[()[\]]/g, ' ');
+  let start = -1;
+  let last = -1;
+  let digits = 0;
+  for (let i = 0; i <= normalized.length; i += 1) {
+    const c = i < normalized.length ? (normalized[i] ?? '') : '';
+    const isDigit = c >= '0' && c <= '9';
+    if (isDigit) {
+      if (start < 0) start = i;
+      last = i;
+      digits += 1;
+    } else if (!(c === ' ' || c === '\t' || c === '\n' || c === '.' || c === '-')) {
+      if (
+        start >= 0 &&
+        last - start + 1 >= 9 &&
+        digits >= 7 &&
+        !isRecapDateOrYearRange(normalized.slice(start, last + 1)) &&
+        !isRecapCurrencyAmount(normalized, start, last)
+      ) {
+        return true;
+      }
+      start = -1;
+      last = -1;
+      digits = 0;
+    }
+  }
+  // Catch slash/comma/underscore-separated Vietnamese mobile/country-code phone chains (e.g. 0912/345/678, 0912,345,678, 84_912_345_678) while preserving dates.
+  for (const match of normalized.matchAll(/\b(?:0\d{1,3}|84)(?:[ /,_.-]+\d{2,4}){2,4}\b/g)) {
+    const run = match[0];
+    if (isRecapDateOrYearRange(run)) continue;
+    const digitCount = run.replace(/\D/g, '').length;
+    if (digitCount >= 9 && digitCount <= 12) return true;
+  }
+  return false;
+}
+
+function looksLikeChatRecapContact(text: string): boolean {
+  const lower = text.normalize('NFKC').toLowerCase();
+  if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) {
+    return true;
+  }
+  if (hasRecapEmail(text)) return true;
+  if (hasRecapPhone(text)) return true;
+  return false;
+}
+
+function containsRedactionMark(text: string): boolean {
+  return CHAT_RECAP_REDACTION_MARKS.some((mark) => text.includes(mark));
+}
+
+/**
+ * Checks whether any published recap surface (summary, decisions, or published non-contact items)
+ * contains a redaction mark (`REDACTION_MARK_BY_KIND`), matching backend `recapRedacted`.
+ */
+export function hasRedactedPublishedRecapText(results: MeetingResults | null | undefined): boolean {
+  if (!results?.published) return false;
+  if (containsRedactionMark(results.published.summary)) return true;
+  for (const decision of results.published.decisions) {
+    if (typeof decision === 'string' && containsRedactionMark(decision)) return true;
+  }
+  for (const item of results.items) {
+    if (item.stage !== 'published') continue;
+    if (item.flags.includes('contact_in_title')) continue;
+    if (
+      containsRedactionMark(item.title) ||
+      containsRedactionMark(item.who) ||
+      containsRedactionMark(item.when)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves a human-readable assignee name for a Zalo / group chat recap line without ever leaking
+ * raw UUIDs, email addresses, phone numbers, or links.
+ */
+export function resolveChatRecapAssignee(
+  item: Pick<MeetingActionItem, 'who' | 'whoUserId'>,
+  orgMembers?: readonly OrgMemberSummary[],
+): string | null {
+  if (typeof item.whoUserId === 'string' && isValidUuid(item.whoUserId) && orgMembers) {
+    const targetId = item.whoUserId.toLowerCase();
+    const member = orgMembers.find(
+      (m) => typeof m.userId === 'string' && m.userId.toLowerCase() === targetId,
+    );
+    const displayName = typeof member?.displayName === 'string' ? collapseRecapLine(member.displayName) : '';
+    if (
+      displayName.length > 0 &&
+      !isValidUuid(displayName) &&
+      !CHAT_RECAP_SINGLE_UUID_RE.test(displayName) &&
+      !looksLikeChatRecapContact(displayName) &&
+      !containsRedactionMark(displayName)
+    ) {
+      return displayName;
+    }
+  }
+
+  const rawWho = typeof item.who === 'string' ? collapseRecapLine(item.who) : '';
+  if (
+    rawWho.length === 0 ||
+    isValidUuid(rawWho) ||
+    CHAT_RECAP_SINGLE_UUID_RE.test(rawWho) ||
+    looksLikeChatRecapContact(rawWho) ||
+    containsRedactionMark(rawWho)
+  ) {
+    return null;
+  }
+  return rawWho;
+}
+
+/**
+ * Builds a deterministic, AI-off Zalo / group chat plain-text recap strictly from already-loaded
+ * published meeting results:
+ * - Never reads drafts, transcripts, notes, or unreviewed AI-tainted content.
+ * - Blocks redacted minutes (`REDACTION_MARK_BY_KIND`).
+ * - Resolves assignee names from `orgMembers` without leaking raw UUIDs or contact details.
+ * - Keeps bullet lists compact (`CHAT_RECAP_LINES_MAX` full, `CHAT_RECAP_SHORT_LINES_MAX` shorter).
+ */
+export function buildDeterministicChatRecap(
+  input: DeterministicChatRecapInput,
+): DeterministicChatRecapResult {
+  const emptyResult = (
+    notReadyReason: MeetingChatRecapNotReadyReason,
+    omittedContactCount = 0,
+    omittedTaintedItemCount = 0,
+  ): DeterministicChatRecapResult => ({
+    ready: false,
+    notReadyReason,
+    text: '',
+    lines: [],
+    totalBulletCount: 0,
+    shownBulletCount: 0,
+    omittedContactCount,
+    omittedTaintedItemCount,
+  });
+
+  const results = input.results;
+  if (!results || !results.published) {
+    const hasUnreviewedDraft = Boolean(
+      results?.isRecorder &&
+        (results.draft?.tainted === true ||
+          results.items.some((item) => item.stage === 'draft' && item.tainted === true)),
+    );
+    return emptyResult(hasUnreviewedDraft ? 'unreviewed_tainted' : 'not_published');
+  }
+
+  if (results.published.tainted === true) {
+    return emptyResult('unreviewed_tainted');
+  }
+
+  if (hasRedactedPublishedRecapText(results)) {
+    return emptyResult('redacted');
+  }
+
+  const shorter = input.shorter === true;
+  let omittedContactCount = 0;
+  let omittedTaintedItemCount = 0;
+
+  const bullets: string[] = [];
+
+  const rawDecisions = results.published.decisions.slice(0, CHAT_RECAP_DECISIONS_MAX);
+  for (const decision of rawDecisions) {
+    if (typeof decision !== 'string') continue;
+    const cleaned = stripRecapUuids(decision);
+    if (cleaned.length === 0) continue;
+    if (looksLikeChatRecapContact(cleaned)) {
+      omittedContactCount += 1;
+      continue;
+    }
+    const line = truncateRecapLine(`• ${cleaned}`, CHAT_RECAP_LINE_MAX);
+    if (!looksLikeChatRecapContact(line)) {
+      bullets.push(line);
+    } else {
+      omittedContactCount += 1;
+    }
+  }
+
+  const publishedOpenItems = results.items
+    .filter((item) => item.stage === 'published' && item.status !== 'dismissed')
+    .slice(0, CHAT_RECAP_ITEMS_MAX);
+
+  for (const item of publishedOpenItems) {
+    if (item.tainted === true) {
+      omittedTaintedItemCount += 1;
+      continue;
+    }
+    if (item.flags.includes('contact_in_title')) {
+      omittedContactCount += 1;
+      continue;
+    }
+    const cleanTitle = stripRecapUuids(item.title);
+    if (cleanTitle.length === 0) continue;
+    if (looksLikeChatRecapContact(cleanTitle)) {
+      omittedContactCount += 1;
+      continue;
+    }
+
+    const owner = resolveChatRecapAssignee(item, input.orgMembers);
+    const rawDue = formatActionItemDue(item, input.locale);
+    const cleanDue =
+      rawDue && !CHAT_RECAP_SINGLE_UUID_RE.test(rawDue) && !looksLikeChatRecapContact(rawDue)
+        ? collapseRecapLine(rawDue)
+        : null;
+    const meta = [owner, cleanDue].filter((part): part is string => Boolean(part && part.length > 0));
+    const line = truncateRecapLine(
+      meta.length > 0 ? `• ${cleanTitle} (${meta.join(', ')})` : `• ${cleanTitle}`,
+      CHAT_RECAP_LINE_MAX,
+    );
+    if (!looksLikeChatRecapContact(line)) {
+      bullets.push(line);
+    } else {
+      omittedContactCount += 1;
+    }
+  }
+
+  const maxBullets = shorter ? CHAT_RECAP_SHORT_LINES_MAX : CHAT_RECAP_LINES_MAX;
+  const shownBullets = bullets.slice(0, maxBullets);
+
+  const rawSummary = stripRecapUuids(results.published.summary);
+  let summaryLine: string | null = null;
+  if (rawSummary.length > 0) {
+    if (looksLikeChatRecapContact(rawSummary)) {
+      omittedContactCount += 1;
+    } else {
+      const summaryLabel = input.locale === 'vi' ? 'Tóm tắt' : 'Summary';
+      const maxSummary = shorter ? CHAT_RECAP_SHORT_SUMMARY_MAX : CHAT_RECAP_LINE_MAX;
+      summaryLine = truncateRecapLine(`${summaryLabel}: ${rawSummary}`, maxSummary);
+    }
+  }
+
+  if (summaryLine === null && shownBullets.length === 0) {
+    return emptyResult(
+      omittedTaintedItemCount > 0 && omittedContactCount === 0 ? 'unreviewed_tainted' : 'empty',
+      omittedContactCount,
+      omittedTaintedItemCount,
+    );
+  }
+
+  const lines: string[] = [];
+  const cleanMeetingTitle = stripRecapUuids(input.title);
+  const cleanHeldAt = input.heldAtLabel ? stripRecapUuids(input.heldAtLabel) : '';
+  if (
+    cleanMeetingTitle.length > 0 &&
+    !looksLikeChatRecapContact(cleanMeetingTitle) &&
+    !containsRedactionMark(cleanMeetingTitle)
+  ) {
+    const header =
+      cleanHeldAt.length > 0 && !looksLikeChatRecapContact(cleanHeldAt)
+        ? `${cleanMeetingTitle} (${cleanHeldAt})`
+        : cleanMeetingTitle;
+    lines.push(truncateRecapLine(header, CHAT_RECAP_LINE_MAX));
+  }
+
+  if (summaryLine !== null) {
+    lines.push(summaryLine);
+  }
+  lines.push(...shownBullets);
+
+  return {
+    ready: true,
+    notReadyReason: null,
+    text: lines.join('\n'),
+    lines,
+    totalBulletCount: bullets.length,
+    shownBulletCount: shownBullets.length,
+    omittedContactCount,
+    omittedTaintedItemCount,
+  };
+}
+
+/**
+ * Determines whether the 1-tap Zalo / Group Chat Recap action is eligible on Meeting Detail
+ * (published, untainted, unredacted content available; works 100% with AI off and offline).
+ */
+export function canOpenMeetingChatRecap(options: {
+  isModuleDisabled: boolean;
+  isNotFound: boolean;
+  isAuthError: boolean;
+  resultsRestricted: boolean;
+  accessRevoked?: boolean;
+  results: MeetingResults | null | undefined;
+  title?: string;
+  locale?: Locale;
+  orgMembers?: readonly OrgMemberSummary[];
+}): boolean {
+  if (
+    options.isModuleDisabled ||
+    options.isNotFound ||
+    options.isAuthError ||
+    options.resultsRestricted ||
+    options.accessRevoked
+  ) {
+    return false;
+  }
+  const built = buildDeterministicChatRecap({
+    title: options.title ?? '',
+    results: options.results,
+    orgMembers: options.orgMembers,
+    locale: options.locale ?? 'vi',
+  });
+  return built.ready;
+}
+
+/**
+ * Determines whether the modal may lazily check `meetings.chatRecap.status` and offer optional Vy
+ * rewrite (`meetings.chatRecap.write`). Strictly skipped when AI is off, offline, viewer, revoked,
+ * unpublished, unreviewed/tainted, redacted, or when no published decisions/action items exist.
+ */
+export function canRequestVyChatRecap(options: {
+  role: OrgRole;
+  aiEnabled: boolean;
+  isReadOnly: boolean;
+  accessRevoked?: boolean;
+  resultsRestricted: boolean;
+  results: MeetingResults | null | undefined;
+}): boolean {
+  if (
+    !options.aiEnabled ||
+    options.isReadOnly ||
+    options.accessRevoked ||
+    options.resultsRestricted ||
+    options.role === 'viewer'
+  ) {
+    return false;
+  }
+  const results = options.results;
+  if (!results?.published || results.published.tainted === true) {
+    return false;
+  }
+  if (hasRedactedPublishedRecapText(results)) {
+    return false;
+  }
+  const hasEligibleDecision = results.published.decisions.some(
+    (d) => typeof d === 'string' && collapseRecapLine(d).length > 0 && !looksLikeChatRecapContact(d),
+  );
+  const hasEligibleItem = results.items.some(
+    (item) =>
+      item.stage === 'published' &&
+      !item.tainted &&
+      !item.flags.includes('contact_in_title') &&
+      collapseRecapLine(item.title).length > 0 &&
+      !looksLikeChatRecapContact(item.title) &&
+      !looksLikeChatRecapContact(item.who) &&
+      !looksLikeChatRecapContact(item.when),
+  );
+  return hasEligibleDecision || hasEligibleItem;
+}
+
+/**
+ * Validates and builds the `meetings.chatRecap.write` payload aligned with `zChatRecapInput`.
+ */
+export function buildChatRecapWriteInput(input: {
+  meetingId: string;
+  shorter?: boolean;
+}): { ok: true; payload: MeetingChatRecapWriteInput } | { ok: false; reason: 'invalid-input' } {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      ...(input.shorter !== undefined ? { shorter: input.shorter === true } : {}),
+    },
+  };
+}
+
+function sanitizeChatRecapLines(raw: unknown, maxLines: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (out.length >= maxLines) break;
+    if (typeof entry !== 'string') continue;
+    const cleaned = collapseRecapLine(entry);
+    if (cleaned.length === 0) continue;
+    out.push(truncateRecapLine(cleaned, CHAT_RECAP_LINE_MAX));
+  }
+  return out;
+}
+
+export function sanitizeChatRecapStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingChatRecapStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const lines = sanitizeChatRecapLines(obj.lines, CHAT_RECAP_LINES_MAX);
+  const shortLines = sanitizeChatRecapLines(obj.shortLines, CHAT_RECAP_SHORT_LINES_MAX);
+  const rawNotReady =
+    typeof obj.notReadyReason === 'string' && CHAT_RECAP_NOT_READY_REASONS.has(obj.notReadyReason)
+      ? (obj.notReadyReason as MeetingChatRecapStatus['notReadyReason'])
+      : null;
+  const ready = obj.ready === true && lines.length > 0;
+  const notReadyReason: MeetingChatRecapStatus['notReadyReason'] = ready
+    ? null
+    : (rawNotReady ?? (obj.ready === true ? 'empty' : null));
+  const total = Math.min(CHAT_RECAP_TOTAL_MAX, asNonNegativeInt(obj.total));
+  const available = ready && obj.available === true;
+  const reason =
+    typeof obj.reason === 'string' && CHAT_RECAP_BLOCKED_REASONS.has(obj.reason)
+      ? (obj.reason as MeetingChatRecapStatus['reason'])
+      : null;
+
+  let estimate: MeetingChatRecapStatus['estimate'] = null;
+  if (obj.estimate && typeof obj.estimate === 'object') {
+    const est = obj.estimate as Record<string, unknown>;
+    const inputTokens = asNonNegativeInt(est.inputTokens);
+    const outputTokens = asNonNegativeInt(est.outputTokens);
+    const cost =
+      typeof est.cost === 'string' && /^\d+(?:\.\d+)?$/.test(est.cost) ? est.cost : null;
+    estimate = { inputTokens, outputTokens, cost };
+  }
+
+  return {
+    meetingId,
+    ready,
+    notReadyReason,
+    lines,
+    shortLines,
+    total,
+    available,
+    reason,
+    estimate,
+  };
+}
+
+export function sanitizeChatRecapAnswer(raw: unknown): MeetingChatRecapAnswer {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const lines = sanitizeChatRecapLines(obj.lines, CHAT_RECAP_LINES_MAX);
+  const rawState = obj.state;
+  let state: MeetingChatRecapAnswer['state'] =
+    rawState === 'written' || rawState === 'fallback' || rawState === 'none'
+      ? rawState
+      : 'fallback';
+  if (state === 'written' && lines.length === 0) {
+    state = 'fallback';
+  }
+  const errorCode =
+    typeof obj.errorCode === 'string' && CHAT_RECAP_ERROR_CODE_RE.test(obj.errorCode.trim())
+      ? obj.errorCode.trim()
+      : null;
+  return {
+    state,
+    errorCode,
+    lines,
+    total: Math.min(CHAT_RECAP_TOTAL_MAX, asNonNegativeInt(obj.total)),
+    dropped: Math.min(CHAT_RECAP_TOTAL_MAX, asNonNegativeInt(obj.dropped)),
+  };
+}
+
+export function chatRecapRunErrorCodeKey(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.chatRecap.codes.CHAT_RECAP_UNPARSABLE'
+  | 'meetings.detail.chatRecap.codes.CHAT_RECAP_TIMEOUT'
+  | 'meetings.detail.chatRecap.codes.CHAT_RECAP_FAILED'
+  | 'meetings.detail.chatRecap.codes.CHAT_RECAP_BUSY'
+  | 'meetings.detail.chatRecap.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.chatRecap.codes.AI_STOPPED'
+  | 'meetings.detail.chatRecap.codes.VY_RUN_BUSY'
+  | 'meetings.detail.chatRecap.codes.default' {
+  switch (code) {
+    case 'CHAT_RECAP_UNPARSABLE':
+      return 'meetings.detail.chatRecap.codes.CHAT_RECAP_UNPARSABLE';
+    case 'CHAT_RECAP_TIMEOUT':
+      return 'meetings.detail.chatRecap.codes.CHAT_RECAP_TIMEOUT';
+    case 'CHAT_RECAP_FAILED':
+      return 'meetings.detail.chatRecap.codes.CHAT_RECAP_FAILED';
+    case 'CHAT_RECAP_BUSY':
+      return 'meetings.detail.chatRecap.codes.CHAT_RECAP_BUSY';
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.chatRecap.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.chatRecap.codes.AI_STOPPED';
+    case 'VY_RUN_BUSY':
+      return 'meetings.detail.chatRecap.codes.VY_RUN_BUSY';
+    default:
+      return 'meetings.detail.chatRecap.codes.default';
+  }
+}
+
+export function chatRecapBlockedReasonKey(
+  reason: MeetingChatRecapStatus['reason'],
+):
+  | 'meetings.detail.chatRecap.blockedForbidden'
+  | 'meetings.detail.chatRecap.blockedPaused'
+  | 'meetings.detail.chatRecap.blockedBudget'
+  | null {
+  switch (reason) {
+    case 'forbidden':
+      return 'meetings.detail.chatRecap.blockedForbidden';
+    case 'paused':
+      return 'meetings.detail.chatRecap.blockedPaused';
+    case 'budget':
+      return 'meetings.detail.chatRecap.blockedBudget';
+    default:
+      return null;
+  }
+}

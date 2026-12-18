@@ -25,6 +25,7 @@ import {
   ASK_QUESTION_MIN,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildChatRecapWriteInput,
   buildMinutesShareUrl,
   buildRecordPrefillFromAgendaEvent,
   buildOpenActionsInput,
@@ -37,6 +38,11 @@ import {
   buildTranscriptSearchInput,
   buildTranscriptWordLookalikesInput,
   buildTranscriptWordMatchesInput,
+  CHAT_RECAP_DECISIONS_MAX,
+  CHAT_RECAP_ITEMS_MAX,
+  CHAT_RECAP_LINE_MAX,
+  CHAT_RECAP_LINES_MAX,
+  CHAT_RECAP_SHORT_LINES_MAX,
   cleanMeetingTitleText,
   cleanSpeakerDisplayName,
   DIGEST_DAYS,
@@ -75,6 +81,8 @@ import {
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
   RESULT_SUMMARY_MAX,
+  sanitizeChatRecapAnswer,
+  sanitizeChatRecapStatus,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
   SERIES_ITEMS_MAX,
@@ -132,6 +140,11 @@ interface ContractExports {
   AGENDA_PREP_LINE_MAX: number;
   ASK_QUESTION_MAX: number;
   ASK_QUESTION_MIN: number;
+  CHAT_RECAP_DECISIONS_MAX: number;
+  CHAT_RECAP_ITEMS_MAX: number;
+  CHAT_RECAP_LINE_MAX: number;
+  CHAT_RECAP_LINES_MAX: number;
+  CHAT_RECAP_SHORT_LINES_MAX: number;
   cleanSpeakerName: (raw: string | null | undefined) => string;
   cleanTemplateText: (raw: string) => string;
   CONSENT_NOTICE_VERSION: string;
@@ -206,6 +219,9 @@ interface ContractExports {
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
+  zChatRecapAnswer: ContractSchema;
+  zChatRecapInput: ContractSchema;
+  zChatRecapStatus: ContractSchema;
   zDigestAnswer: ContractSchema;
   zDigestAsk: ContractSchema;
   zDigestFacts: ContractSchema;
@@ -217,6 +233,7 @@ interface ContractExports {
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
+  zMeetingRef: ContractSchema;
   zMeetingRename: ContractSchema;
   zMeetingResultSave: ContractSchema;
   zMeetingSearchInput: ContractSchema;
@@ -1529,5 +1546,98 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(seriesBlock).toContain('openItems:');
     expect(seriesBlock).toContain('set:');
     expect(seriesBlock).not.toMatch(/\blist\s*:/);
+  });
+
+  it('keeps Slice 3s chatRecap.status and chatRecap.write constants, inputs, and outputs aligned with @ludy/kernel-contract (#9718)', async () => {
+    const contract = await loadContract();
+
+    expect(CHAT_RECAP_LINES_MAX).toBe(contract.CHAT_RECAP_LINES_MAX);
+    expect(CHAT_RECAP_SHORT_LINES_MAX).toBe(contract.CHAT_RECAP_SHORT_LINES_MAX);
+    expect(CHAT_RECAP_LINE_MAX).toBe(contract.CHAT_RECAP_LINE_MAX);
+    expect(CHAT_RECAP_DECISIONS_MAX).toBe(contract.CHAT_RECAP_DECISIONS_MAX);
+    expect(CHAT_RECAP_ITEMS_MAX).toBe(contract.CHAT_RECAP_ITEMS_MAX);
+
+    // meetings.chatRecap.status input & output
+    expect(contract.zMeetingRef.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+
+    const readyStatus = sanitizeChatRecapStatus(
+      {
+        meetingId: MEETING_ID,
+        ready: true,
+        notReadyReason: null,
+        lines: ['• Chốt báo giá mới', '• Gửi hợp đồng cho khách (Minh An, 25/12/2026)'],
+        shortLines: ['• Chốt báo giá mới'],
+        total: 2,
+        available: true,
+        reason: null,
+        estimate: { inputTokens: 1500, outputTokens: 300, cost: '12.50' },
+      },
+      MEETING_ID,
+    );
+    expect(contract.zChatRecapStatus.safeParse(readyStatus).success).toBe(true);
+
+    const redactedStatus = sanitizeChatRecapStatus(
+      {
+        meetingId: MEETING_ID,
+        ready: false,
+        notReadyReason: 'redacted',
+        lines: [],
+        shortLines: [],
+        total: 0,
+        available: false,
+        reason: null,
+        estimate: null,
+      },
+      MEETING_ID,
+    );
+    expect(contract.zChatRecapStatus.safeParse(redactedStatus).success).toBe(true);
+
+    // meetings.chatRecap.write inputs (default, full, shorter)
+    for (const shorter of [undefined, false, true] as const) {
+      const built = buildChatRecapWriteInput({ meetingId: MEETING_ID, shorter });
+      expect(built.ok).toBe(true);
+      if (built.ok) {
+        expect(contract.zChatRecapInput.safeParse(built.payload).success).toBe(true);
+      }
+    }
+
+    // meetings.chatRecap.write outputs (written, fallback, none)
+    const writtenAnswer = sanitizeChatRecapAnswer({
+      state: 'written',
+      errorCode: null,
+      lines: ['• Đã chốt báo giá tháng 12', '• Minh An gửi hợp đồng trước 25/12'],
+      total: 2,
+      dropped: 0,
+    });
+    expect(contract.zChatRecapAnswer.safeParse(writtenAnswer).success).toBe(true);
+
+    const fallbackAnswer = sanitizeChatRecapAnswer({
+      state: 'fallback',
+      errorCode: 'CHAT_RECAP_TIMEOUT',
+      lines: ['• Chốt báo giá mới'],
+      total: 2,
+      dropped: 1,
+    });
+    expect(contract.zChatRecapAnswer.safeParse(fallbackAnswer).success).toBe(true);
+
+    const noneAnswer = sanitizeChatRecapAnswer({
+      state: 'none',
+      errorCode: null,
+      lines: [],
+      total: 0,
+      dropped: 0,
+    });
+    expect(contract.zChatRecapAnswer.safeParse(noneAnswer).success).toBe(true);
+
+    // Lock contract source to confirm meetings.chatRecap.status & meetings.chatRecap.write RPC wiring
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const chatRecapStart = contractSource.indexOf('chatRecap: {');
+    expect(chatRecapStart).toBeGreaterThan(-1);
+    const chatRecapBlock = contractSource.slice(chatRecapStart, chatRecapStart + 260);
+    expect(chatRecapBlock).toContain('status: oc.input(zMeetingRef).output(zChatRecapStatus)');
+    expect(chatRecapBlock).toContain('write: oc.input(zChatRecapInput).output(zChatRecapAnswer)');
   });
 });

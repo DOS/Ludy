@@ -48,7 +48,7 @@ function render(ui: import('react').ReactElement): string {
   );
 }
 
-const stage = (id: string, name: string, kind: 'open' | 'won' | 'lost', position: number) => ({ id, name, kind, position });
+const stage = (id: string, name: string, kind: 'open' | 'won' | 'lost', position: number) => ({ id, name, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const T = viMessages.reports;
 
 describe('the report panels', () => {
