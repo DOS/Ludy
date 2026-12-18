@@ -247,12 +247,18 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
             subject, payload, message_id_header, status, attempts, created_at, updated_at)
          VALUES
            ($1, $2, 'marketing', 'email.campaign', $3, 'email.campaign', 1, $4, $5,
-            '[QC] Past campaign', '{}'::jsonb, $6, 'queued', 0, $7, $7)`,
+            '[QC] Past campaign', '{}'::jsonb, $6, 'sending', 0, $7, $7)`,
         [params.orgId, msgId, campaignId, emailAddr, addrHash, `<${msgId}@ludy-test.example>`, params.deliveredAt],
       );
       await admin(
         `UPDATE ludy_kernel.mail_message
-            SET status = 'delivered', attempts = 1, sent_at = $3, updated_at = $3
+            SET status = 'sent', attempts = 1, sent_at = $3, updated_at = $3
+          WHERE org_id = $1 AND id = $2`,
+        [params.orgId, msgId, params.deliveredAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'delivered', updated_at = $3
           WHERE org_id = $1 AND id = $2`,
         [params.orgId, msgId, params.deliveredAt],
       );

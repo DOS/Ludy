@@ -164,7 +164,7 @@ describe('EmailWriter.rephraseSendTimeExplanation (#9835)', () => {
 
     // Contains em dash -> INVALID.
     const badDash = await makeWriter(
-      'Khách hay bấm lúc 20:00 thứ Năm — 12 lượt bấm.',
+      'Khách hay bấm lúc 20:00 thứ Năm \u2014 12 lượt bấm.',
     ).rephraseSendTimeExplanation(SAMPLE_REQUEST);
     expect(badDash).toEqual({ kind: 'none', code: 'INVALID' });
   });

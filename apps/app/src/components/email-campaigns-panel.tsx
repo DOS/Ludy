@@ -2431,6 +2431,7 @@ export function EmailCampaignsPanel({
                                       type="button"
                                       variant={isApplied ? 'secondary' : 'outline'}
                                       className={TOUCH_BUTTON}
+                                      aria-pressed={isApplied}
                                       aria-label={t('sendTimeApplyAria', { weekday: weekdayLabel, time: hourLabel })}
                                       onClick={() => {
                                         if (slotInputValue) {
