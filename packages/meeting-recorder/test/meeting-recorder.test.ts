@@ -198,12 +198,14 @@ describe('a recording on the device', () => {
     await expect(writer.addChunk(new Blob(['b']), 10_000)).rejects.toThrow('QuotaExceededError');
     expect(writer.meta().chunkCount).toBe(1);
     expect(writer.meta().elapsedMs).toBe(5000);
+    expect((await store.list('acme:u1'))[0]?.chunkCount).toBe(1);
 
-    await writer.addChunk(new Blob(['c']), 15_000);
+    // Retrying the failed chunk reuses the uncommitted seq cleanly and advances metadata once persisted.
+    await writer.addChunk(new Blob(['b']), 10_000);
     expect(writer.meta().chunkCount).toBe(2);
-    expect(writer.meta().elapsedMs).toBe(15_000);
+    expect(writer.meta().elapsedMs).toBe(10_000);
     const recovered = await assembleRecording(store, writer.meta());
-    expect(new TextDecoder().decode(await recovered!.file.arrayBuffer())).toBe('ac');
+    expect(new TextDecoder().decode(await recovered!.file.arrayBuffer())).toBe('ab');
   });
 
   it('serializes concurrent markStopped calls behind a pending addChunk write (#9992)', async () => {

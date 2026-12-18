@@ -320,8 +320,22 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
     }
     return pending;
   };
+  const isInvalidState = (error: unknown): boolean =>
+    (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'InvalidStateError') ||
+    (error instanceof Error && error.message.includes('InvalidStateError'));
+  const openTx = async (stores: string[], mode: IDBTransactionMode): Promise<IDBTransaction> => {
+    const first = getDb();
+    const db = await first;
+    try {
+      return db.transaction(stores, mode);
+    } catch (error) {
+      if (!isInvalidState(error)) throw error;
+      if (dbPromise === first) dbPromise = null;
+      return (await getDb()).transaction(stores, mode);
+    }
+  };
   const run = async (stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => void): Promise<void> => {
-    const tx = (await getDb()).transaction(stores, mode);
+    const tx = await openTx(stores, mode);
     work(tx);
     await done(tx);
   };
@@ -329,12 +343,12 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
     put: (meta) => run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta)),
     append: (id, seq, chunk) => run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq, chunk })),
     async list(scope) {
-      const tx = (await getDb()).transaction(['recordings'], 'readonly');
+      const tx = await openTx(['recordings'], 'readonly');
       const all = (await request(tx.objectStore('recordings').getAll())) as RecordingMeta[];
       return all.filter((m) => m.scope === scope).sort((a, b) => a.startedAt - b.startedAt);
     },
     async chunks(id) {
-      const tx = (await getDb()).transaction(['chunks'], 'readonly');
+      const tx = await openTx(['chunks'], 'readonly');
       const rows = (await request(tx.objectStore('chunks').getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])))) as Array<{ chunk: Blob }>;
       return rows.map((r) => r.chunk);
     },
@@ -376,6 +390,7 @@ export async function beginRecording(
       const next = queue.then(async () => {
         if (chunk.size === 0) return;
         await store.append(current.id, current.chunkCount, chunk);
+        // Commit in-memory metadata only after store.put succeeds so quota/storage failures never drift chunkCount ahead of persisted metadata (#9992).
         const nextMeta: RecordingMeta = { ...current, chunkCount: current.chunkCount + 1, elapsedMs, updatedAt: Date.now() };
         await store.put(nextMeta);
         current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
