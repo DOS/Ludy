@@ -739,6 +739,14 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       await flush();
       expect(h2Err.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
       expect(h2Err.byId.get('settings-error')!.textContent).toContain('Không tải được cài đặt');
+      expect(h2Err.byId.get('notify-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('open-web-notify-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('quick-add-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('quick-add-shortcut')!.disabled).toBe(true);
+      expect(h2Err.byId.get('shortcut-reset-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-hotkeys-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-bookmark-shortcut')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-bookmark-reset-btn')!.disabled).toBe(true);
       expect(h2Err.byId.get('settings-save')!.disabled).toBe(true);
       expect(h2Err.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(true);
       expect(h2Err.byId.get('settings-close')!.focused).toBe(true);
@@ -820,9 +828,23 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       expect(h3.byId.get('settings-save')!.disabled).toBe(false);
       expect(h3.byId.get('settings-status')!.classList.contains('hidden')).toBe(false);
 
-      // 4b. Escape ignored during IME composition (isComposing and keyCode 229), works when idle.
+      // 3e. Failed save returning a different org's state before onSettingsState fires does not bleed Org A's error onto Org B.
+      h3.byId.get('settings-form')!.dispatch('submit');
+      const crossOrgErrSave = saveQueue[5]!;
+      crossOrgErrSave.resolve({ ok: false, error: 'Phím tắt Lưu nhanh đã bị trùng ở Org A.', state: orgB });
+      await flush();
+      expect(h3.byId.get('settings-account')!.textContent).toContain('Tổ chức: beta');
+      expect(h3.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+B');
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('settings-error')!.textContent).toBe('');
+      h3.push(orgB);
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      h3.push(orgA);
+
+      // 4b. Escape ignored during IME composition (isComposing and keyCode 229) and key repeat, works when idle.
       expect(h3.dispatchWindow('keydown', { key: 'Escape', isComposing: true })).toBe(false);
       expect(h3.dispatchWindow('keydown', { key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(h3.dispatchWindow('keydown', { key: 'Escape', repeat: true })).toBe(false);
       expect(h3.closeCount).toBe(0);
       expect(h3.dispatchWindow('keydown', { key: 'Escape' })).toBe(true);
       expect(h3.closeCount).toBe(1);

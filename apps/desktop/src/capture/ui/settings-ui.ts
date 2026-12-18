@@ -25,7 +25,7 @@ export interface SettingsViewState {
 }
 
 interface SettingsBridge {
-  settingsInit(): Promise<SettingsViewState>;
+  settingsInit(): Promise<SettingsViewState | null>;
   settingsSave(patch: {
     notificationsEnabled: boolean;
     quickAddEnabled: boolean;
@@ -220,6 +220,7 @@ interface ShortcutFieldController {
   resetToDefault(): void;
   valueToSave(): string;
   setInvalid(invalid: boolean): void;
+  setDisabled(disabled: boolean): void;
   clearInvalid(): void;
   markInvalid(): void;
 }
@@ -305,6 +306,10 @@ function createShortcutFieldController(options: {
     setInvalid(invalid: boolean) {
       if (invalid) inputEl?.setAttribute?.('aria-invalid', 'true');
       else inputEl?.removeAttribute?.('aria-invalid');
+    },
+    setDisabled(disabled: boolean) {
+      if (inputEl) inputEl.disabled = disabled;
+      if (resetBtn) resetBtn.disabled = disabled;
     },
     clearInvalid() {
       inputEl?.removeAttribute?.('aria-invalid');
@@ -585,7 +590,7 @@ export function bootSettingsUi(): void {
   closeBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsClose()).catch(() => undefined));
 
   const onWindowKeydown = (event: KeyboardEvent) => {
-    if (isImeComposing(event) || busy) return;
+    if (disposed || isImeComposing(event) || event.repeat || busy) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       void Promise.resolve(bridge.settingsClose()).catch(() => undefined);
@@ -642,7 +647,6 @@ export function bootSettingsUi(): void {
           const resScope = scopeKeyFor(res.state);
           renderState(res.state, { preserveEdits: dirty });
           if (resScope !== reqScope || !res.state.orgSlug) {
-            setError(res.error ?? 'Không lưu được cài đặt.');
             return;
           }
         }
@@ -721,12 +725,20 @@ export function bootSettingsUi(): void {
         applyInitialFocus();
         return;
       }
+      if (!state) {
+        throw new Error('EMPTY_SETTINGS_STATE');
+      }
       dirty = false;
       renderState(state, { preserveEdits: false });
       applyInitialFocus();
     })
     .catch(() => {
       if (disposed || receivedPushedState) return;
+      notifyToggle.disabled = true;
+      openWebNotifyBtn.disabled = true;
+      quickAddToggle.disabled = true;
+      if (recordingHotkeysToggle) recordingHotkeysToggle.disabled = true;
+      for (const field of allFields) field.setDisabled(true);
       saveBtn.disabled = true;
       if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
       setError('Không tải được cài đặt. Hãy đóng và mở lại cửa sổ Cài đặt.');
