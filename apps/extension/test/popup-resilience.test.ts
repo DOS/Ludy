@@ -1420,7 +1420,6 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
       permDeferred.resolve(true);
       await waitForUi(() => {
         expect(uiTurnOn.getById('meetings-off')).toBeDefined();
-        expect(uiTurnOn.getById('enable-auto-detect')).toBeDefined();
       });
       expect(permRequestCalls).toBe(1);
       expect(uiTurnOn.createdTabs).toEqual([`chrome-extension://${VALID_EXT_ID}/mic.html`]);

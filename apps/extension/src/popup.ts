@@ -3134,10 +3134,9 @@ async function dismissLost(): Promise<void> {
     btn.setAttribute('aria-busy', 'true');
   }
   try {
-    // Only clear "!" when no recording is active so dismissing a stale lost banner never erases an active REC badge.
+    // Only clear "!" when RECORDING_KEY read succeeded and no recording is active, so dismissing a stale lost banner never erases an active REC badge.
     const rawRec = await area.get(RECORDING_KEY).catch(() => null);
-    if (rawRec === null) return;
-    if (!rawRec[RECORDING_KEY]) {
+    if (rawRec !== null && !rawRec[RECORDING_KEY]) {
       // Clear "!" before removing LOST_KEY so background storage.onChanged can upgrade to live-call badge without racing.
       await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
       await chrome.action.setTitle({ title: 'Ludy' }).catch(() => undefined);
