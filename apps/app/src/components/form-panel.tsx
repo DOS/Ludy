@@ -13,8 +13,8 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHea
 import { FormPanelCloseContext } from './form-panel-context.ts';
 
 // Cmd or Ctrl plus Enter, not in the middle of an IME composition (a Vietnamese Telex or VNI word being typed).
-export function isSaveShortcut(event: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean }): boolean {
-  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing;
+export function isSaveShortcut(event: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean; keyCode?: number | undefined }): boolean {
+  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && event.keyCode !== 229;
 }
 
 export function FormPanel({
@@ -117,7 +117,7 @@ export function FormPanel({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     // A field that already took the key (the new-step box adds its step on Enter) has had its say: saving too would read a form the add has not reached yet.
-    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: (event.nativeEvent as any)?.isComposing ?? false })) return;
+    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) return;
     event.preventDefault();
     // Not while the discard question is up (the keys then answer that question), and not while a save is on its way.
     if (!busy && !asking) event.currentTarget.requestSubmit();

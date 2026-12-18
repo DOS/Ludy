@@ -2642,7 +2642,7 @@ function Editor({
                                 setWikiIndex((safeWikiIndex - 1 + wikiFiltered.length) % wikiFiltered.length);
                                 return;
                               }
-                              if (wikiFiltered.length > 0 && (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 || e.key === 'Tab')) {
+                              if (wikiFiltered.length > 0 && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === 'Tab')) {
                                 e.preventDefault();
                                 const chosen = wikiFiltered[safeWikiIndex]!;
                                 const dup = (wikiTitleCounts.get(normalizeWikiTitle(chosen.title)) ?? 0) > 1;

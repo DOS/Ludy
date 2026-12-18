@@ -85,7 +85,7 @@ function itemUrgencyRank(item: TaxCalendarHubItem): number {
 
 // Order: overdue open items (earliest due first), upcoming open items (earliest due first), then completed/archived (latest due first).
 export function sortTaxCalendarItems(items: readonly TaxCalendarHubItem[]): TaxCalendarHubItem[] {
-  return [...items].sort((a, b) => {
+  return items.toSorted((a, b) => {
     const rankDiff = itemUrgencyRank(a) - itemUrgencyRank(b);
     if (rankDiff !== 0) return rankDiff;
     if (itemUrgencyRank(a) === 2) {

@@ -145,7 +145,6 @@ export function VyDrawerBody({
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.shiftKey) {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       if (!draftText.trim()) return;
       

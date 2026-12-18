@@ -144,7 +144,7 @@ function Card({
         onClick={onOpen}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 || e.key === ' ') {
+          if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             onOpen();
           }

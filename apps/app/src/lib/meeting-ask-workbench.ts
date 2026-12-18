@@ -275,7 +275,7 @@ export interface AskKeyboardEventLike extends ImeKeyboardEventLike {
 /** True when Ctrl+Enter or Cmd+Enter is pressed outside an active IME composition. */
 export function shouldSubmitAskShortcut(event: AskKeyboardEventLike): boolean {
   if (isImeComposing(event)) return false;
-  return event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && (Boolean(event.ctrlKey) || Boolean(event.metaKey)) && !event.altKey;
+  return event.key === 'Enter' && (Boolean(event.ctrlKey) || Boolean(event.metaKey)) && !event.altKey;
 }
 
 /** True when bare Escape is pressed outside IME composition while the box has text, errors, or results to clear. */
