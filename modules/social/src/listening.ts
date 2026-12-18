@@ -513,6 +513,7 @@ export const listeningSourceTestEvent = defineCommand({
       .select(['id', 'name', 'kind', 'keywords', 'negative_keywords', 'spike_threshold'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!source) throw new DomainError('LISTENING_SOURCE_NOT_FOUND', 404, 'Không tìm thấy nguồn theo dõi này');
 

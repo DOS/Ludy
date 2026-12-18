@@ -47,17 +47,14 @@ export async function renderNotificationMail(input: MailTemplateInput): Promise<
   if (typeof kind !== 'string' || typeof org !== 'string' || typeof path !== 'string' || !PATH.test(path)) return null;
   // A new post for a channel is a low queue's link only (#1095).
   if (path.includes('/social/new?') && kind !== 'queue_low') return null;
-  // The Social Listening inbox is an urgent listening alert's link only (#9894).
-  const listening = path.endsWith('/social/listening');
-  if (listening && kind !== 'listening_urgent') return null;
   // The posts assigned to the reader are a bulk assignment's link only (#1359).
   const mine = path.endsWith('/social?assignee=me');
   if (mine && kind !== 'assigned') return null;
-  // The posts that need a person are a combined failed notice's link only (#3462).
+  // The attention tab is a combined failed notice's link (#3462) or an urgent listening alert's link (#9894, until Slice 2 ships /social/listening).
   const attention = path.endsWith('/social?tab=attention');
-  if (attention && kind !== 'failed') return null;
+  if (attention && kind !== 'failed' && kind !== 'listening_urgent') return null;
   const lateMany = kind === 'failed' && typeof count === 'string' && LATE_COUNT.test(count) && Number(count) >= 2;
-  if (attention && !lateMany) return null;
+  if (attention && kind === 'failed' && !lateMany) return null;
   const many = kind === 'assigned' && typeof count === 'string' && COUNT.test(count);
   const listeningSpike = kind === 'listening_urgent' && spiked === '1' && typeof count === 'string' && LATE_COUNT.test(count);
   const key =
@@ -78,17 +75,18 @@ export async function renderNotificationMail(input: MailTemplateInput): Promise<
   if (!lead) return null;
   const leadText = lead.replaceAll('{brand}', input.brand).replaceAll('{count}', many || lateMany || listeningSpike ? (count as string) : '');
   const url = `${input.publicUrl.replace(/\/+$/, '')}${path}`;
-  const open = attention
-    ? 'Xem các bài cần xử lý'
-    : listening
-      ? 'Mở Social Listening'
-      : path.endsWith('/channels')
-        ? 'Mở trang kênh'
-        : path.includes('/social/new?')
-          ? 'Viết bài cho kênh này'
-          : mine
-            ? 'Xem các bài được giao cho bạn'
-            : 'Mở bài viết';
+  const open =
+    kind === 'listening_urgent'
+      ? 'Xem phản hồi cần xử lý'
+      : attention
+        ? 'Xem các bài cần xử lý'
+        : path.endsWith('/channels')
+          ? 'Mở trang kênh'
+          : path.includes('/social/new?')
+            ? 'Viết bài cho kênh này'
+            : mine
+              ? 'Xem các bài được giao cho bạn'
+              : 'Mở bài viết';
   // When the assigned post is due (#1359).
   const dueLine = kind === 'assignment_due' && typeof due === 'string' && DUE.test(due) ? `Hạn: ${due}` : null;
   // The window the warning looks at (#1079).

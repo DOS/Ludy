@@ -6,6 +6,7 @@ import type { SocialListeningItem } from '@ludy/kernel-contract';
 import { SOCIAL_LISTENING_BINDING_PROVIDER } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, type Runtime } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { renderNotificationMail } from '../src/notification-mail.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { runSocialListeningAiTriage } from '../src/social-listening-ai.ts';
 import {
@@ -320,5 +321,39 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       },
       { actor, orgId },
     );
+  });
+
+  it('renders urgent listening notification emails (single and spike) for /social?tab=attention', async () => {
+    const single = await renderNotificationMail({
+      template: 'social.notification',
+      brand: 'Ludy',
+      publicUrl: 'https://app.ludy.example',
+      subject: 'Có phản hồi khẩn cấp cần kiểm tra',
+      payload: {
+        kind: 'listening_urgent',
+        org: 'Tiệm Bánh A',
+        path: '/tiem-banh-a/social?tab=attention',
+      },
+    });
+    expect(single).not.toBeNull();
+    expect(single?.text).toContain('Xem phản hồi cần xử lý: https://app.ludy.example/tiem-banh-a/social?tab=attention');
+    expect(single?.html).toContain('Xem phản hồi cần xử lý');
+
+    const spike = await renderNotificationMail({
+      template: 'social.notification',
+      brand: 'Ludy',
+      publicUrl: 'https://app.ludy.example',
+      subject: 'Phát hiện 3 phản hồi tiêu cực cần kiểm tra',
+      payload: {
+        kind: 'listening_urgent',
+        org: 'Tiệm Bánh A',
+        path: '/tiem-banh-a/social?tab=attention',
+        spiked: '1',
+        count: '3',
+      },
+    });
+    expect(spike).not.toBeNull();
+    expect(spike?.text).toContain('Phát hiện 3 phản hồi tiêu cực trong 24 giờ qua');
+    expect(spike?.text).toContain('Xem phản hồi cần xử lý: https://app.ludy.example/tiem-banh-a/social?tab=attention');
   });
 });

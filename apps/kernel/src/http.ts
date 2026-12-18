@@ -2442,7 +2442,7 @@ export function createHttpApp(deps: HttpDeps) {
             const rawBytes = new Uint8Array(await c.req.arrayBuffer());
             let rawBody: string;
             try {
-              rawBody = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
             } catch {
               return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
             }
