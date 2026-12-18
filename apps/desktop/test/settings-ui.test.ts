@@ -327,7 +327,7 @@ describe('settings-ui DOM behavior and HTML copy', () => {
     ];
     const byId = new Map(ids.map((id) => [id, makeEl()]));
     const savedPatches: Array<Record<string, unknown>> = [];
-    let pushState: ((s: SettingsViewState) => void) | null = null;
+    const stateHook: { push: ((s: SettingsViewState) => void) | null } = { push: null };
 
     const initial: SettingsViewState = {
       orgSlug: 'acme',
@@ -366,7 +366,7 @@ describe('settings-ui DOM behavior and HTML copy', () => {
           settingsReconnect: async () => undefined,
           settingsClose: async () => undefined,
           onSettingsState: (cb: (s: SettingsViewState) => void) => {
-            pushState = cb;
+            stateHook.push = cb;
             return () => undefined;
           },
         },
@@ -427,7 +427,7 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       expect(byId.get('settings-status')!.textContent).toContain('mặc định');
 
       // Form is dirty after Reset All -> background state push must not clobber the reset values.
-      pushState?.(initial);
+      stateHook.push?.(initial);
       expect(byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+L');
       expect(byId.get('recording-pause-shortcut')!.value).toBe('Cmd+Option+P');
 
@@ -443,7 +443,7 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       });
 
       // Signed-out update disables Reset All button and hides preview cleanly.
-      pushState?.({ ...initial, orgSlug: null });
+      stateHook.push?.({ ...initial, orgSlug: null });
       expect(resetAllBtn.disabled).toBe(true);
       expect(previewBox.classList.contains('hidden')).toBe(true);
     } finally {

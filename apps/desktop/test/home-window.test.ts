@@ -1878,8 +1878,10 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
     // Wire visibility-aware ticker with deterministic interval stub.
     let docHidden = false;
-    let visCb: (() => void) | null = null;
-    let intervalCb: (() => void) | null = null;
+    const tickerHooks: { visCb: (() => void) | null; intervalCb: (() => void) | null } = {
+      visCb: null,
+      intervalCb: null,
+    };
     let intervalMsRecorded = 0;
     let clearCount = 0;
 
@@ -1891,18 +1893,18 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
         apply.tickCountdowns();
       },
       addVisibilityListener: (cb) => {
-        visCb = cb;
+        tickerHooks.visCb = cb;
         return () => {
-          visCb = null;
+          tickerHooks.visCb = null;
         };
       },
       setIntervalFn: (cb, ms) => {
-        intervalCb = cb;
+        tickerHooks.intervalCb = cb;
         intervalMsRecorded = ms;
         return 42 as unknown as ReturnType<typeof setInterval>;
       },
       clearIntervalFn: () => {
-        intervalCb = null;
+        tickerHooks.intervalCb = null;
         clearCount += 1;
       },
     });
@@ -1913,34 +1915,34 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
     // Advance clock to 30s before start -> tick updates badge in-place to "Sắp bắt đầu" & preserves button identity + focus.
     currentNowMs = startMs - 30_000;
-    intervalCb?.();
+    tickerHooks.intervalCb?.();
     expect(badgesNow()).toEqual(['Sắp bắt đầu']);
     expect(upcomingList.children[0]?.children.find((c) => c.tagName === 'BUTTON')).toBe(recordBtn);
     expect(fakeDoc.activeElement).toBe(recordBtn);
 
     // Hide document -> ticker pauses automatically.
     docHidden = true;
-    visCb?.();
+    tickerHooks.visCb?.();
     expect(ticker.isRunning()).toBe(false);
     expect(clearCount).toBe(1);
 
     // Time passes into active meeting while hidden -> restoring visibility syncs immediately to "Đang diễn ra" and restarts interval.
     currentNowMs = startMs + 5 * 60_000;
     docHidden = false;
-    visCb?.();
+    tickerHooks.visCb?.();
     expect(ticker.isRunning()).toBe(true);
     expect(badgesNow()).toEqual(['Đang diễn ra']);
     expect(fakeDoc.activeElement).toBe(recordBtn);
 
     // Meeting ends -> countdown badge clears cleanly while preserving focus.
     currentNowMs = endMs + 1_000;
-    intervalCb?.();
+    tickerHooks.intervalCb?.();
     expect(badgesNow()).toEqual([]);
     expect(fakeDoc.activeElement).toBe(recordBtn);
 
     ticker.dispose();
     expect(ticker.isRunning()).toBe(false);
-    expect(visCb).toBeNull();
+    expect(tickerHooks.visCb).toBeNull();
   });
 
   it('handles Home keyboard triage shortcuts (Cmd/Ctrl+R, F5, 1-4) outside editable elements and guards visibility (#9855)', () => {
