@@ -69,8 +69,8 @@ test('a customer’s emailed photo shows in the Hộp thư thread and a PDF show
   await expect(thread.getByText('Ảnh hàng bị hỏng đây ạ.')).toBeVisible();
   await expect(thread.getByTestId('conversation-image')).toHaveCount(1, { timeout: 30_000 });
   await expect(thread.getByTestId('conversation-image')).toBeVisible();
-  // The PDF is stored as a downloadable attachment card (never rendered inline in an iframe/embed; #9833).
-  const pdfCard = thread.getByTestId('conversation-file-card');
+  // The PDF is stored as a downloadable attachment chip (never rendered inline in an iframe/embed; #9833).
+  const pdfCard = thread.getByTestId('conversation-file-chip');
   await expect(pdfCard).toHaveCount(1, { timeout: 30_000 });
   await expect(pdfCard).toContainText('hoa-don.pdf');
   await expect(pdfCard.getByTestId('conversation-attachment-download')).toBeVisible();
