@@ -853,6 +853,8 @@ export function MeetingFollowup({ meetingId }: { meetingId: string }) {
   const [done, setDone] = useState<number | null>(null);
   // "Queued" belongs to the meeting it was sent for: another meeting on the same screen starts without it.
   const [doneFor, setDoneFor] = useState(meetingId);
+  const shownRef = useRef(meetingId);
+  shownRef.current = meetingId;
   if (doneFor !== meetingId) {
     setDoneFor(meetingId);
     setDone(null);
@@ -866,7 +868,17 @@ export function MeetingFollowup({ meetingId }: { meetingId: string }) {
             <DialogTitle>{t('title')}</DialogTitle>
             <DialogDescription>{t('desc')}</DialogDescription>
           </DialogHeader>
-          {open && <FollowupBody meetingId={meetingId} onSent={(queued) => { setDone(queued); setOpen(false); }} />}
+          {open && (
+            <FollowupBody
+              meetingId={meetingId}
+              onSent={(queued) => {
+                // A send that ends after another meeting is shown is not that meeting's.
+                if (shownRef.current !== meetingId) return;
+                setDone(queued);
+                setOpen(false);
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
       {done !== null && (

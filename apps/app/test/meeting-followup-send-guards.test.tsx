@@ -154,7 +154,7 @@ function codeError(code: string, message: string): Error {
 }
 
 async function flush(): Promise<void> {
-  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
 }
 
 function click(node: FakeDomNode | null | undefined): void {
