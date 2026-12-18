@@ -7,6 +7,7 @@
 // Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { toast } from '../lib/toast.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationDetail, type ConversationStatus } from '@ludy/kernel-contract';
@@ -833,6 +834,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     onError: (err, _vars, context) => {
       if (context && context.optimistic.org !== activeOrg()) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });
@@ -854,6 +856,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     onError: (err, _vars, context) => {
       if (context && context.optimistic.org !== activeOrg()) return;
       rollbackOptimisticConversationAssignee(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });
@@ -876,6 +879,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     onError: (err, _conversationId, context) => {
       if (context && context.optimistic.org !== activeOrg()) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });

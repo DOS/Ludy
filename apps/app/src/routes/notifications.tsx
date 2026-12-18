@@ -3,6 +3,7 @@
 // The settings that turn kinds off for this member sit in Settings (NT-1, #3592), linked from here; a run of the same kind of notice is one row (NT-2).
 // Social's have their own screen (#637).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { toast } from '../lib/toast.ts';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -68,7 +69,7 @@ export function useWorkNotifications(enabled = true) {
   return useQuery({ ...orpc.notifications.list.queryOptions({ input: {} }), enabled, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
 }
 
-const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() });
+const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.queryKey({ input: {} }) });
 
 function escapeSelectorAttr(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
@@ -111,6 +112,20 @@ export function NotificationsPage() {
 
   const read = useMutation({
     mutationFn: (input: { ids: string[] } | { all: true }) => client.notifications.read(input),
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: orpc.notifications.list.queryKey({ input: {} }) });
+      const previous = queryClient.getQueryData(orpc.notifications.list.queryKey({ input: {} }));
+      if (previous && 'ids' in input) {
+        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => old ? old.map((n: any) => input.ids.includes(n.id) ? { ...n, readAt: new Date().toISOString() } : n) : old);
+      } else if (previous && 'all' in input) {
+        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => old ? old.map((n: any) => ({ ...n, readAt: new Date().toISOString() })) : old);
+      }
+      return { previous };
+    },
+    onError: (err, _input, context) => {
+      if (context?.previous) queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), context.previous);
+      toast(errorMessage(err), 'error');
+    },
     onSettled: () => {
       if (mountedRef.current) setPendingScope((cur) => (cur === 'group' ? cur : null));
       refresh();
