@@ -25,6 +25,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.okrSlippingProjects', params: { count: 2 } },
   { key: 'projects.milestonePendingAcceptance', params: { count: 2 } },
   { key: 'projects.milestoneBillingOverdue', params: { count: 3 } },
+  { key: 'projects.workloadOverloadedMembers', params: { count: 2 } },
+  { key: 'projects.workloadSelfOverloaded', params: { pct: 125 } },
+  { key: 'projects.workloadLeaveConflicts', params: { count: 3 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -33,9 +36,16 @@ const sayIn = (lang: 'en' | 'vi'): Say => translatorFor(lang) as unknown as Say;
 
 const source = readFileSync(fileURLToPath(new URL('../../../modules/projects/src/today.ts', import.meta.url)), 'utf8');
 const sourceKeys = [...new Set([...source.matchAll(/key:\s*'(projects\.[A-Za-z]+)'/g)].map((m) => m[1] as string))];
+const mobileViewStateSource = readFileSync(
+  fileURLToPath(new URL('../../../apps/mobile/src/screens/approvals/view-state.ts', import.meta.url)),
+  'utf8',
+);
+const mobileProjectKeys = [
+  ...new Set([...mobileViewStateSource.matchAll(/'(projects\.[A-Za-z]+)'\s*:/g)].map((m) => m[1] as string)),
+];
 
 describe('the Projects items of Home, in words (#2596)', () => {
-  it('covers every title key emitted by modules/projects/src/today.ts in both catalogs', () => {
+  it('covers every title key emitted by modules/projects/src/today.ts in web and mobile catalogs', () => {
     expect(sourceKeys.sort()).toEqual(TITLES.map((t) => t.key).sort());
     for (const [locale, catalog] of [
       ['en', en],
@@ -46,6 +56,9 @@ describe('the Projects items of Home, in words (#2596)', () => {
         const subKey = fullKey.replace(/^projects\./, '');
         expect(typeof projects[subKey], `${locale} ${fullKey}`).toBe('string');
       }
+    }
+    for (const fullKey of sourceKeys) {
+      expect(mobileProjectKeys, `mobile view-state.ts missing ${fullKey}`).toContain(fullKey);
     }
   });
 
@@ -112,6 +125,30 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.milestoneBillingOverdue', { count: 3 })).toBe(
       '3 cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
+    );
+    expect(enSay('today.items.projects.workloadOverloadedMembers', { count: 1 })).toBe(
+      '1 team member is overloaded this week',
+    );
+    expect(enSay('today.items.projects.workloadOverloadedMembers', { count: 3 })).toBe(
+      '3 team members are overloaded this week',
+    );
+    expect(viSay('today.items.projects.workloadOverloadedMembers', { count: 2 })).toBe(
+      '2 thành viên đang quá tải khối lượng công việc trong tuần này',
+    );
+    expect(enSay('today.items.projects.workloadSelfOverloaded', { pct: 125 })).toBe(
+      'Your workload this week is at 125% of capacity',
+    );
+    expect(viSay('today.items.projects.workloadSelfOverloaded', { pct: 125 })).toBe(
+      'Khối lượng công việc tuần này của bạn đang ở mức 125% định mức',
+    );
+    expect(enSay('today.items.projects.workloadLeaveConflicts', { count: 1 })).toBe(
+      '1 task has a due date colliding with approved leave in the next 14 days',
+    );
+    expect(enSay('today.items.projects.workloadLeaveConflicts', { count: 3 })).toBe(
+      '3 tasks have a due date colliding with approved leave in the next 14 days',
+    );
+    expect(viSay('today.items.projects.workloadLeaveConflicts', { count: 3 })).toBe(
+      '3 công việc có hạn hoàn thành trùng ngày nghỉ phép trong 14 ngày tới',
     );
   });
 });

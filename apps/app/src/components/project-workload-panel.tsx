@@ -14,6 +14,7 @@ import {
   type ProjectWorkloadMemberRow,
   type ProjectWorkloadRebalanceAssistResult,
   type ProjectWorkloadRebalanceProposal,
+  type ProjectWorkloadRebalanceProposalImpact,
   type ProjectWorkloadSummary,
   type ProjectWorkloadTaskItem,
   type ProjectWorkloadWeekBucket,
@@ -26,6 +27,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -71,11 +73,13 @@ import {
   formatShortDayMonth,
   formatWorkloadDays,
   formatWorkloadHours,
+  isWorkloadStaleRevisionError,
   parseMaxActiveTasks,
   parseTaskEstimateMinutes,
   parseWeeklyHoursToMinutes,
   readWorkloadUrlParams,
   removeWorkloadProposal,
+  removeWorkloadProposals,
   shiftWorkloadAnchor,
   summarizeWeekHolidays,
   workloadUsagePct,
@@ -693,11 +697,96 @@ function WorkloadCellSummary({
   );
 }
 
+function ProposalImpactChips({
+  taskId,
+  impact,
+  testIdPrefix = 'workload-assist-impact',
+}: {
+  taskId: string;
+  impact: ProjectWorkloadRebalanceProposalImpact;
+  testIdPrefix?: string | undefined;
+}) {
+  const t = useTranslations('projects');
+  const hasFrom = impact.fromPctBefore !== null && impact.fromPctAfter !== null;
+  const hasTo = impact.toPctBefore !== null && impact.toPctAfter !== null;
+  if (!hasFrom && !hasTo) return null;
+
+  const sameMemberDifferentWeeks = Boolean(
+    impact.fromMemberLabel &&
+      impact.toMemberLabel &&
+      impact.fromMemberLabel === impact.toMemberLabel &&
+      impact.fromWeekStart &&
+      impact.toWeekStart &&
+      impact.fromWeekStart !== impact.toWeekStart,
+  );
+
+  const fromVariant =
+    hasFrom && impact.fromPctAfter! < impact.fromPctBefore!
+      ? impact.fromPctAfter! <= 100
+        ? 'success'
+        : 'warning'
+      : 'outline';
+  const toVariant =
+    hasTo && impact.toPctAfter! > 100
+      ? 'destructive'
+      : hasTo && impact.toPctAfter! >= 80
+        ? 'warning'
+        : 'secondary';
+
+  const formatChip = (
+    label: string | null,
+    weekStart: string | null,
+    before: number,
+    after: number,
+  ): string => {
+    if (sameMemberDifferentWeeks && label && weekStart) {
+      return t('workload.assistImpactChipWithWeek', {
+        label,
+        week: formatShortDayMonth(weekStart),
+        before: String(before),
+        after: String(after),
+      });
+    }
+    if (label) {
+      return t('workload.assistImpactChip', {
+        label,
+        before: String(before),
+        after: String(after),
+      });
+    }
+    return t('workload.assistImpactChipAnonymous', {
+      before: String(before),
+      after: String(after),
+    });
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums" data-testid={`${testIdPrefix}-${taskId}`}>
+      {hasFrom && (
+        <Badge variant={fromVariant} className="tabular-nums" data-testid={`${testIdPrefix}-from-${taskId}`}>
+          {formatChip(impact.fromMemberLabel, impact.fromWeekStart, impact.fromPctBefore!, impact.fromPctAfter!)}
+        </Badge>
+      )}
+      {hasTo && (
+        <Badge variant={toVariant} className="tabular-nums" data-testid={`${testIdPrefix}-to-${taskId}`}>
+          {formatChip(impact.toMemberLabel, impact.toWeekStart, impact.toPctBefore!, impact.toPctAfter!)}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
 function WorkloadAssistSection({
   assistState,
   canWriteTasks,
   applyingProposalId,
+  batchApplying,
+  selectedProposalIds,
   applyError,
+  onToggleProposal,
+  onToggleAll,
+  onRequestBatchApply,
+  onReloadStale,
   onApply,
   onDismiss,
   onClose,
@@ -705,7 +794,13 @@ function WorkloadAssistSection({
   assistState: ProjectWorkloadRebalanceAssistResult;
   canWriteTasks: boolean;
   applyingProposalId: string | null;
+  batchApplying: boolean;
+  selectedProposalIds: ReadonlySet<string>;
   applyError: unknown;
+  onToggleProposal: (proposalId: string, selected: boolean) => void;
+  onToggleAll: (selectAll: boolean) => void;
+  onRequestBatchApply: () => void;
+  onReloadStale: () => void;
   onApply: (proposal: ProjectWorkloadRebalanceProposal) => void;
   onDismiss: (proposalId: string) => void;
   onClose: () => void;
@@ -723,6 +818,10 @@ function WorkloadAssistSection({
       ? assistState.ai
       : 'empty';
   const unavailableKey = assistState.ai === 'used' ? 'empty' : assistState.ai;
+  const isBusy = applyingProposalId !== null || batchApplying;
+  const selectedCount = assistState.proposals.filter((p) => selectedProposalIds.has(p.proposalId)).length;
+  const allSelected = hasProposals && selectedCount === assistState.proposals.length;
+  const isStaleError = isWorkloadStaleRevisionError(applyError);
 
   return (
     <ProposalSurface
@@ -768,7 +867,25 @@ function WorkloadAssistSection({
         </Button>
       </div>
 
-      {applyError ? <ErrorText>{errorMessage(applyError)}</ErrorText> : null}
+      {isStaleError ? (
+        <Alert className="border-warning/50 bg-warning/10" data-testid="workload-assist-stale-alert">
+          <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span>{t('workload.assistStaleRevisionTitle')}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 shrink-0"
+              onClick={onReloadStale}
+              data-testid="workload-assist-stale-reload"
+            >
+              {t('workload.assistStaleReload')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : applyError ? (
+        <ErrorText>{errorMessage(applyError)}</ErrorText>
+      ) : null}
 
       {isDeterministic ? (
         <Alert data-testid="workload-assist-deterministic-banner">
@@ -785,89 +902,138 @@ function WorkloadAssistSection({
           </AlertDescription>
         </Alert>
       ) : (
-        <ul className="space-y-2.5">
-          {assistState.proposals.map((proposal) => {
-            const title = taskTitleText({ title: proposal.taskTitle, tainted: proposal.taskTainted });
-            const hidden = taskTitleHidden({ title: proposal.taskTitle, tainted: proposal.taskTainted });
-            const isApplying = applyingProposalId === proposal.proposalId;
-            return (
-              <li
-                key={proposal.proposalId}
-                className={cn(
-                  'flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between',
-                  isDeterministic ? 'border-border' : 'border-dashed border-proposal/60',
-                )}
-                data-testid={`workload-assist-proposal-${proposal.taskId}`}
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={isDeterministic ? 'secondary' : 'proposal'}>
-                      {isDeterministic ? t('workload.assistDeterministicBadge') : t('workload.assistProposalBadge')}
-                    </Badge>
-                    <Badge variant="outline">{t(`workload.assistMoveKind.${proposal.moveKind}` as never)}</Badge>
-                    {proposal.resolvesLeaveConflict && (
-                      <Badge variant="warning" data-testid={`workload-assist-conflict-leave-${proposal.taskId}`}>
-                        {t('workload.assistAvoidLeaveBadge')}
-                      </Badge>
-                    )}
-                    {proposal.resolvesHolidayConflict && (
-                      <Badge variant="warning" data-testid={`workload-assist-conflict-holiday-${proposal.taskId}`}>
-                        {t('workload.assistAvoidHolidayBadge')}
-                      </Badge>
-                    )}
-                    <span className="text-xs text-muted-foreground">{proposal.projectName}</span>
-                  </div>
-                  <p className="font-medium text-foreground">
-                    {title}
-                    {hidden && (
-                      <span className="ml-1 text-xs font-normal text-warning">
-                        ({hidden})
-                      </span>
-                    )}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground tabular-nums">
-                    {proposal.targetAssigneeLabel && (
-                      <span>{t('workload.assistMoveAssignee', { seat: proposal.targetAssigneeLabel })}</span>
-                    )}
-                    {proposal.proposedDue && (
-                      <span>{t('workload.assistShiftDue', { date: formatShortDayMonth(proposal.proposedDue) })}</span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground">{proposal.reason}</p>
-                </div>
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-1.5">
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2.5 text-xs font-medium text-foreground">
+              <Checkbox
+                checked={allSelected}
+                indeterminate={selectedCount > 0 && !allSelected}
+                disabled={!canWriteTasks || isBusy}
+                onCheckedChange={(checked) => onToggleAll(checked === true)}
+                data-testid="workload-assist-select-all"
+              />
+              <span className="tabular-nums">
+                {t('workload.assistSelectAll', {
+                  selected: String(selectedCount),
+                  total: String(assistState.proposals.length),
+                })}
+              </span>
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 shrink-0 tabular-nums"
+              disabled={!canWriteTasks || selectedCount === 0 || isBusy}
+              loading={batchApplying}
+              onClick={onRequestBatchApply}
+              data-testid="workload-assist-batch-apply"
+            >
+              <ProjectIcon name="check" />
+              {batchApplying
+                ? t('workload.assistBatchApplying', { count: String(selectedCount) })
+                : t('workload.assistBatchApply', { count: String(selectedCount) })}
+            </Button>
+          </div>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {canWriteTasks && (
+          <ul className="space-y-2.5">
+            {assistState.proposals.map((proposal) => {
+              const title = taskTitleText({ title: proposal.taskTitle, tainted: proposal.taskTainted });
+              const hidden = taskTitleHidden({ title: proposal.taskTitle, tainted: proposal.taskTainted });
+              const isApplying = applyingProposalId === proposal.proposalId;
+              const isSelected = selectedProposalIds.has(proposal.proposalId);
+              return (
+                <li
+                  key={proposal.proposalId}
+                  className={cn(
+                    'flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between',
+                    isDeterministic ? 'border-border' : 'border-dashed border-proposal/60',
+                  )}
+                  data-testid={`workload-assist-proposal-${proposal.taskId}`}
+                >
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <label className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
+                      <Checkbox
+                        checked={isSelected}
+                        disabled={!canWriteTasks || isBusy}
+                        aria-label={t('workload.assistSelectProposal', { title })}
+                        onCheckedChange={(checked) => onToggleProposal(proposal.proposalId, checked === true)}
+                        data-testid={`workload-assist-select-${proposal.taskId}`}
+                      />
+                    </label>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={isDeterministic ? 'secondary' : 'proposal'}>
+                          {isDeterministic ? t('workload.assistDeterministicBadge') : t('workload.assistProposalBadge')}
+                        </Badge>
+                        <Badge variant="outline">{t(`workload.assistMoveKind.${proposal.moveKind}` as never)}</Badge>
+                        {proposal.resolvesLeaveConflict && (
+                          <Badge variant="warning" data-testid={`workload-assist-conflict-leave-${proposal.taskId}`}>
+                            {t('workload.assistAvoidLeaveBadge')}
+                          </Badge>
+                        )}
+                        {proposal.resolvesHolidayConflict && (
+                          <Badge variant="warning" data-testid={`workload-assist-conflict-holiday-${proposal.taskId}`}>
+                            {t('workload.assistAvoidHolidayBadge')}
+                          </Badge>
+                        )}
+                        <span className="text-xs text-muted-foreground">{proposal.projectName}</span>
+                      </div>
+                      <p className="font-medium text-foreground">
+                        {title}
+                        {hidden && (
+                          <span className="ml-1 text-xs font-normal text-warning">
+                            ({hidden})
+                          </span>
+                        )}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground tabular-nums">
+                        {proposal.targetAssigneeLabel && (
+                          <span>{t('workload.assistMoveAssignee', { seat: proposal.targetAssigneeLabel })}</span>
+                        )}
+                        {proposal.proposedDue && (
+                          <span>{t('workload.assistShiftDue', { date: formatShortDayMonth(proposal.proposedDue) })}</span>
+                        )}
+                      </div>
+                      {proposal.impact ? (
+                        <ProposalImpactChips taskId={proposal.taskId} impact={proposal.impact} />
+                      ) : null}
+                      <p className="text-xs text-muted-foreground">{proposal.reason}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {canWriteTasks && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="min-h-11"
+                        disabled={isBusy}
+                        loading={isApplying}
+                        onClick={() => onApply(proposal)}
+                        data-testid={`workload-assist-apply-${proposal.taskId}`}
+                      >
+                        <ProjectIcon name="check" />
+                        {isApplying ? t('workload.assistApplying') : t('workload.assistApply')}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="sm"
+                      variant="outline"
                       className="min-h-11"
-                      disabled={applyingProposalId !== null}
-                      loading={isApplying}
-                      onClick={() => onApply(proposal)}
-                      data-testid={`workload-assist-apply-${proposal.taskId}`}
+                      disabled={isBusy}
+                      onClick={() => onDismiss(proposal.proposalId)}
+                      data-testid={`workload-assist-dismiss-${proposal.taskId}`}
                     >
-                      <ProjectIcon name="check" />
-                      {isApplying ? t('workload.assistApplying') : t('workload.assistApply')}
+                      <ProjectIcon name="remove" />
+                      {t('workload.assistDismiss')}
                     </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11"
-                    disabled={applyingProposalId !== null}
-                    onClick={() => onDismiss(proposal.proposalId)}
-                    data-testid={`workload-assist-dismiss-${proposal.taskId}`}
-                  >
-                    <ProjectIcon name="remove" />
-                    {t('workload.assistDismiss')}
-                  </Button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </ProposalSurface>
   );
@@ -925,6 +1091,7 @@ export function ProjectWorkloadView({
   initialQuickFilter?: ProjectWorkloadQuickFilter | undefined;
 }) {
   const t = useTranslations('projects');
+  const tc = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<ProjectWorkloadViewMode>(
@@ -942,7 +1109,12 @@ export function ProjectWorkloadView({
   const [dropNotice, setDropNotice] = useState<string | null>(null);
   const [dropError, setDropError] = useState<string | null>(null);
   const [assistState, setAssistState] = useState<ProjectWorkloadRebalanceAssistResult | null>(initialAssistState);
+  const [selectedProposalIds, setSelectedProposalIds] = useState<Set<string>>(
+    () => new Set((initialAssistState?.proposals ?? []).map((p) => p.proposalId)),
+  );
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
+  const [batchApplying, setBatchApplying] = useState(false);
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
   const [assistNotice, setAssistNotice] = useState<string | null>(null);
   const [assistError, setAssistError] = useState<unknown>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
@@ -975,6 +1147,14 @@ export function ProjectWorkloadView({
     }),
   );
 
+  const batchApplyMutation = useMutation(
+    orpc.projects.rebalanceBatch.mutationOptions({
+      onSettled: () => {
+        if (mountedRef.current) setBatchApplying(false);
+      },
+    }),
+  );
+
   const dropMoveMutation = useMutation(orpc.projects.rebalanceTask.mutationOptions());
 
   const exportCsvMutation = useMutation(
@@ -990,9 +1170,12 @@ export function ProjectWorkloadView({
     assistEpochRef.current += 1;
     assistMutation.reset();
     applyProposalMutation.reset();
+    batchApplyMutation.reset();
     dropMoveMutation.reset();
     setAssistError(null);
     setAssistState(null);
+    setSelectedProposalIds(new Set());
+    setBatchConfirmOpen(false);
     setAssistNotice(null);
     setDropNotice(null);
     setDropError(null);
@@ -1113,9 +1296,12 @@ export function ProjectWorkloadView({
 
   const handleRequestAssist = async () => {
     applyProposalMutation.reset();
+    batchApplyMutation.reset();
+    setBatchConfirmOpen(false);
     setAssistError(null);
     if (!summary.canWriteTasks) {
       setAssistState({ ai: 'forbidden', proposals: [] });
+      setSelectedProposalIds(new Set());
       return;
     }
     if (assistMutation.isPending) return;
@@ -1134,6 +1320,7 @@ export function ProjectWorkloadView({
       }
       setAssistNotice(null);
       setAssistState(res);
+      setSelectedProposalIds(new Set(res.proposals.map((p) => p.proposalId)));
     } catch (err) {
       if (
         !mountedRef.current ||
@@ -1148,7 +1335,8 @@ export function ProjectWorkloadView({
   };
 
   const handleApplyProposal = async (proposal: ProjectWorkloadRebalanceProposal) => {
-    if (!summary.canWriteTasks || applyingProposalId !== null) return;
+    if (!summary.canWriteTasks || applyingProposalId !== null || batchApplying) return;
+    batchApplyMutation.reset();
     const epoch = assistEpochRef.current;
     const originOrg = captureCurrentOrg();
     const originEpoch = getCacheEpoch(queryClient);
@@ -1174,8 +1362,14 @@ export function ProjectWorkloadView({
       if (epoch === assistEpochRef.current) {
         setAssistState((prev) => {
           if (!prev) return prev;
-          const remaining = removeWorkloadProposal(prev.proposals, proposal.taskId);
+          const remaining = removeWorkloadProposal(prev.proposals, proposal.proposalId);
           return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+        });
+        setSelectedProposalIds((prev) => {
+          if (!prev.has(proposal.proposalId)) return prev;
+          const next = new Set(prev);
+          next.delete(proposal.proposalId);
+          return next;
         });
         setAssistNotice(t('workload.assistAppliedNotice'));
       }
@@ -1185,12 +1379,116 @@ export function ProjectWorkloadView({
     }
   };
 
+  const handleToggleProposal = (proposalId: string, selected: boolean) => {
+    setSelectedProposalIds((prev) => {
+      const next = new Set(prev);
+      if (selected) next.add(proposalId);
+      else next.delete(proposalId);
+      return next;
+    });
+  };
+
+  const handleToggleAllProposals = (selectAll: boolean) => {
+    if (!assistState) return;
+    setSelectedProposalIds(selectAll ? new Set(assistState.proposals.map((p) => p.proposalId)) : new Set());
+  };
+
+  const selectedAssistProposals = assistState
+    ? assistState.proposals.filter((p) => selectedProposalIds.has(p.proposalId))
+    : [];
+
+  const handleConfirmBatchApply = async () => {
+    if (!summary.canWriteTasks || batchApplying || applyingProposalId !== null || selectedAssistProposals.length === 0) {
+      return;
+    }
+    const applicable = selectedAssistProposals.filter(
+      (p) => p.targetAssigneePositionId !== null || p.proposedDue !== null,
+    );
+    const moves = applicable.map((proposal) => ({
+      projectId: proposal.projectId,
+      taskId: proposal.taskId,
+      ...(proposal.targetAssigneePositionId !== null
+        ? { assigneePositionId: proposal.targetAssigneePositionId }
+        : {}),
+      ...(proposal.proposedDue !== null ? { due: taskDueFromDay(proposal.proposedDue, summary.timeZone) } : {}),
+      expectedRevision: proposal.revision,
+    }));
+    if (moves.length === 0) return;
+
+    const appliedIds = new Set(applicable.map((p) => p.proposalId));
+    applyProposalMutation.reset();
+    const epoch = assistEpochRef.current;
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
+    setBatchApplying(true);
+    try {
+      await batchApplyMutation.mutateAsync({
+        moves,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (
+        !mountedRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
+      setBatchConfirmOpen(false);
+      if (epoch === assistEpochRef.current) {
+        setAssistState((prev) => {
+          if (!prev) return prev;
+          const remaining = removeWorkloadProposals(prev.proposals, appliedIds);
+          return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+        });
+        setSelectedProposalIds((prev) => {
+          const next = new Set(prev);
+          for (const id of appliedIds) next.delete(id);
+          return next;
+        });
+        setAssistNotice(t('workload.assistBatchAppliedNotice', { count: moves.length }));
+      }
+      await refreshProjectQueries();
+    } catch {
+      if (
+        !mountedRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
+      setBatchConfirmOpen(false);
+    }
+  };
+
+  const handleReloadAfterStale = async () => {
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
+    assistEpochRef.current += 1;
+    applyProposalMutation.reset();
+    batchApplyMutation.reset();
+    setBatchConfirmOpen(false);
+    setAssistError(null);
+    setAssistState(null);
+    setSelectedProposalIds(new Set());
+    if (!isSameOrgContext(originOrg) || getCacheEpoch(queryClient) !== originEpoch) {
+      return;
+    }
+    await refreshProjectQueries();
+  };
+
   const handleDismissProposal = (proposalId: string) => {
     applyProposalMutation.reset();
+    batchApplyMutation.reset();
     setAssistState((prev) => {
       if (!prev) return prev;
       const remaining = removeWorkloadProposal(prev.proposals, proposalId);
       return remaining.length === 0 ? null : { ...prev, proposals: remaining };
+    });
+    setSelectedProposalIds((prev) => {
+      if (!prev.has(proposalId)) return prev;
+      const next = new Set(prev);
+      next.delete(proposalId);
+      return next;
     });
   };
 
@@ -1422,7 +1720,20 @@ export function ProjectWorkloadView({
           assistState={assistState}
           canWriteTasks={summary.canWriteTasks}
           applyingProposalId={applyingProposalId}
-          applyError={applyProposalMutation.error}
+          batchApplying={batchApplying}
+          selectedProposalIds={selectedProposalIds}
+          applyError={batchApplyMutation.error ?? applyProposalMutation.error}
+          onToggleProposal={handleToggleProposal}
+          onToggleAll={handleToggleAllProposals}
+          onRequestBatchApply={() => {
+            if (!summary.canWriteTasks || selectedAssistProposals.length === 0 || batchApplying || applyingProposalId !== null) {
+              return;
+            }
+            setBatchConfirmOpen(true);
+          }}
+          onReloadStale={() => {
+            void handleReloadAfterStale();
+          }}
           onApply={(proposal) => {
             void handleApplyProposal(proposal);
           }}
@@ -1430,8 +1741,11 @@ export function ProjectWorkloadView({
           onClose={() => {
             assistEpochRef.current += 1;
             applyProposalMutation.reset();
+            batchApplyMutation.reset();
+            setBatchConfirmOpen(false);
             setAssistError(null);
             setAssistState(null);
+            setSelectedProposalIds(new Set());
           }}
         />
       ) : null}
@@ -1975,6 +2289,70 @@ export function ProjectWorkloadView({
           dropConfirmationNotice={rebalanceRequest.dropConfirmationNotice}
           onClose={() => setRebalanceRequest(null)}
         />
+      )}
+
+      {batchConfirmOpen && selectedAssistProposals.length > 0 && (
+        <Dialog open onOpenChange={(next) => !next && !batchApplying && setBatchConfirmOpen(false)}>
+          <DialogContent closeLabel={tc('close')} data-testid="workload-assist-batch-confirm-dialog">
+            <DialogHeader>
+              <DialogTitle>
+                {t('workload.assistBatchConfirmTitle', { count: selectedAssistProposals.length })}
+              </DialogTitle>
+              <DialogDescription>{t('workload.assistBatchConfirmDescription')}</DialogDescription>
+            </DialogHeader>
+            <ul className="max-h-72 space-y-2 overflow-y-auto py-1">
+              {selectedAssistProposals.map((proposal) => (
+                <li key={proposal.proposalId} className="space-y-1 rounded-lg border bg-muted/20 p-2.5 text-xs">
+                  <p className="font-medium text-foreground">
+                    {taskTitleText({ title: proposal.taskTitle, tainted: proposal.taskTainted })}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground tabular-nums">
+                    {proposal.targetAssigneeLabel && (
+                      <span>{t('workload.assistMoveAssignee', { seat: proposal.targetAssigneeLabel })}</span>
+                    )}
+                    {proposal.proposedDue && (
+                      <span>{t('workload.assistShiftDue', { date: formatShortDayMonth(proposal.proposedDue) })}</span>
+                    )}
+                  </div>
+                  {proposal.impact ? (
+                    <ProposalImpactChips
+                      taskId={proposal.taskId}
+                      impact={proposal.impact}
+                      testIdPrefix="workload-assist-confirm-impact"
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                disabled={batchApplying}
+                onClick={() => setBatchConfirmOpen(false)}
+                data-testid="workload-assist-batch-confirm-cancel"
+              >
+                {tc('cancel')}
+              </Button>
+              <Button
+                type="button"
+                className="min-h-11 tabular-nums"
+                disabled={!summary.canWriteTasks || batchApplying}
+                loading={batchApplying}
+                onClick={() => {
+                  void handleConfirmBatchApply();
+                }}
+                data-testid="workload-assist-batch-confirm-submit"
+              >
+                <ProjectIcon name="check" />
+                {batchApplying
+                  ? t('workload.assistBatchApplying', { count: String(selectedAssistProposals.length) })
+                  : t('workload.assistBatchConfirmSubmit', { count: String(selectedAssistProposals.length) })}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

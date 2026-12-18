@@ -9,14 +9,19 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
+  PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
+  PROJECT_WORKLOAD_TASKS_LIMIT,
   TODAY_ITEMS_MAX,
   vietnamToday,
   zTodayItems,
+  type HrWorkloadApprovedLeave,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectHealthStatus,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
+  type ProjectWorkloadHoliday,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
@@ -29,7 +34,16 @@ import {
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
+import { addLocalDays } from './recurring.ts';
 import { canManageProject } from './shared.ts';
+import {
+  computeMemberWeekAvailability,
+  computeOverloadState,
+  computeWorkloadUtilizationPct,
+  fetchHrWorkloadAvailability,
+  isoWeekStart,
+  listVietnamHolidaysInWindow,
+} from './workload.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -38,6 +52,8 @@ const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
 const PROJECT_TODAY_OKR_LIMIT = 200;
 const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
+const PROJECT_TODAY_WORKLOAD_CAPACITY_LIMIT = 500;
+const WORKLOAD_LEAVE_CONFLICT_HORIZON_DAYS = 14;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
@@ -89,6 +105,27 @@ export interface ProjectTodayBudgetRow {
   expenseTotalAmount?: string | undefined;
   expenseCount?: number | undefined;
   hasExplicitCostRate?: boolean | undefined;
+}
+
+export interface ProjectTodayWorkloadTaskRow {
+  taskId: string;
+  assigneeUserId: string;
+  dueDate: string;
+  estimatedMinutes: number | null;
+}
+
+export interface ProjectTodayWorkloadCapacityRow {
+  userId: string;
+  weeklyMinutes: number;
+  maxActiveTasks: number | null;
+}
+
+export interface ProjectTodayWorkloadContext {
+  tasks: readonly ProjectTodayWorkloadTaskRow[];
+  capacities?: readonly ProjectTodayWorkloadCapacityRow[] | undefined;
+  holidays?: readonly ProjectWorkloadHoliday[] | undefined;
+  leaves?: readonly HrWorkloadApprovedLeave[] | undefined;
+  leaveScope?: 'org' | 'self_only' | null | undefined;
 }
 
 export interface ProjectTodayRow {
@@ -147,6 +184,7 @@ export function projectsTodayItemsOf(
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
+    workload?: ProjectTodayWorkloadContext | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -448,6 +486,145 @@ export function projectsTodayItemsOf(
     });
   }
 
+  // Deterministic 0-LLM PII-free Workload Overload & Leave-Conflict alerts (Wave 29C Slice 3, #9779).
+  // Strictly numeric-only TodayTitle params: zero task/project/member names or leave reasons.
+  if (options.workload && options.workload.tasks.length > 0) {
+    const isManagerRole = role === 'owner' || role === 'admin';
+    const currentWeekStart = isoWeekStart(todayVn);
+    const currentWeekEnd = addLocalDays(currentWeekStart, 6);
+    const leaveHorizonEnd = addLocalDays(todayVn, WORKLOAD_LEAVE_CONFLICT_HORIZON_DAYS);
+
+    const holidays =
+      options.workload.holidays !== undefined
+        ? options.workload.holidays
+        : listVietnamHolidaysInWindow(currentWeekStart, currentWeekEnd);
+
+    const capacityByUser = new Map<string, ProjectTodayWorkloadCapacityRow>();
+    for (const cap of options.workload.capacities ?? []) {
+      if (!isManagerRole && cap.userId !== userId) continue;
+      capacityByUser.set(cap.userId, cap);
+    }
+
+    const leavesByUser = new Map<string, HrWorkloadApprovedLeave[]>();
+    const allowOrgLeaves = isManagerRole && options.workload.leaveScope !== 'self_only';
+    for (const leave of options.workload.leaves ?? []) {
+      if (!allowOrgLeaves && leave.userId !== userId) continue;
+      const list = leavesByUser.get(leave.userId) ?? [];
+      list.push(leave);
+      leavesByUser.set(leave.userId, list);
+    }
+
+    const seenWorkloadTaskIds = new Set<string>();
+    const weekAggByUser = new Map<string, { estimatedMinutes: number; openTasks: number }>();
+    let leaveConflictCount = 0;
+
+    for (const wt of options.workload.tasks) {
+      if (!isManagerRole && wt.assigneeUserId !== userId) continue;
+      if (seenWorkloadTaskIds.has(wt.taskId)) continue;
+      seenWorkloadTaskIds.add(wt.taskId);
+
+      if (wt.dueDate >= currentWeekStart && wt.dueDate <= currentWeekEnd) {
+        const agg = weekAggByUser.get(wt.assigneeUserId) ?? { estimatedMinutes: 0, openTasks: 0 };
+        agg.openTasks += 1;
+        if (wt.estimatedMinutes !== null && wt.estimatedMinutes > 0) {
+          agg.estimatedMinutes += wt.estimatedMinutes;
+        }
+        weekAggByUser.set(wt.assigneeUserId, agg);
+      }
+
+      if (wt.dueDate >= todayVn && wt.dueDate <= leaveHorizonEnd) {
+        const userLeaves = leavesByUser.get(wt.assigneeUserId);
+        if (userLeaves && userLeaves.some((leave) => wt.dueDate >= leave.startOn && wt.dueDate <= leave.endOn)) {
+          leaveConflictCount += 1;
+        }
+      }
+    }
+
+    let overloadedMembersCount = 0;
+    let selfOverloadedPct = 0;
+
+    for (const [uid, agg] of weekAggByUser) {
+      const cap = capacityByUser.get(uid);
+      const baseWeeklyMinutes = cap?.weeklyMinutes ?? PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES;
+      const maxActiveTasks = cap !== undefined ? cap.maxActiveTasks : PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS;
+      const availability = computeMemberWeekAvailability({
+        weekStart: currentWeekStart,
+        baseWeeklyMinutes,
+        holidays,
+        leaves: leavesByUser.get(uid) ?? [],
+      });
+      const overloadState = computeOverloadState(agg.estimatedMinutes, agg.openTasks, {
+        weeklyMinutes: availability.effectiveWeeklyMinutes,
+        maxActiveTasks,
+      });
+      if (!overloadState.overloaded) continue;
+
+      if (isManagerRole) {
+        overloadedMembersCount += 1;
+      } else if (uid === userId) {
+        selfOverloadedPct = overloadState.overloadReasons.includes('minutes')
+          ? computeWorkloadUtilizationPct(agg.estimatedMinutes, availability.effectiveWeeklyMinutes)
+          : maxActiveTasks !== null && maxActiveTasks > 0
+            ? computeWorkloadUtilizationPct(agg.openTasks, maxActiveTasks)
+            : 100;
+      }
+    }
+
+    if (isManagerRole && overloadedMembersCount > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -overloadedMembersCount,
+        dedupeKey: 'workload-overloaded-members',
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'workload-overloaded-members',
+          title: { key: 'projects.workloadOverloadedMembers', params: { count: overloadedMembersCount } },
+          count: overloadedMembersCount,
+          severity: 'warn',
+          href: '/projects?tab=workload&filter=overloaded',
+        },
+      });
+    } else if (!isManagerRole && selfOverloadedPct > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -selfOverloadedPct,
+        dedupeKey: 'workload-self-overloaded',
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'workload-self-overloaded',
+          title: { key: 'projects.workloadSelfOverloaded', params: { pct: selfOverloadedPct } },
+          severity: 'warn',
+          href: '/projects?tab=workload&filter=overloaded',
+        },
+      });
+    }
+
+    if (leaveConflictCount > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -leaveConflictCount,
+        dedupeKey: 'workload-leave-conflicts',
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'workload-leave-conflicts',
+          title: { key: 'projects.workloadLeaveConflicts', params: { count: leaveConflictCount } },
+          count: leaveConflictCount,
+          severity: 'warn',
+          href: '/projects?tab=workload&filter=leave_conflict',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -692,9 +869,22 @@ export const projectsToday = defineQuery({
       ctx.role === 'owner' || ctx.role === 'admin'
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
+    const isWorkloadManagerRole = ctx.role === 'owner' || ctx.role === 'admin';
+    const isWorkloadAssigneeScopeExpr = isWorkloadManagerRole
+      ? sql<boolean>`TRUE`
+      : sql<boolean>`pos.holder_user_id = ${userId}::uuid`;
+    const isWorkloadCapacityScopeExpr = isWorkloadManagerRole
+      ? sql<boolean>`TRUE`
+      : sql<boolean>`mc.user_id = ${userId}::uuid`;
+    const currentWeekStart = isoWeekStart(todayVn);
+    const currentWeekEnd = addLocalDays(currentWeekStart, 6);
+    const leaveHorizonEnd = addLocalDays(todayVn, WORKLOAD_LEAVE_CONFLICT_HORIZON_DAYS);
+    const workloadWindowEnd = leaveHorizonEnd >= currentWeekEnd ? leaveHorizonEnd : currentWeekEnd;
+    const workloadWindowStartInstant = `${currentWeekStart}T00:00:00.000+07:00`;
+    const workloadWindowEndExclusiveInstant = `${addLocalDays(workloadWindowEnd, 1)}T00:00:00.000+07:00`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
 
-    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, workloadTaskRes, workloadCapacityRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -984,6 +1174,58 @@ export const projectsToday = defineQuery({
           )
         ORDER BY pm.billing_due_on ASC NULLS LAST, pm.id ASC
         LIMIT ${PROJECT_TODAY_MILESTONE_BILLING_LIMIT}`.execute(ctx.trx),
+      // Single batched current-week + 14-day workload read under caller ludy_tenant RLS (#2604 zero-oracle).
+      sql<{
+        task_id: string;
+        assignee_user_id: string;
+        due_date: string;
+        estimated_minutes: number | null;
+      }>`
+        SELECT
+          t.id AS task_id,
+          pos.holder_user_id AS assignee_user_id,
+          (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS due_date,
+          pt.estimated_minutes
+        FROM ludy_projects.project_task pt
+        JOIN ludy_projects.project p
+          ON p.org_id = pt.org_id
+         AND p.id = pt.project_id
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        JOIN ludy_kernel.position pos
+          ON pos.org_id = t.org_id
+         AND pos.id = t.assignee_position_id
+        JOIN ludy_kernel.tenant_member tm
+          ON tm.org_id = pos.org_id
+         AND tm.user_id = pos.holder_user_id
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND t.status NOT IN ('done', 'cancelled')
+          AND t.due IS NOT NULL
+          AND t.due >= ${workloadWindowStartInstant}::timestamptz
+          AND t.due < ${workloadWindowEndExclusiveInstant}::timestamptz
+          AND pos.holder_user_id IS NOT NULL
+          AND pos.status IS DISTINCT FROM 'archived'
+          AND ${isWorkloadAssigneeScopeExpr}
+        ORDER BY t.due ASC, t.id ASC
+        LIMIT ${PROJECT_WORKLOAD_TASKS_LIMIT}`.execute(ctx.trx),
+      sql<{
+        user_id: string;
+        weekly_minutes: number;
+        max_active_tasks: number | null;
+      }>`
+        SELECT
+          mc.user_id,
+          mc.weekly_minutes,
+          mc.max_active_tasks
+        FROM ludy_projects.member_capacity mc
+        WHERE mc.org_id = ${ctx.orgId}::uuid
+          AND ${isWorkloadCapacityScopeExpr}
+        ORDER BY mc.user_id ASC
+        LIMIT ${PROJECT_TODAY_WORKLOAD_CAPACITY_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1058,6 +1300,30 @@ export const projectsToday = defineQuery({
       doneTaskCount: Number(r.done_task_count ?? 0),
     }));
 
+    let workloadContext: ProjectTodayWorkloadContext | undefined;
+    if (workloadTaskRes.rows.length > 0) {
+      const hrAvailability = await fetchHrWorkloadAvailability(ctx, currentWeekStart, workloadWindowEnd);
+      workloadContext = {
+        tasks: workloadTaskRes.rows.map((r) => ({
+          taskId: r.task_id,
+          assigneeUserId: r.assignee_user_id,
+          dueDate: r.due_date,
+          estimatedMinutes: r.estimated_minutes === null ? null : Number(r.estimated_minutes),
+        })),
+        capacities: workloadCapacityRes.rows.map((r) => ({
+          userId: r.user_id,
+          weeklyMinutes: Number(r.weekly_minutes),
+          maxActiveTasks: r.max_active_tasks === null ? null : Number(r.max_active_tasks),
+        })),
+        holidays:
+          hrAvailability !== null
+            ? hrAvailability.holidays
+            : listVietnamHolidaysInWindow(currentWeekStart, currentWeekEnd),
+        leaves: hrAvailability !== null ? hrAvailability.leaves : [],
+        leaveScope: hrAvailability !== null ? hrAvailability.scope : null,
+      };
+    }
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -1065,6 +1331,7 @@ export const projectsToday = defineQuery({
       budgetRows,
       okrSlipRows,
       milestoneBillingRows,
+      ...(workloadContext === undefined ? {} : { workload: workloadContext }),
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
