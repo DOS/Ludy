@@ -229,7 +229,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
       {canManage ? (
         <form className="space-y-3 border-t border-border pt-4" onSubmit={onSaveConfig}>
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('capSectionTitle')}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground">{t('capSectionTitle')}</h4>
           <div className="flex items-center gap-2 max-md:min-h-11">
             <Checkbox
               id="wa-tpl-enabled"
@@ -278,7 +278,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               />
             </div>
           </div>
-          {saveConfig.isError ? <ErrorText message={errorMessage(saveConfig.error)} /> : null}
+          {saveConfig.isError ? <ErrorText>{errorMessage(saveConfig.error)}</ErrorText> : null}
           {configSaved ? <p className="text-xs text-primary">{t('configSaved')}</p> : null}
           <Button type="submit" className="max-md:min-h-11" disabled={saveConfig.isPending}>
             {saveConfig.isPending ? t('saving') : t('saveConfig')}
@@ -288,9 +288,9 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
       {d ? (
         <div className="space-y-3 border-t border-border pt-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('templatesSectionTitle')}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground">{t('templatesSectionTitle')}</h4>
           <p className="text-xs text-muted-foreground">{t('templatesSectionHint')}</p>
-          {disableTemplate.isError ? <ErrorText message={errorMessage(disableTemplate.error)} /> : null}
+          {disableTemplate.isError ? <ErrorText>{errorMessage(disableTemplate.error)}</ErrorText> : null}
           <ul className="space-y-2">
             {d.templates.map((tmpl) => (
               <li key={tmpl.noticeType} className="rounded-lg border border-border p-3">
@@ -408,7 +408,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
                   onChange={(e) => setDraft({ ...draft, templatePreview: e.target.value })}
                 />
               </div>
-              {saveTemplate.isError ? <ErrorText message={errorMessage(saveTemplate.error)} /> : null}
+              {saveTemplate.isError ? <ErrorText>{errorMessage(saveTemplate.error)}</ErrorText> : null}
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit" className="max-md:min-h-11" disabled={saveTemplate.isPending}>
                   {saveTemplate.isPending ? t('saving') : t('saveTemplate')}
@@ -432,7 +432,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
       <div className="grid gap-4 border-t border-border pt-4 md:grid-cols-2">
         <div className="space-y-2">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('consentSectionTitle')}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground">{t('consentSectionTitle')}</h4>
           <p className="text-xs text-muted-foreground">{t('consentSectionHint')}</p>
           <div className="space-y-1">
             <Label htmlFor="wa-consent-party">{t('partyIdLabel')}</Label>
@@ -447,8 +447,8 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               }}
             />
           </div>
-          {confirmConsent.isError ? <ErrorText message={errorMessage(confirmConsent.error)} /> : null}
-          {revokeConsent.isError ? <ErrorText message={errorMessage(revokeConsent.error)} /> : null}
+          {confirmConsent.isError ? <ErrorText>{errorMessage(confirmConsent.error)}</ErrorText> : null}
+          {revokeConsent.isError ? <ErrorText>{errorMessage(revokeConsent.error)}</ErrorText> : null}
           {consentNotice ? <p className="text-xs text-primary">{consentNotice}</p> : null}
           <div className="flex flex-wrap gap-2">
             <Button
@@ -474,7 +474,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
         {canManage ? (
           <form className="space-y-2" onSubmit={onSendManual}>
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('manualSendTitle')}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground">{t('manualSendTitle')}</h4>
           <p className="text-xs text-muted-foreground">{t('manualSendHint')}</p>
           <div className="space-y-1">
             <Label htmlFor="wa-send-notice">{t('noticeTypeLabel')}</Label>
@@ -505,7 +505,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               }}
             />
           </div>
-          {sendManual.isError ? <ErrorText message={errorMessage(sendManual.error)} /> : null}
+          {sendManual.isError ? <ErrorText>{errorMessage(sendManual.error)}</ErrorText> : null}
           {sendResult ? (
             <p className="text-xs text-primary">
               {sendResult.deduplicated
@@ -522,7 +522,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
 
       {d && d.recentSends.length > 0 ? (
         <div className="space-y-2 border-t border-border pt-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('recentSendsTitle')}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground">{t('recentSendsTitle')}</h4>
           <ul className="divide-y divide-border rounded-lg border border-border">
             {d.recentSends.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">

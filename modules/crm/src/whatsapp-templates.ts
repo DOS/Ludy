@@ -824,7 +824,8 @@ export const whatsappTemplateSend = defineCommand({
         // Payment receipts require verified recorded payment in Accounting; never fabricate a receipt from an unpaid order.
         let settlement: SalesOrderSettlement | null = null;
         try {
-          settlement = await ctx.query<SalesOrderSettlement>('finance.sales_order.settlement', { orderIds: [orderId] });
+          const res = await ctx.query<SalesOrderSettlement>('finance.sales_order.settlement', { orderIds: [orderId] });
+          settlement = res.status === 'ok' ? res.value : null;
         } catch {
           settlement = null;
         }

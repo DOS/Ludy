@@ -695,7 +695,7 @@ export const zOrderZnsSendView = z.strictObject({
   id: z.string(),
   noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
   lead: z.enum(['auto', 'one_off']),
-  status: z.enum(['queued', 'sent', 'simulated', 'failed', 'unknown']),
+  status: z.enum(['queued', 'sent', 'failed', 'unknown']),
   costVnd: z.string(),
   monthKey: z.string(),
   errorCode: z.string().nullable(),

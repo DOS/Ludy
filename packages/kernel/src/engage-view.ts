@@ -5,6 +5,7 @@
 import { sql, type Transaction } from 'kysely';
 import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
+import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
@@ -54,7 +55,7 @@ export async function engageAboutOf(
   orgId: string,
   command: string,
   payload: unknown,
-  query?: <T>(name: string, input: unknown) => Promise<T>,
+  query?: QueryContext['query'],
 ): Promise<About> {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [];
   const p = payload as Record<string, unknown>;
@@ -503,7 +504,7 @@ async function whatsappTemplateSendAbout(
   trx: Transaction<Database>,
   orgId: string,
   p: Record<string, unknown>,
-  query?: <T>(name: string, input: unknown) => Promise<T>,
+  query?: QueryContext['query'],
 ): Promise<About> {
   const bookingId = idOf(p.bookingId);
   const orderId = idOf(p.orderId);
@@ -588,7 +589,7 @@ async function whatsappTemplateSendAbout(
           const settlement = await query<{
             items: ReadonlyArray<{ orderId: string; state: string; issuedTotal: string; openAmount: string; estimated?: boolean }>;
           }>('finance.sales_order.settlement', { orderIds: [orderId] });
-          const item = settlement.items.find((i) => i.orderId.toLowerCase() === orderId);
+          const item = settlement.status === 'ok' ? settlement.value.items.find((i) => i.orderId.toLowerCase() === orderId) : undefined;
           if (item && (item.state === 'paid' || item.state === 'partly_paid') && !item.estimated) {
             const paid = money(item.issuedTotal).minus(money(item.openAmount));
             if (paid.greaterThan(0)) {

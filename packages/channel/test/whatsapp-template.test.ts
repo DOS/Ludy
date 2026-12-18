@@ -24,7 +24,7 @@ describe('WhatsAppConversations.sendTemplate (#9795)', () => {
     let capturedBody: Record<string, unknown> | null = null;
     const adapter = new WhatsAppConversations(
       new Graph('test-app-secret', 'v24.0', async (input, init) => {
-        capturedUrl = typeof input === 'string' ? input : input.toString();
+        capturedUrl = String(input);
         const headers = new Headers(init?.headers);
         capturedAuth = headers.get('authorization') ?? '';
         capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
