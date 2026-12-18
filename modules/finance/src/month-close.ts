@@ -26,6 +26,7 @@ import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { type SharedPeriodReads, type SharedPortalCheck } from './period-shared.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { reversedSource } from './source-entry.ts';
 
@@ -289,20 +290,58 @@ async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBoun
   return Number(rows[0]?.n ?? 0);
 }
 
-export async function financeMonthClose(ctx: QueryContext, input: FinanceMonthCloseInput): Promise<MonthClose> {
-  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const b = monthBounds(input.month);
-  const kind = await filingPeriod(ctx);
-  const today = await databaseToday(ctx.trx);
+function unmatchedInvoicesFromShared(
+  shared: SharedPortalCheck,
+  month: string,
+): { count: number; period: string; direction?: 'sale' } | null {
+  const read: Array<{ direction: 'purchase' | 'sale'; period: string; unmatched: number }> = [];
+  if (shared.purchase) {
+    read.push({
+      direction: 'purchase',
+      period: shared.purchase.period,
+      unmatched: shared.purchase.missing + shared.purchase.amountMismatch,
+    });
+  }
+  if (shared.sale) {
+    read.push({
+      direction: 'sale',
+      period: shared.sale.period,
+      unmatched: shared.sale.missing + shared.sale.amountMismatch,
+    });
+  }
+  if (read.length === 0) return null;
+  const purchases = read.find((r) => r.direction === 'purchase');
+  const sales = read.find((r) => r.direction === 'sale');
+  const count = read.reduce((n, r) => n + r.unmatched, 0);
+  if ((purchases?.unmatched ?? 0) === 0 && (sales?.unmatched ?? 0) > 0 && sales) {
+    return { count, period: sales.period, direction: 'sale' };
+  }
+  return { count, period: (purchases ?? sales)?.period ?? month };
+}
+
+export async function financeMonthClose(
+  ctx: QueryContext,
+  input: FinanceMonthCloseInput,
+  shared?: SharedPeriodReads,
+): Promise<MonthClose> {
+  const entity = shared?.entity ?? (await resolveLegalEntity(ctx, input.legalEntityId));
+  const b = shared?.bounds ?? monthBounds(input.month);
+  const kind = shared !== undefined ? shared.filingPeriod : await filingPeriod(ctx);
+  const today = shared?.today ?? (await databaseToday(ctx.trx));
   const markPeriod = vatMarkPeriod(b.month, kind);
   return buildMonthClose(entity, b, {
     proposals: await pendingProposals(ctx, entity, b),
-    invoices: await unmatchedInvoices(ctx, entity, b.month, kind),
-    bank: await unbookedBankLines(ctx, entity, b),
-    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(await bankBalanceChecks(ctx, entity, b.month, { diagnose: false })),
+    invoices: shared ? unmatchedInvoicesFromShared(shared.portalCheck, b.month) : await unmatchedInvoices(ctx, entity, b.month, kind),
+    bank: shared !== undefined ? shared.unbookedBankLines : await unbookedBankLines(ctx, entity, b),
+    bankBalanceMismatch: summarizeMonthBankBalanceMismatches(
+      shared !== undefined ? shared.bankChecks : await bankBalanceChecks(ctx, entity, b.month, { diagnose: false }),
+    ),
     // Only the days that have happened: a balance that is negative today is not also negative on the days still to come.
-    cash: negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
-    advances: await openStaffAdvances(ctx, entity, b),
+    cash:
+      shared !== undefined
+        ? shared.negativeCashDays
+        : negativeCashDays(await dailyCashNets(ctx, entity, { upTo: b.last < today ? b.last : today }), b.from, b.last < today ? b.last : today).length,
+    advances: shared !== undefined ? shared.openStaffAdvances : await openStaffAdvances(ctx, entity, b),
     marketplace: await openMarketplace(ctx, entity, b),
     stock: await stockCloseOpen(ctx, entity, b, today),
     vat: markPeriod === null ? null : { period: markPeriod, open: await vatMarkOpen(ctx, entity, markPeriod) },

@@ -3,9 +3,10 @@
 // Signing is already complete before this card appears; signers can scan/copy bank details or optionally notify sender.
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { isSafeHttpsUrl } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -89,8 +90,13 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
     setNoticeNote(initialDeposit.signerNoticeNote ?? '');
   }, [initialDeposit]);
 
+  const pc = deposit.paymentCollection ?? null;
+  const pcPaid = pc?.status === 'paid';
+  const pcHasDynamicQr = Boolean(pc && pc.status === 'pending' && pc.qrData);
+  const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+
   useEffect(() => {
-    if (!deposit.hasQrPng || !token) {
+    if (!deposit.hasQrPng || !token || pcPaid || pcHasDynamicQr) {
       setQrUrl(null);
       return;
     }
@@ -110,9 +116,10 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [token, deposit.hasQrPng]);
+  }, [token, deposit.hasQrPng, pcPaid, pcHasDynamicQr]);
 
-  const emvcoQr = !qrUrl && deposit.emvcoPayload ? safeQrSvgPath(deposit.emvcoPayload, SIGN_QR_QUIET_ZONE) : null;
+  const effectiveQrPayload = pcPaid ? null : (pcHasDynamicQr ? pc?.qrData ?? null : deposit.emvcoPayload);
+  const emvcoQr = !pcPaid && (pcHasDynamicQr || !qrUrl) && effectiveQrPayload ? safeQrSvgPath(effectiveQrPayload, SIGN_QR_QUIET_ZONE) : null;
 
   const handleCopy = async (text: string, fieldLabel: string) => {
     const ok = await copyTextToClipboard(text);
@@ -176,44 +183,55 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
       <CardHeader className="space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">{t('title')}</CardTitle>
-          <Badge variant="secondary">{t('optionalBadge')}</Badge>
+          <Badge variant={pcPaid ? 'default' : 'secondary'} data-testid="sign-ceremony-deposit-status-badge">
+            {pcPaid ? t('collectionPaidBadge') : t('optionalBadge')}
+          </Badge>
         </div>
         <CardDescription>{t('subtitle')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {qrUrl ? (
-          <div className="flex flex-col items-center gap-2">
-            <div className="w-fit rounded-xl border border-border bg-image-surface p-3">
-              <img
-                src={qrUrl}
-                alt={t('qrImageAlt')}
-                className="h-56 w-56 object-contain"
-                data-testid="sign-ceremony-deposit-qr-img"
-              />
-            </div>
-            <p className="text-center text-xs text-muted-foreground">{t('scanHint')}</p>
-          </div>
-        ) : emvcoQr && emvcoQr.ok ? (
-          <div className="flex flex-col items-center gap-2">
-            <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
-              <svg
-                viewBox={emvcoQr.viewBox}
-                className="h-56 w-56"
-                role="img"
-                aria-label={t('qrImageAlt')}
-                shapeRendering="crispEdges"
-                data-testid="sign-ceremony-deposit-qr-svg"
-              >
-                <path d={emvcoQr.d} fill="currentColor" />
-              </svg>
-            </div>
-            <p className="text-center text-xs text-muted-foreground">{t('scanHint')}</p>
-          </div>
-        ) : (
-          <Alert data-testid="sign-ceremony-deposit-manual-notice">
-            <AlertDescription className="text-xs">{t('manualTransferHint')}</AlertDescription>
+        {pcPaid ? (
+          <Alert data-testid="sign-ceremony-deposit-collection-paid">
+            <AlertDescription className="text-xs font-medium text-foreground">
+              {t('collectionPaidBanner')}
+            </AlertDescription>
           </Alert>
-        )}
+        ) : null}
+        {!pcPaid ? (
+          qrUrl && !pcHasDynamicQr ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="w-fit rounded-xl border border-border bg-image-surface p-3">
+                <img
+                  src={qrUrl}
+                  alt={t('qrImageAlt')}
+                  className="h-56 w-56 object-contain"
+                  data-testid="sign-ceremony-deposit-qr-img"
+                />
+              </div>
+              <p className="text-center text-xs text-muted-foreground">{t('scanHint')}</p>
+            </div>
+          ) : emvcoQr && emvcoQr.ok ? (
+            <div className="flex flex-col items-center gap-2">
+              <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                <svg
+                  viewBox={emvcoQr.viewBox}
+                  className="h-56 w-56"
+                  role="img"
+                  aria-label={t('qrImageAlt')}
+                  shapeRendering="crispEdges"
+                  data-testid="sign-ceremony-deposit-qr-svg"
+                >
+                  <path d={emvcoQr.d} fill="currentColor" />
+                </svg>
+              </div>
+              <p className="text-center text-xs text-muted-foreground">{t('scanHint')}</p>
+            </div>
+          ) : (
+            <Alert data-testid="sign-ceremony-deposit-manual-notice">
+              <AlertDescription className="text-xs">{t('manualTransferHint')}</AlertDescription>
+            </Alert>
+          )
+        ) : null}
 
         <dl className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-sm">
           <div className="flex items-center justify-between gap-2">
@@ -278,6 +296,26 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
               </Button>
             </dd>
           </div>
+          {pc?.virtualAccountNumber ? (
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-xs text-muted-foreground">{t('virtualAccountLabel')}</dt>
+              <dd className="flex items-center gap-1.5">
+                <span className="font-mono font-semibold text-foreground" data-testid="sign-ceremony-deposit-va">
+                  {pc.virtualAccountNumber}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 px-2 text-xs md:min-h-8 motion-reduce:transition-none"
+                  aria-label={t('copyFieldAria', { field: t('virtualAccountLabel') })}
+                  onClick={() => void handleCopy(pc.virtualAccountNumber as string, t('virtualAccountLabel'))}
+                >
+                  {t('copyButton')}
+                </Button>
+              </dd>
+            </div>
+          ) : null}
           {deposit.dueDays !== null ? (
             <div className="flex items-center justify-between gap-2">
               <dt className="text-xs text-muted-foreground">{t('dueDaysLabel')}</dt>
@@ -292,6 +330,20 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
           ) : null}
         </dl>
 
+        {pcPayUrl ? (
+          <div>
+            <a
+              href={pcPayUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${buttonVariants({ size: 'sm' })} w-full min-h-11 motion-reduce:transition-none`}
+              data-testid="sign-ceremony-deposit-pay-online"
+            >
+              {t('payOnlineButton')}
+            </a>
+          </div>
+        ) : null}
+
         {deposit.signerNoticeAt ? (
           <Alert data-testid="sign-ceremony-deposit-noticed">
             <AlertDescription className="space-y-1 text-xs">
@@ -304,7 +356,7 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
               ) : null}
             </AlertDescription>
           </Alert>
-        ) : (
+        ) : !pcPaid ? (
           <form onSubmit={(e) => void handleNoticeSubmit(e)} className="space-y-3 border-t border-border pt-3" data-testid="sign-ceremony-deposit-notice-form">
             <div className="space-y-1">
               <Label htmlFor={`${idPrefix}-note`} className="text-xs">
@@ -371,7 +423,7 @@ export function SignCeremonyDepositCard({ token, deposit: initialDeposit }: Sign
               {t('submitNoticeButton')}
             </Button>
           </form>
-        )}
+        ) : null}
         <div role="status" aria-live="polite" className="sr-only" data-testid="sign-ceremony-deposit-copy-status">
           {copyStatus}
         </div>

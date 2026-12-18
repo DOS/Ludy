@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Extensible 3-pill Owner/HR Operations Command Center shell ('pulse' S36-1, 'payroll-close'
+// S36-2, 'recruiting' S36-3), strictly gated to owner/admin (issues #9663, #9664, #9665).
+
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ScrollView, View } from 'react-native';
+import type { MessageKey } from '../../i18n.ts';
+import { t } from '../../runtime.ts';
+import { Banner, Body, ChoiceChip, SectionHeading } from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import type { Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
+import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
+import { HrRecruitingSection } from './HrRecruitingSection.tsx';
+import { canOpenHrOpsSubTab, type HrOpsPill } from './ops-pulse-model.ts';
+import { purgePayrollCloseQueries } from './payroll-close-model.ts';
+
+export interface HrOpsSectionRenderProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  canOpenTeam: boolean;
+  isActive: boolean;
+  isReadOnly: boolean;
+  headerContent: ReactNode;
+  onNavigateHrTab?: (tab: 'team') => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+}
+
+export type HrOpsSectionMap = Partial<
+  Record<HrOpsPill, (props: HrOpsSectionRenderProps) => ReactNode>
+>;
+
+export const HR_OPS_PILL_META: ReadonlyArray<{ id: HrOpsPill; labelKey: MessageKey }> = [
+  { id: 'pulse', labelKey: 'hr.ops.pills.pulse' },
+  { id: 'payroll-close', labelKey: 'hr.ops.pills.payrollClose' },
+  { id: 'recruiting', labelKey: 'hr.ops.pills.recruiting' },
+];
+
+const DEFAULT_OPS_SECTIONS: HrOpsSectionMap = {
+  pulse: (sectionProps) => <HrOpsPulseSection {...sectionProps} />,
+  'payroll-close': (sectionProps) => (
+    <HrPayrollCloseSection
+      serverUrl={sectionProps.serverUrl}
+      orgSlug={sectionProps.orgSlug}
+      userId={sectionProps.userId}
+      role={sectionProps.role}
+      locale={sectionProps.locale}
+      isActiveTab={sectionProps.isActive}
+      isReadOnly={sectionProps.isReadOnly}
+      headerContent={sectionProps.headerContent}
+      onScopeRevoked={sectionProps.onScopeRevoked}
+    />
+  ),
+  recruiting: (sectionProps) => <HrRecruitingSection {...sectionProps} />,
+};
+
+export interface HrOpsCommandViewProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  canOpenTeam: boolean;
+  isActiveTab: boolean;
+  isReadOnly: boolean;
+  headerContent?: ReactNode;
+  initialPill?: HrOpsPill;
+  sections?: HrOpsSectionMap;
+  onNavigateHrTab?: (tab: 'team') => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+}
+
+export function HrOpsCommandView(props: HrOpsCommandViewProps) {
+  const {
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    canOpenTeam,
+    isActiveTab,
+    isReadOnly,
+    headerContent,
+    initialPill = 'pulse',
+    sections,
+    onNavigateHrTab,
+    onScopeRevoked,
+  } = props;
+  const palette = usePalette();
+  const qc = useQueryClient();
+
+  const canAccessOps = canOpenHrOpsSubTab(role);
+
+  const mergedSections = useMemo<HrOpsSectionMap>(
+    () => ({ ...DEFAULT_OPS_SECTIONS, ...sections }),
+    [sections],
+  );
+
+  const availablePills = useMemo(
+    () => HR_OPS_PILL_META.filter((pill) => mergedSections[pill.id] !== undefined),
+    [mergedSections],
+  );
+
+  const resolvedInitialPill: HrOpsPill =
+    mergedSections[initialPill] !== undefined ? initialPill : (availablePills[0]?.id ?? 'pulse');
+
+  const [selectedPill, setSelectedPill] = useState<HrOpsPill>(resolvedInitialPill);
+
+  useEffect(() => {
+    setSelectedPill(resolvedInitialPill);
+  }, [serverUrl, orgSlug, userId, resolvedInitialPill]);
+
+  const activePill: HrOpsPill =
+    mergedSections[selectedPill] !== undefined ? selectedPill : (availablePills[0]?.id ?? 'pulse');
+
+  if (!canAccessOps) {
+    return (
+      <ScrollView
+        style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {headerContent}
+        <Banner tone="warn">
+          <Body tone="warning">{t('hr.ops.error.forbidden')}</Body>
+        </Banner>
+      </ScrollView>
+    );
+  }
+
+  function handleSelectPill(next: HrOpsPill) {
+    if (activePill === 'payroll-close' && next !== 'payroll-close') {
+      purgePayrollCloseQueries(qc);
+    }
+    setSelectedPill(next);
+  }
+
+  const opsHeaderContent = (
+    <View style={{ gap: 10 }}>
+      {headerContent}
+
+      <View style={{ gap: 4 }}>
+        <SectionHeading>{t('hr.ops.title')}</SectionHeading>
+        <Body tone="muted">{t('hr.ops.subtitle')}</Body>
+      </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="tablist"
+        accessibilityLabel={t('hr.ops.pills.tablistA11y')}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={styles.actionsRow}
+      >
+        {availablePills.map((pill) => (
+          <ChoiceChip
+            key={pill.id}
+            accessibilityRole="tab"
+            label={t(pill.labelKey)}
+            selected={activePill === pill.id}
+            onPress={() => handleSelectPill(pill.id)}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
+
+  const renderSection = mergedSections[activePill] ?? DEFAULT_OPS_SECTIONS.pulse;
+  if (!renderSection) return null;
+
+  return renderSection({
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    canOpenTeam,
+    isActive:
+      activePill === 'payroll-close'
+        ? isActiveTab && activePill === 'payroll-close'
+        : isActiveTab,
+    isReadOnly,
+    headerContent: opsHeaderContent,
+    onNavigateHrTab,
+    onScopeRevoked,
+  });
+}

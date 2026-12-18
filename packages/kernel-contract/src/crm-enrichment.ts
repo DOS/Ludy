@@ -406,3 +406,506 @@ export const zCrmHygieneBatchOutput = z.strictObject({
   items: z.array(zCrmHygieneBatchItem),
 });
 export type CrmHygieneBatchOutput = z.infer<typeof zCrmHygieneBatchOutput>;
+
+// -------------------------------------------------------------------------------------------------------------
+// BYO external enrichment connectors & MCP external proposal hook (#9548):
+// - 100% AGPL OSS vendor-neutral presets (generic HTTPS JSON, Hunter, Apollo, Vietnam business registry OpenAPI).
+// - Zero hardcoded vendor keys or private/DOS URLs; org secrets sealed via CredentialBroker and never returned plaintext.
+// - Outbound lookups and MCP staging land strictly in ludy_crm.enrichment_external_proposal for explicit human review.
+// -------------------------------------------------------------------------------------------------------------
+
+export const ENRICHMENT_CONNECTOR_PRESETS = [
+  'generic_https_json',
+  'hunter',
+  'apollo',
+  'vn_registry_openapi',
+] as const;
+export type EnrichmentConnectorPreset = (typeof ENRICHMENT_CONNECTOR_PRESETS)[number];
+
+export const ENRICHMENT_CONNECTOR_AUTH_MODES = ['bearer', 'header', 'none'] as const;
+export type EnrichmentConnectorAuthMode = (typeof ENRICHMENT_CONNECTOR_AUTH_MODES)[number];
+
+export const ENRICHMENT_CONNECTOR_TEST_STATUSES = [
+  'untested',
+  'ok',
+  'auth_error',
+  'http_error',
+  'timeout',
+  'blocked',
+  'invalid_response',
+  'network_error',
+  'rate_limited',
+] as const;
+export type EnrichmentConnectorTestStatus = (typeof ENRICHMENT_CONNECTOR_TEST_STATUSES)[number];
+
+export const ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES = ['byo_connector', 'mcp_external'] as const;
+export type EnrichmentExternalProposalSource = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES)[number];
+
+export const ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS = [
+  'name',
+  'email',
+  'phone',
+  'company',
+  'job_title',
+  'tax_code',
+  'address',
+  'website',
+  'description',
+  'logo_url',
+] as const;
+export type EnrichmentExternalProposalField = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS)[number];
+
+export const ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES = ['pending', 'applied', 'dismissed'] as const;
+export type EnrichmentExternalProposalStatus = (typeof ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES)[number];
+
+export const ENRICHMENT_CONNECTORS_ORG_MAX = 20;
+export const ENRICHMENT_CONNECTOR_NAME_MAX = 80;
+export const ENRICHMENT_CONNECTOR_URL_MAX = 512;
+export const ENRICHMENT_CONNECTOR_KEY_MAX = 1024;
+export const ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX = 1000;
+export const ENRICHMENT_EXTERNAL_PROPOSAL_STAGE_MAX = 10;
+
+export const ENRICHMENT_CONNECTOR_BINDING_PROVIDER = 'crm.enrichment_connector';
+export const ENRICHMENT_CONNECTOR_AUTH_HEADER_RE = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
+export const ENRICHMENT_CONNECTOR_FORBIDDEN_HEADER_NAMES = new Set([
+  'host',
+  'content-length',
+  'connection',
+  'transfer-encoding',
+  'cookie',
+  'set-cookie',
+]);
+
+export interface EnrichmentConnectorPresetTemplate {
+  readonly preset: EnrichmentConnectorPreset;
+  readonly defaultEndpointUrl: string;
+  readonly defaultAuthMode: EnrichmentConnectorAuthMode;
+  readonly defaultAuthHeaderName: string | null;
+}
+
+export const ENRICHMENT_CONNECTOR_PRESET_TEMPLATES: Readonly<Record<EnrichmentConnectorPreset, EnrichmentConnectorPresetTemplate>> = {
+  generic_https_json: {
+    preset: 'generic_https_json',
+    defaultEndpointUrl: '',
+    defaultAuthMode: 'bearer',
+    defaultAuthHeaderName: null,
+  },
+  hunter: {
+    preset: 'hunter',
+    defaultEndpointUrl: 'https://api.hunter.io/v2/people/find',
+    defaultAuthMode: 'header',
+    defaultAuthHeaderName: 'X-API-KEY',
+  },
+  apollo: {
+    preset: 'apollo',
+    defaultEndpointUrl: 'https://api.apollo.io/api/v1/people/match',
+    defaultAuthMode: 'header',
+    defaultAuthHeaderName: 'X-Api-Key',
+  },
+  vn_registry_openapi: {
+    preset: 'vn_registry_openapi',
+    defaultEndpointUrl: '',
+    defaultAuthMode: 'none',
+    defaultAuthHeaderName: null,
+  },
+};
+
+const zConnectorEndpointUrl = z
+  .string()
+  .trim()
+  .min(8)
+  .max(ENRICHMENT_CONNECTOR_URL_MAX)
+  .refine((u) => /^https:\/\/[^\s]+$/i.test(u), {
+    message: 'Endpoint must use public HTTPS without whitespace',
+  });
+
+const zConnectorAuthHeaderName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((h) => ENRICHMENT_CONNECTOR_AUTH_HEADER_RE.test(h), {
+    message: 'Invalid HTTP header name',
+  })
+  .refine((h) => !ENRICHMENT_CONNECTOR_FORBIDDEN_HEADER_NAMES.has(h.toLowerCase()), {
+    message: 'Protected HTTP header name is not allowed',
+  });
+
+export const zEnrichmentConnectorSummary = z.strictObject({
+  id: zId,
+  preset: z.enum(ENRICHMENT_CONNECTOR_PRESETS),
+  name: z.string().min(1).max(ENRICHMENT_CONNECTOR_NAME_MAX),
+  endpointUrl: z.string().max(ENRICHMENT_CONNECTOR_URL_MAX),
+  authMode: z.enum(ENRICHMENT_CONNECTOR_AUTH_MODES),
+  authHeaderName: z.string().max(64).nullable(),
+  maskedKeySuffix: z.string().max(12).nullable(),
+  hasSecret: z.boolean(),
+  enabled: z.boolean(),
+  lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
+  lastTestStatus: z.enum(ENRICHMENT_CONNECTOR_TEST_STATUSES),
+  lastErrorCode: z.string().max(64).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type EnrichmentConnectorSummary = z.infer<typeof zEnrichmentConnectorSummary>;
+
+export const zCrmEnrichmentConnectorListOutput = z.strictObject({
+  sealingAvailable: z.boolean(),
+  items: z.array(zEnrichmentConnectorSummary),
+});
+export type CrmEnrichmentConnectorListOutput = z.infer<typeof zCrmEnrichmentConnectorListOutput>;
+
+export const zCrmEnrichmentConnectorUpsertInput = z
+  .strictObject({
+    id: zId.optional(),
+    preset: z.enum(ENRICHMENT_CONNECTOR_PRESETS),
+    name: z.string().trim().min(1).max(ENRICHMENT_CONNECTOR_NAME_MAX),
+    endpointUrl: zConnectorEndpointUrl,
+    authMode: z.enum(ENRICHMENT_CONNECTOR_AUTH_MODES),
+    authHeaderName: zConnectorAuthHeaderName.nullable().optional(),
+    apiKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ENRICHMENT_CONNECTOR_KEY_MAX)
+      .refine((k) => !/[\p{Cc}]/u.test(k), {
+        message: 'API key must not contain control characters',
+      })
+      .optional(),
+    enabled: z.boolean().default(true),
+  })
+  .superRefine((val, ctx) => {
+    if (val.authMode === 'header' && (!val.authHeaderName || val.authHeaderName.trim() === '')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['authHeaderName'],
+        message: 'Header name is required when authMode is header',
+      });
+    }
+    if (val.authMode !== 'header' && val.authHeaderName !== undefined && val.authHeaderName !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['authHeaderName'],
+        message: 'Header name is only used when authMode is header',
+      });
+    }
+    if (!val.id && val.authMode !== 'none' && (!val.apiKey || val.apiKey.trim() === '')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['apiKey'],
+        message: 'API key is required for bearer/header authentication',
+      });
+    }
+  });
+export type CrmEnrichmentConnectorUpsertInput = z.infer<typeof zCrmEnrichmentConnectorUpsertInput>;
+
+export const zCrmEnrichmentConnectorUpsertCommand = z.strictObject({
+  id: zId,
+  preset: z.enum(ENRICHMENT_CONNECTOR_PRESETS),
+  name: z.string().trim().min(1).max(ENRICHMENT_CONNECTOR_NAME_MAX),
+  endpointUrl: zConnectorEndpointUrl,
+  authMode: z.enum(ENRICHMENT_CONNECTOR_AUTH_MODES),
+  authHeaderName: zConnectorAuthHeaderName.nullable().optional(),
+  enabled: z.boolean().default(true),
+  sealedCredential: z
+    .strictObject({
+      keyId: z.string().trim().min(1).max(64),
+      envelope: z.string().trim().min(1).max(16_384),
+      maskedKeySuffix: z.string().trim().min(1).max(12),
+    })
+    .optional(),
+});
+export type CrmEnrichmentConnectorUpsertCommand = z.infer<typeof zCrmEnrichmentConnectorUpsertCommand>;
+
+export const zCrmEnrichmentConnectorRef = z.strictObject({
+  connectorId: zId,
+});
+export type CrmEnrichmentConnectorRef = z.infer<typeof zCrmEnrichmentConnectorRef>;
+
+export const zCrmEnrichmentConnectorRemoveOutput = z.strictObject({
+  connectorId: zId,
+  removed: z.boolean(),
+});
+export type CrmEnrichmentConnectorRemoveOutput = z.infer<typeof zCrmEnrichmentConnectorRemoveOutput>;
+
+export const zCrmEnrichmentConnectorRecordTestCommand = z.strictObject({
+  connectorId: zId,
+  status: z.enum(ENRICHMENT_CONNECTOR_TEST_STATUSES),
+  errorCode: z.string().trim().min(1).max(64).nullable(),
+  expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type CrmEnrichmentConnectorRecordTestCommand = z.infer<typeof zCrmEnrichmentConnectorRecordTestCommand>;
+
+export const zCrmEnrichmentConnectorTestOutput = z.strictObject({
+  connectorId: zId,
+  status: z.enum(ENRICHMENT_CONNECTOR_TEST_STATUSES),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+  errorCode: z.string().max(64).nullable(),
+  testedAt: z.iso.datetime({ offset: true }),
+  candidateCount: z.number().int().min(0),
+});
+export type CrmEnrichmentConnectorTestOutput = z.infer<typeof zCrmEnrichmentConnectorTestOutput>;
+
+export const zCrmEnrichmentConnectorLookupInput = z.strictObject({
+  connectorId: zId,
+  partyId: zId,
+  stageProposals: z.boolean().default(true),
+});
+export type CrmEnrichmentConnectorLookupInput = z.infer<typeof zCrmEnrichmentConnectorLookupInput>;
+
+export const zEnrichmentExternalCandidatePreview = z.strictObject({
+  field: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS),
+  value: z.string().min(1).max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX),
+});
+export type EnrichmentExternalCandidatePreview = z.infer<typeof zEnrichmentExternalCandidatePreview>;
+
+export const zEnrichmentExternalProposalView = z.strictObject({
+  id: zId,
+  partyId: zId,
+  partyKind: zPartyKind,
+  partyName: z.string().max(300),
+  partyVersion: z.number().int().min(1),
+  connectorId: zId.nullable(),
+  source: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_SOURCES),
+  sourceLabel: z.string().max(ENRICHMENT_SOURCE_LABEL_MAX),
+  field: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS),
+  currentValue: z.string().max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX).nullable(),
+  currentLabel: z.string().max(300).nullable().optional(),
+  proposedValue: z.string().min(1).max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX),
+  proposedLabel: z.string().max(300).nullable().optional(),
+  isHumanVerified: z.boolean(),
+  tainted: z.boolean(),
+  actorOrigin: z.enum(['user', 'mcp']),
+  status: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES),
+  createdBy: zId,
+  decidedBy: zId.nullable(),
+  decidedAt: z.iso.datetime({ offset: true }).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type EnrichmentExternalProposalView = z.infer<typeof zEnrichmentExternalProposalView>;
+
+export const zCrmEnrichmentConnectorLookupOutput = z.strictObject({
+  connectorId: zId,
+  partyId: zId,
+  status: z.enum(ENRICHMENT_CONNECTOR_TEST_STATUSES),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+  errorCode: z.string().max(64).nullable(),
+  candidates: z.array(zEnrichmentExternalCandidatePreview),
+  stagedCount: z.number().int().min(0),
+  deduplicatedCount: z.number().int().min(0),
+  stagedProposals: z.array(zEnrichmentExternalProposalView),
+});
+export type CrmEnrichmentConnectorLookupOutput = z.infer<typeof zCrmEnrichmentConnectorLookupOutput>;
+
+export const zCrmEnrichmentExternalProposalListInput = z.strictObject({
+  status: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_STATUSES).default('pending'),
+  partyId: zId.optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type CrmEnrichmentExternalProposalListInput = z.infer<typeof zCrmEnrichmentExternalProposalListInput>;
+
+export const zCrmEnrichmentExternalProposalListOutput = z.strictObject({
+  items: z.array(zEnrichmentExternalProposalView),
+});
+export type CrmEnrichmentExternalProposalListOutput = z.infer<typeof zCrmEnrichmentExternalProposalListOutput>;
+
+export const zCrmEnrichmentExternalProposalStageItem = z.strictObject({
+  field: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS),
+  proposedValue: z.string().trim().min(1).max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX),
+});
+export type CrmEnrichmentExternalProposalStageItem = z.infer<typeof zCrmEnrichmentExternalProposalStageItem>;
+
+export const zCrmEnrichmentExternalProposalStageInput = z.strictObject({
+  partyId: zId,
+  connectorId: zId.nullable().optional(),
+  sourceLabel: z.string().trim().min(1).max(ENRICHMENT_SOURCE_LABEL_MAX),
+  candidates: z.array(zCrmEnrichmentExternalProposalStageItem).min(1).max(ENRICHMENT_EXTERNAL_PROPOSAL_STAGE_MAX),
+});
+export type CrmEnrichmentExternalProposalStageInput = z.infer<typeof zCrmEnrichmentExternalProposalStageInput>;
+
+export const zCrmEnrichmentExternalProposalStageOutput = z.strictObject({
+  stagedCount: z.number().int().min(0),
+  deduplicatedCount: z.number().int().min(0),
+  items: z.array(zEnrichmentExternalProposalView),
+});
+export type CrmEnrichmentExternalProposalStageOutput = z.infer<typeof zCrmEnrichmentExternalProposalStageOutput>;
+
+export const zCrmEnrichmentExternalProposalDecideInput = z
+  .strictObject({
+    proposalId: zId,
+    decision: z.enum(['apply', 'dismiss']),
+    expectedPartyVersion: z.number().int().min(1).optional(),
+    confirmOverwriteVerified: z.boolean().optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.decision === 'apply' && val.expectedPartyVersion === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedPartyVersion'],
+        message: 'expectedPartyVersion is required when decision is apply',
+      });
+    }
+  });
+export type CrmEnrichmentExternalProposalDecideInput = z.infer<typeof zCrmEnrichmentExternalProposalDecideInput>;
+
+export const zCrmEnrichmentExternalProposalDecideCommand = z
+  .strictObject({
+    proposalId: zId,
+    decision: z.enum(['apply', 'dismiss']),
+    expectedPartyVersion: z.number().int().min(1).optional(),
+    confirmOverwriteVerified: z.boolean().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.decision === 'apply' && val.expectedPartyVersion === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expectedPartyVersion'],
+        message: 'expectedPartyVersion is required when decision is apply',
+      });
+    }
+  });
+export type CrmEnrichmentExternalProposalDecideCommand = z.infer<typeof zCrmEnrichmentExternalProposalDecideCommand>;
+
+export const zCrmEnrichmentExternalProposalDecideOutput = z.strictObject({
+  proposalId: zId,
+  status: z.enum(['applied', 'dismissed']),
+  partyId: zId,
+  partyVersion: z.number().int().min(1),
+  appliedToParty: z.boolean(),
+});
+export type CrmEnrichmentExternalProposalDecideOutput = z.infer<typeof zCrmEnrichmentExternalProposalDecideOutput>;
+
+export const zMcpEnrichmentProposeExternal = z.strictObject({
+  partyId: zId,
+  field: z.enum(ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS),
+  proposedValue: z.string().trim().min(1).max(ENRICHMENT_EXTERNAL_PROPOSAL_VALUE_MAX),
+  sourceLabel: z.string().trim().min(1).max(ENRICHMENT_SOURCE_LABEL_MAX).default('External AI Directory'),
+});
+export type McpEnrichmentProposeExternal = z.infer<typeof zMcpEnrichmentProposeExternal>;
+
+// -------------------------------------------------------------------------------------------------------------
+// Batch 1-click and scheduled B2B company enrichment (#9546).
+// -------------------------------------------------------------------------------------------------------------
+
+export const ENRICHMENT_BATCH_MAX_COMPANIES = 100;
+export const ENRICHMENT_BATCH_LIST_LIMIT = 20;
+export const ENRICHMENT_BATCH_LOGO_DATA_URI_RE =
+  /^data:image\/(?:png|jpeg|webp|x-icon);base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+export const ENRICHMENT_BATCH_CADENCES = ['off', 'weekly', 'biweekly'] as const;
+export type EnrichmentBatchCadence = (typeof ENRICHMENT_BATCH_CADENCES)[number];
+
+export const ENRICHMENT_BATCH_TRIGGERS = ['manual', 'scheduled'] as const;
+export type EnrichmentBatchTrigger = (typeof ENRICHMENT_BATCH_TRIGGERS)[number];
+
+export const ENRICHMENT_BATCH_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'] as const;
+export type EnrichmentBatchStatus = (typeof ENRICHMENT_BATCH_STATUSES)[number];
+
+export const ENRICHMENT_BATCH_STOP_REASONS = ['rate_limit', 'unavailable', 'disabled'] as const;
+export type EnrichmentBatchStopReason = (typeof ENRICHMENT_BATCH_STOP_REASONS)[number];
+
+export const zEnrichmentBatchScheduleOutput = z.strictObject({
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+  nextRunAt: z.iso.datetime({ offset: true }).nullable(),
+  lastRunAt: z.iso.datetime({ offset: true }).nullable(),
+  lastRunId: zId.nullable(),
+  updatedAt: z.iso.datetime({ offset: true }).nullable(),
+  canEdit: z.boolean(),
+});
+export type EnrichmentBatchScheduleOutput = z.infer<typeof zEnrichmentBatchScheduleOutput>;
+
+export const zEnrichmentBatchScheduleSetInput = z.strictObject({
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+});
+export type EnrichmentBatchScheduleSetInput = z.infer<typeof zEnrichmentBatchScheduleSetInput>;
+
+export const zEnrichmentBatchScheduleSetRpcInput = z.strictObject({
+  idempotencyKey: z.string().trim().min(8).max(128),
+  cadence: z.enum(ENRICHMENT_BATCH_CADENCES),
+});
+export type EnrichmentBatchScheduleSetRpcInput = z.infer<typeof zEnrichmentBatchScheduleSetRpcInput>;
+
+export const zEnrichmentBatchStartInput = z.strictObject({
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES).default(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean().default(true),
+  includeWebsite: z.boolean().default(true),
+  triggerKind: z.enum(ENRICHMENT_BATCH_TRIGGERS).default('manual'),
+});
+export type EnrichmentBatchStartInput = z.infer<typeof zEnrichmentBatchStartInput>;
+
+export const zEnrichmentBatchStartRpcInput = z.strictObject({
+  idempotencyKey: z.string().trim().min(8).max(128),
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES).default(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean().default(true),
+  includeWebsite: z.boolean().default(true),
+});
+export type EnrichmentBatchStartRpcInput = z.infer<typeof zEnrichmentBatchStartRpcInput>;
+
+export const zEnrichmentBatchRunSummary = z.strictObject({
+  id: zId,
+  triggerKind: z.enum(ENRICHMENT_BATCH_TRIGGERS),
+  status: z.enum(ENRICHMENT_BATCH_STATUSES),
+  requestedLimit: z.number().int().min(1).max(ENRICHMENT_BATCH_MAX_COMPANIES),
+  includeMst: z.boolean(),
+  includeWebsite: z.boolean(),
+  scannedCount: z.number().int().min(0),
+  mstHitCount: z.number().int().min(0),
+  websiteHitCount: z.number().int().min(0),
+  logoHitCount: z.number().int().min(0),
+  suggestionCount: z.number().int().min(0),
+  errorCount: z.number().int().min(0),
+  stopReason: z.enum(ENRICHMENT_BATCH_STOP_REASONS).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  startedAt: z.iso.datetime({ offset: true }).nullable(),
+  finishedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EnrichmentBatchRunSummary = z.infer<typeof zEnrichmentBatchRunSummary>;
+
+export const zEnrichmentBatchCompanyResult = z.strictObject({
+  partyId: zId,
+  partyName: z.string().max(300),
+  partyVersion: z.number().int().min(1),
+  taxCode: z.string().max(40).nullable(),
+  websiteUrl: z.string().max(512).nullable(),
+  mstFound: z.boolean(),
+  mstName: z.string().max(500).nullable(),
+  mstAddress: z.string().max(500).nullable(),
+  mstStatusText: z.string().max(200).nullable(),
+  websiteStatus: z.enum(ENRICHMENT_WEBSITE_STATUSES).nullable(),
+  websiteHttpStatus: z.number().int().min(100).max(599).nullable(),
+  websiteTitle: z.string().max(160).nullable(),
+  websiteSiteName: z.string().max(120).nullable(),
+  websiteDescription: z.string().max(300).nullable(),
+  websiteLogoUrl: z.string().max(512).nullable(),
+  websiteLogoDataUrl: z.string().regex(ENRICHMENT_BATCH_LOGO_DATA_URI_RE).max(20_000).nullable().default(null),
+  derivedFromEmailDomain: z.boolean().default(false),
+  candidates: z.array(zCrmEnrichmentCandidate).max(4),
+  errorCode: z.string().max(64).nullable(),
+});
+export type EnrichmentBatchCompanyResult = z.infer<typeof zEnrichmentBatchCompanyResult>;
+
+export const zEnrichmentBatchRunsListInput = z.strictObject({
+  limit: z.number().int().min(1).max(ENRICHMENT_BATCH_LIST_LIMIT).default(10),
+});
+export type EnrichmentBatchRunsListInput = z.infer<typeof zEnrichmentBatchRunsListInput>;
+
+export const zEnrichmentBatchRunsListOutput = z.strictObject({
+  schedule: zEnrichmentBatchScheduleOutput,
+  runs: z.array(zEnrichmentBatchRunSummary),
+  taxLookupEnabled: z.boolean(),
+  canStart: z.boolean(),
+});
+export type EnrichmentBatchRunsListOutput = z.infer<typeof zEnrichmentBatchRunsListOutput>;
+
+export const zEnrichmentBatchRunGetInput = z.strictObject({
+  runId: zId,
+});
+export type EnrichmentBatchRunGetInput = z.infer<typeof zEnrichmentBatchRunGetInput>;
+
+export const zEnrichmentBatchRunGetOutput = z.strictObject({
+  run: zEnrichmentBatchRunSummary,
+  items: z.array(zEnrichmentBatchCompanyResult),
+  taxLookupEnabled: z.boolean(),
+});
+export type EnrichmentBatchRunGetOutput = z.infer<typeof zEnrichmentBatchRunGetOutput>;

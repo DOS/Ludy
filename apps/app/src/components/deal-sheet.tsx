@@ -23,6 +23,7 @@ import { newerDeal } from '../lib/deal-form-values.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { CompanyDossierPanel } from './company-dossier-panel.tsx';
 import { DealProjectKickoffModal } from './deal-project-kickoff-modal.tsx';
 import { DealSettlementSummary } from './order-settlement-chip.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
@@ -154,6 +155,12 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
                     </dl>
                   )}
                 </Section>
+                <CompanyDossierPanel
+                  key={`deal-dossier-${deal.id}`}
+                  dealId={deal.id}
+                  canEdit={canEdit}
+                  headingId={`deal-dossier-heading-${deal.id}`}
+                />
                 {canEdit && installedModules().includes('projects') && isWonDeal && (
                   <Section id="deal-sheet-project-kickoff" title={t('kickoff.sectionTitle')}>
                     <p className="text-xs text-muted-foreground">{t('kickoff.sectionHint')}</p>

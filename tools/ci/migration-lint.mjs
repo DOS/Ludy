@@ -1630,16 +1630,60 @@ export function plan(allNames, selected, allowlist) {
 // From `git diff --name-status --no-renames <since> HEAD`: the migration files added (names), and a finding for each
 // one changed or deleted. A file that exists at <since> is on the base, so it may already be applied: AGENTS.md never
 // edits an applied file, and a fresh install would apply the edited content while migrated databases keep the old.
-export function changedMigrations(nameStatus) {
+// One narrow exception: if <since> itself carries a duplicate 14-digit version prefix (count >= 2, which prevents the
+// migration runner from executing at all), a byte-identical rename of an excess duplicate to a strictly newer version
+// with the same suffix while at least one sibling of that version remains at HEAD is allowed to resolve the collision.
+export function changedMigrations(nameStatus, dedupContext) {
   const added = [];
-  const edited = [];
+  const rawEdited = [];
   for (const row of nameStatus.split('\n').filter(Boolean)) {
     const [status, path] = row.split('\t');
     if (!path?.endsWith('.sql')) continue;
     if (status === 'A') added.push(basename(path));
-    else edited.push({ file: path, line: 1, rule: 'no-edit-applied', message: `${status === 'D' ? 'deletes' : 'changes'} a migration that is already on the base branch; never edit or delete an applied migration, add a new one` });
+    else rawEdited.push({ status, path });
+  }
+  const baseVersionCounts = new Map();
+  const headVersionFiles = new Map();
+  if (dedupContext) {
+    for (const name of dedupContext.baseFiles) {
+      if (!/^\d{14}_.*\.sql$/.test(name)) continue;
+      const v = name.slice(0, 14);
+      baseVersionCounts.set(v, (baseVersionCounts.get(v) ?? 0) + 1);
+    }
+    for (const name of dedupContext.headFiles) {
+      if (!/^\d{14}_.*\.sql$/.test(name)) continue;
+      const v = name.slice(0, 14);
+      if (!headVersionFiles.has(v)) headVersionFiles.set(v, []);
+      headVersionFiles.get(v).push(name);
+    }
+  }
+  const isDuplicateVersionRename = (status, oldPath) => {
+    if (!dedupContext || status !== 'D') return false;
+    const oldName = basename(oldPath);
+    if (!/^\d{14}_.*\.sql$/.test(oldName)) return false;
+    const oldVersion = oldName.slice(0, 14);
+    const oldSuffix = oldName.slice(14);
+    if ((baseVersionCounts.get(oldVersion) ?? 0) < 2) return false;
+    const remainingSiblings = (headVersionFiles.get(oldVersion) ?? []).filter((n) => n !== oldName);
+    if (remainingSiblings.length < 1) return false;
+    const matches = added.filter((newName) => /^\d{14}_.*\.sql$/.test(newName) && newName.slice(14) === oldSuffix && newName.slice(0, 14) > oldVersion);
+    if (matches.length !== 1) return false;
+    return dedupContext.blobMatches(oldPath, DIR + matches[0]) === true;
+  };
+  const edited = [];
+  for (const { status, path } of rawEdited) {
+    if (isDuplicateVersionRename(status, path)) continue;
+    edited.push({ file: path, line: 1, rule: 'no-edit-applied', message: `${status === 'D' ? 'deletes' : 'changes'} a migration that is already on the base branch; never edit or delete an applied migration, add a new one` });
   }
   return { added, edited };
+}
+
+function gitBlobSha(ref, path) {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
 }
 
 function main() {
@@ -1648,8 +1692,18 @@ function main() {
   const since = option(args, '--since');
   const allowlist = readAllowlist(ref);
   const all = readdirSync(DIR);
+  const dedupContext = since === undefined ? undefined : {
+    baseFiles: execFileSync('git', ['ls-tree', '--name-only', since, DIR], { encoding: 'utf8' }).split('\n').filter(Boolean).map((p) => basename(p)),
+    headFiles: all,
+    blobMatches: (oldPath, newPath) => {
+      const a = gitBlobSha(since, oldPath);
+      const b = gitBlobSha('HEAD', newPath);
+      return a !== null && a === b;
+    },
+  };
   const changes = since === undefined ? undefined : changedMigrations(
     execFileSync('git', ['diff', '--name-status', '--no-renames', since, 'HEAD', '--', DIR], { encoding: 'utf8' }),
+    dedupContext,
   );
   const selected = changes !== undefined ? changes.added : args.length > 0 ? args.map((path) => basename(path)) : undefined;
   const names = plan(all, selected, allowlist);

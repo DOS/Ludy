@@ -13,15 +13,25 @@ export const crmManifest = defineModule({
       booking_feed: columns(['org_id', 'id', 'user_id', 'token_sha256', 'created_at', 'revoked_at']),
       booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       booking_zns_send: columns(['org_id', 'id', 'booking_id', 'order_id', 'shipment_id', 'notice_type', 'channel_connection_id', 'template_id', 'month_key', 'lead', 'cost_vnd', 'status', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'created_at', 'settled_at', 'phone_hash', 'claimed_at']),
+      company_dossier: columns(['org_id', 'id', 'party_id', 'deal_id', 'source_file_id', 'status', 'created_by_user_id', 'created_at', 'updated_at'], { source_filename: 'pii', deck_claims: 'pii', public_verified: 'pii', unverified_and_questions: 'pii' }),
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
       deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),
+      // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548):
+      // connector API keys stay sealed in definer-only enrichment_connector_secret; external proposals stage tainted candidates.
+      enrichment_connector: columns(['org_id', 'id', 'preset', 'name', 'endpoint_url', 'auth_mode', 'auth_header_name', 'masked_key_suffix', 'enabled', 'last_tested_at', 'last_test_status', 'last_error_code', 'created_by', 'updated_by', 'created_at', 'updated_at']),
+      enrichment_connector_secret: columns(['org_id', 'id', 'connector_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      enrichment_external_proposal: columns(['org_id', 'id', 'party_id', 'connector_id', 'source', 'field', 'tainted', 'actor_origin', 'ai_grant_id', 'status', 'created_by', 'decided_by', 'decided_at', 'created_at', 'updated_at'], { source_label: 'pii', proposed_value: 'pii' }),
+      enrichment_run: columns(['org_id', 'id', 'trigger_kind', 'status', 'requested_limit', 'include_mst', 'include_website', 'scanned_count', 'mst_hit_count', 'website_hit_count', 'logo_hit_count', 'suggestion_count', 'error_count', 'stop_reason', 'results', 'created_by', 'created_at', 'started_at', 'finished_at']),
+      enrichment_schedule: columns(['org_id', 'id', 'cadence', 'next_run_at', 'last_run_at', 'last_run_id', 'updated_by', 'created_at', 'updated_at']),
       event_type: columns(['org_id', 'id', 'slug', 'title', 'description', 'duration_min', 'buffer_before_min', 'buffer_after_min', 'min_notice_min', 'horizon_days', 'daily_limit', 'location_kind', 'location_value', 'host_user_id', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at', 'assignment', 'co_host_user_ids', 'due_back_days']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact' }),
       order_zns_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_id', 'template_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
+      // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2): free-text target_notes is pii; stage/tier/owner are internal.
+      party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at'], { target_notes: 'pii' }),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'created_at', 'updated_at']),
       // The quote's free text is `remarks` (the API and the screens say notes): a column named `notes` is a personal-data fact of its own. Every text column is free text a
@@ -39,6 +49,8 @@ export const crmManifest = defineModule({
       sales_order_line: columns(['org_id', 'id', 'order_id', 'line_no', 'kind', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'], { description: 'pii' }),
       // GHN shipping carrier config and order shipments (#6823, #8176, #8195): carrier tokens live solely in ludy_kernel.credential; sender and recipient fields are classified as contact/pii.
       sales_order_shipment: columns(['org_id', 'id', 'order_id', 'channel_connection_id', 'carrier', 'status', 'status_at', 'status_history', 'quoted_fee_vnd', 'actual_fee_vnd', 'cod_amount_vnd', 'cod_collected_vnd', 'weight_grams', 'service_type_id', 'to_district_id', 'to_ward_code', 'tracking_code', 'carrier_order_id', 'expected_delivery_at', 'error_code', 'proposal_id', 'created_by', 'created_at', 'quoted_at', 'queued_at', 'claimed_at', 'settled_at', 'pii_redacted_at', 'last_polled_at', 'next_poll_after', 'poll_backoff_count'], { recipient_name: 'pii', recipient_phone: 'contact', recipient_address: 'contact' }),
+      // Monthly/quarterly org and member Sales Revenue Targets in VND (#9551 Slice 2): dates, scope, ids and NUMERIC target_amount only; no free text.
+      sales_target: columns(['org_id', 'id', 'period_kind', 'period_start', 'period_end', 'scope_kind', 'user_id', 'target_amount', 'currency', 'created_by_user_id', 'updated_by_user_id', 'created_at', 'updated_at']),
       shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
     },
   },
@@ -49,11 +61,16 @@ export const crmManifest = defineModule({
   entities: [
     { type: 'crm.activity', table: 'activity_log', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.booking', table: 'booking', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.company_dossier', table: 'company_dossier', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.deal', table: 'deal', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.enrichment_connector', table: 'enrichment_connector', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.sales_target', table: 'sales_target', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.stage', table: 'pipeline_stage', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.

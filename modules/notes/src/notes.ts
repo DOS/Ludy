@@ -111,19 +111,14 @@ interface SummaryRow {
 
 const iso = (d: Date | string | null): string | null => (d === null ? null : new Date(d).toISOString());
 
-export async function loadLastEditedByNames(
+async function loadMemberDisplayNames(
   trx: QueryContext['trx'],
-  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'> & { verified_by?: string | null }>,
+  userIds: Iterable<string>,
 ): Promise<Map<string, string | null>> {
-  const idSet = new Set<string>();
-  for (const r of rows) {
-    if (r.last_edited_by !== null) idSet.add(r.last_edited_by);
-    if (r.verified_by !== undefined && r.verified_by !== null) idSet.add(r.verified_by);
-  }
-  const ids = [...idSet];
+  const ids = [...new Set(userIds)];
   const map = new Map<string, string | null>();
   if (ids.length === 0) return map;
-  const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`
+  const { rows: profiles } = await sql<{ user_id: string; email: string | null; display_name: string | null }>`
     SELECT user_id, email, display_name
       FROM ludy_kernel.member_profiles(${ids}::uuid[])`.execute(trx);
   for (const p of profiles) {
@@ -131,6 +126,18 @@ export async function loadLastEditedByNames(
     map.set(p.user_id, name);
   }
   return map;
+}
+
+export async function loadLastEditedByNames(
+  trx: QueryContext['trx'],
+  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'> & { verified_by?: string | null }>,
+): Promise<Map<string, string | null>> {
+  const ids: string[] = [];
+  for (const r of rows) {
+    if (r.last_edited_by !== null) ids.push(r.last_edited_by);
+    if (r.verified_by !== undefined && r.verified_by !== null) ids.push(r.verified_by);
+  }
+  return loadMemberDisplayNames(trx, ids);
 }
 
 function parseDocKind(raw: string): NoteDocKind {
@@ -1676,10 +1683,15 @@ export const noteVersions = defineQuery({
       .orderBy('id', 'desc')
       .limit(NOTE_VERSION_RETENTION)
       .execute();
+    const authorNames = await loadMemberDisplayNames(
+      ctx.trx,
+      rows.map((r) => r.author_user_id),
+    );
     return rows.map((r) => ({
       id: r.id,
       noteId: r.note_id,
       authorUserId: r.author_user_id,
+      authorName: authorNames.get(r.author_user_id) ?? null,
       revision: r.revision,
       title: r.title,
       body: r.body,
@@ -1699,7 +1711,26 @@ export const noteRestoreVersion = defineCommand({
   target,
   handler: async (ctx, input): Promise<NoteWritten> => {
     const userId = userOf(ctx.actor);
-    const before = await loadForChange(ctx, input.noteId, (row) => assertAuthor(row, userId));
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
+    const assertRestoreAllowed = (row: SummaryRow): void => {
+      if (row.author_user_id === userId) return;
+      if (
+        row.visibility === 'org' &&
+        row.editable_by_org &&
+        wholeOrg &&
+        ctx.role !== null &&
+        MANAGERS.includes(ctx.role)
+      ) {
+        return;
+      }
+      throw new DomainError(
+        'NOTE_AUTHOR_ONLY',
+        403,
+        'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú Wiki dùng chung, mới khôi phục được phiên bản trước',
+      );
+    };
+    const before = await loadForChange(ctx, input.noteId, (row) => assertRestoreAllowed(row));
+    assertRestoreAllowed(before);
     assertNotInTrash(before);
     if (before.revision !== input.revision) {
       throw new DomainError('NOTE_REVISION_CONFLICT', 409, 'Ghi chú vừa được sửa ở nơi khác; hãy tải lại trước khi khôi phục', {
@@ -1716,16 +1747,24 @@ export const noteRestoreVersion = defineCommand({
     if (!version) {
       throw new DomainError('NOTE_VERSION_NOT_FOUND', 404, 'Không tìm thấy phiên bản ghi chú này');
     }
+    // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
+    // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
+    const nextTainted = before.tainted || version.tainted;
+    // The DB trigger `note_taint_guard` strictly restricts any change to `tainted` to `author_user_id`.
+    if (nextTainted !== before.tainted && before.author_user_id !== userId) {
+      throw new DomainError(
+        'NOTE_AUTHOR_ONLY',
+        403,
+        'Chỉ người viết ghi chú mới khôi phục được phiên bản có nội dung do AI tạo về bản đã kiểm duyệt',
+      );
+    }
     const contentDiffers =
       before.title !== version.title ||
       before.body !== version.body ||
       before.tags.join('\u0000') !== version.tags.join('\u0000');
     if (contentDiffers) {
-      await recordNoteVersionSnapshot(ctx, before);
+      await recordNoteVersionSnapshot(ctx, before, userId);
     }
-    // Never clear taint on restore: a tainted note stays tainted until a human edits its text, and restoring a tainted
-    // snapshot re-marks the note tainted so Vy does not read unreviewed AI/clipped text as clean.
-    const nextTainted = before.tainted || version.tainted;
     const clearsVerification = clearsSopVerification(before, before.title !== version.title || before.body !== version.body);
     const changed = [
       ...(before.title !== version.title ? ['title'] : []),
@@ -1745,7 +1784,7 @@ export const noteRestoreVersion = defineCommand({
         body: version.body,
         ...(linkedNoteIds !== undefined ? { linked_note_ids: linkedNoteIds } : {}),
         tags: version.tags,
-        tainted: nextTainted,
+        ...(nextTainted !== before.tainted ? { tainted: nextTainted } : {}),
         ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
         last_edited_by: userId,
         revision: before.revision + 1,

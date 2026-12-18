@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { defineQuery } from '@ludy/kernel-runtime';
-import { type FinanceBooksHealthResult, zFinanceBooksHealthInput, type VatFilingPeriod } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, vietnamMonth, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { reconcilePeriod } from './portal-list.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeMonthClose } from './month-close.ts';
-import { portalPeriods } from './domain/month-close.ts';
+import { readSharedPeriodReads } from './period-shared.ts';
 import type { MemberRole } from '@ludy/db';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-import { vietnamMonth } from '@ludy/kernel-contract';
 
 export interface BooksHealthSignals {
   unmatchedBankLines: number;
@@ -83,6 +81,7 @@ export function computeBooksHealth(signals: BooksHealthSignals, locale: 'en' | '
   return {
     month: '',
     legalEntityId: '',
+    purchasePeriod: null,
     score,
     band,
     items,
@@ -100,16 +99,19 @@ export const financeBooksHealthSummary = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<FinanceBooksHealthResult> => {
     const currentMonth = input.month || vietnamMonth();
-    
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
 
+    // Read shared period data once (portal reconciliation, bank checks, open bank lines, cash, advances)
+    // and reuse across tax-risk-audit, month-close, and books-health scoring (#9672).
+    const shared = await readSharedPeriodReads(ctx, legalEntityId, currentMonth);
+
     // Get tax risk blockers
-    const taxRisk = await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth });
-    const taxRiskBlockers = taxRisk.findings.filter((f: any) => f.hardBlocker).length;
+    const taxRisk = await financeTaxRiskAuditPeriod(ctx, { legalEntityId, month: currentMonth }, shared);
+    const taxRiskBlockers = taxRisk.findings.filter((f) => f.hardBlocker).length;
 
     // Get month close and proposals/bank lines
-    const monthClose = await financeMonthClose(ctx, { legalEntityId, month: currentMonth });
-    
+    const monthClose = await financeMonthClose(ctx, { legalEntityId, month: currentMonth }, shared);
+
     let pendingProposals = 0;
     let unmatchedBankLines = 0;
     let monthCloseReadiness = 0;
@@ -122,28 +124,12 @@ export const financeBooksHealthSummary = defineQuery({
       }
     }
 
-    // Get missing purchase invoices
-    const orgRow = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
-    const kind = (orgRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-    const preference = portalPeriods(currentMonth, kind);
-    const lists = await ctx.trx
-      .selectFrom('ludy_finance.portal_invoice_list')
-      .select('period')
-      .distinct()
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('period', 'in', preference)
-      .where('direction', '=', 'purchase')
-      .where('status', '=', 'done')
-      .where('removed_at', 'is', null)
-      .execute();
-
-    let missingPurchaseInvoices = 0;
-    const purchasePeriod = preference.find((p) => lists.some((l) => l.period === p));
-    if (purchasePeriod) {
-      const { reconciliation } = await reconcilePeriod(ctx, purchasePeriod, legalEntityId, 'purchase');
-      missingPurchaseInvoices = reconciliation.summary.missing;
-    }
+    // Missing + amount-mismatch purchase invoices from the shared portal check (consistent with month-close & tax-risk-audit)
+    const purchaseSummary = shared.portalCheck.purchase;
+    const purchasePeriod = purchaseSummary?.period ?? null;
+    const missingPurchaseInvoices = purchaseSummary
+      ? purchaseSummary.missing + purchaseSummary.amountMismatch
+      : 0;
 
     const result = computeBooksHealth({
       unmatchedBankLines,
@@ -152,9 +138,10 @@ export const financeBooksHealthSummary = defineQuery({
       taxRiskBlockers,
       monthCloseReadiness,
     });
-    
+
     result.month = currentMonth;
     result.legalEntityId = legalEntityId;
+    result.purchasePeriod = purchasePeriod;
     return result;
   },
 });

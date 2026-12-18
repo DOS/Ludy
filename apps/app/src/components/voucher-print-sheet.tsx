@@ -7,11 +7,13 @@ import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client } from '../lib/api.ts';
+import { usePrintInLight } from '../lib/print.ts';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
   const t = useTranslations('voucherPrint');
   const f = useFormat();
+  usePrintInLight();
   const [data, setData] = useState<FinanceVoucherPrintPayloadResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,8 +60,10 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
         )}
       </div>
       {data && createPortal(
-        <div className="hidden print:block fixed inset-0 bg-background z-[9999] p-8 text-foreground">
-          
+        <div
+          data-testid="voucher-print-sheet"
+          className="voucher-print-sheet hidden print:block bg-background text-foreground p-8"
+        >
           <div className="text-center mb-4">
             <h1 className="text-2xl font-bold">{data.template}</h1>
             {data.draftWatermark && (
@@ -84,7 +88,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             <p><span className="font-medium">{t('amount')}:</span> <span className="tabular-nums">{f.money(data.totalAmount, data.currency)}</span></p>
             {data.amountInWords && <p><span className="font-medium">{t('inWords')}:</span> {data.amountInWords}</p>}
           </div>
-          
+
           <Table container={{ className: 'print:overflow-visible' }} className="mb-8 border-collapse border border-border w-full text-sm">
             <TableHeader>
               <TableRow>
@@ -97,7 +101,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             </TableHeader>
             <TableBody>
               {data.lines.map((l, i) => (
-                <TableRow key={i}>
+                <TableRow key={i} className="break-inside-avoid">
                   <TableCell className="text-center font-mono border border-border p-2">{l.debitAccount}</TableCell>
                   <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
                   <TableCell className="text-right tabular-nums border border-border p-2">{f.money(l.amount, l.currency)}</TableCell>
@@ -108,7 +112,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             </TableBody>
           </Table>
 
-          <div className="flex justify-between mt-8 text-sm">
+          <div className="flex justify-between mt-8 text-sm break-inside-avoid">
             {data.signatures.map((sig, i) => (
               <div key={i} className="text-center">
                 <p className="font-medium">{sig}</p>

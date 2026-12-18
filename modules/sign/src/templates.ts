@@ -80,6 +80,7 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
+  parseFieldValidation,
   parsePageDimensions,
   parseSharedSummary,
   requireSignSourceFile,
@@ -89,6 +90,7 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   serializeFieldCondition,
   serializeFieldFormula,
   serializeFieldOptionsForType,
+  serializeFieldValidation,
   toSignMicroNorm,
   userIdOf,
   zSignInspectDetectedTags,
@@ -832,6 +834,7 @@ const templateGet = defineQuery({
         'field_key',
         'condition_json',
         'formula_json',
+        'validation_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', tpl.id)
@@ -917,6 +920,7 @@ const templateGet = defineQuery({
         options: parseFieldOptions(f.options_json),
         condition: parseFieldCondition(f.condition_json),
         formula: parseFieldFormula(f.formula_json),
+        validation: parseFieldValidation(f.validation_json),
       })),
       directLink,
       approvers: approverRows.map((a) => ({
@@ -1103,6 +1107,7 @@ export const templateCreate = defineCommand({
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -1851,6 +1856,7 @@ export const templateCreate = defineCommand({
             'field_key',
             'condition_json',
             'formula_json',
+            'validation_json',
           ])
           .where('org_id', '=', ctx.orgId)
           .where('template_id', '=', sourceMeta.sourceTemplateId)
@@ -1874,6 +1880,7 @@ export const templateCreate = defineCommand({
           const clonedOptions = isResetFormula ? null : parseFieldOptions(f.options_json);
           const clonedCondition = keepLogic ? parseFieldCondition(f.condition_json) : null;
           const clonedFormula = keepLogic ? parseFieldFormula(f.formula_json) : null;
+          const clonedValidation = effectiveType === 'text' ? parseFieldValidation(f.validation_json) : null;
           return [
             {
               row: {
@@ -1894,6 +1901,7 @@ export const templateCreate = defineCommand({
                 options_json: serializeFieldOptionsForType(effectiveType, clonedOptions),
                 condition_json: serializeFieldCondition(effectiveType, clonedCondition),
                 formula_json: serializeFieldFormula(effectiveType, clonedFormula),
+                validation_json: serializeFieldValidation(effectiveType, clonedValidation),
                 created_at: ctx.now,
                 updated_at: ctx.now,
               },
@@ -2036,6 +2044,7 @@ export const templateCreate = defineCommand({
             'field_key',
             'condition_json',
             'formula_json',
+            'validation_json',
           ])
           .where('org_id', '=', ctx.orgId)
           .where('envelope_id', '=', sourceMeta.sourceEnvelopeId)
@@ -2057,6 +2066,7 @@ export const templateCreate = defineCommand({
           const clonedOptions = parseFieldOptions(f.options_json);
           const clonedCondition = parseFieldCondition(f.condition_json);
           const clonedFormula = parseFieldFormula(f.formula_json);
+          const clonedValidation = parseFieldValidation(f.validation_json);
           return [
             {
               org_id: ctx.orgId,
@@ -2076,6 +2086,7 @@ export const templateCreate = defineCommand({
               options_json: clonedOptions ? JSON.stringify(clonedOptions) : null,
               condition_json: clonedCondition ? JSON.stringify(clonedCondition) : null,
               formula_json: clonedFormula ? JSON.stringify(clonedFormula) : null,
+              validation_json: serializeFieldValidation(f.field_type, clonedValidation),
               created_at: ctx.now,
               updated_at: ctx.now,
             },
@@ -2899,6 +2910,7 @@ const templateFieldsSet = defineCommand({
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -3014,6 +3026,7 @@ const templateFieldsSet = defineCommand({
             options_json: serializeFieldOptionsForType(f.fieldType, f.options),
             condition_json: serializeFieldCondition(f.fieldType, f.condition),
             formula_json: serializeFieldFormula(f.fieldType, f.formula),
+            validation_json: serializeFieldValidation(f.fieldType, f.validation),
             created_at: ctx.now,
             updated_at: ctx.now,
           })),
@@ -3809,6 +3822,7 @@ export const templateInstantiate = defineCommand({
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -4227,6 +4241,7 @@ export const templateInstantiate = defineCommand({
         'field_key',
         'condition_json',
         'formula_json',
+        'validation_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', '=', tpl.id)
@@ -4497,6 +4512,7 @@ export const templateInstantiate = defineCommand({
       const instOptions = parseFieldOptions(f.options_json);
       const instCondition = parseFieldCondition(f.condition_json);
       const instFormula = parseFieldFormula(f.formula_json);
+      const instValidation = parseFieldValidation(f.validation_json);
       const targetEnvDocId = envDocByIndex.get(f.doc_index ?? 1) ?? doc1EnvDocId;
       return [
         {
@@ -4518,6 +4534,7 @@ export const templateInstantiate = defineCommand({
           options_json: instOptions ? JSON.stringify(instOptions) : null,
           condition_json: instCondition ? JSON.stringify(instCondition) : null,
           formula_json: instFormula ? JSON.stringify(instFormula) : null,
+          validation_json: serializeFieldValidation(f.field_type, instValidation),
           created_at: ctx.now,
           updated_at: ctx.now,
         },

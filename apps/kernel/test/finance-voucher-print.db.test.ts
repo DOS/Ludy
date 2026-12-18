@@ -280,6 +280,147 @@ suite('finance.voucher.print_payload', () => {
     expect(res.watermarkKind).toBe('draft');
   });
 
+  it('prints unposted sale purchase_document with 5111 on Credit and output VAT 33311 paired against 131', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Customer Unposted')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(`SET LOCAL session_replication_role = 'replica'`);
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_series, invoice_number, party_id) VALUES ($1, $2, $3, 'sale', 1100000, 1000000, 100000, 'VND', '2026-05-01', '1C26T', 'S001', $4)`,
+          [orgId, pd1, e1, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account, credit_account, legal_entity_id) VALUES ($1, $2, 1, 'Dịch vụ tư vấn', 1000000, NULL, '5111', $3)`,
+          [orgId, pd1, e1],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    expect(res.template).toBe('02-VT');
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('draft');
+    expect(res.currency).toBe('VND');
+    expect(res.totalAmount).toBe('1100000.0000');
+    expect(res.lines).toEqual([
+      expect.objectContaining({ debitAccount: '131', creditAccount: '5111', amount: '1000000', currency: 'VND', memo: 'Dịch vụ tư vấn' }),
+      expect.objectContaining({ debitAccount: '131', creditAccount: '33311', amount: '100000', currency: 'VND', memo: 'Thuế GTGT' }),
+    ]);
+  });
+
+  it('prints unposted foreign-currency purchase_document lines and total in booked VND rather than tagging VND amounts as USD', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'USD Vendor')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(`SET LOCAL session_replication_role = 'replica'`);
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, invoice_date, invoice_series, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 25400000, 25400000, 0, 'USD', 25400, 'entered', 1000, 0, 1000, '2026-05-01', '1C26T', 'FX001', $4)`,
+          [orgId, pd1, e1, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_line (org_id, document_id, line_no, description, amount, debit_account, credit_account, legal_entity_id) VALUES ($1, $2, 1, 'Cloud hosting USD', 25400000, '6422', NULL, $3)`,
+          [orgId, pd1, e1],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    expect(res.template).toBe('01-VT');
+    expect(res.currency).toBe('VND');
+    expect(res.totalAmount).toBe('25400000.0000');
+    expect(res.amountInWords).toBeTruthy();
+    expect(res.lines).toEqual([
+      expect.objectContaining({ debitAccount: '6422', creditAccount: '331', amount: '25400000', currency: 'VND', memo: 'Cloud hosting USD' }),
+    ]);
+  });
+
+  it('prints pending cash voucher proposal with fxSettlement including 515 FX gain line', async () => {
+    const { orgId, owner } = await setupOrg();
+    const fxDocId = randomUUID();
+    const partyId = randomUUID();
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      const e1 = rows[0]!.id;
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'FX Supplier')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, invoice_date, invoice_series, invoice_number, party_id) VALUES ($1, $2, $3, 'purchase', 2450000, 2450000, 0, 'USD', 24500, 'entered', 100, 0, 100, '2026-05-01', '1C26T', 'FX002', $4)`,
+          [orgId, fxDocId, e1, partyId],
+        );
+        const jeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, entry_date, description) VALUES ($1, $2, $3, 'finance.purchase_document', $4, '2026-05-01', 'USD purchase')`,
+          [orgId, jeId, e1, fxDocId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '6422', 2450000, 0, $3)`,
+          [orgId, jeId, e1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 2, '331', 0, 2450000, $3, $4)`,
+          [orgId, jeId, partyId, e1],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const { proposalId } = await request(
+      'finance.voucher.record',
+      {
+        type: 'bank_debit',
+        date: '2026-05-10',
+        cashAccount: '1121',
+        partyId,
+        description: 'Pay USD supplier invoice',
+        lines: [
+          {
+            account: '331',
+            amount: '2401000',
+            fxSettlement: { documentId: fxDocId, foreignAmount: '100', exchangeRate: '24010' },
+          },
+        ],
+      },
+      orgId,
+      owner,
+    );
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: proposalId }, { actor: asUser(owner), orgId });
+    expect(res.template).toBe('UNC');
+    expect(res.draftWatermark).toBe(true);
+    expect(res.watermarkKind).toBe('draft');
+    expect(res.lines).toEqual([
+      expect.objectContaining({ debitAccount: '331', creditAccount: '1121', amount: '2401000', currency: 'VND' }),
+      expect.objectContaining({ debitAccount: '331', creditAccount: '515', amount: '49000', currency: 'VND' }),
+    ]);
+  });
+
   it('cross org access returns 404', async () => {
     const { orgId, owner } = await setupOrg();
     const { orgId: org2, owner: owner2 } = await setupOrg();

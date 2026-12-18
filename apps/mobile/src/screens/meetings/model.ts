@@ -57,6 +57,27 @@ export type MeetingResultSaved = Awaited<ReturnType<LudyClient['meetings']['resu
 export type MeetingSummaryStatus = Awaited<ReturnType<LudyClient['meetings']['results']['summaryStatus']>>;
 export type MeetingSummarized = Awaited<ReturnType<LudyClient['meetings']['results']['summarize']>>;
 export type MeetingSummaryCopied = Awaited<ReturnType<LudyClient['meetings']['results']['copySummary']>>;
+export type MeetingNotes = Awaited<ReturnType<LudyClient['meetings']['results']['notesGet']>>;
+export type MeetingNotesSaveInput = Parameters<LudyClient['meetings']['results']['notesSave']>[0];
+export type MeetingNotesSaved = Awaited<ReturnType<LudyClient['meetings']['results']['notesSave']>>;
+export type MeetingNotesEnhanced = Awaited<ReturnType<LudyClient['meetings']['results']['enhance']>>;
+export type MeetingNotesPreview = Awaited<ReturnType<LudyClient['meetings']['results']['enhancePreview']>>;
+export type MeetingChapters = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersGet']>>;
+export type MeetingChapter = MeetingChapters['published'][number];
+export type MeetingChaptersSaveInput = Parameters<LudyClient['meetings']['results']['chaptersSave']>[0];
+export type MeetingChaptersSaved = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersSave']>>;
+export type MeetingChaptersStatus = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersStatus']>>;
+export type MeetingChaptersRunResult = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersRun']>>;
+export type MeetingChaptersCopied = Awaited<ReturnType<LudyClient['meetings']['results']['chaptersCopy']>>;
+export type DecisionRegisterInput = Parameters<LudyClient['meetings']['decisions']['list']>[0];
+export type DecisionRegister = Awaited<ReturnType<LudyClient['meetings']['decisions']['list']>>;
+export type DecisionRegisterRow = DecisionRegister['rows'][number];
+export type MeetingContextHistory = Awaited<ReturnType<LudyClient['meetings']['series']['contextHistory']>>;
+export type MeetingContextHistoryScope = MeetingContextHistory['scopes'][number];
+export type MeetingContextHistoryMeeting = MeetingContextHistory['meetings'][number];
+export type ContextHistoryScopeKind = MeetingContextHistoryScope['kind'];
+export type SeriesOpenItem = MeetingContextHistoryMeeting['openItems'][number];
+export type MeetingTranscriptDownloadResult = Awaited<ReturnType<LudyClient['meetings']['transcript']['download']>>;
 export type MeetingDraftReviewed = Awaited<ReturnType<LudyClient['meetings']['results']['review']>>;
 export type MeetingResultPublished = Awaited<ReturnType<LudyClient['meetings']['results']['publish']>>;
 export type MeetingAskStatus = Awaited<ReturnType<LudyClient['meetings']['ask']['status']>>;
@@ -78,6 +99,19 @@ export type MeetingTemplateSetDone = Awaited<ReturnType<LudyClient['meetings']['
 export type MeetingReaderResult = Awaited<ReturnType<LudyClient['meetings']['readers']['add']>>;
 export type MeetingDeleted = Awaited<ReturnType<LudyClient['meetings']['delete']>>;
 export type MeetingLink = Awaited<ReturnType<LudyClient['meetings']['links']['list']>>[number];
+export type MeetingLinkKind = MeetingLink['kind'];
+export type MeetingAddableLinkKind = 'party' | 'deal' | 'project';
+export type MeetingLinkAddInput = Parameters<LudyClient['meetings']['links']['add']>[0];
+export type MeetingLinkRemoveInput = Parameters<LudyClient['meetings']['links']['remove']>[0];
+export type MeetingLinkRemoved = Awaited<ReturnType<LudyClient['meetings']['links']['remove']>>;
+export type MeetingLinkSuggested = Awaited<ReturnType<LudyClient['meetings']['links']['suggest']>>;
+export type MeetingSuggestedParty = MeetingLinkSuggested['parties'][number];
+export type MeetingSuggestedDeal = MeetingLinkSuggested['deals'][number];
+export type MeetingPartyChoice = Awaited<ReturnType<LudyClient['crm']['parties']['search']>>[number];
+export type MeetingLabelsResult = Awaited<ReturnType<LudyClient['meetings']['label']['list']>>;
+export type MeetingLabelItem = MeetingLabelsResult['labels'][number];
+export type MeetingLabelAdded = Awaited<ReturnType<LudyClient['meetings']['label']['add']>>;
+export type MeetingLabelRemoved = Awaited<ReturnType<LudyClient['meetings']['label']['remove']>>;
 export type OrgSummary = Awaited<ReturnType<LudyClient['org']['get']>>;
 export type OrgMemberSummary = OrgSummary['members'][number];
 export type MeetingSummaryTemplate = MeetingDetail['summaryTemplate'];
@@ -113,6 +147,18 @@ export const UPCOMING_AGENDA_PREVIEW_LIMIT = 3;
 export const AGENDA_PREP_DECISIONS_MAX = 3;
 export const AGENDA_PREP_ACTIONS_MAX = 3;
 export const AGENDA_PREP_LINE_MAX = 140;
+export const MEETING_LINK_KINDS = ['party', 'deal', 'calendar_event', 'project'] as const;
+export const MEETING_ADDABLE_LINK_KINDS = ['party', 'deal', 'project'] as const;
+export const MEETING_LINK_SUGGEST_MAX = 5;
+export const MEETING_LINK_TARGETS_MAX = 20;
+export const PARTY_SEARCH_LIMIT = 20;
+export const PARTY_SEARCH_QUERY_MAX = 100;
+export const PARTY_SEARCH_MIN_CHARS = 2;
+export const MAX_DEAL_LOOKUP_PARTIES = 5;
+export const MAX_LINKABLE_PROJECTS = 50;
+export const MEETING_LABELS_MAX = 5;
+export const MEETING_LABEL_LENGTH_MAX = 40;
+export const MAX_ORG_LABEL_SUGGESTIONS = 12;
 export const OPEN_ACTIONS_PAGE_LIMIT = 30;
 export const OPEN_ACTIONS_OFFSET_MAX = 1000;
 export const RESULT_SUMMARY_MAX = 8000;
@@ -125,6 +171,11 @@ export const ASK_QUESTION_MAX = 300;
 export const TRANSCRIPT_SPEAKER_MAX = 80;
 export const SPEAKER_QUICK_PICKS_MAX = 30;
 export const TEMPLATES_ACTIVE_MAX = 50;
+export const NOTES_BODY_MAX = 6000;
+export const NOTE_BOOKMARK_SNIPPET_MAX = 96;
+export const MOBILE_TRANSCRIPT_EXPORT_FORMATS = ['txt', 'srt'] as const;
+export type MobileTranscriptExportFormat = (typeof MOBILE_TRANSCRIPT_EXPORT_FORMATS)[number];
+export const MAX_TRANSCRIPT_SHARE_BYTES = 2 * 1024 * 1024;
 
 export type BuiltInSummaryTemplate = Exclude<MeetingSummaryTemplate, 'custom'>;
 export const BUILT_IN_SUMMARY_TEMPLATES: readonly BuiltInSummaryTemplate[] = [
@@ -1353,6 +1404,32 @@ export type MeetingFailureReasonKey =
   | 'not-attendees-visibility'
   | 'meeting-title-empty'
   | 'meeting-title-too-long'
+  | 'link-target-not-found'
+  | 'link-not-found'
+  | 'meeting-has-deal'
+  | 'meeting-has-project'
+  | 'deal-link-unavailable'
+  | 'project-link-unavailable'
+  | 'crm-module-disabled'
+  | 'projects-module-disabled'
+  | 'label-invalid'
+  | 'label-limit'
+  | 'label-not-found'
+  | 'notes-stale'
+  | 'notes-too-long'
+  | 'notes-empty'
+  | 'transcript-export-empty'
+  | 'transcript-export-decode'
+  | 'chapter-not-anchored'
+  | 'chapter-duplicate-second'
+  | 'chapter-title-empty'
+  | 'chapter-title-too-long'
+  | 'chapter-title-multiline'
+  | 'chapter-title-control'
+  | 'chapter-title-contact'
+  | 'chapters-already-copied'
+  | 'chapters-stale'
+  | 'draft-chapters-exist'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1414,6 +1491,32 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.settings.readers.error.notAttendeesVisibility'
   | 'meetings.detail.rename.validation.empty'
   | 'meetings.detail.rename.error.tooLong'
+  | 'meetings.detail.links.error.targetNotFound'
+  | 'meetings.detail.links.error.linkNotFound'
+  | 'meetings.detail.links.error.meetingHasDeal'
+  | 'meetings.detail.links.error.meetingHasProject'
+  | 'meetings.detail.links.error.dealUnavailable'
+  | 'meetings.detail.links.error.projectUnavailable'
+  | 'meetings.detail.links.error.crmDisabled'
+  | 'meetings.detail.links.error.projectsDisabled'
+  | 'meetings.detail.labels.error.invalid'
+  | 'meetings.detail.labels.error.limit'
+  | 'meetings.detail.labels.error.notFound'
+  | 'meetings.detail.notes.error.stale'
+  | 'meetings.detail.notes.error.tooLong'
+  | 'meetings.detail.notes.error.empty'
+  | 'meetings.detail.transcript.export.empty'
+  | 'meetings.detail.transcript.export.decodeError'
+  | 'meetings.detail.chapters.error.notAnchored'
+  | 'meetings.detail.chapters.error.duplicateSecond'
+  | 'meetings.detail.chapters.error.titleEmpty'
+  | 'meetings.detail.chapters.error.titleTooLong'
+  | 'meetings.detail.chapters.error.titleMultiline'
+  | 'meetings.detail.chapters.error.titleControl'
+  | 'meetings.detail.chapters.error.titleContact'
+  | 'meetings.detail.chapters.error.alreadyCopied'
+  | 'meetings.detail.chapters.error.stale'
+  | 'meetings.detail.chapters.error.draftExists'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -1516,6 +1619,58 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.rename.validation.empty';
     case 'meeting-title-too-long':
       return 'meetings.detail.rename.error.tooLong';
+    case 'link-target-not-found':
+      return 'meetings.detail.links.error.targetNotFound';
+    case 'link-not-found':
+      return 'meetings.detail.links.error.linkNotFound';
+    case 'meeting-has-deal':
+      return 'meetings.detail.links.error.meetingHasDeal';
+    case 'meeting-has-project':
+      return 'meetings.detail.links.error.meetingHasProject';
+    case 'deal-link-unavailable':
+      return 'meetings.detail.links.error.dealUnavailable';
+    case 'project-link-unavailable':
+      return 'meetings.detail.links.error.projectUnavailable';
+    case 'crm-module-disabled':
+      return 'meetings.detail.links.error.crmDisabled';
+    case 'projects-module-disabled':
+      return 'meetings.detail.links.error.projectsDisabled';
+    case 'label-invalid':
+      return 'meetings.detail.labels.error.invalid';
+    case 'label-limit':
+      return 'meetings.detail.labels.error.limit';
+    case 'label-not-found':
+      return 'meetings.detail.labels.error.notFound';
+    case 'notes-stale':
+      return 'meetings.detail.notes.error.stale';
+    case 'notes-too-long':
+      return 'meetings.detail.notes.error.tooLong';
+    case 'notes-empty':
+      return 'meetings.detail.notes.error.empty';
+    case 'transcript-export-empty':
+      return 'meetings.detail.transcript.export.empty';
+    case 'transcript-export-decode':
+      return 'meetings.detail.transcript.export.decodeError';
+    case 'chapter-not-anchored':
+      return 'meetings.detail.chapters.error.notAnchored';
+    case 'chapter-duplicate-second':
+      return 'meetings.detail.chapters.error.duplicateSecond';
+    case 'chapter-title-empty':
+      return 'meetings.detail.chapters.error.titleEmpty';
+    case 'chapter-title-too-long':
+      return 'meetings.detail.chapters.error.titleTooLong';
+    case 'chapter-title-multiline':
+      return 'meetings.detail.chapters.error.titleMultiline';
+    case 'chapter-title-control':
+      return 'meetings.detail.chapters.error.titleControl';
+    case 'chapter-title-contact':
+      return 'meetings.detail.chapters.error.titleContact';
+    case 'chapters-already-copied':
+      return 'meetings.detail.chapters.error.alreadyCopied';
+    case 'chapters-stale':
+      return 'meetings.detail.chapters.error.stale';
+    case 'draft-chapters-exist':
+      return 'meetings.detail.chapters.error.draftExists';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -1546,9 +1701,11 @@ export interface MeetingsListAccessState {
   showPrepCard: boolean;
 }
 
+export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions';
+
 /**
  * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
- * tenants never expose Open Actions, search controls, or cached list data (#9217, #9290).
+ * tenants never expose Open Actions, Decision Register, search controls, or cached list data (#9217, #9290, #9658).
  */
 export function resolveMeetingsListAccessState(input: {
   meetingsErrorReason: string | null;
@@ -1556,7 +1713,7 @@ export function resolveMeetingsListAccessState(input: {
   childRevocationReason?: 'module-disabled' | 'auth' | null;
   isReadOnly: boolean;
   role: OrgRole;
-  subTab: 'meetings' | 'actions';
+  subTab: MeetingsListSubTab;
 }): MeetingsListAccessState {
   const isModuleDisabled =
     input.meetingsErrorReason === 'module-disabled' ||
@@ -1604,6 +1761,8 @@ export function reconcileCreatedMinutesLink(
   return matched && matched.state === 'live' ? current : null;
 }
 
+// Cross-meeting tenant queries that may reference a deleted or visibility-revoked meeting
+// (including 'decisions' and 'context-history', which surface prior meetings' decisions/open items).
 const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'list',
   'search',
@@ -1611,6 +1770,8 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'open-actions',
   'prep',
   'agenda',
+  'decisions',
+  'context-history',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -1620,6 +1781,14 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'summary-status',
   'speaker-suggestions',
   'speaker-links',
+  'links',
+  'link-suggestions',
+  'labels',
+  'notes',
+  'notes-enhance-preview',
+  'chapters',
+  'chapters-status',
+  'context-history',
 ]);
 
 /**
@@ -3463,6 +3632,1621 @@ export function canDeleteMeeting(options: {
       !options.isReadOnly &&
       !options.accessRevoked,
   );
+}
+
+// --- Slice 3l: Post-meeting entity linking, Vy link suggestions, and meeting labels (#9610) ---
+
+export interface ResolvedMeetingLink {
+  id: string;
+  meetingId: string;
+  kind: MeetingLinkKind;
+  targetId: string;
+  displayName: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface MeetingLinksSnapshot {
+  links: ResolvedMeetingLink[];
+  crmUnavailable: boolean;
+  projectsUnavailable: boolean;
+}
+
+export interface MeetingProjectPickerItem {
+  id: string;
+  name: string;
+  status: string;
+}
+
+export interface MeetingDealPickerItem {
+  id: string;
+  title: string;
+  partyId: string;
+  partyName: string;
+  stageKind: string;
+}
+
+const ADDABLE_LINK_KIND_SET: ReadonlySet<string> = new Set(MEETING_ADDABLE_LINK_KINDS);
+
+export function isAddableMeetingLinkKind(value: unknown): value is MeetingAddableLinkKind {
+  return typeof value === 'string' && ADDABLE_LINK_KIND_SET.has(value);
+}
+
+export function canViewMeetingLinks(options: { role: OrgRole }): boolean {
+  return options.role !== 'viewer';
+}
+
+export function canManageMeetingLinks(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export type VyLinkSuggestionsAvailability = 'available' | 'offline' | 'hidden';
+
+/**
+ * `meetings.links.suggest` runs deterministically on the kernel (`ai: 'off'`), matching both
+ * calendar invitees (even without a transcript) and transcript mentions (even with AI off).
+ * Any online non-viewer recorder can request proposals; nothing is ever auto-linked.
+ */
+export function resolveVyLinkSuggestionsAvailability(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasTranscript?: boolean;
+  aiEnabled?: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): VyLinkSuggestionsAvailability {
+  if (!options.isRecorder || options.role === 'viewer' || options.accessRevoked) {
+    return 'hidden';
+  }
+  if (options.isReadOnly) {
+    return 'offline';
+  }
+  return 'available';
+}
+
+export function canRequestVyLinkSuggestions(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasTranscript?: boolean;
+  aiEnabled?: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return resolveVyLinkSuggestionsAvailability(options) === 'available';
+}
+
+export function canViewMeetingLabels(options: { role: OrgRole }): boolean {
+  return options.role !== 'viewer';
+}
+
+export function canManageMeetingLabels(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export function isOptionalModuleUnavailableError(
+  error: unknown,
+  entityNotFoundCodes: readonly string[] = [],
+): boolean {
+  if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+    return false;
+  }
+  const { code, status, message } = readErrorCodeAndStatus(error);
+  if (code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || code === 'APP_DISABLED') {
+    return true;
+  }
+  if (code && entityNotFoundCodes.includes(code)) {
+    return false;
+  }
+  if (status === 404 && (code === 'NOT_FOUND' || /mô-đun|module|chưa được bật|chưa bật|disabled/i.test(message))) {
+    return true;
+  }
+  return false;
+}
+
+export function isOptionalModuleForbiddenError(error: unknown): boolean {
+  if (isStepUpRequired(error) || isMfaRequired(error) || isAuthBlockingError(error)) {
+    return false;
+  }
+  const { code, status } = readErrorCodeAndStatus(error);
+  return code === 'FORBIDDEN' || status === 403;
+}
+
+export function meetingLinkKindLabelKey(
+  kind: MeetingLinkKind,
+):
+  | 'meetings.detail.links.kind.party'
+  | 'meetings.detail.links.kind.deal'
+  | 'meetings.detail.links.kind.project'
+  | 'meetings.detail.links.kind.calendarEvent' {
+  switch (kind) {
+    case 'party':
+      return 'meetings.detail.links.kind.party';
+    case 'deal':
+      return 'meetings.detail.links.kind.deal';
+    case 'project':
+      return 'meetings.detail.links.kind.project';
+    case 'calendar_event':
+      return 'meetings.detail.links.kind.calendarEvent';
+  }
+}
+
+export type MeetingLinkAddPayloadResult =
+  | { ok: true; payload: MeetingLinkAddInput }
+  | { ok: false; reason: 'invalid-input' };
+
+export function buildMeetingLinkAddPayload(input: {
+  meetingId: string;
+  kind: unknown;
+  targetId: string;
+}): MeetingLinkAddPayloadResult {
+  if (
+    !isValidUuid(input.meetingId) ||
+    !isValidUuid(input.targetId) ||
+    !isAddableMeetingLinkKind(input.kind)
+  ) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      kind: input.kind,
+      targetId: input.targetId,
+    },
+  };
+}
+
+export type MeetingLinkRemovePayloadResult =
+  | { ok: true; payload: MeetingLinkRemoveInput }
+  | { ok: false; reason: 'invalid-input' };
+
+export function buildMeetingLinkRemovePayload(input: {
+  meetingId: string;
+  linkId: string;
+}): MeetingLinkRemovePayloadResult {
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.linkId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      linkId: input.linkId,
+    },
+  };
+}
+
+const LINK_KIND_SORT_ORDER: Record<MeetingLinkKind, number> = {
+  party: 0,
+  deal: 1,
+  project: 2,
+  calendar_event: 3,
+};
+
+export function normalizeResolvedMeetingLinks(
+  links: readonly ResolvedMeetingLink[] | null | undefined,
+): ResolvedMeetingLink[] {
+  if (!Array.isArray(links) || links.length === 0) return [];
+  const seen = new Set<string>();
+  const out: ResolvedMeetingLink[] = [];
+  for (const link of links) {
+    if (!link || !isValidUuid(link.id) || !isValidUuid(link.targetId)) continue;
+    const key = link.id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cleanedName = typeof link.displayName === 'string' ? link.displayName.trim() : '';
+    out.push({
+      ...link,
+      displayName: cleanedName.length > 0 ? cleanedName : null,
+    });
+  }
+  return out.sort((a, b) => {
+    const kindDiff = LINK_KIND_SORT_ORDER[a.kind] - LINK_KIND_SORT_ORDER[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    const createdDiff = a.createdAt.localeCompare(b.createdAt);
+    return createdDiff !== 0 ? createdDiff : a.id.localeCompare(b.id);
+  });
+}
+
+export function suggestionDismissKey(kind: 'party' | 'deal', targetId: string): string {
+  return `${kind}:${targetId.trim().toLowerCase()}`;
+}
+
+export interface VisibleLinkSuggestions {
+  tainted: true;
+  ai: MeetingLinkSuggested['ai'];
+  parties: MeetingSuggestedParty[];
+  deals: MeetingSuggestedDeal[];
+}
+
+/**
+ * Filters Vy's tainted contact and deal link proposals against existing links and locally dismissed entries.
+ * Never mutates state or auto-links; every remaining item still requires explicit human confirmation.
+ */
+export function filterVisibleLinkSuggestions(input: {
+  suggested: MeetingLinkSuggested | null | undefined;
+  existingLinks: readonly Pick<ResolvedMeetingLink, 'kind' | 'targetId'>[];
+  dismissedKeys?: ReadonlySet<string>;
+}): VisibleLinkSuggestions | null {
+  if (!input.suggested) return null;
+  const linkedPartyIds = new Set<string>();
+  let hasDeal = false;
+  for (const link of input.existingLinks) {
+    if (link.kind === 'party') {
+      linkedPartyIds.add(link.targetId.toLowerCase());
+    } else if (link.kind === 'deal') {
+      hasDeal = true;
+    }
+  }
+  const dismissed = input.dismissedKeys ?? new Set<string>();
+
+  const seenParties = new Set<string>();
+  const parties: MeetingSuggestedParty[] = [];
+  for (const party of input.suggested.parties) {
+    if (!party || !isValidUuid(party.partyId)) continue;
+    const id = party.partyId.toLowerCase();
+    const name = party.name.trim();
+    if (name.length === 0 || linkedPartyIds.has(id) || seenParties.has(id)) continue;
+    if (dismissed.has(suggestionDismissKey('party', id))) continue;
+    seenParties.add(id);
+    parties.push({
+      partyId: party.partyId,
+      name,
+      mentions: Math.max(0, Math.trunc(party.mentions)),
+      invited: Boolean(party.invited),
+    });
+    if (parties.length >= MEETING_LINK_SUGGEST_MAX) break;
+  }
+
+  const seenDeals = new Set<string>();
+  const deals: MeetingSuggestedDeal[] = [];
+  if (!hasDeal) {
+    for (const deal of input.suggested.deals) {
+      if (!deal || !isValidUuid(deal.dealId) || !isValidUuid(deal.partyId)) continue;
+      const id = deal.dealId.toLowerCase();
+      const title = deal.title.trim();
+      const partyName = deal.partyName.trim();
+      if (title.length === 0 || seenDeals.has(id)) continue;
+      if (dismissed.has(suggestionDismissKey('deal', id))) continue;
+      seenDeals.add(id);
+      deals.push({
+        dealId: deal.dealId,
+        title,
+        partyId: deal.partyId,
+        partyName,
+        invited: Boolean(deal.invited),
+      });
+      if (deals.length >= MEETING_LINK_SUGGEST_MAX) break;
+    }
+  }
+
+  return {
+    tainted: true,
+    ai: input.suggested.ai,
+    parties,
+    deals,
+  };
+}
+
+export function filterAddablePartyChoices<T extends { id: string; name: string }>(input: {
+  candidates: readonly T[] | null | undefined;
+  existingLinks: readonly Pick<ResolvedMeetingLink, 'kind' | 'targetId'>[];
+}): T[] {
+  if (!Array.isArray(input.candidates) || input.candidates.length === 0) return [];
+  const linked = new Set<string>();
+  for (const link of input.existingLinks) {
+    if (link.kind === 'party') linked.add(link.targetId.toLowerCase());
+  }
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of input.candidates) {
+    if (!item || !isValidUuid(item.id)) continue;
+    const key = item.id.toLowerCase();
+    const name = item.name.trim();
+    if (name.length === 0 || linked.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...item, name });
+  }
+  return out;
+}
+
+export function filterAddableProjectChoices(input: {
+  projects: readonly MeetingProjectPickerItem[] | null | undefined;
+  query?: string;
+  existingProjectId?: string | null;
+}): MeetingProjectPickerItem[] {
+  if (!Array.isArray(input.projects) || input.projects.length === 0) return [];
+  const normalizedExisting = input.existingProjectId?.trim().toLowerCase() ?? '';
+  const needle = (input.query ?? '').trim().toLowerCase();
+  const seen = new Set<string>();
+  const out: MeetingProjectPickerItem[] = [];
+  for (const project of input.projects) {
+    if (!project || !isValidUuid(project.id)) continue;
+    const key = project.id.toLowerCase();
+    const name = project.name.trim();
+    if (name.length === 0 || key === normalizedExisting || seen.has(key)) continue;
+    if (needle.length > 0 && !name.toLowerCase().includes(needle)) continue;
+    seen.add(key);
+    out.push({ ...project, name });
+  }
+  return out;
+}
+
+export type MeetingLabelProblem = 'empty' | 'too_long' | 'control' | 'address' | 'digits';
+
+/**
+ * Matches `cleanLabelText` in `packages/kernel-contract/src/meeting-labels.ts`:
+ * normalizes NFC, collapses horizontal spaces/tabs/NBSP to one space, and trims ends.
+ * Preserves line breaks so `validateMeetingLabel` can reject them as `'control'`.
+ */
+export function cleanMeetingLabelText(text: string): string {
+  return text.normalize('NFC').replace(/[ \t\u00a0]+/g, ' ').trim();
+}
+
+/**
+ * Case-folded deduplication key matching `labelKey` in `packages/kernel-contract/src/meeting-labels.ts`.
+ */
+export function meetingLabelKey(text: string): string {
+  return cleanMeetingLabelText(text).toLowerCase();
+}
+
+/**
+ * Exact client-side mirror of `labelProblem` in `packages/kernel-contract/src/meeting-labels.ts`:
+ * rejects empty text, > 40 code points, control/bidi/invisible characters, `@`, and 7+ digit sequences (after NFKC).
+ */
+export function validateMeetingLabel(text: string): MeetingLabelProblem | null {
+  const clean = cleanMeetingLabelText(text);
+  if (clean === '') return 'empty';
+  if ([...clean].length > MEETING_LABEL_LENGTH_MAX) return 'too_long';
+  for (const ch of clean) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      code < 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x061c ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x2069) ||
+      code === 0xfeff ||
+      (code >= 0xfff9 && code <= 0xfffb) ||
+      (code >= 0xe0000 && code <= 0xe007f)
+    ) {
+      return 'control';
+    }
+  }
+  if (clean.includes('@')) return 'address';
+  if (/\p{Nd}(?:[\s.\-/()+]*\p{Nd}){6,}/u.test(clean.normalize('NFKC'))) return 'digits';
+  return null;
+}
+
+export function meetingLabelProblemKey(
+  problem: MeetingLabelProblem,
+):
+  | 'meetings.detail.labels.problem.empty'
+  | 'meetings.detail.labels.problem.tooLong'
+  | 'meetings.detail.labels.problem.control'
+  | 'meetings.detail.labels.problem.address'
+  | 'meetings.detail.labels.problem.digits' {
+  switch (problem) {
+    case 'empty':
+      return 'meetings.detail.labels.problem.empty';
+    case 'too_long':
+      return 'meetings.detail.labels.problem.tooLong';
+    case 'control':
+      return 'meetings.detail.labels.problem.control';
+    case 'address':
+      return 'meetings.detail.labels.problem.address';
+    case 'digits':
+      return 'meetings.detail.labels.problem.digits';
+  }
+}
+
+export function hasDuplicateMeetingLabel(
+  labels: readonly Pick<MeetingLabelItem, 'label'>[],
+  candidate: string,
+): boolean {
+  const key = meetingLabelKey(candidate);
+  if (key.length === 0) return false;
+  return labels.some((entry) => meetingLabelKey(entry.label) === key);
+}
+
+/**
+ * Collects distinct valid labels already used across the org's cached meetings list,
+ * sorted by usage frequency (then Vietnamese locale), excluding labels already on this meeting.
+ */
+export function collectKnownOrgLabels(input: {
+  meetings: readonly Pick<MeetingListItem, 'labels'>[];
+  currentLabels: readonly Pick<MeetingLabelItem, 'label'>[];
+  limit?: number;
+}): string[] {
+  const max = Math.max(0, Math.min(input.limit ?? MAX_ORG_LABEL_SUGGESTIONS, 50));
+  if (max === 0) return [];
+  const excluded = new Set<string>();
+  for (const current of input.currentLabels) {
+    const key = meetingLabelKey(current.label);
+    if (key.length > 0) excluded.add(key);
+  }
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const meeting of input.meetings) {
+    if (!meeting || !Array.isArray(meeting.labels)) continue;
+    for (const raw of meeting.labels) {
+      if (typeof raw !== 'string') continue;
+      if (validateMeetingLabel(raw) !== null) continue;
+      const clean = cleanMeetingLabelText(raw);
+      const key = meetingLabelKey(clean);
+      if (excluded.has(key)) continue;
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, { label: clean, count: 1 });
+      }
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'vi'))
+    .slice(0, max)
+    .map((entry) => entry.label);
+}
+
+/**
+ * Updates cached `meetings.list` pages in React Query immediately after a label add/remove
+ * so `MeetingsListScreen` badges stay in sync without waiting for background refetch.
+ */
+export function updateMeetingLabelsInCaches(
+  qc: Pick<QueryClient, 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    labels: readonly string[];
+  },
+): void {
+  const userKey = input.userId ?? '';
+  const nextLabels = input.labels.slice(0, MEETING_LABELS_MAX);
+
+  qc.setQueriesData<InfiniteData<MeetingListItem[]>>(
+    { queryKey: ['meetings', 'list', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!Array.isArray(page)) return page;
+        let pageChanged = false;
+        const nextPage = page.map((item) => {
+          if (item.id !== input.meetingId) return item;
+          const same =
+            item.labels.length === nextLabels.length &&
+            item.labels.every((val, idx) => val === nextLabels[idx]);
+          if (same) return item;
+          pageChanged = true;
+          changed = true;
+          return { ...item, labels: [...nextLabels] };
+        });
+        return pageChanged ? nextPage : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+}
+
+// --- Slice 3m: Recorder rough notes, [mm:ss] seek, Vy expansion preview, and transcript export/share (#9632) ---
+
+export type NoteTimestampPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'timestamp'; label: string; seconds: number };
+
+export interface NoteBookmarkItem {
+  key: string;
+  label: string;
+  seconds: number;
+  snippet: string;
+  lineIndex: number;
+}
+
+export interface MeetingNotesDraft {
+  text: string;
+  basedOn: string | null;
+}
+
+// Linear-time matcher for [mm:ss] or [h:mm:ss] live timestamps captured during recording (matches Web `meeting-notes.tsx`).
+const NOTE_TIMESTAMP_RE = /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\]/g;
+
+/** Splits a note line into plain text and `[mm:ss]` / `[h:mm:ss]` timestamp segments. */
+export function parseNoteTimestamps(text: string): NoteTimestampPart[] {
+  if (typeof text !== 'string' || text === '') return [];
+  const parts: NoteTimestampPart[] = [];
+  let lastIndex = 0;
+  NOTE_TIMESTAMP_RE.lastIndex = 0;
+  for (const match of text.matchAll(NOTE_TIMESTAMP_RE)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      parts.push({ kind: 'text', text: text.slice(lastIndex, index) });
+    }
+    const first = Number.parseInt(match[1] ?? '0', 10);
+    const second = Number.parseInt(match[2] ?? '0', 10);
+    const third = match[3] !== undefined ? Number.parseInt(match[3], 10) : null;
+    const seconds = third !== null ? first * 3600 + second * 60 + third : first * 60 + second;
+    parts.push({ kind: 'timestamp', label: match[0], seconds });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ kind: 'text', text: text.slice(lastIndex) });
+  }
+  return parts;
+}
+
+/**
+ * Extracts tappable `[mm:ss]` / `[h:mm:ss]` live bookmarks from recorder rough notes in order,
+ * preserving a clean UTF-16-safe snippet from each line for compact mobile rendering.
+ */
+export function extractNoteBookmarks(text: string): NoteBookmarkItem[] {
+  if (typeof text !== 'string' || text.trim() === '') return [];
+  const lines = text.split(/\r?\n/);
+  const out: NoteBookmarkItem[] = [];
+  let seq = 0;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex] ?? '';
+    if (line.trim() === '') continue;
+    const parts = parseNoteTimestamps(line);
+    const timestamps = parts.filter(
+      (part): part is Extract<NoteTimestampPart, { kind: 'timestamp' }> => part.kind === 'timestamp',
+    );
+    if (timestamps.length === 0) continue;
+    const rawSnippet = parts
+      .filter((part): part is Extract<NoteTimestampPart, { kind: 'text' }> => part.kind === 'text')
+      .map((part) => part.text)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const snippet =
+      rawSnippet.length > NOTE_BOOKMARK_SNIPPET_MAX
+        ? `${sliceUtf16Safe(rawSnippet, NOTE_BOOKMARK_SNIPPET_MAX - 1).trimEnd()}…`
+        : rawSnippet;
+    for (const stamp of timestamps) {
+      out.push({
+        key: `bm-${lineIndex}-${seq++}-${stamp.seconds}`,
+        label: stamp.label,
+        seconds: stamp.seconds,
+        snippet,
+        lineIndex,
+      });
+    }
+  }
+  return out;
+}
+
+/** Counts Unicode code points (matching `packages/kernel-contract` `zNotesSave` and DB `char_length`). */
+export function countNoteCodePoints(text: string): number {
+  return typeof text === 'string' ? Array.from(text).length : 0;
+}
+
+/** True when rough note text fits within `NOTES_BODY_MAX` Unicode code points. */
+export function withinNotesLimit(text: string): boolean {
+  return countNoteCodePoints(text) <= NOTES_BODY_MAX;
+}
+
+/** Updates local draft text while keeping the original loaded `basedOn` concurrency stamp pinned. */
+export function editMeetingNotes(
+  draft: MeetingNotesDraft | null,
+  text: string,
+  loadedAt: string | null,
+): MeetingNotesDraft {
+  return {
+    text,
+    basedOn: draft ? draft.basedOn : loadedAt,
+  };
+}
+
+/**
+ * Reconciles local draft after a save completes: clears draft when unchanged during flight,
+ * otherwise preserves newer keystrokes anchored to the returned `savedAt` stamp.
+ */
+export function draftAfterNotesSave(
+  draft: MeetingNotesDraft | null,
+  sentText: string,
+  savedAt: string | null,
+): MeetingNotesDraft | null {
+  if (draft === null || draft.text === sentText) return null;
+  return { text: draft.text, basedOn: savedAt };
+}
+
+export type NotesSavePayloadResult =
+  | { ok: true; payload: MeetingNotesSaveInput }
+  | { ok: false; reason: 'invalid-input' | 'notes-too-long' };
+
+/**
+ * Validates and builds the `meetings.results.notesSave` payload.
+ * Empty trimmed text is permitted and instructs the kernel to delete the recorder's notes.
+ */
+export function buildNotesSavePayload(input: {
+  meetingId: string;
+  body: string;
+  basedOn: string | null;
+}): NotesSavePayloadResult {
+  if (!isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (typeof input.body !== 'string' || input.body.includes('\u0000')) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.basedOn !== null) {
+    if (typeof input.basedOn !== 'string' || input.basedOn.length > 64 || input.basedOn.includes('\u0000')) {
+      return { ok: false, reason: 'invalid-input' };
+    }
+  }
+  const trimmed = input.body.trim();
+  if (!withinNotesLimit(trimmed)) {
+    return { ok: false, reason: 'notes-too-long' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      body: trimmed,
+      basedOn: input.basedOn,
+    },
+  };
+}
+
+/** Recorder rough notes are strictly private to the meeting recorder (never shown to viewers or other members). */
+export function canViewMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.isRecorder && options.role !== 'viewer' && !options.accessRevoked);
+}
+
+export function canEditMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return canViewMeetingNotes(options) && !options.isReadOnly;
+}
+
+export function canEnhanceMeetingNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  aiEnabled: boolean;
+  summaryEnabled: boolean;
+  hasTranscript: boolean;
+  savedBody: string;
+  dirty: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    canEditMeetingNotes(options) &&
+      options.aiEnabled &&
+      options.summaryEnabled &&
+      options.hasTranscript &&
+      typeof options.savedBody === 'string' &&
+      options.savedBody.trim().length > 0 &&
+      !options.dirty,
+  );
+}
+
+/** Resolves a section heading for Vy's enhanced notes preview using the meeting's active template copy. */
+export function resolveEnhancedSectionHeading(
+  sectionKey: string | null,
+  template: MeetingSummaryTemplate,
+  minutesTemplate: MinutesTemplateCopy | null,
+): string | null {
+  if (sectionKey === null) return null;
+  const defs = resolveMeetingTemplateSections(template, minutesTemplate);
+  const found = defs.find((def) => def.key === sectionKey);
+  return found ? found.title : sectionKey;
+}
+
+const MOBILE_EXPORT_FORMAT_SET: ReadonlySet<string> = new Set(MOBILE_TRANSCRIPT_EXPORT_FORMATS);
+
+export function isMobileTranscriptExportFormat(
+  value: unknown,
+): value is MobileTranscriptExportFormat {
+  return typeof value === 'string' && MOBILE_EXPORT_FORMAT_SET.has(value);
+}
+
+export function canExportMeetingTranscript(options: {
+  role: OrgRole;
+  hasTranscript: boolean;
+  segmentCount: number;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked &&
+      (options.hasTranscript || options.segmentCount > 0),
+  );
+}
+
+const BASE64_STD_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const BASE64_DECODE_TABLE = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < BASE64_STD_ALPHABET.length; i += 1) {
+    table[BASE64_STD_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+function decodeBase64Char(ch: string): number {
+  const code = ch.charCodeAt(0);
+  if (code >= 128) return -1;
+  return BASE64_DECODE_TABLE[code] ?? -1;
+}
+
+/**
+ * Pure RFC 4648 standard base64 decoder returning `Uint8Array` with zero reliance on Node `Buffer`
+ * or browser `atob` (safe across React Native Hermes and Vitest).
+ */
+export function decodeBase64ToBytes(raw: string): Uint8Array | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\r\n\t ]+/g, '');
+  if (cleaned.length === 0 || cleaned.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+
+  const padLen = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const byteLength = (cleaned.length / 4) * 3 - padLen;
+  if (byteLength <= 0) return null;
+
+  const out = new Uint8Array(byteLength);
+  let outIdx = 0;
+  for (let i = 0; i < cleaned.length; i += 4) {
+    const c0 = decodeBase64Char(cleaned[i] ?? '');
+    const c1 = decodeBase64Char(cleaned[i + 1] ?? '');
+    const ch2 = cleaned[i + 2] ?? '=';
+    const ch3 = cleaned[i + 3] ?? '=';
+    const c2 = ch2 === '=' ? 0 : decodeBase64Char(ch2);
+    const c3 = ch3 === '=' ? 0 : decodeBase64Char(ch3);
+    if (c0 < 0 || c1 < 0 || (ch2 !== '=' && c2 < 0) || (ch3 !== '=' && c3 < 0)) {
+      return null;
+    }
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (outIdx < byteLength) out[outIdx++] = (triple >> 16) & 0xff;
+    if (ch2 !== '=' && outIdx < byteLength) out[outIdx++] = (triple >> 8) & 0xff;
+    if (ch3 !== '=' && outIdx < byteLength) out[outIdx++] = triple & 0xff;
+  }
+  return out;
+}
+
+/** Decodes UTF-8 bytes to string using `TextDecoder` when available, with a pure JS fallback. */
+export function decodeUtf8Bytes(bytes: Uint8Array): string | null {
+  if (!(bytes instanceof Uint8Array)) return null;
+  if (typeof TextDecoder !== 'undefined') {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
+  }
+  const chunks: string[] = [];
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++] ?? 0;
+    if (b0 < 0x80) {
+      chunks.push(String.fromCharCode(b0));
+    } else if ((b0 & 0xe0) === 0xc0) {
+      if (i >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else if ((b0 & 0xf0) === 0xe0) {
+      if (i + 1 >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      const b2 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else if ((b0 & 0xf8) === 0xf0) {
+      if (i + 2 >= bytes.length) return null;
+      const b1 = bytes[i++] ?? 0;
+      const b2 = bytes[i++] ?? 0;
+      const b3 = bytes[i++] ?? 0;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) return null;
+      chunks.push(String.fromCodePoint(cp));
+    } else {
+      return null;
+    }
+  }
+  return chunks.join('');
+}
+
+export interface DecodedTranscriptExport {
+  format: MobileTranscriptExportFormat;
+  filename: string;
+  text: string;
+  lines: number;
+  bytes: number;
+}
+
+export type DecodeTranscriptExportResult =
+  | { ok: true; value: DecodedTranscriptExport }
+  | { ok: false; reason: 'invalid-input' | 'transcript-export-decode' };
+
+/**
+ * Validates and safely decodes a `meetings.transcript.download` `.txt` or `.srt` base64 payload
+ * into shareable UTF-8 text bounded by `MAX_TRANSCRIPT_SHARE_BYTES`.
+ */
+export function decodeTranscriptExportPayload(
+  result: MeetingTranscriptDownloadResult | null | undefined,
+  options?: { maxBytes?: number },
+): DecodeTranscriptExportResult {
+  if (!result || typeof result !== 'object') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (!isMobileTranscriptExportFormat(result.format)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (typeof result.filename !== 'string' || result.filename.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  if (typeof result.contentBase64 !== 'string' || result.contentBase64.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const maxBytes = Math.max(1024, Math.trunc(options?.maxBytes ?? MAX_TRANSCRIPT_SHARE_BYTES));
+  if (
+    typeof result.bytes !== 'number' ||
+    !Number.isFinite(result.bytes) ||
+    result.bytes <= 0 ||
+    result.bytes > maxBytes
+  ) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  // Quick upper bound on base64 length before decoding (~4/3 expansion + line wraps).
+  if (result.contentBase64.length > Math.ceil((maxBytes / 3) * 4) + 1024) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const bytes = decodeBase64ToBytes(result.contentBase64);
+  if (!bytes || bytes.length === 0 || bytes.length > maxBytes) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  const decoded = decodeUtf8Bytes(bytes);
+  if (decoded === null || decoded.trim().length === 0) {
+    return { ok: false, reason: 'transcript-export-decode' };
+  }
+  return {
+    ok: true,
+    value: {
+      format: result.format,
+      filename: result.filename.trim(),
+      text: decoded,
+      lines: typeof result.lines === 'number' && Number.isFinite(result.lines) ? Math.max(0, Math.trunc(result.lines)) : 0,
+      bytes: bytes.length,
+    },
+  };
+}
+
+/** Builds the native `Share.share(...)` payload for a decoded `.txt` or `.srt` transcript export. */
+export function buildTranscriptSharePayload(input: {
+  text: string;
+  filename: string;
+  meetingTitle?: string | null;
+}): { title: string; message: string } {
+  const filename = typeof input.filename === 'string' ? input.filename.trim() : '';
+  const fallbackTitle = typeof input.meetingTitle === 'string' ? input.meetingTitle.trim() : '';
+  const title = filename || fallbackTitle || 'Transcript';
+  return {
+    title,
+    message: input.text,
+  };
+}
+
+// --- Slice 3n: Chapters with audio jump, Decision Register tab, and Prior Context History (#9658) ---
+
+export const CHAPTERS_MAX = 20;
+export const CHAPTER_TITLE_MAX = 80;
+export const CHAPTER_SECOND_MAX = 86_400;
+export const CHAPTER_DRAFT_VERSION_MAX = 80;
+
+export const DECISIONS_PAGE_DEFAULT = 30;
+export const DECISIONS_PAGE_LIMIT = 20;
+export const DECISIONS_PAGE_MAX = 50;
+export const DECISIONS_OFFSET_MAX = 1000;
+export const DECISIONS_WORDS_MAX = 8;
+export const DECISION_SEARCH_MAX = 200;
+
+export const CONTEXT_HISTORY_MEETINGS_MAX = 5;
+export const CONTEXT_HISTORY_DECISIONS_MAX = 5;
+export const SERIES_ITEMS_MAX = 100;
+
+// Mirrors `packages/kernel-contract/src/invisible-chars.ts` + lone UTF-16 surrogates from `meeting-chapters.ts`.
+const CHAPTER_INVISIBLE_PATTERN =
+  '(?:[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u115f\\u1160\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u2800\\u3164\\uffa0\\ufeff\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}]|\\u034f)';
+const CHAPTER_CONTROL_RE = new RegExp(
+  `${CHAPTER_INVISIBLE_PATTERN}|[\\ud800-\\udbff](?![\\udc00-\\udfff])|(?<![\\ud800-\\udbff])[\\udc00-\\udfff]`,
+  'u',
+);
+
+export type ChapterTitleProblem = 'empty' | 'too_long' | 'multiline' | 'control' | 'contact';
+
+/**
+ * Slices a string to at most `maxCodeUnits` UTF-16 code units without splitting a UTF-16 surrogate pair.
+ */
+export function sliceSurrogateSafe(value: string, maxCodeUnits: number): string {
+  if (typeof value !== 'string' || maxCodeUnits <= 0) return '';
+  if (value.length <= maxCodeUnits) return value;
+  let end = maxCodeUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, Math.max(0, end));
+}
+
+/**
+ * Truncates text to at most `maxCodePoints` Unicode code points with an ASCII `...` suffix
+ * without ever splitting a UTF-16 surrogate pair.
+ */
+export function truncateCodePoints(value: string, maxCodePoints: number): string {
+  if (typeof value !== 'string' || maxCodePoints <= 0) return '';
+  const chars = Array.from(value);
+  if (chars.length <= maxCodePoints) return value;
+  return `${chars.slice(0, maxCodePoints).join('')}...`;
+}
+
+/**
+ * Validates a chapter title matching `chapterTitleProblem` in `packages/kernel-contract/src/meeting-chapters.ts`.
+ */
+export function validateChapterTitle(rawTitle: unknown): ChapterTitleProblem | null {
+  if (typeof rawTitle !== 'string') return 'empty';
+  const title = rawTitle.trim();
+  if (title.length === 0) return 'empty';
+  if (title.length > CHAPTER_TITLE_MAX) return 'too_long';
+  if (/[\r\n\u2028\u2029]/.test(title)) return 'multiline';
+  if (CHAPTER_CONTROL_RE.test(title)) return 'control';
+  if (title.includes('@') || /(?:\d[\s.()+-]*){8,}/.test(title)) return 'contact';
+  return null;
+}
+
+export function mapChapterTitleProblemToReason(
+  problem: ChapterTitleProblem,
+):
+  | 'chapter-title-empty'
+  | 'chapter-title-too-long'
+  | 'chapter-title-multiline'
+  | 'chapter-title-control'
+  | 'chapter-title-contact' {
+  switch (problem) {
+    case 'empty':
+      return 'chapter-title-empty';
+    case 'too_long':
+      return 'chapter-title-too-long';
+    case 'multiline':
+      return 'chapter-title-multiline';
+    case 'control':
+      return 'chapter-title-control';
+    case 'contact':
+      return 'chapter-title-contact';
+  }
+}
+
+/** Chapters queries require non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewMeetingChapters(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/** Editing, saving, or confirming draft chapters is strictly recorder-only and online. */
+export function canEditMeetingChapters(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+/** Running Vy auto-chapters is strictly recorder-only, online, with AI enabled and a transcript. */
+export function canRunVyChapters(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  aiEnabled: boolean;
+  statusEnabled: boolean;
+  hasTranscript: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    canEditMeetingChapters(options) &&
+      options.aiEnabled &&
+      options.statusEnabled &&
+      options.hasTranscript,
+  );
+}
+
+export interface VisibleMeetingChapters {
+  published: MeetingChapter[];
+  draft: MeetingChapter[];
+  draftVersion: string | undefined;
+  unreadDraftIds: string[];
+  hasModelDraft: boolean;
+}
+
+/**
+ * Enforces published-vs-draft visibility on the client: non-recorders and viewers NEVER see
+ * draft chapters, `draftVersion`, or unread AI markers even if stale cache data exists.
+ */
+export function selectVisibleMeetingChapters(
+  data: MeetingChapters | null | undefined,
+  options: { isRecorder: boolean; role: OrgRole },
+): VisibleMeetingChapters {
+  if (!data || options.role === 'viewer') {
+    return {
+      published: [],
+      draft: [],
+      draftVersion: undefined,
+      unreadDraftIds: [],
+      hasModelDraft: false,
+    };
+  }
+  const published = Array.isArray(data.published) ? data.published : [];
+  if (!options.isRecorder) {
+    return {
+      published,
+      draft: [],
+      draftVersion: undefined,
+      unreadDraftIds: [],
+      hasModelDraft: false,
+    };
+  }
+  const draft = Array.isArray(data.draft) ? data.draft : [];
+  const unreadDraftIds = draft.filter((c) => c.tainted).map((c) => c.id);
+  return {
+    published,
+    draft,
+    draftVersion: typeof data.draftVersion === 'string' ? data.draftVersion : undefined,
+    unreadDraftIds,
+    hasModelDraft: unreadDraftIds.length > 0,
+  };
+}
+
+export interface ChapterAnchorOption {
+  second: number;
+  clock: string;
+  snippet: string;
+  label: string;
+}
+
+/**
+ * Extracts deduplicated whole-second anchor options from transcript segments (ascending order),
+ * using surrogate-safe truncation for display labels.
+ */
+export function buildChapterAnchorOptions(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'text'>[],
+): ChapterAnchorOption[] {
+  const seen = new Set<number>();
+  const anchors: ChapterAnchorOption[] = [];
+  for (const segment of segments) {
+    if (typeof segment.startSeconds !== 'number' || !Number.isFinite(segment.startSeconds) || segment.startSeconds < 0) {
+      continue;
+    }
+    const second = Math.floor(segment.startSeconds);
+    if (second > CHAPTER_SECOND_MAX || seen.has(second)) continue;
+    seen.add(second);
+    const clock = formatTranscriptClock(second) ?? '00:00';
+    const rawText = typeof segment.text === 'string' ? segment.text.replace(/\s+/g, ' ').trim() : '';
+    const snippet = truncateCodePoints(rawText, 60);
+    anchors.push({
+      second,
+      clock,
+      snippet,
+      label: snippet ? `${clock} · ${snippet}` : clock,
+    });
+  }
+  anchors.sort((a, b) => a.second - b.second);
+  return anchors;
+}
+
+/**
+ * Finds the transcript segment index anchored to a chapter's whole `startSeconds`:
+ * prefers the first segment whose `Math.floor(startSeconds)` matches `Math.floor(chapterSeconds)`
+ * (so a fractional line like `10.6s` anchored at `10` is never overshadowed by a preceding line
+ * ending at `10.4s`), falling back to `findNearestTranscriptSegmentIndex` when none matches.
+ */
+export function findChapterTranscriptSegmentIndex(
+  segments: readonly Pick<MeetingTranscriptSegment, 'startSeconds' | 'endSeconds'>[],
+  chapterStartSeconds: number,
+): number {
+  if (segments.length === 0 || !Number.isFinite(chapterStartSeconds) || chapterStartSeconds < 0) {
+    return -1;
+  }
+  const targetSecond = Math.floor(chapterStartSeconds);
+  const exactIndex = segments.findIndex(
+    (seg) =>
+      typeof seg.startSeconds === 'number' &&
+      Number.isFinite(seg.startSeconds) &&
+      seg.startSeconds >= 0 &&
+      Math.floor(seg.startSeconds) === targetSecond,
+  );
+  if (exactIndex >= 0) return exactIndex;
+  return findNearestTranscriptSegmentIndex(segments, chapterStartSeconds);
+}
+
+export interface ChapterDraftRow {
+  key: string;
+  title: string;
+  startSeconds: number | null;
+  tainted: boolean;
+}
+
+export function chaptersToDraftRows(chapters: readonly MeetingChapter[]): ChapterDraftRow[] {
+  return chapters.map((c, idx) => ({
+    key: c.id || `chapter-${idx}-${c.startSeconds}`,
+    title: typeof c.title === 'string' ? c.title : '',
+    startSeconds: Number.isInteger(c.startSeconds) && c.startSeconds >= 0 ? c.startSeconds : null,
+    tainted: Boolean(c.tainted),
+  }));
+}
+
+/**
+ * Reorders a chapter draft row up or down. When both swapped rows have valid distinct `startSeconds`,
+ * assigns the earlier timestamp to the upper slot and the later timestamp to the lower slot so the
+ * requested visual order always persists after the kernel sorts saved chapters by `startSeconds` ascending.
+ */
+export function reorderChapterDraftRows(
+  rows: readonly ChapterDraftRow[],
+  index: number,
+  direction: 'up' | 'down',
+): ChapterDraftRow[] {
+  const target = direction === 'up' ? index - 1 : index + 1;
+  if (index < 0 || index >= rows.length || target < 0 || target >= rows.length) {
+    return [...rows];
+  }
+  const next = [...rows];
+  const currentRow = next[index];
+  const neighborRow = next[target];
+  if (!currentRow || !neighborRow) return next;
+
+  if (
+    currentRow.startSeconds !== null &&
+    neighborRow.startSeconds !== null &&
+    currentRow.startSeconds !== neighborRow.startSeconds
+  ) {
+    const earlierSec = Math.min(currentRow.startSeconds, neighborRow.startSeconds);
+    const laterSec = Math.max(currentRow.startSeconds, neighborRow.startSeconds);
+    if (direction === 'up') {
+      next[target] = { ...currentRow, startSeconds: earlierSec };
+      next[index] = { ...neighborRow, startSeconds: laterSec };
+    } else {
+      next[index] = { ...neighborRow, startSeconds: earlierSec };
+      next[target] = { ...currentRow, startSeconds: laterSec };
+    }
+  } else {
+    next[target] = currentRow;
+    next[index] = neighborRow;
+  }
+  return next;
+}
+
+export type ChaptersSavePayloadResult =
+  | { ok: true; payload: MeetingChaptersSaveInput }
+  | {
+      ok: false;
+      reason:
+        | 'invalid-input'
+        | 'chapter-not-anchored'
+        | 'chapter-duplicate-second'
+        | 'chapter-title-empty'
+        | 'chapter-title-too-long'
+        | 'chapter-title-multiline'
+        | 'chapter-title-control'
+        | 'chapter-title-contact';
+    };
+
+/**
+ * Validates and builds the `meetings.results.chaptersSave` payload with `basedOn` optimistic lock.
+ * Empty `rows` is permitted and clears the recorder's draft chapters.
+ */
+export function buildChaptersSavePayload(input: {
+  meetingId: string;
+  rows: readonly Pick<ChapterDraftRow, 'title' | 'startSeconds'>[];
+  basedOn?: string | undefined;
+  validAnchors?: ReadonlySet<number> | null;
+}): ChaptersSavePayloadResult {
+  if (!isValidUuid(input.meetingId) || !Array.isArray(input.rows)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.rows.length > CHAPTERS_MAX) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.basedOn !== undefined) {
+    if (
+      typeof input.basedOn !== 'string' ||
+      input.basedOn.length > CHAPTER_DRAFT_VERSION_MAX ||
+      input.basedOn.includes('\u0000')
+    ) {
+      return { ok: false, reason: 'invalid-input' };
+    }
+  }
+
+  const seenSeconds = new Set<number>();
+  const chapters: Array<{ title: string; startSeconds: number }> = [];
+  for (const row of input.rows) {
+    if (typeof row.title !== 'string') {
+      return { ok: false, reason: 'chapter-title-empty' };
+    }
+    const trimmed = row.title.trim();
+    const problem = validateChapterTitle(trimmed);
+    if (problem) {
+      return { ok: false, reason: mapChapterTitleProblemToReason(problem) };
+    }
+    if (
+      typeof row.startSeconds !== 'number' ||
+      !Number.isInteger(row.startSeconds) ||
+      row.startSeconds < 0 ||
+      row.startSeconds > CHAPTER_SECOND_MAX
+    ) {
+      return { ok: false, reason: 'chapter-not-anchored' };
+    }
+    if (input.validAnchors && !input.validAnchors.has(row.startSeconds)) {
+      return { ok: false, reason: 'chapter-not-anchored' };
+    }
+    if (seenSeconds.has(row.startSeconds)) {
+      return { ok: false, reason: 'chapter-duplicate-second' };
+    }
+    seenSeconds.add(row.startSeconds);
+    chapters.push({ title: trimmed, startSeconds: row.startSeconds });
+  }
+
+  chapters.sort((a, b) => a.startSeconds - b.startSeconds);
+
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      chapters,
+      ...(input.basedOn !== undefined ? { basedOn: input.basedOn } : {}),
+    },
+  };
+}
+
+export function mapVyChaptersErrorCode(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.chapters.vy.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.chapters.vy.codes.AI_STOPPED'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_TIMEOUT'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_FAILED'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_UNPARSABLE'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_EMPTY'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_TOO_LONG'
+  | 'meetings.detail.chapters.vy.codes.CHAPTERS_NO_TRANSCRIPT'
+  | 'meetings.detail.chapters.vy.codes.default' {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.chapters.vy.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.chapters.vy.codes.AI_STOPPED';
+    case 'CHAPTERS_TIMEOUT':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_TIMEOUT';
+    case 'CHAPTERS_FAILED':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_FAILED';
+    case 'CHAPTERS_UNPARSABLE':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_UNPARSABLE';
+    case 'CHAPTERS_EMPTY':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_EMPTY';
+    case 'CHAPTERS_TOO_LONG':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_TOO_LONG';
+    case 'CHAPTERS_NO_TRANSCRIPT':
+      return 'meetings.detail.chapters.vy.codes.CHAPTERS_NO_TRANSCRIPT';
+    default:
+      return 'meetings.detail.chapters.vy.codes.default';
+  }
+}
+
+/** Shows the Decision Register sub-tab view only when selected and tenant access is not blocked. */
+export function canShowDecisionsSubTabView(input: {
+  subTab: MeetingsListSubTab;
+  isBlocked: boolean;
+}): boolean {
+  return input.subTab === 'decisions' && !input.isBlocked;
+}
+
+/** Decision Register requires non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewDecisionRegister(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/**
+ * Normalizes a Decision Register search query safely: checks string type, strips NULs,
+ * trims whitespace, and slices to `DECISION_SEARCH_MAX` without splitting surrogate pairs.
+ */
+export function normalizeDecisionSearchQuery(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replaceAll('\u0000', '').trim();
+  return sliceSurrogateSafe(cleaned, DECISION_SEARCH_MAX).trim();
+}
+
+export function countDecisionSearchWords(raw: unknown): number {
+  if (typeof raw !== 'string') return 0;
+  const words = raw
+    .replaceAll('\u0000', '')
+    .trim()
+    .split(/\s+/u)
+    .filter((w) => w.length > 0);
+  return new Set(words).size;
+}
+
+export function buildDecisionRegisterInput(input?: {
+  q?: string | null;
+  seriesId?: string | null;
+  dealId?: string | null;
+  projectId?: string | null;
+  limit?: number;
+  offset?: number;
+}): DecisionRegisterInput {
+  const payload: DecisionRegisterInput = {};
+  const q = normalizeDecisionSearchQuery(input?.q);
+  if (q.length > 0) {
+    payload.q = q;
+  }
+  if (typeof input?.seriesId === 'string' && isValidUuid(input.seriesId)) {
+    payload.seriesId = input.seriesId;
+  }
+  if (typeof input?.dealId === 'string' && isValidUuid(input.dealId)) {
+    payload.dealId = input.dealId;
+  }
+  if (typeof input?.projectId === 'string' && isValidUuid(input.projectId)) {
+    payload.projectId = input.projectId;
+  }
+  if (typeof input?.limit === 'number' && Number.isFinite(input.limit)) {
+    payload.limit = Math.max(1, Math.min(DECISIONS_PAGE_MAX, Math.trunc(input.limit)));
+  } else {
+    payload.limit = DECISIONS_PAGE_LIMIT;
+  }
+  if (typeof input?.offset === 'number' && Number.isFinite(input.offset)) {
+    payload.offset = Math.max(0, Math.min(DECISIONS_OFFSET_MAX, Math.trunc(input.offset)));
+  } else {
+    payload.offset = 0;
+  }
+  return payload;
+}
+
+export function nextDecisionsOffset(
+  currentOffset: number,
+  page: Pick<DecisionRegister, 'rows' | 'hasMore'>,
+): number | undefined {
+  if (!page.hasMore || page.rows.length === 0) return undefined;
+  const next = currentOffset + page.rows.length;
+  if (next > DECISIONS_OFFSET_MAX) return undefined;
+  return next;
+}
+
+export function mergeDecisionPages(
+  pages: readonly Pick<DecisionRegister, 'rows'>[],
+): DecisionRegisterRow[] {
+  const seen = new Set<string>();
+  const merged: DecisionRegisterRow[] = [];
+  for (const page of pages) {
+    for (const row of page.rows) {
+      const key = `${row.meetingId}:${row.position}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(row);
+    }
+  }
+  return merged;
+}
+
+export function buildDecisionSeriesTitleMap(
+  pages: readonly Pick<DecisionRegister, 'series' | 'rowSeries'>[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const page of pages) {
+    for (const entry of page.series ?? []) {
+      if (!map.has(entry.seriesId)) {
+        map.set(entry.seriesId, entry.title);
+      }
+    }
+    for (const entry of page.rowSeries ?? []) {
+      if (!map.has(entry.seriesId)) {
+        map.set(entry.seriesId, entry.title);
+      }
+    }
+  }
+  return map;
+}
+
+/** Prior Context History requires non-viewer org role (kernel `ROLES` excludes viewer). */
+export function canViewContextHistory(options: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(options.role !== 'viewer' && !options.accessRevoked);
+}
+
+/** Appending prior context items into recorder rough notes is strictly recorder-only and online. */
+export function canAppendContextHistoryToNotes(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.isRecorder &&
+      options.role !== 'viewer' &&
+      !options.isReadOnly &&
+      !options.accessRevoked,
+  );
+}
+
+export function contextScopeFilterKey(
+  scope: Pick<MeetingContextHistoryScope, 'kind' | 'targetId'>,
+): string {
+  return `${scope.kind}:${scope.targetId}`;
+}
+
+export function activeContextHistoryScopes(
+  scopes: readonly MeetingContextHistoryScope[],
+  meetings: readonly MeetingContextHistoryMeeting[],
+): MeetingContextHistoryScope[] {
+  const present = new Set<string>();
+  for (const meeting of meetings) {
+    for (const scope of meeting.matchedScopes) {
+      present.add(contextScopeFilterKey(scope));
+    }
+  }
+  return scopes.filter((scope) => present.has(contextScopeFilterKey(scope)));
+}
+
+export function filterContextHistoryMeetings(
+  meetings: readonly MeetingContextHistoryMeeting[],
+  activeScopeKey: string | null,
+): MeetingContextHistoryMeeting[] {
+  if (activeScopeKey === null) return [...meetings];
+  return meetings.filter((meeting) =>
+    meeting.matchedScopes.some((scope) => contextScopeFilterKey(scope) === activeScopeKey),
+  );
+}
+
+export function summarizeContextHistoryMeetings(
+  meetings: readonly MeetingContextHistoryMeeting[],
+): { meetings: number; decisions: number; openItems: number } {
+  let decisions = 0;
+  let openItems = 0;
+  for (const meeting of meetings) {
+    decisions += meeting.decisions.length;
+    for (const item of meeting.openItems) {
+      if (item.taskHidden !== true) openItems += 1;
+    }
+  }
+  return { meetings: meetings.length, decisions, openItems };
+}
+
+export function formatContextScopeChipLabel(
+  scope: Pick<MeetingContextHistoryScope, 'kind' | 'label'>,
+  kindLabel: string,
+): string {
+  const trimmed = typeof scope.label === 'string' ? scope.label.trim() : '';
+  return trimmed.length > 0 ? `${kindLabel}: ${trimmed}` : kindLabel;
+}
+
+export function resolveContextHistoryAssignee(
+  item: Pick<SeriesOpenItem, 'whoUserId' | 'assigneeSeat' | 'who'>,
+  orgMembers: readonly OrgMemberSummary[],
+): string {
+  if (typeof item.whoUserId === 'string' && item.whoUserId.length > 0) {
+    const targetId = item.whoUserId.toLowerCase();
+    const member = orgMembers.find(
+      (m) => typeof m.userId === 'string' && m.userId.toLowerCase() === targetId,
+    );
+    const displayName = typeof member?.displayName === 'string' ? member.displayName.trim() : '';
+    if (displayName.length > 0) return displayName;
+    const email = typeof member?.email === 'string' ? member.email.trim() : '';
+    if (email.length > 0) return email;
+  }
+  const seat = typeof item.assigneeSeat === 'string' ? item.assigneeSeat.trim() : '';
+  if (seat.length > 0) return seat;
+  return typeof item.who === 'string' ? item.who.trim() : '';
+}
+
+export function contextHistoryTaskStatusLabelKey(
+  status: string,
+):
+  | 'meetings.detail.contextHistory.status.todo'
+  | 'meetings.detail.contextHistory.status.in_progress'
+  | 'meetings.detail.contextHistory.status.waiting'
+  | 'meetings.detail.contextHistory.status.in_review'
+  | null {
+  switch (status) {
+    case 'todo':
+      return 'meetings.detail.contextHistory.status.todo';
+    case 'in_progress':
+      return 'meetings.detail.contextHistory.status.in_progress';
+    case 'waiting':
+      return 'meetings.detail.contextHistory.status.waiting';
+    case 'in_review':
+      return 'meetings.detail.contextHistory.status.in_review';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Formats one plain bullet line for appending a prior decision or open item into recorder rough notes,
+ * matching `noteLineFor` in `apps/app/src/lib/series-notes.ts`.
+ */
+export function formatContextHistoryNoteLine(text: unknown, who?: unknown): string {
+  const collapse = (raw: unknown): string =>
+    typeof raw === 'string' ? raw.replaceAll('\u0000', '').replace(/\s+/g, ' ').trim() : '';
+  const body = collapse(text);
+  if (body.length === 0) return '';
+  const owner = collapse(who);
+  return owner.length > 0 ? `- ${body} (${owner})` : `- ${body}`;
+}
+
+export type AppendNoteLineResult =
+  | { status: 'appended'; body: string }
+  | { status: 'duplicate'; body: string }
+  | { status: 'too-long' }
+  | { status: 'invalid' };
+
+/**
+ * Safely appends one line to the recorder's private rough notes without truncating existing text
+ * or duplicating an identical line already present, enforcing `NOTES_BODY_MAX` by Unicode code points.
+ */
+export function appendNoteLineToBody(
+  body: unknown,
+  line: unknown,
+  max: number = NOTES_BODY_MAX,
+): AppendNoteLineResult {
+  const safeBody = typeof body === 'string' ? body.replaceAll('\u0000', '') : '';
+  const safeLine = typeof line === 'string' ? line.replaceAll('\u0000', '').replace(/[\r\n]+/g, ' ').trim() : '';
+  if (safeLine.length === 0) {
+    return { status: 'invalid' };
+  }
+  if (safeBody.split('\n').some((existing) => existing.trim() === safeLine)) {
+    return { status: 'duplicate', body: safeBody };
+  }
+  const next = safeBody.trim().length === 0 ? safeLine : `${safeBody.trimEnd()}\n${safeLine}`;
+  if (countNoteCodePoints(next) > max) {
+    return { status: 'too-long' };
+  }
+  return { status: 'appended', body: next };
 }
 
 export { isLikelyNetworkError };

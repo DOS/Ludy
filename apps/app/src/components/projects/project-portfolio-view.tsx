@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import {
   isCalendarDate,
   PROJECT_META_FIELD_DEFAULT_CURRENCY,
+  type HrOkrAlignmentObjective,
   type ProjectHealthStatus,
   type ProjectPortfolioItem,
   type ProjectPortfolioOverviewResult,
@@ -55,6 +56,7 @@ import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
+import { ProjectHrOkrBadge } from './project-hr-okr-field.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
 
@@ -281,10 +283,13 @@ export interface ProjectPortfolioViewProps {
   refetch: () => void;
   healthFilter: PortfolioHealthFilter;
   ownerFilter: string;
+  hrOkrFilter?: string | undefined;
+  hrOkrOptions?: readonly HrOkrAlignmentObjective[] | undefined;
   search: string;
   includeArchived: boolean;
   onHealthFilterChange: (next: PortfolioHealthFilter) => void;
   onOwnerFilterChange: (next: string) => void;
+  onHrOkrFilterChange?: ((next: string) => void) | undefined;
   onSearchChange: (next: string) => void;
   onIncludeArchivedChange: (next: boolean) => void;
   initialSummaryExpanded?: boolean | undefined;
@@ -299,10 +304,13 @@ export function ProjectPortfolioView({
   refetch,
   healthFilter,
   ownerFilter,
+  hrOkrFilter = '',
+  hrOkrOptions = [],
   search,
   includeArchived,
   onHealthFilterChange,
   onOwnerFilterChange,
+  onHrOkrFilterChange,
   onSearchChange,
   onIncludeArchivedChange,
   initialSummaryExpanded = false,
@@ -468,6 +476,26 @@ export function ProjectPortfolioView({
               </NativeSelectOption>
             ))}
           </NativeSelect>
+
+          {onHrOkrFilterChange && (hrOkrOptions.length > 0 || hrOkrFilter !== '') && (
+            <NativeSelect
+              value={hrOkrFilter}
+              onChange={(e) => onHrOkrFilterChange(e.target.value)}
+              aria-label={tp('filters.companyOkrLabel')}
+              className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+              data-testid="portfolio-hr-okr-filter"
+            >
+              <NativeSelectOption value="">{tp('filters.companyOkrAll')}</NativeSelectOption>
+              {hrOkrFilter !== '' && !hrOkrOptions.some((obj) => obj.id === hrOkrFilter) && (
+                <NativeSelectOption value={hrOkrFilter}>{t('hrOkr.restrictedBadge')}</NativeSelectOption>
+              )}
+              {hrOkrOptions.map((obj) => (
+                <NativeSelectOption key={obj.id} value={obj.id}>
+                  {`${obj.quarter} · ${obj.title}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
 
           <div className="w-full sm:w-56">
             <Input
@@ -642,6 +670,7 @@ export function ProjectPortfolioView({
                   <TableHeader>
                     <TableRow>
                       <TableHead className="min-w-52">{tp('columns.project')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.companyOkr')}</TableHead>
                       <TableHead className="min-w-40">{tp('columns.health')}</TableHead>
                       <TableHead className="min-w-52">{tp('columns.schedule')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.progress')}</TableHead>
@@ -696,6 +725,18 @@ export function ProjectPortfolioView({
                                 </Badge>
                               )}
                             </div>
+                          </TableCell>
+
+                          <TableCell data-testid={`portfolio-okr-cell-${project.id}`}>
+                            {project.hrAlignment ? (
+                              <ProjectHrOkrBadge
+                                alignment={project.hrAlignment}
+                                testId={`portfolio-okr-badge-${project.id}`}
+                                compact
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
                           </TableCell>
 
                           <TableCell>
@@ -880,6 +921,7 @@ export function ProjectPortfolioView({
                             ? `${tp('totalsRowLabel')} (${tp('totalsTruncatedShort')})`
                             : tp('totalsRowLabel')}
                         </TableCell>
+                        <TableCell />
                         <TableCell />
                         <TableCell />
                         <TableCell />

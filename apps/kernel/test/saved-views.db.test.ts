@@ -643,6 +643,8 @@ suite('saved views on PostgreSQL (CRM K3, #2227)', () => {
         'crm.party:has_open_deal:is', 'crm.party:created:within_last_days',
         // The company of a person (#2438) filters through the party's company link, which this fixture has no column for: contacts.db.test.ts runs both.
         'crm.party:company:is', 'crm.party:company:is_empty',
+        // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2) filter through ludy_crm.party_profile: modules/crm/test/targets.db.test.ts runs both.
+        'crm.party:lifecycle_stage:is', 'crm.party:target_tier:is',
         'kernel.task:search:contains', 'kernel.task:status:is', 'kernel.task:status:in', 'kernel.task:assignee:is',
         'kernel.task:assignee:is_me', 'kernel.task:assignee:is_empty', 'kernel.task:due:before', 'kernel.task:due:after',
         'kernel.task:due:overdue', 'kernel.task:due:within_next_days', 'kernel.task:due:is_empty', 'kernel.task:tainted:is',

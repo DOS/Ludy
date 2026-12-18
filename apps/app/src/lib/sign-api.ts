@@ -24,8 +24,10 @@ import {
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
   sanitizeSignPublicBranding,
+  zSignFieldValidation,
   zSignPricingTableConfig,
   type contract,
+  type SignFieldValidation,
   type SignPricingTableConfig,
   type SignApiKeyRecord,
   type SignApiKeyScope,
@@ -511,6 +513,7 @@ export interface SignFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   valueText: string | null;
   valueChecked: boolean | null;
   attachmentFileId?: string | null | undefined;
@@ -689,6 +692,7 @@ export interface PublicSignField {
   options?: readonly string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
@@ -1244,6 +1248,12 @@ export const signApi = {
     sharedSummary: SignSharedSummary | null;
     expectedVersion?: number;
   }) => client.sign.envelope.shared_summary_set({ ...input, idempotencyKey: crypto.randomUUID() }),
+  prepEnvelopePages: (input: {
+    envelopeId: string;
+    documentId?: string | null;
+    pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
+    confirmDropAffectedFields?: boolean;
+  }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
   sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
     client.sign.envelope.send({
       envelopeId,
@@ -1405,6 +1415,8 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
+      prefillValue?: string | null;
     }>,
   ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
@@ -1583,6 +1595,7 @@ export const signApi = {
       options?: string[] | SignPricingTableConfig | null;
       condition?: SignFieldCondition | null;
       formula?: SignFieldFormula | null;
+      validation?: SignFieldValidation | null;
     }>,
   ) => client.sign.template.fields_set({ templateId, fields, idempotencyKey: crypto.randomUUID() }),
   addTemplateDocument: (input: {
@@ -2529,6 +2542,7 @@ export interface SignTemplateFieldRecord {
   options?: string[] | SignPricingTableConfig | null | undefined;
   condition?: SignFieldCondition | null | undefined;
   formula?: SignFieldFormula | null | undefined;
+  validation?: SignFieldValidation | null | undefined;
 }
 
 export interface SignTemplateDocumentSummary {
@@ -2701,6 +2715,10 @@ function normalizePublicField(raw: Record<string, unknown>): PublicSignField {
       raw.condition && typeof raw.condition === 'object' ? (raw.condition as SignFieldCondition) : null,
     formula:
       raw.formula && typeof raw.formula === 'object' ? (raw.formula as SignFieldFormula) : null,
+    validation:
+      raw.validation && typeof raw.validation === 'object'
+        ? (zSignFieldValidation.safeParse(raw.validation).data ?? null)
+        : null,
     attachment,
   };
 }
