@@ -151,6 +151,10 @@ export function formatPillAudioHealth(
   };
 }
 
+function isImeComposing(ev: KeyboardEvent): boolean {
+  return Boolean(ev.isComposing) || ev.keyCode === 229;
+}
+
 export function bootPillUi(): void {
   const bridge = (window as unknown as {
     ludyDesktopBridge?: {
@@ -417,7 +421,7 @@ export function bootPillUi(): void {
           noteSaveBtn.textContent = PILL_NOTE_SAVE_LABEL;
         }
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok && !res.queued);
         if (res.ok || res.queued) {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
@@ -438,7 +442,7 @@ export function bootPillUi(): void {
         bookmarking = false;
         bookmarkBtn.disabled = false;
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText, !res.ok);
+        if (res.statusText) renderNoteStatus(res.statusText, !res.ok && !res.queued);
       });
   });
 
@@ -479,6 +483,7 @@ export function bootPillUi(): void {
       noteInputEl.setSelectionRange?.(end, end);
     });
     el?.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (isImeComposing(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         requestExpand(false, 'toggle');
@@ -487,6 +492,7 @@ export function bootPillUi(): void {
   }
 
   noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (isImeComposing(ev)) return;
     if (ev.key === 'Enter') {
       ev.preventDefault();
       submitQuickNote();
