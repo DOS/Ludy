@@ -324,7 +324,7 @@ export interface S3BlobStoreOptions {
   log?: ((message: string) => void) | undefined;
   // Per-chunk idle timeout when digestCurrent streams an object for verification (defaults to FETCH_VERIFY_TIMEOUT_MS).
   verifyIdleTimeoutMs?: number | undefined;
-  // Total deadline of the read-back of a staged object (defaults to its size at VERIFY_MIN_BYTES_PER_SECOND, at least FETCH_VERIFY_TIMEOUT_MS): the idle timeout alone lets a stream that trickles one chunk
+  // Total deadline of the read-back of a staged or unpinned object (defaults to its size at VERIFY_MIN_BYTES_PER_SECOND, at least FETCH_VERIFY_TIMEOUT_MS): the idle timeout alone lets a stream that trickles one chunk
   // per interval run for as long as it likes.
   verifyTotalTimeoutMs?: number | undefined;
 }
@@ -1139,7 +1139,13 @@ export class S3BlobStore implements BlobStore {
     if (!ref.key.startsWith(`org/${orgId}/`)) throw new BlobWrongOrgError();
     let versionId = this.pinned(ref.generation);
     if (!versionId) {
-      const read = await this.digestCurrent(ref.key, FETCH_VERIFY_MAX_BYTES, callerSignal);
+      const read = await this.digestCurrent(
+        ref.key,
+        FETCH_VERIFY_MAX_BYTES,
+        callerSignal,
+        undefined,
+        this.stagedVerifyDeadlineMs(FETCH_VERIFY_MAX_BYTES),
+      );
       if (read.sha256 !== ref.sha256) throw new BlobIntegrityError(ref);
       if (this.versioning !== 'off' && read.versionId && read.versionId !== 'null') versionId = read.versionId;
     }
@@ -1161,7 +1167,7 @@ export class S3BlobStore implements BlobStore {
     return signedUrl;
   }
 
-  // How long the read-back of a staged object of this size may take in all.
+  // How long the read-back of a staged or unpinned object of this size may take in all.
   private stagedVerifyDeadlineMs(size: number): number {
     // Capped at what setTimeout can hold (2^31 - 1 ms): past it the timer fires at once and the read would be aborted before it began.
     return this.verifyTotalTimeoutMs ?? Math.min(2_147_483_647, Math.max(FETCH_VERIFY_TIMEOUT_MS, Math.ceil(size / VERIFY_MIN_BYTES_PER_SECOND) * 1000));
@@ -1169,8 +1175,8 @@ export class S3BlobStore implements BlobStore {
 
   // The sha256 of the object now under the key, streamed so it is never held whole, refusing one over maxBytes.
   // Aborts if the request or any read chunk stalls past `verifyIdleTimeoutMs`, if the whole read outlasts `totalMs` (a stream that trickles
-  // one chunk per interval never stalls, #5815; the caller sizes it to the object, a platform fetch keeps the old 45 s), or if `callerSignal`
-  // aborts, so an active multi-gigabyte stream is never cut at a fixed short deadline while a stall or a trickle still fails closed.
+  // one chunk per interval never stalls, #5815; both staged commits and unpinned platform fetches scale it via stagedVerifyDeadlineMs, #9818),
+  // or if `callerSignal` aborts, so an active large stream is never cut at a fixed short deadline while a stall or a trickle still fails closed.
   private async digestCurrent(
     key: string,
     maxBytes: number,

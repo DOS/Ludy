@@ -1028,40 +1028,117 @@ function held(bytes: Uint8Array, release: () => void): ReadableStream<Uint8Array
   });
 }
 
-// Streams verified blob chunks directly to an HTTP response while holding the large-transfer slot until EOF or cancel (#414).
-function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void, close?: () => Promise<void>): ReadableStream<Uint8Array> {
+export const HELD_STREAM_FAILSAFE_MS = 15 * 60_000;
+export const HELD_STREAM_CLEANUP_TIMEOUT_MS = 5_000;
+
+// Streams verified blob chunks directly to an HTTP response while holding the large-transfer slot until EOF, cancel, or failsafe timeout (#414, #9818).
+export function heldStream(
+  chunks: AsyncIterable<Uint8Array>,
+  release: () => void,
+  close?: () => Promise<void>,
+  failsafeMs: number = HELD_STREAM_FAILSAFE_MS,
+  cleanupTimeoutMs: number = HELD_STREAM_CLEANUP_TIMEOUT_MS,
+): ReadableStream<Uint8Array> {
+  const iterator = chunks[Symbol.asyncIterator]();
   let released = false;
-  const done = () => {
+  let closing: Promise<void> | null = null;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let streamClosedOrErrored = false;
+
+  const releaseSlot = () => {
     if (released) return;
     released = true;
     clearTimeout(timer);
     release();
   };
-  const timer = setTimeout(done, 15 * 60_000);
+
+  const runStep = (fn: (() => unknown) | undefined): Promise<unknown> => {
+    if (!fn) return Promise.resolve();
+    try {
+      return Promise.resolve(fn());
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+
+  const cleanup = (returnIterator: boolean): Promise<void> => {
+    if (closing) return closing;
+    clearTimeout(timer);
+    closing = (async () => {
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Kick off iterator.return() and close() together so closing the underlying handle/socket unblocks any
+        // pending iterator.next(), bounded by a short grace timeout so a hung teardown cannot leak the slot.
+        const returnDone = returnIterator ? runStep(() => iterator.return?.()) : Promise.resolve();
+        const closeDone = runStep(close);
+        const settled = Promise.allSettled([returnDone, closeDone]);
+        const grace = new Promise<void>((resolve) => {
+          graceTimer = setTimeout(resolve, cleanupTimeoutMs);
+          graceTimer.unref();
+        });
+        await Promise.race([settled, grace]);
+      } finally {
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+        releaseSlot();
+      }
+    })();
+    return closing;
+  };
+
+  const onFailsafeTimeout = () => {
+    void cleanup(true).finally(() => {
+      if (streamController && !streamClosedOrErrored) {
+        streamClosedOrErrored = true;
+        try {
+          streamController.error(new DOMException('Stream download timed out.', 'TimeoutError'));
+        } catch {
+          // Stream may already be closed or errored.
+        }
+      }
+    });
+  };
+
+  const timer = setTimeout(onFailsafeTimeout, failsafeMs);
   timer.unref();
-  const iterator = chunks[Symbol.asyncIterator]();
+
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
     async pull(controller) {
+      if (closing) return;
       try {
         const step = await iterator.next();
+        if (closing) return;
         if (step.done) {
-          controller.close();
-          await close?.().catch(() => undefined);
-          done();
+          await cleanup(false);
+          if (!streamClosedOrErrored) {
+            streamClosedOrErrored = true;
+            try {
+              controller.close();
+            } catch {
+              // Stream may already be closed or cancelled.
+            }
+          }
           return;
         }
         controller.enqueue(step.value);
       } catch (error) {
-        await iterator.return?.().catch(() => undefined);
-        await close?.().catch(() => undefined);
-        done();
-        controller.error(error);
+        const wasClosing = closing !== null;
+        await cleanup(true);
+        if (!wasClosing && !streamClosedOrErrored) {
+          streamClosedOrErrored = true;
+          try {
+            controller.error(error);
+          } catch {
+            // Stream may already be closed or errored.
+          }
+        }
       }
     },
     async cancel() {
-      await iterator.return?.().catch(() => undefined);
-      await close?.().catch(() => undefined);
-      done();
+      streamClosedOrErrored = true;
+      await cleanup(true);
     },
   });
 }
@@ -8815,8 +8892,10 @@ export function createHttpApp(deps: HttpDeps) {
           }
         }
         const closeAll = async (): Promise<void> => {
-          await activeIt.return?.().catch(() => undefined);
-          await activeVerified.close();
+          await Promise.allSettled([
+            activeVerified.close().catch(() => undefined),
+            Promise.resolve(activeIt.return?.()).catch(() => undefined),
+          ]);
         };
         return new Response(heldStream(prefixedChunks(), releaseLarge, closeAll), {
           headers: { ...baseHeaders, 'content-length': String(activeVerified.size) },
