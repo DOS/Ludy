@@ -150,6 +150,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/.well-known/openai-apps-challenge': { app: 'kernel', gate: 'kernel', why: '#9027 (OpenAI Apps / Connectors Directory domain verification challenge; returns 200 text/plain when OPENAI_APPS_CHALLENGE_TOKEN is set and 404 when unset, no tenant data)' },
   // #9082 (Email V1 D-2): opt-in campaign open-count pixel endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF with no state mutation.
   '/-/o/:token': { app: 'email', gate: 'sql', why: '#9082 Email V1 D-2 (opt-in campaign open count pixel gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF without state mutation when off/unentitled)' },
+  // #9725 (Wave 4B Step 2-1, PR #9739): pending public Finance document-request upload link routes; PR #9739 moves both from 'pending' to 'sql'.
+  '/api/finance/document-request/view': { app: 'finance', gate: 'pending', why: '#9725 (pending PR #9739: public Finance document-request upload link view)' },
+  '/api/finance/document-request/upload': { app: 'finance', gate: 'pending', why: '#9725 (pending PR #9739: public Finance document-request upload link file upload)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

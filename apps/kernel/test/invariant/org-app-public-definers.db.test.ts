@@ -47,7 +47,11 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed_events(text) graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  { fn: 'ludy_finance.public_page_org(text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true, reason: '#9725 (Wave 4B Step 2-1 public document-request link org lookup, PR #9739)', expires: '2027-01-31' },
+  { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true, reason: '#9725 (Wave 4B Step 2-1 public document-request link view, PR #9739)', expires: '2027-01-31' },
+  { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true, reason: '#9725 (Wave 4B Step 2-1 public document-request link upload preflight, PR #9739)', expires: '2027-01-31' },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -69,6 +73,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.caller_org_role()',
     'sealed-context RLS helper reading the authenticated caller role from tenant_member using ctx_org_id and ctx_user_id only; never bypasses MODULE_OFF (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core RLS helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_finance.document_request_link_issuer_active(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id matching p_org, granted only to ludy_tenant); checks that a document_request link issuer remains an active non-viewer member inside Runtime-gated finance.document_request.record_public_upload (#9725)',
+    { reason: '#9725 (Wave 4B Step 2-1 active link issuer helper, PR #9739)', expires: '2027-01-31' },
   ],
   [
     'ludy_messenger.can_access_channel(uuid,uuid)',
