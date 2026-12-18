@@ -144,6 +144,9 @@ export function parseLudySignEmbedEvent(data: unknown): LudySignEmbedEvent | nul
   return status !== undefined ? { type, status } : { type };
 }
 
+declare const document: LudySignEmbedDocumentLike | undefined;
+declare const window: LudySignEmbedWindowLike | undefined;
+
 /**
  * Mounts a sandboxed Ludy eSign signing iframe inside `container` and subscribes to origin-verified
  * lifecycle events (`ludy:sign:ready`, `ludy:sign:signed`, `ludy:sign:declined`, `ludy:sign:error`).
@@ -155,12 +158,8 @@ export function createLudySignEmbed(options: CreateLudySignEmbedOptions): LudySi
     token: options.token,
   });
 
-  const doc =
-    options.documentRef ??
-    ((globalThis as { document?: LudySignEmbedDocumentLike }).document);
-  const win =
-    options.windowRef ??
-    ((globalThis as { window?: LudySignEmbedWindowLike }).window);
+  const doc = options.documentRef ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = options.windowRef ?? (typeof window !== 'undefined' ? window : undefined);
 
   if (!doc || !win) {
     throw new Error('createLudySignEmbed requires a browser DOM (window and document)');

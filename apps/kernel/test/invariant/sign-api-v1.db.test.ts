@@ -2241,7 +2241,6 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     // 5. from-template STILL creates draft-only envelopes.
     const draftCreateRes = await apiPost(
       '/api/v1/sign/envelopes/from-template',
-      `Bearer ${sendSecret}`,
       {
         templateId: ids.activeTpl,
         title: 'Wave 34B API Send Envelope',
@@ -2250,6 +2249,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
           { roleKey: 'legal_cc', name: 'Phap Che', email: 'legal@example.com' },
         ],
       },
+      `Bearer ${sendSecret}`,
       app,
       '198.51.100.201',
     );
@@ -2260,8 +2260,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     // Draft-only key is refused on /send (403 FORBIDDEN).
     const noScopeSend = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
-      `Bearer ${draftOnlySecret}`,
       {},
+      `Bearer ${draftOnlySecret}`,
       app,
       '198.51.100.202',
     );
@@ -2271,8 +2271,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     for (const excludedId of [ids.hrEnv, ids.mtgEnv, ids.orgBEnv]) {
       const excludedRes = await apiPost(
         `/api/v1/sign/envelopes/${excludedId}/send`,
-        `Bearer ${sendSecret}`,
         {},
+        `Bearer ${sendSecret}`,
         app,
         '198.51.100.203',
       );
@@ -2283,8 +2283,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     // 6. Valid sign:send transitions draft -> sent for email-delivery signer (queues invite email, returns null URLs so mail worker does not revoke).
     const sendRes = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
-      `Bearer ${sendSecret}`,
       {},
+      `Bearer ${sendSecret}`,
       app,
       '198.51.100.204',
     );
@@ -2377,8 +2377,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
     const linkSendRes = await apiPost(
       `/api/v1/sign/envelopes/${linkDraft.envelopeId}/send`,
-      `Bearer ${sendSecret}`,
       {},
+      `Bearer ${sendSecret}`,
       app,
       '198.51.100.204',
     );
@@ -2412,16 +2412,16 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     // 7. Tight per-key send rate limit returns 429 RATE_LIMITED + Retry-After.
     const rate1 = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
-      `Bearer ${sendSecret}`,
       {},
+      `Bearer ${sendSecret}`,
       appTightRate,
       '198.51.100.205',
     );
     expect(rate1.status).toBe(409); // Already sent, consumes the 1/min slot.
     const rate2 = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
-      `Bearer ${sendSecret}`,
       {},
+      `Bearer ${sendSecret}`,
       appTightRate,
       '198.51.100.205',
     );
@@ -2445,8 +2445,8 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
 
     const afterDisable = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
-      `Bearer ${sendSecret}`,
       {},
+      `Bearer ${sendSecret}`,
       app,
       '198.51.100.206',
     );

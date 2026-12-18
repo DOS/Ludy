@@ -1654,12 +1654,14 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
   // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
-  app.use(SIGN_PAGE_PATH, async (c, next) => {
+  app.use('*', async (c, next) => {
     await next();
-    const csp = c.res.headers.get('content-security-policy') ?? '';
-    if (csp.includes('frame-ancestors https://')) {
-      c.res.headers.delete('x-frame-options');
-      c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+    if (c.req.path === SIGN_PAGE_PATH) {
+      const csp = c.res.headers.get('content-security-policy') ?? '';
+      if (csp.includes('frame-ancestors https://')) {
+        c.res.headers.delete('x-frame-options');
+        c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+      }
     }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));

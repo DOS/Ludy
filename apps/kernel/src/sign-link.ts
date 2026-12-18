@@ -2709,8 +2709,7 @@ export async function resolveSignEmbedFrameAncestors(
   });
 
   if (!row?.orgId || !Array.isArray(row.origins)) return null;
-  const entitlements = await billing.entitlements(row.orgId);
-  if (!entitledTo(entitlements, 'sign')) return null;
+  if (!(await isEntitled(billing, row.orgId))) return null;
 
   const origins = [
     ...new Set(
