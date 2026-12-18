@@ -5,7 +5,7 @@
 // row, so it runs when the member asks (Enter or the button), not on every key.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_SEARCH_HITS_MAX, type MeetingSearchHit, type MeetingSearchResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -16,27 +16,54 @@ import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  SEARCH_STAGE_FILTERS,
+  SEARCH_VIEW_MODES,
+  copyInsightsText,
+  filterSearchHits,
+  formatSearchQuote,
+  groupSearchHitsByMeeting,
+  summarizeSearchHits,
+  type SearchStageFilter,
+  type SearchViewMode,
+} from '../lib/meeting-insights-workbench.ts';
 import { markMatches } from '../lib/search-fold.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 export const SEARCH_PAGE = 20;
 const MIN_CHARS = 2;
 
-function Hit({ slug, hit, typed }: { slug: string; hit: MeetingSearchHit; typed: string }) {
+function Hit({
+  slug,
+  hit,
+  typed,
+  hideMeetingTitle = false,
+  isCopied,
+  onCopyQuote,
+}: {
+  slug: string;
+  hit: MeetingSearchHit;
+  typed: string;
+  hideMeetingTitle?: boolean;
+  isCopied: boolean;
+  onCopyQuote: (hit: MeetingSearchHit) => void;
+}) {
   const t = useTranslations('meetings.contentSearch');
   const f = useFormat();
   const time = clock(hit.startSeconds);
+  const quote = formatSearchQuote(hit, clock);
   return (
-    <li>
+    <li className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between">
       <Link
         to="/$slug/meetings/$id"
         params={{ slug, id: hit.meetingId }}
         search={{ seg: hit.segmentId }}
-        className="block space-y-1 p-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"
+        className="block min-w-0 flex-1 space-y-1 rounded transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"
         data-testid="meeting-search-hit"
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 break-words font-semibold text-foreground">{hit.meetingTitle}</span>
-          <span>{f.date(hit.heldAt)}</span>
+          {!hideMeetingTitle && <span className="min-w-0 break-words font-semibold text-foreground">{hit.meetingTitle}</span>}
+          {!hideMeetingTitle && <span>{f.date(hit.heldAt)}</span>}
           <span className="font-mono">{time}</span>
           <span>{hit.speakerLabel}</span>
           {hit.stage === 'draft' && <Badge variant="outline">{t('draft')}</Badge>}
@@ -45,13 +72,83 @@ function Hit({ slug, hit, typed }: { slug: string; hit: MeetingSearchHit; typed:
           {markMatches(hit.text, typed).map((part, i) => (part.mark ? <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground">{part.text}</mark> : <span key={i}>{part.text}</span>))}
         </p>
       </Link>
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        className="shrink-0 self-start max-md:min-h-11"
+        disabled={quote === ''}
+        onClick={() => onCopyQuote(hit)}
+        data-testid="meeting-search-copy-quote"
+      >
+        {isCopied ? t('copiedQuote') : t('copyQuote')}
+        <span className="sr-only">
+          {' '}
+          ({hit.meetingTitle}, {time})
+        </span>
+      </Button>
     </li>
   );
 }
 
-// The hits of one page, with the paging and the notes (none found, capped). Rendered from the answer alone.
+// The hits of one page, with client-side stage filtering, flat/grouped layout, 1-click quote copy, paging and notes (none found, capped). Rendered from the answer alone.
 export function SearchResults({ slug, result, typed, page, onPage }: { slug: string; result: MeetingSearchResult; typed: string; page: number; onPage: (delta: -1 | 1) => void }) {
   const t = useTranslations('meetings.contentSearch');
+  const f = useFormat();
+  const [stageFilter, setStageFilter] = useState<SearchStageFilter>('all');
+  const [viewMode, setViewMode] = useState<SearchViewMode>('flat');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copySeqRef = useRef(0);
+  const pendingCopyRef = useRef<{ seq: number; id: string } | null>(null);
+
+  useEffect(
+    () => () => {
+      copySeqRef.current += 1;
+      pendingCopyRef.current = null;
+    },
+    [],
+  );
+
+  const copyQuoteText = useCallback(async (text: string) => {
+    const current = pendingCopyRef.current;
+    const ok = await copyInsightsText(text);
+    if (current && current.seq === copySeqRef.current) {
+      setCopiedId(ok ? current.id : null);
+    }
+    return ok;
+  }, []);
+  const copy = useCopyFeedback(copyQuoteText);
+  const activeCopiedId = copy.state === 'copied' ? copiedId : null;
+  const copyStatus =
+    activeCopiedId !== null
+      ? t('copiedQuoteStatus')
+      : copy.state === 'failed'
+        ? t('copyQuoteFailed')
+        : null;
+
+  useEffect(() => {
+    setStageFilter('all');
+  }, [typed]);
+
+  const summary = summarizeSearchHits(result.hits);
+  const visibleHits = filterSearchHits(result.hits, stageFilter);
+  const visibleMeetingCount = stageFilter === 'all' ? summary.meetingCount : summarizeSearchHits(visibleHits).meetingCount;
+  const groups = viewMode === 'meeting' ? groupSearchHitsByMeeting(visibleHits) : [];
+
+  const handleCopyQuote = (hit: MeetingSearchHit) => {
+    const quote = formatSearchQuote(hit, clock);
+    const seq = ++copySeqRef.current;
+    pendingCopyRef.current = { seq, id: hit.segmentId };
+    setCopiedId(null);
+    copy.run(quote);
+  };
+
+  const stageLabel = (stage: SearchStageFilter): string => {
+    if (stage === 'published') return t('stagePublished', { count: summary.counts.published });
+    if (stage === 'draft') return t('stageDraft', { count: summary.counts.draft });
+    return t('stageAll', { count: summary.counts.all });
+  };
+
   return (
     <div className="space-y-2">
       {result.hits.length === 0 ? (
@@ -59,20 +156,111 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
           {t('none')}
         </p>
       ) : (
-        <ul className="divide-y rounded-lg border border-border bg-card">
-          {result.hits.map((hit) => (
-            <Hit key={hit.segmentId} slug={slug} hit={hit} typed={typed} />
-          ))}
-        </ul>
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <p data-testid="meeting-search-summary">
+              {stageFilter === 'all'
+                ? t('summary', { hits: summary.counts.all, meetings: summary.meetingCount })
+                : t('summaryFiltered', { shown: visibleHits.length, total: summary.counts.all, meetings: visibleMeetingCount })}
+            </p>
+            <span role="status" aria-live="polite" data-testid="meeting-search-copy-status">
+              {copyStatus}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <fieldset role="group" className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0" data-testid="meeting-search-stage-filter">
+              <legend className="sr-only">{t('stageFilterLabel')}</legend>
+              {SEARCH_STAGE_FILTERS.map((stage) => (
+                <Button
+                  key={stage}
+                  type="button"
+                  size="sm"
+                  variant={stageFilter === stage ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={stageFilter === stage}
+                  onClick={() => setStageFilter(stage)}
+                  data-testid={`meeting-search-stage-${stage}`}
+                >
+                  {stageLabel(stage)}
+                </Button>
+              ))}
+            </fieldset>
+            <fieldset role="group" className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0" data-testid="meeting-search-view-mode">
+              <legend className="sr-only">{t('viewModeLabel')}</legend>
+              {SEARCH_VIEW_MODES.map((mode) => (
+                <Button
+                  key={mode}
+                  type="button"
+                  size="sm"
+                  variant={viewMode === mode ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={viewMode === mode}
+                  onClick={() => setViewMode(mode)}
+                  data-testid={`meeting-search-view-${mode}`}
+                >
+                  {mode === 'flat' ? t('viewFlat') : t('viewByMeeting')}
+                </Button>
+              ))}
+            </fieldset>
+          </div>
+          {visibleHits.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground" data-testid="meeting-search-filter-empty">
+              <span>{t('filterEmpty')}</span>
+              <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setStageFilter('all')} data-testid="meeting-search-filter-reset">
+                {t('filterReset')}
+              </Button>
+            </div>
+          ) : viewMode === 'meeting' ? (
+            <div className="space-y-2" data-testid="meeting-search-groups">
+              {groups.map((group) => (
+                <section key={group.meetingId} className="overflow-hidden rounded-lg border border-border bg-card" data-testid="meeting-search-group">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="min-w-0 break-words font-semibold text-foreground">{group.meetingTitle}</span>
+                      <span className="text-muted-foreground">{f.date(group.heldAt)}</span>
+                    </div>
+                    <Badge variant="outline">{t('groupHits', { count: group.hits.length })}</Badge>
+                  </div>
+                  <ul className="divide-y">
+                    {group.hits.map((hit) => (
+                      <Hit
+                        key={hit.segmentId}
+                        slug={slug}
+                        hit={hit}
+                        typed={typed}
+                        hideMeetingTitle
+                        isCopied={activeCopiedId === hit.segmentId}
+                        onCopyQuote={handleCopyQuote}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <ul className="divide-y rounded-lg border border-border bg-card">
+              {visibleHits.map((hit) => (
+                <Hit
+                  key={hit.segmentId}
+                  slug={slug}
+                  hit={hit}
+                  typed={typed}
+                  isCopied={activeCopiedId === hit.segmentId}
+                  onCopyQuote={handleCopyQuote}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
       {result.capped && <p className="text-xs text-muted-foreground">{t('capped', { max: String(MEETING_SEARCH_HITS_MAX) })}</p>}
       {(page > 1 || result.hasMore) && (
         <div className="flex items-center gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => onPage(-1)}>
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={page <= 1} onClick={() => onPage(-1)}>
             {t('previous')}
           </Button>
           <span className="text-xs text-muted-foreground">{t('page', { page: String(page) })}</span>
-          <Button type="button" size="sm" variant="outline" disabled={!result.hasMore || result.capped} onClick={() => onPage(1)}>
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={!result.hasMore || result.capped} onClick={() => onPage(1)}>
             {t('next')}
           </Button>
         </div>
@@ -87,6 +275,7 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ q: string; offset: number; label: string } | null>(null);
   const [tooShort, setTooShort] = useState(false);
+  const composingRef = useRef(false);
   const query = useQuery({
     ...orpc.meetings.search.queryOptions({ input: { q: asked?.q ?? '-', limit: SEARCH_PAGE, offset: asked?.offset ?? 0, ...(asked && asked.label !== '' ? { label: asked.label } : {}) } }),
     enabled: asked !== null,
@@ -124,13 +313,39 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
           <Label id="meeting-content-search-label" htmlFor="meeting-content-search">
             {t('label')}
           </Label>
-          <Input id="meeting-content-search" type="search" maxLength={200} placeholder={t('placeholder')} value={text} onChange={(e) => setText(e.target.value)} />
+          <Input
+            id="meeting-content-search"
+            type="search"
+            maxLength={200}
+            placeholder={t('placeholder')}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              const isComposing =
+                composingRef.current ||
+                Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
+                e.keyCode === 229;
+              if (e.key === 'Escape' && !isComposing && (text !== '' || asked !== null || tooShort)) {
+                e.preventDefault();
+                clear();
+              }
+            }}
+          />
         </div>
-        <Button type="submit" loading={query.isFetching && asked !== null}>
+        <Button type="submit" className="max-md:min-h-11" loading={query.isFetching && asked !== null}>
           {t('submit')}
         </Button>
         {asked && (
-          <Button type="button" variant="ghost" onClick={clear}>
+          <Button type="button" variant="ghost" className="max-md:min-h-11" onClick={clear}>
             {t('clear')}
           </Button>
         )}
@@ -139,15 +354,15 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
       {tooShort && <ErrorText>{t('tooShort')}</ErrorText>}
       {asked && query.error && <ErrorText>{errorMessage(query.error)}</ErrorText>}
       <div aria-live="polite">
-      {result && asked && (
-        <SearchResults
-          slug={slug}
-          result={result}
-          typed={asked.q}
-          page={page}
-          onPage={(delta) => setAsked({ q: asked.q, offset: asked.offset + delta * SEARCH_PAGE, label: asked.label })}
-        />
-      )}
+        {result && asked && (
+          <SearchResults
+            slug={slug}
+            result={result}
+            typed={asked.q}
+            page={page}
+            onPage={(delta) => setAsked({ q: asked.q, offset: asked.offset + delta * SEARCH_PAGE, label: asked.label })}
+          />
+        )}
       </div>
     </section>
   );
