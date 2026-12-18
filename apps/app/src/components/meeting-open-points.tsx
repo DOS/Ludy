@@ -88,7 +88,7 @@ export function OpenPointsResult({ answer, meetingId, onJump }: { answer: OpenPo
     mutationFn: async (entries: readonly IndexedOpenPoint[]) => {
       const notes = await orpc.meetings.results.notesGet.call({ meetingId });
       const plan = planCarryAllOpenPoints(
-        notes.body,
+        notes?.body ?? '',
         entries,
         (kind, text) => t(`note.${kind}`, { text }),
         clock,
@@ -99,7 +99,7 @@ export function OpenPointsResult({ answer, meetingId, onJump }: { answer: OpenPo
       await orpc.meetings.results.notesSave.call({
         meetingId,
         body: plan.nextBody,
-        basedOn: notes.updatedAt,
+        basedOn: notes?.updatedAt ?? null,
       });
       return { plan, saved: true };
     },

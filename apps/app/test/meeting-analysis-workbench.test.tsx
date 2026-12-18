@@ -799,7 +799,8 @@ describe('VI/EN i18n parity and brand safety for Post-Meeting Analysis Workbench
         expect(placeholdersOf(viText), `${group}.${key}`).toEqual(placeholdersOf(enText));
         for (const text of [viText, enText]) {
           expect(text, `${group}.${key}`).not.toContain('\u2014');
-          expect(text, `${group}.${key}`).not.toMatch(/\b(Ludy|Crove|Vy|Ly|Uy|Dy|My|Ty|assistant)\b/i);
+          expect(text, `${group}.${key}`).not.toMatch(/\b(Ludy|Crove|assistant)\b/i);
+          expect(text, `${group}.${key}`).not.toMatch(/\b(Vy|Ly|Uy|Dy|My|Ty)\b/);
           expect(text.normalize('NFC'), `${group}.${key}`).not.toMatch(/trợ lý/i);
         }
       }

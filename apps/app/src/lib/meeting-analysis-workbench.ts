@@ -250,14 +250,15 @@ export function formatOpenPointsPlainText(
  * would exceed the cap so nothing is truncated and the caller can perform one atomic `notesSave`.
  */
 export function planCarryAllOpenPoints(
-  existingBody: string,
+  existingBody: string | null | undefined,
   entries: readonly IndexedOpenPoint[],
   formatNoteTitle: (kind: 'question' | 'decision', text: string) => string,
   formatTime: (seconds: number) => string,
   max: number = NOTES_BODY_MAX,
 ): CarryAllOpenPointsPlan {
-  let body = existingBody;
-  const presentLines = new Set(existingBody.split('\n').map((l) => l.trim()));
+  const safeBody = typeof existingBody === 'string' ? existingBody : '';
+  let body = safeBody;
+  const presentLines = new Set(safeBody.split('\n').map((l) => l.trim()));
   const addedLines: string[] = [];
   const addedKeys: string[] = [];
   const alreadyPresentKeys: string[] = [];
@@ -370,9 +371,9 @@ export function summarizeSalesInsight(
   answer: Pick<SalesInsightAnswer, 'needs' | 'concerns' | 'buyingSignals' | 'nextSteps'>,
 ): SalesInsightCounts {
   const needs = (answer.needs ?? []).length;
-  const concerns = answer.concerns.length;
-  const buyingSignals = answer.buyingSignals.length;
-  const nextSteps = answer.nextSteps.length;
+  const concerns = (answer.concerns ?? []).length;
+  const buyingSignals = (answer.buyingSignals ?? []).length;
+  const nextSteps = (answer.nextSteps ?? []).length;
   return {
     all: needs + concerns + buyingSignals + nextSteps,
     needs,
@@ -393,11 +394,14 @@ export function filterSalesInsightSections(
   nextSteps: SalesInsightNextStep[];
 } {
   const allNeeds = answer.needs ?? [];
+  const allConcerns = answer.concerns ?? [];
+  const allBuyingSignals = answer.buyingSignals ?? [];
+  const allNextSteps = answer.nextSteps ?? [];
   return {
     needs: filter === 'all' || filter === 'needs' ? [...allNeeds] : [],
-    concerns: filter === 'all' || filter === 'concerns' ? [...answer.concerns] : [],
-    buyingSignals: filter === 'all' || filter === 'buyingSignals' ? [...answer.buyingSignals] : [],
-    nextSteps: filter === 'all' || filter === 'nextSteps' ? [...answer.nextSteps] : [],
+    concerns: filter === 'all' || filter === 'concerns' ? [...allConcerns] : [],
+    buyingSignals: filter === 'all' || filter === 'buyingSignals' ? [...allBuyingSignals] : [],
+    nextSteps: filter === 'all' || filter === 'nextSteps' ? [...allNextSteps] : [],
   };
 }
 

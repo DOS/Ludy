@@ -198,6 +198,7 @@ export function SalesInsightResult({
                 size="sm"
                 variant="outline"
                 className="max-md:min-h-11 focus-visible:ring-2"
+                disabled={visibleCount === 0}
                 onClick={handleCopyBrief}
                 data-testid="sales-insight-copy-brief"
               >
