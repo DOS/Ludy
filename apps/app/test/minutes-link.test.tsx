@@ -24,6 +24,7 @@ const dialogMockState = vi.hoisted(() => ({
   deferClose: false,
   pendingComplete: null as (() => void) | null,
 }));
+const toastMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -34,14 +35,18 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (args?: { input?: unknown }) => ({
-            queryKey: path,
-            queryFn: () => {
-              const cached = client.current.getQueryData(path);
-              if (cached !== undefined) return Promise.resolve(cached);
-              return Promise.reject(new Error(`not fetched: ${path.join('.')} (${JSON.stringify(args?.input ?? {})})`));
-            },
-          });
+          return (args?: { input?: unknown }) => {
+            const scoped = path.join('.') === 'meetings.minutesLink.list' && args && 'input' in args;
+            const queryKey = scoped ? [...path, args.input] : path;
+            return {
+              queryKey,
+              queryFn: () => {
+                const cached = client.current.getQueryData(queryKey);
+                if (cached !== undefined) return Promise.resolve(cached);
+                return Promise.reject(new Error(`not fetched: ${path.join('.')} (${JSON.stringify(args?.input ?? {})})`));
+              },
+            };
+          };
         }
         if (prop === 'call') {
           return (input: unknown) => {
@@ -58,13 +63,15 @@ vi.mock('../src/lib/api.ts', async () => {
             return Promise.reject(new Error(`unexpected rpc call: ${name}`));
           };
         }
-        if (prop === 'key') return () => path;
+        if (prop === 'key' || prop === 'queryKey') {
+          return (args?: { input?: unknown }) => (args && 'input' in args ? [...path, args.input] : path);
+        }
         return node([...path, prop]);
       },
     });
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)) };
 });
-vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
+vi.mock('../src/lib/toast.ts', () => ({ toast: toastMock }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, params, ...rest }: { children: ReactNode; to: string; params?: Record<string, string>; [k: string]: unknown }) => (
     <a href={to.replace(/\$(\w+)/g, (_m, k: string) => params?.[k] ?? '')} {...rest}>
@@ -219,6 +226,8 @@ const { MinutesLinkPanel, MinutesLinkSwitchCard, MinutesLinkView } = await impor
 const { MeetingResults } = await import('../src/components/meeting-results.tsx');
 
 const MEETING = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
+const OTHER_MEETING = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5c';
+const listKey = (meetingId: string) => ['meetings', 'minutesLink', 'list', { meetingId }] as const;
 const TOKEN = 'Zq9-_'.repeat(8) + 'Zq9'; // 43 characters
 const link = (n: number, over: Partial<MinutesLinkItem> = {}): MinutesLinkItem => ({
   id: `0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f40${String(n).padStart(2, '0')}`,
@@ -242,13 +251,13 @@ function wrap(node: ReactNode, locale: 'en' | 'vi' = 'vi') {
 }
 function panel(list: MinutesLinkItems | null, role: 'owner' | 'admin' | 'member' = 'member', locale: 'en' | 'vi' = 'vi') {
   client.current.clear();
-  if (list) client.current.setQueryData(['meetings', 'minutesLink', 'list'], list);
+  if (list) client.current.setQueryData(listKey(MEETING), list);
   client.current.setQueryData(['org', 'get'], { role });
   return renderToStaticMarkup(wrap(<MinutesLinkPanel meetingId={MEETING} slug="acme" />, locale));
 }
 function managerPanel(list: MinutesLinkItems | null, role: 'owner' | 'admin' | 'member' = 'admin', locale: 'en' | 'vi' = 'vi') {
   client.current.clear();
-  if (list) client.current.setQueryData(['meetings', 'minutesLink', 'list'], list);
+  if (list) client.current.setQueryData(listKey(MEETING), list);
   client.current.setQueryData(['org', 'get'], { role });
   return renderToStaticMarkup(wrap(<MinutesLinkPanel meetingId={MEETING} slug="acme" manager />, locale));
 }
@@ -432,7 +441,7 @@ describe('the panel on the meeting page', () => {
     client.current.setQueryData(['meetings', 'results', 'get'], r);
     client.current.setQueryData(['meetings', 'results', 'summaryStatus'], { meetingId: 'm1', enabled: false });
     client.current.setQueryData(['org', 'get'], { role: 'owner', members: [] });
-    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: [] });
+    client.current.setQueryData(listKey('m1'), { enabled: true, items: [] });
     return renderToStaticMarkup(wrap(<MeetingResults meetingId="m1" slug="acme" readers={[]} />, 'en'));
   }
 
@@ -471,7 +480,7 @@ describe('the panel on the meeting page', () => {
     client.current.setQueryData(['meetings', 'results', 'get'], r);
     client.current.setQueryData(['meetings', 'results', 'summaryStatus'], { meetingId: 'm1', enabled: false });
     client.current.setQueryData(['org', 'get'], { role, members: [] });
-    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: links });
+    client.current.setQueryData(listKey('m1'), { enabled: true, items: links });
     return renderToStaticMarkup(wrap(<MeetingResults meetingId="m1" slug="acme" readers={[]} />, 'en'));
   }
   it('shows an owner or admin who is not the recorder the links to end, without a create button, and shows a member nothing', () => {
@@ -677,6 +686,7 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
     rpcMock.revoke = null;
     dialogMockState.deferClose = false;
     dialogMockState.pendingComplete = null;
+    toastMock.mockClear();
   });
 
   afterEach(async () => {
@@ -708,6 +718,11 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
     });
   }
 
+  async function flushUnmounted() {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+
   function dialogButton(container: FakeDomNode, label: string): FakeDomNode {
     const dialog = container.querySelector('[data-slot="dialog-content"]');
     const btn = dialog?.querySelectorAll('button').find((b) => b.textContent.trim() === label);
@@ -719,11 +734,11 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
     const initial: MinutesLinkItems = { enabled: true, items: [link(1)] };
     const afterRevoke: MinutesLinkItems = { enabled: true, items: [link(1, { state: 'revoked', revokedAt: '2026-11-22T03:00:00.000Z' })] };
     client.current.clear();
-    client.current.setQueryData(['meetings', 'minutesLink', 'list'], initial);
+    client.current.setQueryData(listKey(MEETING), initial);
     client.current.setQueryData(['org', 'get'], { role: 'member' });
 
     rpcMock.revoke = async ({ linkId }) => {
-      client.current.setQueryData(['meetings', 'minutesLink', 'list'], afterRevoke);
+      client.current.setQueryData(listKey(MEETING), afterRevoke);
       return { linkId, revoked: true };
     };
 
@@ -751,10 +766,10 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
   it('returns focus to the panel heading after revoking in manager view (no create button) and after dismissing a newly created link', async () => {
     // Manager view: no create button, focus lands on #minutes-link-title heading.
     client.current.clear();
-    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: [link(1)] });
+    client.current.setQueryData(listKey(MEETING), { enabled: true, items: [link(1)] });
     client.current.setQueryData(['org', 'get'], { role: 'admin' });
     rpcMock.revoke = async ({ linkId }) => {
-      client.current.setQueryData(['meetings', 'minutesLink', 'list'], {
+      client.current.setQueryData(listKey(MEETING), {
         enabled: true,
         items: [link(1, { state: 'revoked', revokedAt: '2026-11-22T03:00:00.000Z' })],
       });
@@ -774,7 +789,7 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
 
     // Recorder dismissing the newly created link box returns focus to the create button instead of dropping to body.
     client.current.clear();
-    client.current.setQueryData(['meetings', 'minutesLink', 'list'], { enabled: true, items: [] });
+    client.current.setQueryData(listKey(MEETING), { enabled: true, items: [] });
     client.current.setQueryData(['org', 'get'], { role: 'member' });
     rpcMock.create = async () => ({
       linkId: link(2).id,
@@ -921,5 +936,517 @@ describe('mounted DOM interactions for focus recovery and switch errors (#4903)'
     const readAlert = errContainer.querySelector('[role="alert"]');
     expect(readAlert).not.toBeNull();
     expect(readAlert?.textContent).toContain('not fetched');
+  });
+
+  it('clears the one-time link banner when that link is revoked or reconciles out of the list, while keeping it if another link is revoked (#10057)', async () => {
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    const savedNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: { clipboard: { writeText: async () => undefined } },
+    });
+    try {
+      const existing = link(1);
+      const created = link(2);
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [existing] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+      rpcMock.create = async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: true, items: [existing, created] });
+        return {
+          linkId: created.id,
+          token: TOKEN,
+          expiresAt: created.expiresAt,
+          path: `/-/minutes#${TOKEN}`,
+        };
+      };
+      rpcMock.revoke = async ({ linkId }) => {
+        const cur = client.current.getQueryData<MinutesLinkItems>(listKey(MEETING))!;
+        client.current.setQueryData(listKey(MEETING), {
+          ...cur,
+          items: cur.items.map((item) =>
+            item.id === linkId ? { ...item, state: 'revoked' as const, revokedAt: '2026-11-22T03:00:00.000Z' } : item,
+          ),
+        });
+        return { linkId, revoked: true };
+      };
+
+      const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).not.toBeNull();
+
+      // Copy the freshly created link so copy feedback is active.
+      await click(container.querySelector('[data-testid="minutes-link-copy"]')!);
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-copy-status"]')?.textContent).toBe(viMessages.meetings.minutesLink.copied);
+
+      // Revoking a different link keeps the one-time banner intact.
+      const revokeButtonsBefore = container.querySelectorAll('[data-testid="minutes-link-revoke"]');
+      expect(revokeButtonsBefore).toHaveLength(2);
+      await click(revokeButtonsBefore[0]!);
+      await click(dialogButton(container, viMessages.meetings.minutesLink.revoke));
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).not.toBeNull();
+
+      // Revoking the freshly created link immediately clears the one-time banner.
+      const remainingRevoke = container.querySelector('[data-testid="minutes-link-revoke"]')!;
+      await click(remainingRevoke);
+      await click(dialogButton(container, viMessages.meetings.minutesLink.revoke));
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).toBeNull();
+
+      // Creating another link and reconciling list.data without it (e.g. removed externally) clears the banner too.
+      const createdAgain = link(3);
+      rpcMock.create = async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: true, items: [createdAgain] });
+        return {
+          linkId: createdAgain.id,
+          token: TOKEN,
+          expiresAt: createdAgain.expiresAt,
+          path: `/-/minutes#${TOKEN}`,
+        };
+      };
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="minutes-link-copy-status"]')?.textContent).toBe('');
+
+      await act(async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: true, items: [] });
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).toBeNull();
+    } finally {
+      (globalThis as { location?: unknown }).location = savedLoc;
+      if (savedNav) {
+        Object.defineProperty(globalThis, 'navigator', savedNav);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+    }
+  });
+
+  it('clears the one-time link banner when org sharing is turned off (#10057)', async () => {
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+    try {
+      const created = link(4);
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+      rpcMock.create = async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: true, items: [created] });
+        return {
+          linkId: created.id,
+          token: TOKEN,
+          expiresAt: created.expiresAt,
+          path: `/-/minutes#${TOKEN}`,
+        };
+      };
+
+      const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).not.toBeNull();
+
+      await act(async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: false, items: [created] });
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).toBeNull();
+      expect(container.querySelector('[data-testid="minutes-link-off"]')).not.toBeNull();
+    } finally {
+      (globalThis as { location?: unknown }).location = savedLoc;
+    }
+  });
+
+  it('blocks rapid double-click on Create, disables revoke while creating, and unlocks after an error (#10057)', async () => {
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+    try {
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [link(1)] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+
+      let createCalls = 0;
+      let rejectFirst!: (err: Error) => void;
+      rpcMock.create = () => {
+        createCalls += 1;
+        if (createCalls === 1) {
+          return new Promise((_res, rej) => {
+            rejectFirst = rej;
+          });
+        }
+        return Promise.resolve({
+          linkId: link(2).id,
+          token: TOKEN,
+          expiresAt: link(2).expiresAt,
+          path: `/-/minutes#${TOKEN}`,
+        });
+      };
+      let revokeCalls = 0;
+      rpcMock.revoke = async ({ linkId }) => {
+        revokeCalls += 1;
+        return { linkId, revoked: true };
+      };
+
+      const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      const createBtn = container.querySelector('[data-testid="minutes-link-create"]')!;
+
+      // Two synchronous clicks in the same tick before React re-renders fire only one create RPC.
+      await act(async () => {
+        createBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        createBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(createCalls).toBe(1);
+
+      // While creating, revoke triggers are disabled and cannot open the confirm dialog.
+      const revokeBtn = container.querySelector('[data-testid="minutes-link-revoke"]')!;
+      expect(revokeBtn.disabled).toBe(true);
+      await click(revokeBtn);
+      expect(container.querySelector('[data-slot="dialog-content"]')).toBeNull();
+      expect(revokeCalls).toBe(0);
+
+      // Rejecting releases the in-flight guard so the user can retry.
+      await act(async () => {
+        rejectFirst(new Error('CREATE_FAILED'));
+      });
+      await flush();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('CREATE_FAILED');
+
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      expect(createCalls).toBe(2);
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).not.toBeNull();
+    } finally {
+      (globalThis as { location?: unknown }).location = savedLoc;
+    }
+  });
+
+  it('blocks overlapping revokes in MinutesLinkPanel and blocks rapid org-toggle / overlapping mutations in MinutesLinkSwitchCard (#10057)', async () => {
+    // 1. MinutesLinkPanel: while one revoke is pending, other revoke buttons are disabled; error unlocks retry.
+    client.current.clear();
+    client.current.setQueryData(listKey(MEETING), { enabled: true, items: [link(1), link(2)] });
+    client.current.setQueryData(['org', 'get'], { role: 'member' });
+
+    let panelRevokeCalls = 0;
+    let rejectPanelRevoke!: (err: Error) => void;
+    rpcMock.revoke = ({ linkId }) => {
+      panelRevokeCalls += 1;
+      if (panelRevokeCalls === 1) {
+        return new Promise((_res, rej) => {
+          rejectPanelRevoke = rej;
+        });
+      }
+      return Promise.resolve({ linkId, revoked: true });
+    };
+
+    const panelContainer = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+    const panelRevokeBtns = panelContainer.querySelectorAll('[data-testid="minutes-link-revoke"]');
+    expect(panelRevokeBtns).toHaveLength(2);
+    await click(panelRevokeBtns[0]!);
+    await click(dialogButton(panelContainer, viMessages.meetings.minutesLink.revoke));
+    expect(panelRevokeCalls).toBe(1);
+
+    const panelRevokeBtnsWhilePending = panelContainer.querySelectorAll('[data-testid="minutes-link-revoke"]');
+    expect(panelRevokeBtnsWhilePending[0]?.disabled).toBe(true);
+    expect(panelRevokeBtnsWhilePending[1]?.disabled).toBe(true);
+    await click(panelRevokeBtnsWhilePending[1]!);
+    expect(panelContainer.querySelector('[data-slot="dialog-content"]')).toBeNull();
+    expect(panelRevokeCalls).toBe(1);
+
+    await act(async () => {
+      rejectPanelRevoke(new Error('REVOKE_FAILED'));
+    });
+    await flush();
+    await click(panelContainer.querySelectorAll('[data-testid="minutes-link-revoke"]')[0]!);
+    await click(dialogButton(panelContainer, viMessages.meetings.minutesLink.revoke));
+    await flush();
+    expect(panelRevokeCalls).toBe(2);
+    await domHarness.teardownScopedDom();
+
+    // 2. MinutesLinkSwitchCard: rapid double-click on toggle fires once, disables revoke while flipping, and disables toggle while revoking.
+    const itemA: OrgMinutesLinkItem = {
+      id: link(5).id,
+      meetingId: MEETING,
+      meetingTitle: 'Họp tuần 1',
+      canOpenMeeting: true,
+      createdByName: 'Chị Lan',
+      createdAt: '2026-11-20T03:00:00.000Z',
+      expiresAt: '2026-12-20T03:00:00.000Z',
+      views: 1,
+      firstViewedAt: null,
+    };
+    const itemB: OrgMinutesLinkItem = {
+      ...itemA,
+      id: link(6).id,
+      meetingId: OTHER_MEETING,
+      meetingTitle: 'Họp tuần 2',
+    };
+    client.current.clear();
+    client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: true });
+    client.current.setQueryData(['org', 'get'], { role: 'owner' });
+    client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [itemA, itemB] });
+
+    let flipCalls = 0;
+    let rejectFlip!: (err: Error) => void;
+    rpcMock.switchSet = ({ enabled }) => {
+      flipCalls += 1;
+      if (flipCalls === 1) {
+        return new Promise((_res, rej) => {
+          rejectFlip = rej;
+        });
+      }
+      return Promise.resolve({ enabled });
+    };
+    let orgRevokeCalls = 0;
+    let resolveOrgRevoke!: (v: { linkId: string; revoked: true }) => void;
+    rpcMock.revoke = () => {
+      orgRevokeCalls += 1;
+      return new Promise((res) => {
+        resolveOrgRevoke = res;
+      });
+    };
+
+    const cardContainer = await mount(<MinutesLinkSwitchCard slug="acme" />);
+    const toggleBtn = cardContainer.querySelector('[data-testid="minutes-link-switch-toggle"]')!;
+
+    await act(async () => {
+      toggleBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      toggleBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(flipCalls).toBe(1);
+
+    // While flip is pending, org revoke buttons are disabled.
+    const orgRevokeBtnsDuringFlip = cardContainer.querySelectorAll('[data-testid="org-minutes-link-revoke"]');
+    expect(orgRevokeBtnsDuringFlip[0]?.disabled).toBe(true);
+    expect(orgRevokeBtnsDuringFlip[1]?.disabled).toBe(true);
+
+    // Rejecting flip releases the lock so retry works.
+    await act(async () => {
+      rejectFlip(new Error('FLIP_FAILED'));
+    });
+    await flush();
+    await click(cardContainer.querySelector('[data-testid="minutes-link-switch-toggle"]')!);
+    await flush();
+    expect(flipCalls).toBe(2);
+
+    // While org revoke is pending, toggle and all org revoke buttons are disabled.
+    const orgRevokeBtns = cardContainer.querySelectorAll('[data-testid="org-minutes-link-revoke"]');
+    await click(orgRevokeBtns[0]!);
+    await click(dialogButton(cardContainer, viMessages.meetings.minutesLink.revoke));
+    expect(orgRevokeCalls).toBe(1);
+    expect(cardContainer.querySelector('[data-testid="minutes-link-switch-toggle"]')?.disabled).toBe(true);
+    expect(cardContainer.querySelectorAll('[data-testid="org-minutes-link-revoke"]')[1]?.disabled).toBe(true);
+    await click(cardContainer.querySelector('[data-testid="minutes-link-switch-toggle"]')!);
+    expect(flipCalls).toBe(2);
+
+    await act(async () => {
+      resolveOrgRevoke({ linkId: itemA.id, revoked: true });
+    });
+    await flush();
+  });
+
+  it('ignores stale copyText resolutions after dismiss, new link creation, or unmount, and suppresses toast after unmount (#10057)', async () => {
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    const savedNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+
+    const copyResolvers: Array<() => void> = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        clipboard: {
+          writeText: () =>
+            new Promise<void>((res) => {
+              copyResolvers.push(res);
+            }),
+        },
+      },
+    });
+
+    try {
+      let nextNum = 1;
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+      rpcMock.create = async () => {
+        const created = link(nextNum);
+        const uniqueToken = `${TOKEN.slice(0, -1)}${nextNum}`;
+        nextNum += 1;
+        return {
+          linkId: created.id,
+          token: uniqueToken,
+          expiresAt: created.expiresAt,
+          path: `/-/minutes#${uniqueToken}`,
+        };
+      };
+
+      // 1. Dismiss mid-copy: stale copy resolution must not mark a subsequent banner copied.
+      const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      await click(container.querySelector('[data-testid="minutes-link-copy"]')!);
+      expect(copyResolvers).toHaveLength(1);
+      await click(container.querySelector('[data-testid="minutes-link-dismiss"]')!);
+      await act(async () => {
+        copyResolvers[0]!();
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-made"]')).toBeNull();
+
+      // 2. Create a new link mid-copy: stale copy resolution from the prior link must not mark the new link copied.
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-copy-status"]')?.textContent).toBe('');
+      await click(container.querySelector('[data-testid="minutes-link-copy"]')!);
+      expect(copyResolvers).toHaveLength(2);
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+      await act(async () => {
+        copyResolvers[1]!();
+      });
+      await flush();
+      expect(container.querySelector('[data-testid="minutes-link-copy-status"]')?.textContent).toBe('');
+
+      // 3. Unmount mid-copy and mid-revoke in MinutesLinkPanel: no crash and no toast after unmount.
+      await click(container.querySelector('[data-testid="minutes-link-copy"]')!);
+      expect(copyResolvers).toHaveLength(3);
+      await domHarness.teardownScopedDom();
+      copyResolvers[2]!();
+      await flushUnmounted();
+
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [link(7)] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+      let resolvePanelRevoke!: (v: { linkId: string; revoked: true }) => void;
+      rpcMock.revoke = () =>
+        new Promise((res) => {
+          resolvePanelRevoke = res;
+        });
+      const unmountPanel = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      await click(unmountPanel.querySelector('[data-testid="minutes-link-revoke"]')!);
+      await click(dialogButton(unmountPanel, viMessages.meetings.minutesLink.revoke));
+      await domHarness.teardownScopedDom();
+      toastMock.mockClear();
+      resolvePanelRevoke({ linkId: link(7).id, revoked: true });
+      await flushUnmounted();
+      expect(toastMock).not.toHaveBeenCalled();
+
+      // 4. Unmount mid-flip and mid-revoke in MinutesLinkSwitchCard: suppresses toast after unmount.
+      client.current.clear();
+      client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: false });
+      client.current.setQueryData(['org', 'get'], { role: 'owner' });
+      client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+      let resolveFlip!: (v: { enabled: boolean }) => void;
+      rpcMock.switchSet = () =>
+        new Promise((res) => {
+          resolveFlip = res;
+        });
+      const unmountCard = await mount(<MinutesLinkSwitchCard slug="acme" />);
+      await click(unmountCard.querySelector('[data-testid="minutes-link-switch-toggle"]')!);
+      await domHarness.teardownScopedDom();
+      toastMock.mockClear();
+      resolveFlip({ enabled: true });
+      await flushUnmounted();
+      expect(toastMock).not.toHaveBeenCalled();
+
+      const orgLinkItem: OrgMinutesLinkItem = {
+        id: link(10).id,
+        meetingId: MEETING,
+        meetingTitle: 'Họp tuần',
+        canOpenMeeting: true,
+        createdByName: 'Chị Lan',
+        createdAt: '2026-11-20T03:00:00.000Z',
+        expiresAt: '2026-12-20T03:00:00.000Z',
+        views: 0,
+        firstViewedAt: null,
+      };
+      client.current.clear();
+      client.current.setQueryData(['meetings', 'minutesLink', 'switch', 'get'], { enabled: true });
+      client.current.setQueryData(['org', 'get'], { role: 'owner' });
+      client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [orgLinkItem] });
+      let resolveCardRevoke!: (v: { linkId: string; revoked: true }) => void;
+      rpcMock.revoke = () =>
+        new Promise((res) => {
+          resolveCardRevoke = res;
+        });
+      const unmountCardRevoke = await mount(<MinutesLinkSwitchCard slug="acme" />);
+      await click(unmountCardRevoke.querySelector('[data-testid="org-minutes-link-revoke"]')!);
+      await click(dialogButton(unmountCardRevoke, viMessages.meetings.minutesLink.revoke));
+      await domHarness.teardownScopedDom();
+      toastMock.mockClear();
+      resolveCardRevoke({ linkId: orgLinkItem.id, revoked: true });
+      await flushUnmounted();
+      expect(toastMock).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as { location?: unknown }).location = savedLoc;
+      if (savedNav) {
+        Object.defineProperty(globalThis, 'navigator', savedNav);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+    }
+  });
+
+  it('invalidates only the active meetingId list query key plus orgList on create and revoke (#10057)', async () => {
+    const savedLoc = (globalThis as { location?: unknown }).location;
+    (globalThis as { location?: unknown }).location = { origin: 'https://app.example.test' };
+    const invalidateSpy = vi.spyOn(client.current, 'invalidateQueries');
+    try {
+      const targetLink = link(8);
+      client.current.clear();
+      client.current.setQueryData(listKey(MEETING), { enabled: true, items: [] });
+      client.current.setQueryData(listKey(OTHER_MEETING), { enabled: true, items: [link(9)] });
+      client.current.setQueryData(['meetings', 'minutesLink', 'orgList'], { items: [] });
+      client.current.setQueryData(['org', 'get'], { role: 'member' });
+
+      rpcMock.create = async () => {
+        client.current.setQueryData(listKey(MEETING), { enabled: true, items: [targetLink] });
+        return {
+          linkId: targetLink.id,
+          token: TOKEN,
+          expiresAt: targetLink.expiresAt,
+          path: `/-/minutes#${TOKEN}`,
+        };
+      };
+      rpcMock.revoke = async ({ linkId }) => {
+        client.current.setQueryData(listKey(MEETING), {
+          enabled: true,
+          items: [{ ...targetLink, state: 'revoked', revokedAt: '2026-11-22T03:00:00.000Z' }],
+        });
+        return { linkId, revoked: true };
+      };
+
+      const container = await mount(<MinutesLinkPanel meetingId={MEETING} slug="acme" />);
+      invalidateSpy.mockClear();
+
+      await click(container.querySelector('[data-testid="minutes-link-create"]')!);
+      await flush();
+
+      const createKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
+      expect(createKeys).toContainEqual(['meetings', 'minutesLink', 'list', { meetingId: MEETING }]);
+      expect(createKeys).toContainEqual(['meetings', 'minutesLink', 'orgList']);
+      expect(createKeys).not.toContainEqual(['meetings', 'minutesLink', 'list']);
+      expect(client.current.getQueryState(listKey(OTHER_MEETING))?.isInvalidated).toBe(false);
+
+      invalidateSpy.mockClear();
+      await click(container.querySelector('[data-testid="minutes-link-revoke"]')!);
+      await click(dialogButton(container, viMessages.meetings.minutesLink.revoke));
+      await flush();
+
+      const revokeKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
+      expect(revokeKeys).toContainEqual(['meetings', 'minutesLink', 'list', { meetingId: MEETING }]);
+      expect(revokeKeys).toContainEqual(['meetings', 'minutesLink', 'orgList']);
+      expect(revokeKeys).not.toContainEqual(['meetings', 'minutesLink', 'list']);
+      expect(client.current.getQueryState(listKey(OTHER_MEETING))?.isInvalidated).toBe(false);
+    } finally {
+      invalidateSpy.mockRestore();
+      (globalThis as { location?: unknown }).location = savedLoc;
+    }
   });
 });
