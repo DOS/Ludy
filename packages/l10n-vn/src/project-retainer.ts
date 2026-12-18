@@ -245,9 +245,11 @@ export function computeRetainerCycleBurnSummary(input: RetainerCycleBurnInput): 
   if (hoursCapDec !== null) {
     const effectiveCapDec = hoursCapDec.plus(carryInDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     effectiveCapHours = effectiveCapDec.toFixed(2);
-    remainingHours = effectiveCapDec.minus(usedBillableRaw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const remainingRounded = effectiveCapDec.minus(usedBillableRaw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    remainingHours = (remainingRounded.isZero() ? ZERO : remainingRounded).toFixed(2);
     if (usedBillableRaw.greaterThan(effectiveCapDec)) {
-      overageHours = usedBillableRaw.minus(effectiveCapDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+      const overageRounded = usedBillableRaw.minus(effectiveCapDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      overageHours = (overageRounded.isZero() ? ZERO : overageRounded).toFixed(2);
     }
     burnRaw = usedBillableRaw.mul(HUNDRED).div(effectiveCapDec);
     burnPct = burnRaw.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);

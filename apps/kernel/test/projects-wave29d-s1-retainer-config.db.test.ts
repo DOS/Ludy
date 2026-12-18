@@ -243,6 +243,46 @@ suite('Wave 29D Slice 1: retainer config schema, redaction, template validation 
     expect(updated.config.templateIds).toEqual([ownTemplate.id]);
     expect(updated.currentCycle?.periodKey).toBe(currentWindow.periodKey);
 
+    // 4b) Sending nextCycleOn: null from UI with autoRollover: true still auto-populates nextCycleOn
+    const updatedBlankDate = zProjectRetainerStatusResult.parse(
+      await exec<ProjectRetainerStatusResult>(org.orgId, owner.userId, 'projects.retainer.update_config', {
+        projectId,
+        cadence: 'quarterly',
+        autoRollover: true,
+        nextCycleOn: null,
+      }),
+    );
+    const quarterlyWindow = resolveRetainerPeriodWindow(todayVn, 'quarterly');
+    expect(updatedBlankDate.config.cadence).toBe('quarterly');
+    expect(updatedBlankDate.config.nextCycleOn).toBe(quarterlyWindow.nextCycleOn);
+
+    // Switch back to monthly (with nextCycleOn omitted) -> nextCycleOn refreshes to monthly window
+    const backToMonthly = zProjectRetainerStatusResult.parse(
+      await exec<ProjectRetainerStatusResult>(org.orgId, owner.userId, 'projects.retainer.update_config', {
+        projectId,
+        cadence: 'monthly',
+      }),
+    );
+    expect(backToMonthly.config.nextCycleOn).toBe(currentWindow.nextCycleOn);
+
+    // 4c) Deleting an attached issue template prunes retainer_template_ids so subsequent saves still succeed
+    await exec(org.orgId, owner.userId, 'projects.issue_template.delete', {
+      projectId,
+      templateId: ownTemplate.id,
+    });
+    const afterTemplateDelete = zProjectRetainerStatusResult.parse(
+      await query<ProjectRetainerStatusResult>(org.orgId, owner.userId, 'projects.retainer.status', { projectId }),
+    );
+    expect(afterTemplateDelete.config.templateIds).toEqual([]);
+    const savedAfterDelete = zProjectRetainerStatusResult.parse(
+      await exec<ProjectRetainerStatusResult>(org.orgId, owner.userId, 'projects.retainer.update_config', {
+        projectId,
+        hoursCap: '40',
+        templateIds: afterTemplateDelete.config.templateIds,
+      }),
+    );
+    expect(savedAfterDelete.config.templateIds).toEqual([]);
+
     // 5) Materialize a billable cycle milestone for the current period and log 36h billable (90% of 40h -> warning_80)
     const { milestone: createdMs } = await exec<{ milestone: { id: string } }>(
       org.orgId,
@@ -437,5 +477,33 @@ suite('Wave 29D Slice 1: retainer config schema, redaction, template validation 
         cadence: 'quarterly',
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+
+    // 3) Cross-org templateId rejected & archived project update rejected
+    const { projectId: orgBProjectId } = await exec<{ projectId: string }>(
+      orgB.orgId,
+      ownerB.userId,
+      'projects.project.create',
+      { name: 'Org B Project', memberUserIds: [ownerB.userId] },
+    );
+    const { template: orgBTemplate } = await exec<{ template: { id: string } }>(
+      orgB.orgId,
+      ownerB.userId,
+      'projects.issue_template.create',
+      { projectId: orgBProjectId, name: 'Org B Template' },
+    );
+    await expect(
+      exec(orgA.orgId, ownerA.userId, 'projects.retainer.update_config', {
+        projectId: privateProjectId,
+        templateIds: [orgBTemplate.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_RETAINER_TEMPLATE_NOT_FOUND', status: 422 });
+
+    await exec(orgA.orgId, ownerA.userId, 'projects.project.archive', { projectId: privateProjectId });
+    await expect(
+      exec(orgA.orgId, ownerA.userId, 'projects.retainer.update_config', {
+        projectId: privateProjectId,
+        cadence: 'monthly',
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
   });
 });

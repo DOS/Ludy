@@ -175,11 +175,25 @@ async function buildProjectRetainerStatus(
       .where('project_id', '=', project.id)
       .where('retainer_period_key', 'is not', null)
       .where('status', '<>', 'archived')
-      .orderBy('retainer_period_start_on', 'desc')
+      .orderBy(sql`retainer_period_start_on DESC NULLS LAST`)
       .orderBy('retainer_period_key', 'desc')
       .limit(RETAINER_HISTORY_LIMIT)
       .execute(),
   ]);
+
+  const rawTemplateIds = project.retainer_template_ids ?? [];
+  let liveTemplateIds: string[] = [];
+  if (rawTemplateIds.length > 0) {
+    const liveTemplates = await trx
+      .selectFrom('ludy_projects.project_issue_template')
+      .select('id')
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', project.id)
+      .where('id', 'in', rawTemplateIds)
+      .execute();
+    const liveSet = new Set(liveTemplates.map((r) => r.id));
+    liveTemplateIds = rawTemplateIds.filter((id) => liveSet.has(id));
+  }
 
   const effectiveCadence: ProjectRetainerCadence | null =
     project.retainer_cadence ?? (project.billing_mode === 'retainer' ? 'monthly' : null);
@@ -315,7 +329,7 @@ async function buildProjectRetainerStatus(
       autoRollover: project.retainer_auto_rollover,
       nextCycleOn: project.retainer_next_cycle_on,
       renewalOn: project.retainer_renewal_on,
-      templateIds: project.retainer_template_ids ?? [],
+      templateIds: liveTemplateIds,
     },
     currentCycle,
     cycles,
@@ -389,7 +403,12 @@ export const projectRetainerUpdateConfig = defineCommand({
       );
     }
 
-    if (nextAutoRollover && nextCadence !== null && nextCycleOn === null && input.nextCycleOn === undefined) {
+    const cadenceChanged = input.cadence !== undefined && input.cadence !== project.retainer_cadence;
+    if (
+      nextAutoRollover &&
+      nextCadence !== null &&
+      (nextCycleOn === null || (cadenceChanged && input.nextCycleOn === undefined))
+    ) {
       const todayVn = await queryVnToday(ctx.trx);
       nextCycleOn = resolveRetainerPeriodWindow(todayVn, nextCadence).nextCycleOn;
     }

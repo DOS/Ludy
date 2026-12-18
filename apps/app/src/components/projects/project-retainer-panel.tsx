@@ -206,6 +206,12 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
     setAutoCadenceError(!validAutoCadence);
     if (!validHoursCap || !validFee || !validRolloverCap || !validAutoCadence) return;
 
+    const loadedTemplates = templatesQuery.data?.templates;
+    const submitTemplateIds =
+      templatesQuery.isSuccess && loadedTemplates
+        ? draft.templateIds.filter((id) => loadedTemplates.some((tpl) => tpl.id === id))
+        : draft.templateIds;
+
     updateConfig.mutate({
       projectId,
       cadence: draft.cadence === '' ? null : draft.cadence,
@@ -220,7 +226,7 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
       autoRollover: draft.autoRollover,
       nextCycleOn: draft.nextCycleOn.trim() === '' ? null : draft.nextCycleOn.trim(),
       renewalOn: draft.renewalOn.trim() === '' ? null : draft.renewalOn.trim(),
-      templateIds: draft.templateIds,
+      templateIds: submitTemplateIds,
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -248,6 +254,8 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   id={`${idPrefix}-cadence`}
                   disabled={updateConfig.isPending}
                   value={draft.cadence}
+                  aria-invalid={autoCadenceError}
+                  aria-describedby={autoCadenceError ? `${idPrefix}-auto-cadence-error` : undefined}
                   onChange={(e) => {
                     const val = e.target.value as '' | ProjectRetainerCadence;
                     setDraft((prev) => ({ ...prev, cadence: val }));
@@ -277,6 +285,7 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   placeholder={t('retainerHoursCapPlaceholder')}
                   value={draft.hoursCap}
                   aria-invalid={hoursCapError}
+                  aria-describedby={hoursCapError ? `${idPrefix}-hours-cap-error` : undefined}
                   className="min-h-11 tabular-nums"
                   onChange={(e) => {
                     setDraft((prev) => ({ ...prev, hoursCap: e.target.value }));
@@ -284,7 +293,11 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   }}
                   data-testid="retainer-hours-cap-input"
                 />
-                {hoursCapError && <p className="text-xs text-destructive">{t('retainerHoursCapInvalid')}</p>}
+                {hoursCapError && (
+                  <p id={`${idPrefix}-hours-cap-error`} className="text-xs text-destructive">
+                    {t('retainerHoursCapInvalid')}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -299,6 +312,7 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   placeholder={t('retainerFeeAmountPlaceholder')}
                   value={draft.feeAmount}
                   aria-invalid={feeError}
+                  aria-describedby={feeError ? `${idPrefix}-fee-amount-error` : undefined}
                   className="min-h-11 tabular-nums"
                   onChange={(e) => {
                     setDraft((prev) => ({ ...prev, feeAmount: e.target.value }));
@@ -306,7 +320,11 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   }}
                   data-testid="retainer-fee-amount-input"
                 />
-                {feeError && <p className="text-xs text-destructive">{t('retainerFeeAmountInvalid')}</p>}
+                {feeError && (
+                  <p id={`${idPrefix}-fee-amount-error`} className="text-xs text-destructive">
+                    {t('retainerFeeAmountInvalid')}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -374,6 +392,7 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                     placeholder={t('retainerRolloverCapPlaceholder')}
                     value={draft.rolloverCapHours}
                     aria-invalid={rolloverCapError}
+                    aria-describedby={rolloverCapError ? `${idPrefix}-rollover-cap-error` : undefined}
                     className="min-h-11 tabular-nums"
                     onChange={(e) => {
                       setDraft((prev) => ({ ...prev, rolloverCapHours: e.target.value }));
@@ -383,7 +402,11 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                     }}
                     data-testid="retainer-rollover-cap-input"
                   />
-                  {rolloverCapError && <p className="text-xs text-destructive">{t('retainerRolloverCapInvalid')}</p>}
+                  {rolloverCapError && (
+                    <p id={`${idPrefix}-rollover-cap-error`} className="text-xs text-destructive">
+                      {t('retainerRolloverCapInvalid')}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -439,7 +462,9 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                 <span>{t('retainerAutoRolloverLabel')}</span>
               </label>
               {autoCadenceError && (
-                <p className="text-xs text-destructive">{t('retainerAutoRolloverCadenceRequired')}</p>
+                <p id={`${idPrefix}-auto-cadence-error`} className="text-xs text-destructive">
+                  {t('retainerAutoRolloverCadenceRequired')}
+                </p>
               )}
             </div>
 
@@ -447,6 +472,8 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
               <p className="text-xs font-medium text-foreground">{t('retainerTemplatesLabel')}</p>
               {templatesQuery.isPending ? (
                 <RowsSkeleton rows={2} />
+              ) : templatesQuery.error ? (
+                <ErrorText>{errorMessage(templatesQuery.error)}</ErrorText>
               ) : templates.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{t('retainerTemplatesEmpty')}</p>
               ) : (
@@ -713,7 +740,9 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
               {currentCycle.burnStatus === 'over_100' && (
                 <Alert className="border-destructive/40 bg-destructive/10" data-testid="retainer-burn-over-alert">
                   <AlertDescription className="text-xs text-destructive">
-                    {t('retainerOverageLabel', { hours: formatDecimalHours(currentCycle.overageHours, locale) })}
+                    {hasOverage
+                      ? t('retainerOverageLabel', { hours: formatDecimalHours(currentCycle.overageHours, locale) })
+                      : t('retainerBurnStatusOver')}
                   </AlertDescription>
                 </Alert>
               )}
@@ -858,6 +887,7 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
 
       {drawerOpen && allowManage && data && (
         <RetainerConfigDrawerContent
+          key={projectId}
           projectId={projectId}
           config={data.config}
           onClose={() => setDrawerOpen(false)}

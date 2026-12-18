@@ -192,6 +192,15 @@ describe('Wave 29D Slice 1: pure decimal.js retainer engine (#9791)', () => {
       expect(over.overageHours).toBe('1.33');
       expect(over.burnPct).toBe('103.0');
       expect(over.burnStatus).toBe('over_100');
+
+      // Sub-0.005h overage never produces negative zero '-0.00'
+      const tinyOver = computeRetainerCycleBurnSummary({
+        hoursCap: '40.03',
+        billableMinutes: 2402, // 40.033333...h
+      });
+      expect(tinyOver.burnStatus).toBe('over_100');
+      expect(tinyOver.remainingHours).toBe('0.00');
+      expect(tinyOver.overageHours).toBe('0.00');
     });
 
     it('computes exact renewal countdown statuses (none, upcoming_30, urgent_7, expired)', () => {
