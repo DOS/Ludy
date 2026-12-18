@@ -102,6 +102,25 @@ export function removeWorkloadProposal(
   return proposals.filter((p) => p.proposalId !== proposalId);
 }
 
+/** Removes a set of applied transient Vy rebalance proposals by proposalId. */
+export function removeWorkloadProposals(
+  proposals: readonly ProjectWorkloadRebalanceProposal[],
+  proposalIds: ReadonlySet<string>,
+): ProjectWorkloadRebalanceProposal[] {
+  return proposals.filter((p) => !proposalIds.has(p.proposalId));
+}
+
+/** Returns true when a workload rebalance mutation failed with a 409 stale-revision conflict. */
+export function isWorkloadStaleRevisionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: unknown; status?: unknown; data?: { code?: unknown; status?: unknown } };
+  const code = typeof e.code === 'string' ? e.code : typeof e.data?.code === 'string' ? e.data.code : '';
+  if (code) {
+    return code === 'TASK_STALE_REVISION' || code === 'CONFLICT';
+  }
+  return e.status === 409 || e.data?.status === 409;
+}
+
 export interface WeekHolidayBadgeItem {
   key: string;
   kind: ProjectWorkloadHoliday['kind'];
