@@ -491,8 +491,10 @@ export function FollowupRepliesCard(props: FollowupRepliesCardProps) {
               ) : replyStatusQuery.isPending ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                   <ActivityIndicator color={palette.primary} />
-                  <Body tone="muted">{t('meetings.detail.followupReplies.vyRunning')}</Body>
+                  <Body tone="muted">{t('meetings.detail.followupReplies.vyCheckingStatus')}</Body>
                 </View>
+              ) : replyStatus?.reason === 'off' ? (
+                <Body tone="muted">{t('meetings.detail.followupReplies.vyAiOff')}</Body>
               ) : replyStatus?.reason === 'auto_draft_off' ? (
                 <Body tone="muted">{t('meetings.detail.followupReplies.vyAutoDraftOff')}</Body>
               ) : replyStatus?.reason === 'forbidden' ? (

@@ -192,6 +192,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [staleRequired, setStaleRequired] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
   const [copiedFallback, setCopiedFallback] = useState(false);
   const [fallbackFeedback, setFallbackFeedback] = useState<{
     tone: 'info' | 'danger';
@@ -285,6 +286,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     setSending(false);
     setSendError(null);
     setStaleRequired(false);
+    setReloadToken(0);
     setCopiedFallback(false);
     setFallbackFeedback(null);
   }, [visible, currentScope]);
@@ -547,13 +549,17 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     setStaleRequired(false);
     setCopiedFallback(false);
     setFallbackFeedback(null);
-  }, [visible, draft, draftSignature]);
+  }, [visible, draft, draftSignature, reloadToken]);
 
   const recorderEmail = useMemo(() => {
     if (!userId) return null;
     const match = orgMembers.find((m) => m.userId.toLowerCase() === userId.toLowerCase());
     return match?.email ?? null;
   }, [orgMembers, userId]);
+  const normalizedRecorderEmail = useMemo(
+    () => (recorderEmail ? recorderEmail.trim().toLowerCase() : null),
+    [recorderEmail],
+  );
 
   const effectiveStage: MeetingFollowupStage = draft?.stage ?? 'published';
   const availableVersions = useMemo(
@@ -672,11 +678,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     ? noteEstimate.inputTokens + noteEstimate.outputTokens
     : null;
   const noteFormattedCost = noteEstimate ? formatAskEstimateCost(noteEstimate.cost, locale) : null;
+  const noteAiOff = noteStatus !== null && !noteStatus.enabled && noteStatus.reason === 'off';
   const noteDisabledReason =
-    noteStatus && !noteStatus.enabled &&
-    (noteStatus.reason === 'forbidden' || noteStatus.reason === 'paused' || noteStatus.reason === 'budget')
+    noteStatus &&
+    !noteStatus.enabled &&
+    (noteStatus.reason === 'forbidden' ||
+      noteStatus.reason === 'paused' ||
+      noteStatus.reason === 'budget')
       ? noteStatus.reason
       : null;
+  const noteActionBlocked = noteStatus !== null && !noteStatus.enabled;
 
   function handleRequestClose() {
     if (busy) return;
@@ -687,23 +698,22 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
   function handleToggleRecipient(email: string) {
     if (busy) return;
-    touchIdempotencyKey();
     setSendError(null);
     setExtraErrorText(null);
-    setChosenEmails((prev) => {
-      if (prev.includes(email)) {
-        return prev.filter((item) => item !== email);
-      }
-      if (prev.length >= FOLLOWUP_RECIPIENTS_MAX) {
-        setExtraErrorText(
-          t('meetings.detail.followup.recipientLimitReached', {
-            max: String(FOLLOWUP_RECIPIENTS_MAX),
-          }),
-        );
-        return prev;
-      }
-      return [...prev, email];
-    });
+    const alreadySelected = chosenEmails.includes(email);
+    if (!alreadySelected && chosenEmails.length >= FOLLOWUP_RECIPIENTS_MAX) {
+      setExtraErrorText(
+        t('meetings.detail.followup.recipientLimitReached', {
+          max: String(FOLLOWUP_RECIPIENTS_MAX),
+        }),
+      );
+      return;
+    }
+    touchIdempotencyKey();
+    setServerRequiredRepeat(false);
+    setChosenEmails((prev) =>
+      alreadySelected ? prev.filter((item) => item !== email) : [...prev, email],
+    );
   }
 
   function handleToggleOutsiderConfirm(email: string) {
@@ -736,6 +746,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     setExtraErrorText(null);
     setExtraText('');
     setSendError(null);
+    setServerRequiredRepeat(false);
     setExtraEmails(outcome.extra);
     setChosenEmails(outcome.chosen);
     touchIdempotencyKey();
@@ -814,7 +825,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       isReadOnly ||
       accessRevoked ||
       actingRef.current ||
-      noteDisabledReason !== null
+      noteActionBlocked
     ) {
       return;
     }
@@ -880,6 +891,22 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     }
   }
 
+  async function handleReloadDraft() {
+    if (busy || draftQuery.isFetching || isReadOnly) return;
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    setSendError(null);
+    const refreshed = await draftQuery.refetch();
+    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
+    if (refreshed.isSuccess && refreshed.data) {
+      hydratedDraftSigRef.current = null;
+      setStaleRequired(false);
+      setReloadToken((n) => n + 1);
+    }
+  }
+
   async function handleSendEmail() {
     if (
       !visible ||
@@ -887,6 +914,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       isReadOnly ||
       accessRevoked ||
       actingRef.current ||
+      draftQuery.isFetching ||
+      staleRequired ||
       !sendValidation?.ok
     ) {
       return;
@@ -1524,7 +1553,9 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                   </>
                 ) : (
                   <>
-                    {noteDisabledReason ? (
+                    {noteAiOff ? (
+                      <Body tone="muted">{t('meetings.detail.followup.aiOffNote')}</Body>
+                    ) : noteDisabledReason ? (
                       <Body tone="muted">
                         {noteDisabledReason === 'forbidden'
                           ? t('meetings.detail.followup.noteDisabledForbidden')
@@ -1532,6 +1563,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                             ? t('meetings.detail.followup.noteDisabledPaused')
                             : t('meetings.detail.followup.noteDisabledBudget')}
                       </Body>
+                    ) : noteActionBlocked ? (
+                      <Body tone="muted">{t('meetings.detail.followup.aiOffNote')}</Body>
                     ) : (
                       <>
                         <TextInput
@@ -1563,7 +1596,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                                 : t('meetings.detail.followup.noteButton')
                             }
                             busy={notePending}
-                            disabled={busy || noteStatusQuery.isPending}
+                            disabled={busy || noteStatusQuery.isPending || noteActionBlocked}
                             onPress={() => void handleGenerateVyNote()}
                           />
                           {beforeNote !== null && noteFromVy ? (
@@ -1659,6 +1692,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
                 {extraEmails.map((email) => {
                   const selected = chosenEmails.includes(email);
+                  const isOwnRecorderEmail =
+                    normalizedRecorderEmail !== null && email === normalizedRecorderEmail;
                   const isOutsider = recipientClassification.outsiders.includes(email);
                   return (
                     <View key={email} style={{ gap: 4 }}>
@@ -1668,9 +1703,11 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                         disabled={busy}
                         onToggle={() => handleToggleRecipient(email)}
                       />
-                      <View style={{ alignSelf: 'flex-start', paddingLeft: 32 }}>
-                        <Badge label={t('meetings.detail.followup.outsiderBadge')} tone="warn" />
-                      </View>
+                      {!isOwnRecorderEmail ? (
+                        <View style={{ alignSelf: 'flex-start', paddingLeft: 32 }}>
+                          <Badge label={t('meetings.detail.followup.outsiderBadge')} tone="warn" />
+                        </View>
+                      ) : null}
                       {selected && isOutsider ? (
                         <View style={{ paddingLeft: 24 }}>
                           <CheckboxRow
@@ -1754,13 +1791,9 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                     <View style={{ alignSelf: 'flex-start' }}>
                       <SecondaryButton
                         label={t('meetings.detail.followup.reloadButton')}
+                        busy={draftQuery.isFetching}
                         disabled={busy || draftQuery.isFetching}
-                        onPress={() => {
-                          hydratedDraftSigRef.current = null;
-                          setStaleRequired(false);
-                          setSendError(null);
-                          void draftQuery.refetch();
-                        }}
+                        onPress={() => void handleReloadDraft()}
                       />
                     </View>
                   </Banner>
@@ -1781,7 +1814,13 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                         })
                   }
                   busy={sending}
-                  disabled={busy || isReadOnly || staleRequired || !sendValidation?.ok}
+                  disabled={
+                    busy ||
+                    isReadOnly ||
+                    draftQuery.isFetching ||
+                    staleRequired ||
+                    !sendValidation?.ok
+                  }
                   onPress={() => void handleSendEmail()}
                 />
               </View>

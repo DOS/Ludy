@@ -9053,7 +9053,11 @@ export function sanitizeFollowupDraft(raw: unknown, fallbackMeetingId: string): 
   const hasPublished = typeof obj.hasPublished === 'boolean' ? obj.hasPublished : undefined;
   const hasDraft = typeof obj.hasDraft === 'boolean' ? obj.hasDraft : undefined;
   const availableVersions = Array.isArray(obj.availableVersions)
-    ? obj.availableVersions.filter((v): v is MeetingFollowupLanguage => isFollowupLanguage(v))
+    ? Array.from(
+        new Set(
+          obj.availableVersions.filter((v): v is MeetingFollowupLanguage => isFollowupLanguage(v)),
+        ),
+      )
     : undefined;
   const bilingual = typeof obj.bilingual === 'boolean' ? obj.bilingual : undefined;
   let secondary: MeetingFollowupDraft['secondary'];
