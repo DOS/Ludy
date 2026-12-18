@@ -79,7 +79,7 @@ export function MeetingsOrgSettingsTab({
         setText(text);
       }
     } finally {
-      setSavingSettings(false);
+      if (mountedRef.current) setSavingSettings(false);
     }
   }
 

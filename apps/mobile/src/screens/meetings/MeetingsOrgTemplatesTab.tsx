@@ -68,14 +68,14 @@ const filtered = useMemo(() => {
     setIsArchivedView(tpl.archived || false);
     setEditingId(tpl.id);
     setDraftName(tpl.name);
-    setDraftSections(tpl.sections.map((s: any) => ({ ...s })));
+    setDraftSections(tpl.sections.map((s: any, i) => ({ ...s, clientId: s.key ?? `e-${i}` })));
   }
 
   function handleDuplicate(tpl: MinutesTemplateView) {
     setIsArchivedView(false);
     setEditingId('new');
     setDraftName((tpl.name + t('meetings.admin.templates.copySuffix')).substring(0, TEMPLATE_NAME_MAX));
-    setDraftSections(tpl.sections.map((s: any) => ({ title: s.title, hint: s.hint })));
+    setDraftSections(tpl.sections.map((s: any, i) => ({ title: s.title, hint: s.hint, clientId: `d-${i}` })));
   }
 
   function handleAddSection() {
@@ -174,9 +174,9 @@ const filtered = useMemo(() => {
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.section', { index: String(idx + 1) })}</Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
-                <LinkButton label="↑" accessibilityLabel={t('meetings.admin.templates.moveUp')} onPress={() => handleMoveUp(idx)} disabled={idx === 0 || submitting} style={{ minWidth: 48 }} />
-                <LinkButton label="↓" accessibilityLabel={t('meetings.admin.templates.moveDown')} onPress={() => handleMoveDown(idx)} disabled={idx === draftSections.length - 1 || submitting} style={{ minWidth: 48 }} />
-                <LinkButton label="✕" accessibilityLabel={t('meetings.admin.templates.remove')} onPress={() => handleRemoveSection(idx)} disabled={draftSections.length <= SECTIONS_MIN || submitting} style={{ minWidth: 48 }} />
+                <View style={{ minWidth: 48 }}><LinkButton label="↑" accessibilityLabel={t('meetings.admin.templates.moveUp')} onPress={() => handleMoveUp(idx)} disabled={idx === 0 || submitting} /></View>
+                <View style={{ minWidth: 48 }}><LinkButton label="↓" accessibilityLabel={t('meetings.admin.templates.moveDown')} onPress={() => handleMoveDown(idx)} disabled={idx === draftSections.length - 1 || submitting} /></View>
+                <View style={{ minWidth: 48 }}><LinkButton label="✕" accessibilityLabel={t('meetings.admin.templates.remove')} onPress={() => handleRemoveSection(idx)} disabled={draftSections.length <= SECTIONS_MIN || submitting} /></View>
               </View>
             </View>
             <TextInput
