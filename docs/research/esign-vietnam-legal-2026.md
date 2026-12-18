@@ -1,8 +1,8 @@
 # Vietnam eSign Legal & Compliance Research (2025-2026)
 
-Status: engineering and product compliance research, `2026-11-22` (Issue [#4437](https://github.com/DOS/Ludy/issues/4437), Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319)). Informs the owner-approved Slice 5 (`#4437` - `#4443`) architecture recorded in [esign.md](../plan/esign.md) and [esign.vi.md](../plan/esign.vi.md), and frames the formal Vietnamese legal counsel review tracked in [#62](https://github.com/DOS/Ludy/issues/62).
+Status: engineering and product compliance research, originally `2026-11-22` (Issue [#4437](https://github.com/DOS/Ludy/issues/4437), Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319)) and refreshed `2026-12-18` (Issue [#9931](https://github.com/DOS/Ludy/issues/9931), Wave 34C: Law on E-Commerce `122/2025/QH15` & Decree `248/2026/ND-CP`). Informs the owner-approved Slice 5 (`#4437` - `#4443`) architecture recorded in [esign.md](../plan/esign.md) and [esign.vi.md](../plan/esign.vi.md), and frames the formal Vietnamese legal counsel review tracked in [#62](https://github.com/DOS/Ludy/issues/62).
 
-> `[commentary]` **Non-Overclaiming & Counsel Gate (`#62`):** This document summarizes statutory structure for software architecture, honest UI copy, and product scope decisions ([scope.md](../product/scope.md)). It is not legal advice. Before paid pilot billing or marketing claims on statutory digital signatures, a licensed Vietnamese lawyer reviews the 6-point checklist in Section 7 under owner-action issue [#62](https://github.com/DOS/Ludy/issues/62).
+> `[commentary]` **Non-Overclaiming & Counsel Gate (`#62`):** This document summarizes statutory structure for software architecture, honest UI copy, and product scope decisions ([scope.md](../product/scope.md)). It is not legal advice. Before paid pilot billing, Tingee VND checkout, or marketing claims on statutory digital signatures, a licensed Vietnamese lawyer reviews the 7-point checklist in Section 7 under owner-action issue [#62](https://github.com/DOS/Ludy/issues/62).
 
 ---
 
@@ -65,13 +65,26 @@ Operating any of the three trust services above requires a Ministry license (val
 
 ---
 
-## 3. Decree `85/2021/ND-CP` (MOIT CeCA) vs Standard eSign Software
+## 3. Law on E-Commerce `122/2025/QH15` & Decree `248/2026/ND-CP` (CeCA & Direct Checkout Notification)
 
-**Decree `85/2021/ND-CP`** (amending Decree `52/2013/ND-CP` on e-commerce) regulates **Certified eContract Authorities (`Tổ chức cung cấp dịch vụ chứng thực hợp đồng điện tử` - CeCA)** registered with the **Ministry of Industry and Trade (`MOIT` / `ceca.gov.vn`)** and connected to the **Vietnam National eContract Development Axis (`Trục phát triển hợp đồng điện tử Việt Nam`)**.
+**Law on E-Commerce `122/2025/QH15`** and **Decree `248/2026/ND-CP`** (issued `2026-06-30`, effective **`2026-07-01`**) supersede **Decree `85/2021/ND-CP`** and **Decree `52/2013/ND-CP`** on e-commerce. For Ludy eSign and paid `Ludy Cloud` / `DOS.AI` billing, two distinct statutory regimes apply:
 
-- **CeCA registration vs application software:** A MOIT-accredited CeCA acts as an independent statutory third party verifying and stamping the integrity of commercial e-contracts on the national axis (often branded with a "tick xanh" CeCA mark by licensed providers such as VNPT, Viettel, FPT, or MISA).
-- **Commercial B2B reality for OPCs and SMEs:** Under the Civil Code (`91/2015/QH13`), the Commercial Law (`36/2005/QH11`), and Law `20/2023/QH15`, bilateral commercial contracts (service agreements, quotes, NDAs, purchase orders, acceptance minutes) are legally valid between the contracting parties **without** routing through a MOIT CeCA, whether signed via agreed `Art. 22.4` electronic confirmation or signed directly with licensed `Art. 23` public CA digital signatures (`VNPT SmartCA`, `Viettel MySign`, `MISA eSign`).
-- **Ludy boundary:** Standard eSign workflow software integrating licensed CAs does **not** require MOIT CeCA registration. Ludy never claims MOIT CeCA accreditation (`Tổ chức chứng thực hợp đồng điện tử đăng ký với Bộ Công Thương`); if enterprise customers later request optional CeCA-axis stamping, it can sit alongside `@ludy/sign` as an external licensed provider adapter.
+### 3.1 Articles 41-44: CeCA (`Dịch vụ chứng thực hợp đồng điện tử`) vs Standard B2B eSign Software
+
+- **High licensing bar for commercial CeCAs (`Articles 41-44`):** Under Decree `248/2026/ND-CP`, operating a commercial e-contract authentication service (`Tổ chức cung cấp dịch vụ chứng thực hợp đồng điện tử` - CeCA) connected to the national e-contract infrastructure requires:
+  1. A **pre-existing Trust Service license for data-message authentication (`dịch vụ chứng thực thông điệp dữ liệu`)** under **Article 42** (issued per Decree `23/2025/ND-CP`, carrying the Section 2.2 10B VND deposit and Level 3 security bar);
+  2. A **10-year minimum archive** for authenticated e-contract records; and
+  3. An approved technical and operational proposal (**Article 44**).
+- **Commercial B2B reality for OPCs and SMEs:** Under the Civil Code (`91/2015/QH13`), the Commercial Law (`36/2005/QH11`), and Law `20/2023/QH15`, bilateral commercial contracts (service agreements, quotes, NDAs, purchase orders, acceptance minutes) remain legally valid between the contracting parties **without** routing through a CeCA, whether signed via agreed `Art. 22.4` electronic confirmation or signed directly with licensed `Art. 23` public CA digital signatures (`VNPT SmartCA`, `Viettel MySign`, `MISA eSign`).
+- **Strict Ludy boundary (NOT a CeCA):** **Ludy eSign is B2B Business OS workflow software, NOT a CeCA.** Ludy **must NOT file the `online.gov.vn` CeCA application** and never claims CeCA accreditation (`Tổ chức chứng thực hợp đồng điện tử`). If enterprise customers later request optional CeCA-axis stamping, it sits alongside `@ludy/sign` as an external licensed provider adapter.
+
+### 3.2 Articles 23-24 & 31: Direct E-Commerce Checkout Notification (Paid `Ludy Cloud` / `DOS.AI` / Tingee VND Gate)
+
+- **Static marketing pages exempt:** Purely informational marketing pages (`ludy.vn`, `ludy.vn/esign`) with no online ordering or payment checkout do **not** trigger e-commerce platform notification.
+- **Entity alignment before enabling paid checkout / Tingee VND top-ups:** Before turning on direct online checkout, paid subscriptions, or **Tingee VND credit top-up** on `Ludy Cloud` / `DOS.AI`, the selling legal entity on Terms of Service, checkout screens, and invoices must be aligned:
+  - **If `Công ty TNHH DOS` sells (domestic Vietnam entity):** submit a **direct e-commerce platform notification** under **Articles 23-24** via the **National Public Service Portal (`Cổng Dịch vụ công quốc gia`)** to **UBND TP.HCM**.
+  - **If `MetaDOS LLC` sells (foreign entity):** evaluate **Article 31** foreign e-commerce platform registration triggers (Vietnamese-language interface, `.vn` domain name, or `>= 100,000` Vietnam transactions/year).
+- **Organizational VNeID filing rule:** All company filings on Vietnam public service portals must use an **organizational VNeID (`VNeID tổ chức`)** tied to the **10-digit company tax code (`MST`)**, **never** a personal 12-digit citizen ID (`CCCD`).
 
 ---
 
@@ -139,7 +152,7 @@ Passed on `2025-06-26` and effective **`2026-01-01`** (elevating and expanding V
 
 ## 7. Lawyer `#62` Sign-Off Checklist (Owner-Action Gate Before Paid Pilot)
 
-Before enabling paid billing on `Ludy Cloud` eSign or publishing legal compliance statements on `ludy.vn/esign`, Vietnamese legal counsel under [#62](https://github.com/DOS/Ludy/issues/62) should review and sign off on these six concrete items:
+Before enabling paid billing on `Ludy Cloud` eSign, Tingee VND checkout, or publishing legal compliance statements on `ludy.vn/esign`, Vietnamese legal counsel under [#62](https://github.com/DOS/Ludy/issues/62) should review and sign off on these seven concrete items:
 
 1. **Ceremony Consent & `Art. 22.4` Disclosure Wording (`/-/sign`):** Approve the exact Vietnamese and English checkbox text (`"Tôi đồng ý giao dịch và xác nhận tài liệu này bằng phương thức điện tử..."`) so parties unambiguously agree to `Art. 22.4` electronic confirmation and SHA-256 evidence records under Law `20/2023/QH15`.
 2. **Audit Certificate Naming under Decree `23/2025/ND-CP`:** Confirm that titling Ludy's appended summary page `"Chứng nhận kiểm toán giao dịch điện tử"` (`Electronic Transaction Audit Certificate`) with an explicit note distinguishing application SHA-256 hashes from licensed `Decree 23/2025/ND-CP` TSA / data-message authentication trust services avoids any regulatory ambiguity.
@@ -147,6 +160,7 @@ Before enabling paid billing on `Ludy Cloud` eSign or publishing legal complianc
 4. **PDPL `Law 91/2025/QH15` Retention vs Erasure (`keep_legal` vs `erase`):** Confirm statutory retention periods (typically 10 years for accounting/commercial vouchers under the Law on Accounting `88/2015/QH13`) allowing `keep_legal` preservation of sealed commercial PDFs and `signing_event` logs when a counterparty requests personal data deletion, while erasing unsealed drafts and Slice 5e `kyc_check` review artifacts on schedule.
 5. **PDPL Counterparty Privacy Notice & KYC Attachments (`Slices 4b & 5e`):** Approve the concise privacy notice shown when a signer uploads `CCCD`, `Giấy ủy quyền`, or `Giấy ĐKKD` on `/-/sign`, and confirm whether `Ludy Cloud` acts solely as a **Personal Data Processor (`Bên xử lý dữ liệu cá nhân`)** on behalf of the tenant **Controller (`Bên kiểm soát dữ liệu cá nhân`)** in the `Ludy Cloud` DPA (`Hợp đồng xử lý dữ liệu`).
 6. **`Ludy Cloud` DPIA / Cross-Border AI Gateway Filing (`Law 91/2025/QH15` & `Decree 53/2022/ND-CP`):** Confirm domestic Vietnam hosting posture for `crove_sign` PostgreSQL + S3 evidence buckets in `crove-cloud`, and confirm whether tenant-initiated Vy contract analysis (`sign.field_propose`, `sign.clause_summary`, `sign.vault_qa`, `sign.playbook_check`, `sign.kyc_check`) requires a Cross-Border Data Transfer Impact Assessment (`TIA`) when routed to an overseas model endpoint vs a domestic/self-hosted model endpoint.
+7. **`Decree 248/2026/ND-CP` E-Commerce & CeCA Alignment (`Articles 23-24`, `31`, and `41-44`) Prior to Paid `Ludy Cloud` / Tingee VND Checkout:** Confirm (a) that Ludy eSign's B2B Business OS workflow software positioning stays outside `Articles 41-44` CeCA licensing (no `online.gov.vn` CeCA filing and no Decree `23/2025/ND-CP` data-message authentication Trust Service license required), and (b) which selling legal entity (`Công ty TNHH DOS` vs `MetaDOS LLC`) is named consistently on Terms, checkout, and invoices before enabling paid `Ludy Cloud` / `DOS.AI` subscriptions or Tingee VND top-ups, together with the required `Articles 23-24` direct e-commerce platform notification via National Public Service Portal (UBND TP.HCM, filed via organizational VNeID with the 10-digit company MST, never a personal 12-digit CCCD) or `Article 31` foreign platform registration review.
 
 ---
 
@@ -154,7 +168,7 @@ Before enabling paid billing on `Ludy Cloud` eSign or publishing legal complianc
 
 - **Law `20/2023/QH15`:** Law on Electronic Transactions (`Luật Giao dịch điện tử`), passed `2023-06-22`, effective `2024-07-01`.
 - **Decree `23/2025/ND-CP`:** Government Decree regulating electronic signatures and trust services (`Quy định về chữ ký điện tử và dịch vụ tin cậy`), issued `2025-02-21`, effective `2025-04-10`.
-- **Decree `85/2021/ND-CP`:** Government Decree amending Decree `52/2013/ND-CP` on e-commerce (`Hoạt động chứng thực hợp đồng điện tử - CeCA`, MOIT).
+- **Law `122/2025/QH15` & Decree `248/2026/ND-CP`:** Law on E-Commerce (`Luật Thương mại điện tử`) and implementing Government Decree issued `2026-06-30`, effective `2026-07-01`, superseding Decree `85/2021/ND-CP` and Decree `52/2013/ND-CP` (`Articles 23-24` direct e-commerce platform notification, `Article 31` foreign platform registration, `Articles 41-44` CeCA e-contract authentication licensing).
 - **Decree `337/2025/ND-CP`:** Government Decree regulating electronic labor contracts (`Quy định về hợp đồng lao động điện tử`), issued `2025-12-24`, effective `2026-01-01`.
 - **Law `91/2025/QH15`:** Law on Personal Data Protection (`Luật Bảo vệ dữ liệu cá nhân`), passed `2025-06-26`, effective `2026-01-01`.
 - **Decree `53/2022/ND-CP`:** Government Decree detailing a number of articles of the Law on Cybersecurity (`24/2018/QH14`), issued `2022-08-15`.

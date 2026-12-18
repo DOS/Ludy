@@ -494,11 +494,24 @@ export const zConversationSummary = z.strictObject({
     .optional(),
   // Read-only marketplace order reference for a linked TikTok Shop buyer chat thread (#8186); null or absent otherwise.
   marketplaceOrderNo: z.string().nullable().optional(),
+  // Email campaign attribution (#9834): set when a verified inbound email reply matched an outbound campaign mail.
+  campaign: z
+    .strictObject({
+      id: zId,
+      name: z.string().nullable(),
+      mailMessageId: zId.nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 
 // A stored or permanently refused media attachment of a message (#2357, #9833): stored bytes are read through the authenticated
 // attachment route, never rendered inline as HTML.
+export const CONVERSATION_ATTACHMENT_AI_STATES = ['none', 'requested', 'ready', 'failed'] as const;
+export type ConversationAttachmentAiState = (typeof CONVERSATION_ATTACHMENT_AI_STATES)[number];
+export const CONVERSATION_ATTACHMENT_AI_NOTE_MAX = 8_000;
+
 export const zConversationAttachmentView = z.strictObject({
   id: zId,
   mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
@@ -510,6 +523,10 @@ export const zConversationAttachmentView = z.strictObject({
   height: z.number().int().nullable(),
   durationSeconds: z.number().int().nullable(),
   failureCode: z.string().nullable(),
+  aiState: z.enum(CONVERSATION_ATTACHMENT_AI_STATES),
+  aiNote: z.string().nullable(),
+  aiTainted: z.boolean(),
+  aiErrorCode: z.string().nullable(),
 });
 export type ConversationAttachmentView = z.infer<typeof zConversationAttachmentView>;
 
@@ -839,6 +856,15 @@ export const zConversationDetail = z.strictObject({
   others: z.array(zConversationOther),
   // Linked contact & CRM context used to fill saved reply merge fields when composing a reply (#9086).
   savedReplyContext: zConversationSavedReplyContext.optional(),
+  // Latest Uy marketing-suppression proposal for an opt-out campaign reply (#9834).
+  suppressionProposal: z
+    .strictObject({
+      id: zId,
+      status: z.enum(['pending', 'approved', 'executed', 'rejected', 'failed', 'expired']),
+      detector: z.enum(['keyword', 'ai']).nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
@@ -1186,6 +1212,35 @@ export const zConversationAttachmentRecord = z
     { message: 'attachment size or kind disagrees with verified contentType' },
   );
 export const zConversationAttachmentGet = z.strictObject({ attachmentId: zId });
+// Dy voice-note transcript & PDF/Office file summary (#9833): a member asks on demand (`attachment_ai_request`), or the worker
+// enqueues automatically after storing an audio/file attachment when `auto_attachment_ai` is enabled (`attachment_ai_enqueue`).
+// The job claims the run (`attachment_ai_begin`), transcribes or extracts+summarizes outside the DB transaction, and records
+// a tainted note or short error code (`attachment_ai_record`).
+export const zConversationAttachmentAiRequest = z.strictObject({
+  attachmentId: zId,
+  retry: z.boolean().optional(),
+});
+export const zConversationAttachmentAiEnqueue = z.strictObject({ attachmentId: zId });
+export const zConversationAttachmentAiBegin = z.strictObject({
+  attachmentId: zId,
+  retry: z.boolean().optional(),
+});
+export const zConversationAttachmentAiRecord = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('ready'),
+    attachmentId: zId,
+    note: z.string().trim().min(1).max(CONVERSATION_ATTACHMENT_AI_NOTE_MAX).refine(noNul, 'NUL character'),
+  }),
+  z.strictObject({
+    outcome: z.literal('failed'),
+    attachmentId: zId,
+    code: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
+  }),
+  z.strictObject({
+    outcome: z.literal('reset'),
+    attachmentId: zId,
+  }),
+]);
 export const zConversationSandboxQueued = z.strictObject({ queued: z.literal(true) });
 
 // Retention (CV6, #2305): the months a thread is kept after its last message; null keeps it until a person deletes it. An org with
@@ -1510,6 +1565,10 @@ export const zConversationAutoDraft = z.strictObject({ autoDraft: z.boolean() })
 export const zConversationAutoDraftSet = z.strictObject({ autoDraft: z.boolean() });
 export type ConversationAutoDraft = z.infer<typeof zConversationAutoDraft>;
 
+export const zConversationAutoAttachmentAi = z.strictObject({ autoAttachmentAi: z.boolean() });
+export const zConversationAutoAttachmentAiSet = z.strictObject({ autoAttachmentAi: z.boolean() });
+export type ConversationAutoAttachmentAi = z.infer<typeof zConversationAutoAttachmentAi>;
+
 // One fixed away message outside working hours (#6830, owner decision 2026-12-06):
 // Messenger (facebook_page) and Zalo OA (zalo_oa) only; WhatsApp is explicitly excluded.
 // Text is approved once by an owner/admin; any edit resets approval until explicitly re-approved.
@@ -1670,3 +1729,13 @@ export const zConversationPersonalDataResult = z.strictObject({
   truncated: z.boolean(),
 });
 export type ConversationPersonalDataResult = z.infer<typeof zConversationPersonalDataResult>;
+
+// Zero-PII outbox event emitted when a verified inbound email reply matches an outbound campaign mail (#9834).
+export const CONVERSATION_CAMPAIGN_REPLY_EVENT = 'kernel.conversation.campaign_reply_recorded';
+export const zConversationCampaignReplyRecordedEvent = z.strictObject({
+  conversationId: zId,
+  messageId: zId,
+  campaignId: zId,
+  campaignMailMessageId: zId,
+});
+export type ConversationCampaignReplyRecordedEvent = z.infer<typeof zConversationCampaignReplyRecordedEvent>;

@@ -47,7 +47,30 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 // #9796: ludy_social.review_feedback_add_pinned and review_plan_feedback_add_pinned graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_finance.balance_confirmation_public_view(text)',
+    app: 'finance',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'balance-confirm-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9888 (Wave 5B-1 Step 0: public balance confirmation view definer)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)',
+    app: 'finance',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'balance-confirm-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9888 (Wave 5B-1 Step 0: public balance confirmation respond definer)',
+    expires: '2027-01-31',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -99,11 +122,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.reopen_dm_channel(uuid)',
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_hr.is_active_location_manager(uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    { reason: '#9861 (Stage 38A S38A-1 branch-manager RLS helper definer, Step 1 PR pending)', expires: '2027-03-31' },
   ],
 ];
 
@@ -329,6 +347,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.is_active_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_dept_manager_of_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_linked_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_location_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_operational_l1_delegate(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_self_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

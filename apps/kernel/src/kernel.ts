@@ -13,6 +13,7 @@ import {
   AdsCampaignWriter,
   ConversationWriter,
   DyBundleWriter,
+  EmailReplyOptOutWriter,
   EmailWriter,
   InboxReader,
   InvoiceExtractor,
@@ -261,8 +262,10 @@ export interface KernelAdapters {
   scheduler?: Pick<SchedulingReader, 'read'> | null;
   // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
   dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
-  // Vy's reply drafts for the conversation core (CV8, #2310) through the same endpoint; null: no draft is made and "Vy soạn" says so.
-  conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
+  // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
+  emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
+  // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
   today?: Pick<TodayWriter, 'brief'> | null;
   // Vy's "Tuần này" on Home (#3257) through the same endpoint; null: Home shows the template built from the figures.
@@ -1422,6 +1425,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
+    emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
     inboxReader: adapters.inboxReader ?? null,
     summaryModel: adapters.summaryModel ?? null,
     signAi: adapters.signAi ?? null,
@@ -1775,6 +1779,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             agentProvisioning: resolved.agentProvisioning,
             adsCampaignWriter: resolved.adsCampaignWriter,
             dyBundleWriter: resolved.dyBundleWriter,
+            emailReplyOptOutWriter: resolved.emailReplyOptOutWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
@@ -2009,6 +2014,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
+    emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,
     inboxReader: aiConfig ? new InboxReader(aiConfig) : null,
     summaryModel: aiConfig ? summaryModelPort(aiConfig) : null,
     signAi: aiConfig ? new SignAiReader(aiConfig) : null,

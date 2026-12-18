@@ -155,6 +155,9 @@ export const QUEUES = {
   adsAutoboost: 'ads-autoboost',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
+  // Created by the campaign replies migration (20270601220000): two-stage Uy opt-out classifier on campaign replies (#9834).
+  emailCampaignReplyEval: 'email-campaign-reply-eval',
+  emailCampaignReplyAi: 'email-campaign-reply-ai',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
@@ -369,6 +372,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsAutoboost]: 'none',
   // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
   [QUEUES.emailDomainCheck]: ['provider:mail'],
+  // Campaign reply deterministic opt-out evaluator (#9834): reads inbound reply via runtime and stages a proposal or queues AI classification; never calls a model directly.
+  [QUEUES.emailCampaignReplyEval]: 'none',
+  // Campaign reply AI opt-out classifier (#9834): calls EmailReplyOptOutWriter (provider:ai) via AI budget meter on non-keyword replies.
+  [QUEUES.emailCampaignReplyAi]: ['provider:ai'],
   // The platform's reply and hide calls of the conversation core, through the publishers' conversation adapters (the offline sandbox reaches nothing).
   [QUEUES.conversationsReply]: CHANNELS,
   // The model reads a thread's text and writes the draft (packages/agent's ConversationWriter): the AI endpoint, nothing else.
@@ -439,6 +446,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.adsSync]: 'stately',
   [QUEUES.adsAutoboost]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
+  [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.crmDyBundleGenerate]: 'stately',
   [QUEUES.meetingHook]: 'stately',

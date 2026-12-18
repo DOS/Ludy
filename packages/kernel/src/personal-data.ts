@@ -366,6 +366,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'Customer-supplied attachment filename in Hộp thư (#9833), which may name a person; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
   },
+  'ludy_kernel.conversation_attachment.ai_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason:
+      'Dy tainted voice-note transcript or document summary derived from a customer attachment in Hộp thư (#9833), which may repeat personal data; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
+  },
   'ludy_kernel.inbound_drop.address_id': { kind: 'other', handling: 'not_personal', reason: 'The id of an inbound address row' },
   // The org itself.
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },
@@ -433,6 +439,12 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'address',
     handling: 'keep_org',
     reason: "The street address of the org's own warehouse or stock location, kept with the org and removed on offboarding (#7040)",
+  },
+  // HR multi-branch work locations (#9861, Stage 38A S38A-1): street address of the org's own branch or store.
+  'ludy_hr.work_location.address': {
+    kind: 'address',
+    handling: 'keep_org',
+    reason: "The street address of the org's own branch or work location, kept with the org and removed on offboarding (#9861)",
   },
   // Transaction-linked document requests on bank lines (#9415): counterparty contact details for missing voucher follow-ups, removed with the org on offboarding.
   'ludy_finance.document_request.recipient_name': {
@@ -4432,6 +4444,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.party.job_title',
   'ludy_kernel.party.website',
   'ludy_kernel.conversation_attachment.file_name',
+  'ludy_kernel.conversation_attachment.ai_note',
   'ludy_kernel.activity.summary',
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',

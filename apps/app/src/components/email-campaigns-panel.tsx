@@ -163,24 +163,46 @@ function toAbWinnerReasonKey(raw: string | null | undefined): AbWinnerReasonKey 
   return (AB_WINNER_REASON_KEYS as readonly string[]).includes(raw) ? (raw as AbWinnerReasonKey) : null;
 }
 
-// What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204).
+// What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204, #9834).
 export function CampaignSenderSummary({
   campaign,
+  conversationAddress,
+  orgSlug,
 }: {
   campaign: Pick<EmailCampaign, 'fromLocalPart' | 'replyTo' | 'aiDrafted'> & { status?: EmailCampaign['status'] };
+  conversationAddress?: string | null | undefined;
+  orgSlug?: string | undefined;
 }) {
   const t = useTranslations('email.campaigns');
   const tSurface = useTranslations('proposalSurface');
   const marketingName = useCoworkerNames().marketing;
   const isUnapproved = campaign.status === undefined || campaign.status === 'draft' || campaign.status === 'in_review';
+  const showNoInboxGuide = !campaign.replyTo && conversationAddress === null && Boolean(orgSlug);
   return (
     <div className="space-y-2 rounded-md border border-border p-3 text-sm" data-testid="email-campaign-detail-sender">
       <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">{t('detailFromLabel')}</dt>
         <dd className="break-all text-foreground">{campaign.fromLocalPart}</dd>
         <dt className="text-muted-foreground">{t('detailReplyToLabel')}</dt>
-        <dd className="break-all text-foreground">{campaign.replyTo ?? t('detailReplyToNone')}</dd>
+        <dd className="break-all text-foreground" data-testid={campaign.replyTo ? undefined : conversationAddress ? 'email-campaign-detail-reply-to-default' : undefined}>
+          {campaign.replyTo
+            ? campaign.replyTo
+            : conversationAddress
+              ? t('detailReplyToInboxDefault', { address: conversationAddress })
+              : t('detailReplyToNone')}
+        </dd>
       </dl>
+      {showNoInboxGuide && orgSlug && (
+        <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="note" data-testid="email-campaign-reply-to-setup-guide">
+          {t('detailReplyToNoInboxGuide', { name: marketingName })}{' '}
+          <a
+            href={`/${encodeURIComponent(orgSlug)}/social/inbox`}
+            className="inline-flex min-h-11 items-center font-medium text-link underline"
+          >
+            {t('detailReplyToConnectInbox')}
+          </a>
+        </p>
+      )}
       {campaign.aiDrafted && (
         <ProposalSurface proposed={isUnapproved} className="p-3" role="note" data-testid="email-campaign-detail-ai">
           <CoworkerAttribution
@@ -334,6 +356,7 @@ export function EmailCampaignsPanel({
     ...orpc.org.get.queryOptions(),
     enabled: canManage,
   });
+  const conversationAddress = orgQuery.data ? (orgQuery.data.conversationAddress ?? null) : undefined;
   const domainsQuery = useQuery({
     ...orpc.email.domains.queryOptions(),
     enabled: canManage,
@@ -1535,16 +1558,37 @@ export function EmailCampaignsPanel({
                     </div>
                   )}
                 </Field>
-                <Field label={t('replyToLabel')} id="email-campaign-reply-to">
+                <Field
+                  label={t('replyToLabel')}
+                  id="email-campaign-reply-to"
+                  hint={
+                    conversationAddress
+                      ? t('replyToInboxDefaultHint', { address: conversationAddress })
+                      : conversationAddress === null
+                        ? t('replyToNoInboxHint', { name: marketingName })
+                        : undefined
+                  }
+                >
                   {(control) => (
-                    <Input
-                      {...control}
-                      type="email"
-                      className="min-h-11"
-                      value={replyTo}
-                      placeholder="hello@example.com"
-                      onChange={(e) => setReplyTo(e.target.value)}
-                    />
+                    <div className="space-y-1">
+                      <Input
+                        {...control}
+                        type="email"
+                        className="min-h-11"
+                        value={replyTo}
+                        placeholder={conversationAddress ?? 'hello@example.com'}
+                        onChange={(e) => setReplyTo(e.target.value)}
+                      />
+                      {conversationAddress === null && orgSlug && (
+                        <a
+                          href={`/${encodeURIComponent(orgSlug)}/social/inbox`}
+                          className="inline-flex min-h-11 items-center text-xs font-medium text-link underline"
+                          data-testid="email-campaign-composer-connect-inbox"
+                        >
+                          {t('detailReplyToConnectInbox')}
+                        </a>
+                      )}
+                    </div>
                   )}
                 </Field>
               </div>
@@ -2056,7 +2100,11 @@ export function EmailCampaignsPanel({
                   </Card>
                 )}
 
-                <CampaignSenderSummary campaign={detail.campaign} />
+                <CampaignSenderSummary
+                  campaign={detail.campaign}
+                  conversationAddress={conversationAddress}
+                  orgSlug={orgSlug}
+                />
 
                 <div className="flex flex-wrap items-center gap-2">
                   <EmailUtmDetailBadge
@@ -2651,6 +2699,12 @@ export function EmailCampaignsPanel({
                       label={t('analyticsUnsubscribes')}
                       value={detail.analytics.unsubscribedCount}
                     />
+                    <StatCard
+                      density="compact"
+                      data-testid="email-campaign-analytics-replies"
+                      label={t('analyticsReplies')}
+                      value={detail.analytics.replyCount ?? 0}
+                    />
                     {(detail.analytics.clickTrackingEnabled || detail.analytics.totalClicks > 0 || detail.analytics.links.length > 0) && (
                       <StatCard
                         density="compact"
@@ -2711,6 +2765,76 @@ export function EmailCampaignsPanel({
                         ))}
                       </TableBody>
                     </Table>
+                  )}
+
+                  {(detail.analytics.replies?.length ?? 0) > 0 && (
+                    <div className="space-y-2 border-t border-border pt-3" data-testid="email-campaign-replies-list">
+                      <h5 className="text-sm font-medium text-foreground">
+                        {t('analyticsRepliesListTitle', { count: String(detail.analytics.replyCount ?? detail.analytics.replies?.length ?? 0) })}
+                      </h5>
+                      <ul className="space-y-2">
+                        {(detail.analytics.replies ?? []).map((reply) => (
+                          <li
+                            key={reply.conversationId}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  {reply.contactName ?? reply.contactEmail ?? t('analyticsReplyAnonymous')}
+                                </span>
+                                {reply.contactName && reply.contactEmail && (
+                                  <span className="truncate text-muted-foreground">{reply.contactEmail}</span>
+                                )}
+                                {reply.suppressionStatus && (
+                                  <Badge
+                                    variant={
+                                      reply.suppressionStatus === 'executed'
+                                        ? 'destructive'
+                                        : reply.suppressionStatus === 'pending' || reply.suppressionStatus === 'approved'
+                                          ? 'proposal'
+                                          : 'outline'
+                                    }
+                                    data-testid="email-campaign-reply-suppression-badge"
+                                  >
+                                    {reply.suppressionStatus === 'pending' || reply.suppressionStatus === 'approved'
+                                      ? t('analyticsReplySuppressionPending', { name: marketingName })
+                                      : reply.suppressionStatus === 'executed'
+                                        ? t('analyticsReplySuppressionExecuted')
+                                        : t('analyticsReplySuppressionReviewed')}
+                                  </Badge>
+                                )}
+                              </div>
+                              {reply.subject && <p className="truncate font-medium text-foreground/90">{reply.subject}</p>}
+                              {reply.preview && <p className="truncate text-muted-foreground">{reply.preview}</p>}
+                              {reply.lastInboundAt && (
+                                <p className="text-muted-foreground tabular-nums">{dateTime(reply.lastInboundAt)}</p>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              {canManage && reply.suppressionProposalId && reply.suppressionStatus === 'pending' && orgSlug && (
+                                <a
+                                  href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(reply.suppressionProposalId)}`}
+                                  className="inline-flex min-h-11 items-center rounded-md border border-border px-2.5 text-xs font-medium text-link hover:bg-muted"
+                                  data-testid="email-campaign-reply-review-suppression"
+                                >
+                                  {t('analyticsReplyReviewSuppression')}
+                                </a>
+                              )}
+                              {orgSlug && (
+                                <a
+                                  href={`/${encodeURIComponent(orgSlug)}/social/inbox?c=${encodeURIComponent(reply.conversationId)}`}
+                                  className="inline-flex min-h-11 items-center rounded-md border border-border px-2.5 text-xs font-medium text-link hover:bg-muted"
+                                  data-testid="email-campaign-reply-open-thread"
+                                >
+                                  {t('analyticsReplyOpenThread')}
+                                </a>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
 
                   {(() => {

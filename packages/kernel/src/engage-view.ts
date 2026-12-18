@@ -3,7 +3,7 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageCardKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -24,7 +24,7 @@ const textOf = (value: unknown): string => {
 };
 
 export function engageViewOf(kind: string, command: string, payload: unknown, about: EngageProposalView['about'] = []): EngageProposalView | null {
-  if (!isEngageProposalKind(kind) || typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
+  if (!isEngageCardKind(kind) || typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
   const fields = Object.entries(payload as Record<string, unknown>)
     .filter(([key]) => /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(key))
     .slice(0, MAX_FIELDS)
@@ -103,6 +103,8 @@ export async function engageAboutOf(
       return campaignAbout(trx, orgId, p);
     case 'email.contact.invite_approved':
       return emailContactInviteAbout(trx, orgId, p);
+    case 'email.reply.suppress_approved':
+      return emailReplySuppressAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
     case 'ads.object.pause_approved':
     case 'ads.object.archive_approved':
@@ -719,6 +721,59 @@ async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'campaignAudience', row.audience);
   push(out, 'campaignTopic', row.topic);
   if (row.ai === true) push(out, 'campaignAi', 'yes');
+  return out;
+}
+
+// Campaign reply opt-out suppression (#9834): resolves campaign name, sender email/name, and customer reply excerpt live from the DB (zero PII stored in proposal payload).
+async function emailReplySuppressAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const conversationId = idOf(p.conversationId);
+  const messageId = idOf(p.messageId);
+  const campaignId = idOf(p.campaignId);
+  const out: About = [];
+  let resolvedCampaignId = campaignId;
+  if (conversationId || messageId) {
+    const { rows } = await sql<{
+      channel: string | null;
+      provider: string | null;
+      contact: string | null;
+      email: string | null;
+      said: string | null;
+      campaign_id: string | null;
+    }>`
+      SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact,
+             i.external_user_id AS email, c.campaign_id AS campaign_id,
+             CASE WHEN ${messageId}::uuid IS NOT NULL THEN m.body ELSE (
+               SELECT lm.body FROM ludy_kernel.conversation_message lm
+               WHERE lm.org_id = c.org_id AND lm.conversation_id = c.id AND lm.direction = 'in' AND lm.platform_removed_at IS NULL
+               ORDER BY lm.seq DESC LIMIT 1) END AS said
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.conversation_message m
+        ON m.org_id = c.org_id AND m.conversation_id = c.id AND m.id = ${messageId}::uuid AND m.platform_removed_at IS NULL
+      LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+      LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id AND i.erased_at IS NULL
+      WHERE c.org_id = ${orgId}::uuid AND c.id = COALESCE(${conversationId}::uuid, m.conversation_id)
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      if (!resolvedCampaignId && row.campaign_id) resolvedCampaignId = row.campaign_id;
+      if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+      push(out, 'contact', row.contact);
+      push(out, 'partyEmail', row.email);
+      push(out, 'customerMessage', row.said, 600);
+    }
+  }
+  if (resolvedCampaignId) {
+    const { rows } = await sql<{ name: string | null; subject: string | null }>`
+      SELECT c.name AS name, c.subject AS subject
+      FROM ludy_email.campaign c
+      WHERE c.org_id = ${orgId}::uuid AND c.id = ${resolvedCampaignId}::uuid
+      LIMIT 1`.execute(trx);
+    push(out, 'campaign', rows[0]?.name ?? null);
+    push(out, 'campaignSubject', rows[0]?.subject ?? null, 240);
+  }
+  if (p.detector === 'keyword' || p.detector === 'ai') {
+    push(out, 'suppressionDetector', p.detector);
+  }
   return out;
 }
 

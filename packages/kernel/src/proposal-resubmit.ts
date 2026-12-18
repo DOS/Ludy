@@ -71,6 +71,8 @@ export const zPreparedProposal = z.object({
   // People whose decision the proposal rests on besides the requester (for example the approver of the pay run it posts): they count as authors in four-eyes (P10), so none of them
   // approves it while another eligible approver exists. Only the commands in PROPOSAL_CO_AUTHOR_COMMANDS may declare them (the database holds the same list).
   coAuthors: z.array(z.uuid()).min(1).max(10).optional(),
+  // True when derived from external/customer text or AI output (propagated onto the stored proposal row).
+  tainted: z.boolean().optional(),
 });
 
 // The co-authors a preparer declared, as the column stores them: refused for a command that is not in the list, one id once, none when it declared none.

@@ -2,7 +2,7 @@
 // shows it, and grouping by day for the agenda.
 import { CAPABILITIES, SENT_TO_APP, WORDPRESS_DRAFT, WORDPRESS_PENDING, countText, isDiscordForum, isProvider, mediaKindOf, needsPublicUrls, sentText, validateVariant, type Issue, type Provider } from '@ludy/mod-social/contract';
 import { videoTitleRule } from '@ludy/mod-social/contract';
-import { SOCIAL_VIEW_TABS } from '@ludy/kernel-contract';
+import { SOCIAL_CALENDAR_VIEWS, SOCIAL_VIEW_TABS, type SocialCalendarView } from '@ludy/kernel-contract';
 import { getConfig } from './auth.ts';
 import { promoteMigratedItem, readLegacyAwareItem, removeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 import { translator } from '../i18n/runtime.ts';
@@ -262,8 +262,8 @@ export interface SocialSearch {
   // Whose posts (#640, #1300): assigned to or written by the viewer ("me") or a member (their id).
   assignee?: string;
   author?: string;
-  // The calendar's month or week and the day it shows (#1300), so a reload or a link opens the same period.
-  view?: 'month' | 'week';
+  // The calendar's view mode and the day it shows (#1300, #9891), so a reload or a link opens the same period.
+  view?: SocialCalendarView;
   date?: string;
 }
 
@@ -293,7 +293,8 @@ export function parseSocialSearch(search: Record<string, unknown>): SocialSearch
   else if (search.mine === true || search.mine === '1' || search.mine === 'true') out.assignee = 'me';
   const author = memberParam(search.author);
   if (author) out.author = author;
-  if (search.view === 'month' || search.view === 'week') out.view = search.view;
+  if (search.view === 'week_condensed') out.view = 'week-condensed';
+  else if (typeof search.view === 'string' && (SOCIAL_CALENDAR_VIEWS as readonly string[]).includes(search.view)) out.view = search.view as SocialCalendarView;
   if (isDay(search.date)) out.date = search.date;
   return out;
 }

@@ -49,16 +49,19 @@ import {
 } from './live-notes-session.ts';
 import {
   BUILT_IN_SUMMARY_TEMPLATES,
-  CONSENT_METHODS,
   consentBlocker,
   DEFAULT_MEETING_LANGUAGE,
   DEFAULT_MEETING_VISIBILITY,
   DEFAULT_SUMMARY_TEMPLATE,
+  isWrittenConsentMethod,
   MEETING_LANGUAGES,
   MEETING_VISIBILITIES,
   normalizeMeetingLanguage,
   normalizeMeetingVisibility,
   normalizeSummaryTemplate,
+  resolveStartConsent,
+  startFormBlocker,
+  WRITTEN_CONSENT_METHODS,
   type BuiltInSummaryTemplate,
   type MeetingLanguage,
   type MeetingVisibility,
@@ -66,7 +69,6 @@ import {
 import {
   clearLastConsentMethod,
   clearLastSummaryTemplate,
-  isConsentMethod,
   loadLastConsentMethod,
   loadLastSummaryTemplate,
   quickMeetingTitle,
@@ -188,7 +190,8 @@ let activeAgendaScopeKey = '';
 const collapsedPrepIds = new Set<string>();
 let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
 let serverModules: { apiAddress: string; promise: Promise<readonly string[] | null> } | null = null;
-// Set when the org refused the method as not written (A2, #3160): the unwritten choice is then not offered for the rest of this popup.
+// Set when the org refused the standard 1-click consent method (A2 #3160, #9906): reveals the written-consent box for
+// this org until org switch or sign-out.
 let strictOrg = false;
 const CONFIG_DISCOVERY_TIMEOUT_MS = 3_000;
 const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, T.recordingIdle]);
@@ -285,6 +288,10 @@ async function queryMicReadiness(): Promise<MicReadiness> {
 }
 
 function resetMeetingDraftIsolation(): void {
+  strictOrg = false;
+  noticeExpanded = false;
+  copyNote = '';
+  concurrency.invalidateNoticeOp();
   draft.title = '';
   draft.consentMethod = '';
   draft.consentAgreed = false;
@@ -905,6 +912,12 @@ async function render(): Promise<void> {
     if (!pass.isCurrent()) return null;
     const { changed } = captureDrafts.syncState(state);
     if (changed) {
+      strictOrg = false;
+      noticeExpanded = false;
+      copyNote = '';
+      concurrency.invalidateNoticeOp();
+      draft.consentMethod = '';
+      draft.consentAgreed = false;
       resetStartInFlight();
       confirmDiscardId = null;
       discardBusyId = null;
@@ -1039,11 +1052,12 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
       });
       captureDrafts.syncState(next);
+      resetStartInFlight();
       resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
-      resetRedetectState();
+      resetMeetingDraftIsolation();
       await saveState(area, next);
       notice = '';
     }
@@ -1834,20 +1848,22 @@ async function meetingsView(
   const agenda = await agendaView(state, me, token, onMount, detectedTab !== null);
   out.push(...agenda.beforeCard);
 
-  if (!consentMethodLoaded) {
-    if (draft.consentMethod === '') {
-      const remembered = await loadLastConsentMethod(area, strictOrg);
-      if (draft.consentMethod === '' && remembered !== '') draft.consentMethod = remembered;
+  if (strictOrg) {
+    if (!consentMethodLoaded) {
+      if (draft.consentMethod === '') {
+        const remembered = await loadLastConsentMethod(area, true);
+        if (draft.consentMethod === '' && remembered !== '') draft.consentMethod = remembered;
+      }
+      consentMethodLoaded = true;
     }
-    consentMethodLoaded = true;
+    if (!isWrittenConsentMethod(draft.consentMethod)) {
+      draft.consentMethod = '';
+    }
   }
   if (!summaryTemplateLoaded) {
     const rememberedTemplate = await loadLastSummaryTemplate(area);
     if (!summaryTemplatePicked) draft.summaryTemplate = rememberedTemplate;
     summaryTemplateLoaded = true;
-  }
-  if (strictOrg && draft.consentMethod === 'told_at_start') {
-    draft.consentMethod = '';
   }
 
   // Never latch titleAutoFilled when tab.url was unavailable (for instance before activeTab takes effect).
@@ -1867,7 +1883,7 @@ async function meetingsView(
     }
   }
 
-  const initialBlocker = consentBlocker(draft);
+  const initialBlocker = startFormBlocker(draft, strictOrg);
   const startHint = h(
     'p',
     {
@@ -1888,7 +1904,7 @@ async function meetingsView(
     onclick: () => void startRecording(),
   }, starting ? T.starting : T.start);
   const syncStartDisabled = () => {
-    const blocker = consentBlocker(draft);
+    const blocker = startFormBlocker(draft, strictOrg);
     const blocked = blocker !== null;
     (startBtn as HTMLButtonElement).disabled = starting || blocked;
     if (blocked) {
@@ -1992,18 +2008,6 @@ async function meetingsView(
     draft.visibility = normalizeMeetingVisibility(visibilitySelect.value);
     syncOptionsSummary();
   });
-  const method = h('select', { id: 'method' },
-    h('option', { value: '' }, T.consentChoose),
-    ...CONSENT_METHODS.filter((m) => !(strictOrg && m === 'told_at_start')).map((m) => h('option', { value: m, selected: draft.consentMethod === m }, T.consentMethods[m])));
-  method.addEventListener('change', () => {
-    draft.consentMethod = method.value;
-    syncStartDisabled();
-  });
-  const agreed = h('input', { type: 'checkbox', id: 'agreed', checked: draft.consentAgreed });
-  agreed.addEventListener('change', () => {
-    draft.consentAgreed = agreed.checked;
-    syncStartDisabled();
-  });
   // Off by default, and off again for each new recording unless ticked.
   const video = h('input', { type: 'checkbox', id: 'video', checked: draft.keepVideo });
   video.addEventListener('change', () => void (draft.keepVideo = video.checked));
@@ -2011,23 +2015,53 @@ async function meetingsView(
   const liveNotes = h('input', { type: 'checkbox', id: 'live', checked: draft.liveNotes });
   liveNotes.addEventListener('change', () => void (draft.liveNotes = liveNotes.checked));
 
-  const noticeDetails = h(
-    'details',
-    { class: 'notice-disclosure', ...(noticeExpanded ? { open: true } : {}) },
-    h('summary', {}, T.noticeHeading),
-    h('p', { class: 'notice', id: 'notice-text', lang: noticeLang }, RECORDING_NOTICE.text[noticeLang]),
-    h(
+  // Hidden by default for standard orgs (1-click recording, owner decision 2026-12-18 #9906). Revealed fail-closed
+  // with written methods only after the server refuses with 422 CONSENT_METHOD_NOT_ALLOWED.
+  let consentCard: Node | null = null;
+  if (strictOrg) {
+    const method = h(
+      'select',
+      { id: 'method' },
+      h('option', { value: '' }, T.consentChoose),
+      ...WRITTEN_CONSENT_METHODS.map((m) => h('option', { value: m, selected: draft.consentMethod === m }, T.consentMethods[m])),
+    );
+    method.addEventListener('change', () => {
+      draft.consentMethod = method.value;
+      syncStartDisabled();
+    });
+    const agreed = h('input', { type: 'checkbox', id: 'agreed', checked: draft.consentAgreed });
+    agreed.addEventListener('change', () => {
+      draft.consentAgreed = agreed.checked;
+      syncStartDisabled();
+    });
+    const noticeDetails = h(
+      'details',
+      { class: 'notice-disclosure', ...(noticeExpanded ? { open: true } : {}) },
+      h('summary', {}, T.noticeHeading),
+      h('p', { class: 'notice', id: 'notice-text', lang: noticeLang }, RECORDING_NOTICE.text[noticeLang]),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'btn-secondary btn-sm', id: 'copy-notice', onclick: () => void copyNotice() }, T.noticeCopy),
+        h('button', { class: 'btn-ghost btn-sm', id: 'notice-lang', onclick: () => toggleNoticeLanguage() }, otherNoticeLanguage(noticeLang) === 'en' ? T.noticeShowEn : T.noticeShowVi),
+      ),
+      copyNote ? h('p', { class: 'note', id: 'copy-note', role: 'status' }, copyNote) : null,
+      h('p', { class: 'note' }, T.noticeDraft),
+    );
+    noticeDetails.addEventListener('toggle', () => {
+      noticeExpanded = (noticeDetails as HTMLDetailsElement).open;
+    });
+    consentCard = h(
       'div',
-      { class: 'row' },
-      h('button', { class: 'btn-secondary btn-sm', id: 'copy-notice', onclick: () => void copyNotice() }, T.noticeCopy),
-      h('button', { class: 'btn-ghost btn-sm', id: 'notice-lang', onclick: () => toggleNoticeLanguage() }, otherNoticeLanguage(noticeLang) === 'en' ? T.noticeShowEn : T.noticeShowVi),
-    ),
-    copyNote ? h('p', { class: 'note', id: 'copy-note', role: 'status' }, copyNote) : null,
-    h('p', { class: 'note' }, T.noticeDraft),
-  );
-  noticeDetails.addEventListener('toggle', () => {
-    noticeExpanded = (noticeDetails as HTMLDetailsElement).open;
-  });
+      { class: 'consent' },
+      h('div', { class: 'consent-header' }, h('strong', {}, T.consentTitle), h('span', { class: 'badge badge-warn' }, T.consentRequired)),
+      h('p', { class: 'note' }, T.consentNotice),
+      noticeDetails,
+      h('div', {}, h('label', { class: 'block', for: 'method' }, T.consentMethod), method),
+      h('p', { class: 'note', id: 'strict-note' }, T.strictNote),
+      h('div', { class: 'check-row' }, agreed, h('label', { for: 'agreed' }, T.consentConfirm)),
+    );
+  }
 
   const linkTargetFields: Node[] = [];
   if (me.scopes.includes('meetings')) {
@@ -2165,16 +2199,7 @@ async function meetingsView(
       { class: 'card' },
       h('div', {}, h('div', { class: 'field-header' }, h('label', { class: 'block', for: 'title' }, T.meetingTitle), quickTitleBtn), title),
       optionsDetails,
-      h(
-        'div',
-        { class: 'consent' },
-        h('div', { class: 'consent-header' }, h('strong', {}, T.consentTitle), h('span', { class: 'badge badge-warn' }, T.consentRequired)),
-        h('p', { class: 'note' }, T.consentNotice),
-        noticeDetails,
-        h('div', {}, h('label', { class: 'block', for: 'method' }, T.consentMethod), method),
-        strictOrg ? h('p', { class: 'note', id: 'strict-note' }, T.strictNote) : null,
-        h('div', { class: 'check-row' }, agreed, h('label', { for: 'agreed' }, T.consentConfirm)),
-      ),
+      consentCard,
       h(
         'div',
         { class: 'stack-xs' },
@@ -2856,9 +2881,9 @@ async function fillTitle(title: string): Promise<void> {
   titleEditedByUser = true;
   titleAutoFilledFallback = false;
   resetRedetectState();
-  // A new meeting is a new notice: the member confirms it again, whatever they ticked for an earlier one.
+  // A new meeting is a new notice: in strict orgs the member confirms it again, whatever they ticked for an earlier one.
   draft.consentAgreed = false;
-  agendaNote = T.agendaFilled;
+  agendaNote = strictOrg ? T.agendaFilled : T.agendaFilledReady;
   await render();
   document.getElementById('title')?.focus();
 }
@@ -3007,9 +3032,14 @@ async function turnOff(): Promise<void> {
   }
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
   cachedRoomTitle = null;
+  strictOrg = false;
+  noticeExpanded = false;
+  copyNote = '';
+  concurrency.invalidateNoticeOp();
   resetRedetectState();
   resetMeetingFormPreferences();
   draft.consentMethod = '';
+  draft.consentAgreed = false;
   await clearLastConsentMethod(area).catch(() => undefined);
   await clearLastSummaryTemplate(area).catch(() => undefined);
   await saveState(area, withFeature(await loadState(area), 'meetings', false));
@@ -3029,8 +3059,10 @@ async function startRecording(): Promise<void> {
     startBtn.setAttribute('aria-busy', 'true');
   }
   let shouldRender = true;
+  let revealStrictFocus = false;
   try {
-    const blocker = consentBlocker(draft);
+    const resolved = resolveStartConsent(draft, strictOrg);
+    const blocker = consentBlocker(resolved);
     if (blocker) {
       notice = T.blockers[blocker];
       return;
@@ -3071,9 +3103,9 @@ async function startRecording(): Promise<void> {
     const usedVisibility = normalizeMeetingVisibility(draft.visibility);
     const reply = (await chrome.runtime.sendMessage({
       type: 'start',
-      title: draft.title,
-      consentMethod: draft.consentMethod,
-      consentAgreed: draft.consentAgreed,
+      title: resolved.title,
+      consentMethod: resolved.consentMethod,
+      consentAgreed: resolved.consentAgreed,
       keepVideo: draft.keepVideo,
       liveNotes: draft.liveNotes,
       summaryTemplate: usedTemplate,
@@ -3093,7 +3125,8 @@ async function startRecording(): Promise<void> {
       return;
     }
     if (reply.ok) {
-      const usedMethod = draft.consentMethod;
+      const usedMethod = resolved.consentMethod;
+      const wasStrictOrg = strictOrg;
       draft = {
         title: '',
         consentMethod: '',
@@ -3110,8 +3143,13 @@ async function startRecording(): Promise<void> {
       await clearSessionLiveNotes(chrome.storage.session);
       resetRedetectState();
       resetMeetingFormPreferences();
+      noticeExpanded = false;
+      copyNote = '';
+      concurrency.invalidateNoticeOp();
       agendaNote = '';
-      if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
+      if (wasStrictOrg && isWrittenConsentMethod(usedMethod)) {
+        await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
+      }
       await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
     } else {
       notice = T.blockers[reply.reason] ?? T.blockers.setup;
@@ -3125,9 +3163,20 @@ async function startRecording(): Promise<void> {
       }
       if (reply.reason === 'consentPolicy') {
         strictOrg = true;
-        if (draft.consentMethod === 'told_at_start') {
+        revealStrictFocus = true;
+        draft.consentAgreed = false;
+        if (!isWrittenConsentMethod(draft.consentMethod)) {
           draft.consentMethod = '';
-          await clearLastConsentMethod(area).catch(() => undefined);
+        }
+        if (agendaNote === T.agendaFilledReady) {
+          agendaNote = T.agendaFilled;
+        }
+        consentMethodLoaded = false;
+        if (resolved.consentMethod === 'told_at_start') {
+          const stored = await loadLastConsentMethod(area, false).catch(() => '');
+          if (stored === 'told_at_start') {
+            await clearLastConsentMethod(area).catch(() => undefined);
+          }
         }
       }
       if (reply.reason === 'linkTarget') {
@@ -3142,7 +3191,12 @@ async function startRecording(): Promise<void> {
     notice = T.blockers.setup;
   } finally {
     if (opSeq === startOpSeq) starting = false;
-    if (shouldRender) await render();
+    if (shouldRender) {
+      await render();
+      if (revealStrictFocus && opSeq === startOpSeq && strictOrg) {
+        document.getElementById(draft.consentMethod ? 'agreed' : 'method')?.focus();
+      }
+    }
   }
 }
 

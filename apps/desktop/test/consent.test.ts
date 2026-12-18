@@ -677,6 +677,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
         title: 'Họp tuần',
         consentMethod: 'unknown',
         consentAgreed: true,
+        strictConsentPolicy: true,
       }),
     ).toMatchObject({ kind: 'consentMethod' });
 
@@ -685,8 +686,26 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
         title: 'Họp tuần',
         consentMethod: 'in_call_chat',
         consentAgreed: false,
+        strictConsentPolicy: true,
       }),
     ).toMatchObject({ kind: 'consentAgreed' });
+
+    // Standard org policy (default, #9907): the hidden method picker and checkbox never block a 1-click start.
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: '',
+        consentAgreed: false,
+      }),
+    ).toBeNull();
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'told_at_start',
+        consentAgreed: false,
+        strictConsentPolicy: false,
+      }),
+    ).toBeNull();
 
     expect(
       consentStartBlocker({
@@ -890,6 +909,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       'copy-notice',
       'copy-status',
       'consent-agreed',
+      'consent-strict-wrap',
       'live-notes',
       'fallback-box',
       'fallback-text',
@@ -910,6 +930,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
 
     let pushState: (s: ConsentViewState) => void = () => {};
     let copyShouldFail = false;
+    const startDrafts: Record<string, unknown>[] = [];
 
     const initialState: ConsentViewState = {
       busy: false,
@@ -964,7 +985,10 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
           consentCopyNotice: async () => {
             if (copyShouldFail) throw new Error('clipboard denied');
           },
-          consentStart: async () => ({ ok: true }),
+          consentStart: async (draft: Record<string, unknown>) => {
+            startDrafts.push(draft);
+            return { ok: true };
+          },
           consentCancel: async () => undefined,
           onConsentState: (cb: (s: ConsentViewState) => void) => {
             pushState = cb;
@@ -1000,7 +1024,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       expect(readinessHint.classList.contains('hidden')).toBe(false);
       expect(readinessHint.dataset.blocker).toBe('title');
 
-      // 3. 1-click "Dùng tên cửa sổ họp" chip is visible for pid:101, fills title, focuses input, updates blocker -> consentAgreed, and hides chip.
+      // 3. 1-click "Dùng tên cửa sổ họp" chip is visible for pid:101, fills title, focuses input, clears the last blocker (standard org: no consent tick, #9907), and hides chip.
       expect(fillWrap.classList.contains('hidden')).toBe(false);
       expect(fillBtn.textContent).toBe('Dùng tên cửa sổ họp');
       expect(fillPreview.textContent).toBe('Họp chốt kế hoạch quý 1');
@@ -1009,8 +1033,8 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       expect(titleInput.value).toBe('Họp chốt kế hoạch quý 1');
       expect(titleInput.focused()).toBe(true);
       expect(fillWrap.classList.contains('hidden')).toBe(true);
-      expect(readinessHint.dataset.blocker).toBe('consentAgreed');
-      expect(submitBtn.disabled).toBe(true);
+      expect(readinessHint.dataset.blocker).toBeUndefined();
+      expect(submitBtn.disabled).toBe(false);
 
       // Switching to generic window (pid:202 "Zoom") or mic-only keeps fill chip hidden even if title differs.
       titleInput.value = 'Tên khác';
@@ -1023,7 +1047,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       byId.get('window-select')!.dispatch('change');
       expect(fillWrap.classList.contains('hidden')).toBe(true);
 
-      // 4. Checking ADR-0047 checkbox clears readiness hint and enables #submit-btn.
+      // 4. The hidden consent checkbox changes nothing under the standard policy: #submit-btn stays enabled.
       byId.get('consent-agreed')!.checked = true;
       byId.get('consent-agreed')!.dispatch('change');
       expect(submitBtn.disabled).toBe(false);
@@ -1071,6 +1095,47 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       byId.get('lang-toggle')!.dispatch('click');
       expect(copyStatus.classList.contains('is-error')).toBe(false);
       expect(copyStatus.textContent).toBe('');
+
+      // 6. Standard org (default, #9907): the written-consent block stays hidden, #live-notes stays, and a 1-click
+      // start sends told_at_start + consentAgreed true whatever the hidden controls hold.
+      const strictWrap = byId.get('consent-strict-wrap')!;
+      const consentAgreedEl = byId.get('consent-agreed')!;
+      expect(strictWrap.classList.contains('hidden')).toBe(true);
+      expect(byId.get('live-notes')!.classList.contains('hidden')).toBe(false);
+      consentSelect.value = 'in_call_chat';
+      consentAgreedEl.checked = false;
+      consentAgreedEl.dispatch('change');
+      expect(submitBtn.disabled).toBe(false);
+      byId.get('consent-form')!.dispatch('submit');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(startDrafts).toHaveLength(1);
+      expect(startDrafts[0]).toMatchObject({ consentMethod: 'told_at_start', consentAgreed: true });
+
+      // Strict org (after the server's fail-closed 422): the block is revealed, focus moves to the picker, any earlier
+      // tick is cleared, and Start waits for a written method plus an explicit confirmation.
+      titleInput.value = 'Họp chốt kế hoạch quý 1';
+      titleInput.dispatch('input');
+      consentAgreedEl.checked = true;
+      consentSelect.resetFocus();
+      pushState({ ...initialState, strictConsentPolicy: true, error: 'Tổ chức này chỉ nhận thông báo bằng văn bản' });
+      expect(strictWrap.classList.contains('hidden')).toBe(false);
+      expect(consentSelect.focused()).toBe(true);
+      expect(consentAgreedEl.checked).toBe(false);
+      expect(consentSelect.value).toBe('in_call_chat');
+      expect(submitBtn.disabled).toBe(true);
+      expect(readinessHint.dataset.blocker).toBe('consentAgreed');
+      consentAgreedEl.checked = true;
+      consentAgreedEl.dispatch('change');
+      expect(submitBtn.disabled).toBe(false);
+      byId.get('consent-form')!.dispatch('submit');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(startDrafts).toHaveLength(2);
+      expect(startDrafts[1]).toMatchObject({ consentMethod: 'in_call_chat', consentAgreed: true });
+
+      // Org switch or sign-out drops the strict flag: the block hides again and 1-click start is back.
+      pushState({ ...initialState, strictConsentPolicy: false });
+      expect(strictWrap.classList.contains('hidden')).toBe(true);
+      expect(submitBtn.disabled).toBe(false);
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
@@ -1095,6 +1160,13 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
     expect(consentHtml).toContain('<details class="template-disclosure">');
     expect(consentHtml).not.toContain('<details class="template-disclosure" open>');
     expect(consentHtml).toContain('id="consent-options-summary"');
+    // #9907: the written-consent block ships hidden (standard policy, 1-click start) and #live-notes sits outside it.
+    expect(consentHtml).toContain('id="consent-strict-wrap" class="consent-strict-wrap hidden"');
+    const strictWrapAt = consentHtml.indexOf('id="consent-strict-wrap"');
+    expect(strictWrapAt).toBeLessThan(consentHtml.indexOf('id="consent-method"'));
+    expect(consentHtml.indexOf('id="consent-agreed"')).toBeLessThan(consentHtml.indexOf('id="live-notes"'));
+    const afterAgreed = consentHtml.slice(consentHtml.indexOf('id="consent-agreed"'), consentHtml.indexOf('for="live-notes"'));
+    expect(afterAgreed).toMatch(/<\/label>\s*<\/div>\s*<label class="check-row" $/);
     expect(consentHtml.indexOf('class="disclosure-content"')).toBeLessThan(consentHtml.indexOf('id="link-targets-wrap"'));
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
     expect(css).toContain('.options-disclosure-summary');

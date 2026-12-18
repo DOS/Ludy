@@ -967,6 +967,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     agendaOff?: boolean;
     twoOrgs?: boolean;
     expireFirstOrgOnNextMe?: () => boolean;
+    sendMessage?: (msg: unknown) => Promise<unknown>;
   }) {
     vi.resetModules();
     const heldPerms = new Set(opts.initialPermissions);
@@ -1062,6 +1063,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
         getManifest: () => ({ web_accessible_resources: [] }),
         sendMessage: async (msg: unknown) => {
           sentMessages.push(msg);
+          if (opts.sendMessage) return opts.sendMessage(msg);
           return { ok: true, meetingId: 'm-new', startedAt: Date.now(), micMissing: false };
         },
       },
@@ -1142,8 +1144,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     const preStartLangEl = ui.idMap.get('meeting-language')!;
     ui.idMap.get('meeting-language')!.selectOption('en');
     ui.idMap.get('meeting-visibility')!.selectOption('org');
-    ui.idMap.get('method')!.selectOption('in_call_chat');
-    ui.idMap.get('agreed')!.setChecked(true);
+    expect(ui.idMap.get('method')).toBeUndefined();
+    expect(ui.idMap.get('agreed')).toBeUndefined();
     ui.idMap.get('start')!.click();
 
     await vi.waitFor(() => {
@@ -1152,6 +1154,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     expect(ui.sentMessages[0]).toMatchObject({
       type: 'start',
       title: 'BD Meeting',
+      consentMethod: 'told_at_start',
+      consentAgreed: true,
       language: 'en',
       visibility: 'org',
     });
@@ -1159,8 +1163,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     // Wait for post-start render() to commit fresh DOM before checking reset state and executeScript cache.
     await vi.waitFor(() => {
       expect(ui.idMap.get('meeting-language')).not.toBe(preStartLangEl);
-      expect(ui.idMap.get('agreed')?.checked).toBe(false);
     });
+    expect(ui.idMap.get('agreed')).toBeUndefined();
     expect(ui.getExecuteScriptCalls()).toBe(1);
     expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
     const langOpts = ui.idMap.get('meeting-language')!.children as FakeEl[];
@@ -1189,7 +1193,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     expect(ui.removedPerms[0]?.origins?.sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
   });
 
-  it('resets visibility, language, and consent when 401 automatically falls back to another signed-in org', async () => {
+  it('resets visibility, language, and strictOrg consent state when 401 automatically falls back to another signed-in org', async () => {
     let expire = false;
     const ui = await mountPopup({
       initialPermissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
@@ -1198,10 +1202,16 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
       extractedTitle: 'BD Meeting',
       twoOrgs: true,
       expireFirstOrgOnNextMe: () => expire,
+      sendMessage: async () => ({ ok: false, reason: 'consentPolicy' }),
     });
 
     ui.idMap.get('meeting-visibility')!.selectOption('org');
     ui.idMap.get('meeting-language')!.selectOption('en');
+    ui.idMap.get('start')!.click();
+    await vi.waitFor(() => {
+      expect(ui.idMap.get('agreed')).toBeDefined();
+      expect(ui.idMap.get('strict-note')).toBeDefined();
+    });
     ui.idMap.get('agreed')!.setChecked(true);
 
     expire = true;
@@ -1216,7 +1226,9 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     const langOpts = ui.idMap.get('meeting-language')!.children as FakeEl[];
     expect(visOpts.find((o) => o.attributes.value === 'attendees' && (o as unknown as { selected?: boolean }).selected)).toBeDefined();
     expect(langOpts.find((o) => o.attributes.value === 'vi' && (o as unknown as { selected?: boolean }).selected)).toBeDefined();
-    expect(ui.idMap.get('agreed')?.checked).toBe(false);
+    expect(ui.idMap.get('agreed')).toBeUndefined();
+    expect(ui.idMap.get('method')).toBeUndefined();
+    expect(ui.idMap.get('strict-note')).toBeUndefined();
   });
 
   it('keeps recording unlocked for existing upgraded users, upgrades fallback to BD Meeting on 1-click auto-detect, and never latches undefined tab.url', async () => {

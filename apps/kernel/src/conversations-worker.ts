@@ -32,13 +32,25 @@ import {
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
-import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { BIO_INQUIRY_PROVIDER, conversationAttachmentMaxBytes, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
+import type { ExtractClient } from '@ludy/extract-contract';
+import { BlobConflictError, DomainError, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
-import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
+import {
+  AiBudgetExhaustedError,
+  ConversationAudioReader,
+  TranscriptionError,
+  withAiScope,
+  type AiMeter,
+  type AttachmentSummaryResult,
+  type ConversationWriter,
+  type ReplyDraftResult,
+  type TranscribeConfig,
+} from '@ludy/agent';
+import type { AttachmentAiSource, AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
+import type { MediaMeasurer } from './meetings-measure.ts';
 import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
 
@@ -1377,6 +1389,8 @@ export interface AttachmentDeps {
   adapter?: ((provider: string) => ConversationAdapter | undefined) | undefined;
   // Tests only: the egress guard's resolver, address check and port.
   egress?: FetchConversationImageOptions['egress'];
+  // When true (production worker), enqueue Dy voice-note transcript / document summary after storing audio/file attachments (#9833).
+  attachmentAiEnabled?: boolean;
 }
 
 // Fetches one pending image and records what came of it: 'stored', 'dropped' (the image will never be fetched), 'retry' (asked again by the
@@ -1451,6 +1465,12 @@ export async function runConversationAttachment(deps: AttachmentDeps, job: Conve
     },
     options,
   );
+  if (done.recorded && deps.attachmentAiEnabled && (got.mediaKind === 'audio' || got.mediaKind === 'file')) {
+    await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: job.attachmentId }, options).catch((err) => {
+      const code = err instanceof DomainError ? err.code : 'UNKNOWN';
+      console.warn(`[conversations] attachment_ai_enqueue failed (${code})`);
+    });
+  }
   // A row that went while the bytes were being fetched (the customer was erased) recorded nothing; its blob is queued by its deletion.
   return done.recorded ? 'stored' : 'none';
 }
@@ -1811,6 +1831,224 @@ export async function runConversationDraft(deps: DraftDeps, job: ConversationDra
 // nothing stays requested with no job.
 export async function failUndraftable(runtime: Runtime, job: ConversationDraftJob): Promise<void> {
   await runtime.execute('kernel.conversation.draft_record', { outcome: 'none', draftId: job.draftId, code: 'AI_OFF' }, { actor: SYSTEM, orgId: job.orgId });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Dy's voice-note transcript & PDF/Office file summary (#9833). Shares QUEUES.conversationsDraft (`provider:ai` egress)
+// with reply drafts. Reads stored bytes from BlobStore, verifies SHA-256, runs either ConversationAudioReader (metered
+// by audio seconds) or sandbox text extraction + ConversationWriter.summarizeAttachment (metered by tokens), and records
+// a tainted note or short error code via kernel.conversation.attachment_ai_record.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export type ConversationAttachmentAiJob = {
+  orgId: string;
+  attachmentId: string;
+  conversationId: string;
+  mediaKind: 'audio' | 'file';
+  action: 'attachment_ai';
+  retry?: boolean;
+};
+
+export interface AttachmentAiDeps {
+  runtime: Runtime;
+  store: BlobStore;
+  extract: ExtractClient;
+  writer?: Partial<Pick<ConversationWriter, 'summarizeAttachment'>> | null;
+  transcribe?: { provider: TranscribeConfig; measurer?: MediaMeasurer | undefined } | null;
+  limits?: UsageLimits | undefined;
+  meter?: AiMeter | undefined;
+  budget?: DraftBudget | undefined;
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+async function extractAttachmentText(extract: ExtractClient, contentType: string, bytes: Uint8Array): Promise<{ ok: true; text: string } | { ok: false; code: string }> {
+  if (contentType === 'application/pdf') {
+    const res = await extract.extract('pdf_text', bytes);
+    return res.ok ? { ok: true, text: res.text } : { ok: false, code: 'EXTRACT_FAILED' };
+  }
+  if (contentType === DOCX_MIME) {
+    const res = await extract.extract('docx_text', bytes);
+    return res.ok ? { ok: true, text: res.text } : { ok: false, code: 'EXTRACT_FAILED' };
+  }
+  if (contentType === XLSX_MIME) {
+    const res = await extract.extract('xlsx_text', bytes);
+    return res.ok ? { ok: true, text: res.text } : { ok: false, code: 'EXTRACT_FAILED' };
+  }
+  if (contentType === PPTX_MIME) {
+    const res = await extract.extract('pptx_pages_text', bytes);
+    if (!res.ok) return { ok: false, code: 'EXTRACT_FAILED' };
+    const joined = res.pages
+      .filter((page) => !page.hidden)
+      .map((page) => [page.text.trim(), page.notes.trim()].filter((part) => part !== '').join('\n'))
+      .filter((part) => part !== '')
+      .join('\n\n');
+    return { ok: true, text: joined };
+  }
+  return { ok: false, code: 'UNSUPPORTED_FORMAT' };
+}
+
+async function measureAudioSeconds(source: AttachmentAiSource, bytes: Uint8Array, measurer?: MediaMeasurer): Promise<number> {
+  if (measurer?.configured) {
+    try {
+      const seconds = await measurer.measureBytes('audio', bytes);
+      if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+    } catch {
+      // Fall back to metadata or conservative byte-rate estimate when media probe cannot read the container.
+    }
+  }
+  const byteRateEstimate = Math.max(1, Math.min(3_600, Math.ceil(source.sizeBytes / 16_000)));
+  if (source.durationSeconds && source.durationSeconds > 0) {
+    return Math.min(3_600, Math.max(source.durationSeconds, byteRateEstimate));
+  }
+  return byteRateEstimate;
+}
+
+export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: ConversationAttachmentAiJob): Promise<string> {
+  const options = { actor: SYSTEM, orgId: job.orgId };
+  const fail = (code: string) =>
+    deps.runtime.execute('kernel.conversation.attachment_ai_record', { outcome: 'failed', attachmentId: job.attachmentId, code }, options);
+  const source = await deps.runtime.execute<AttachmentAiSource | null>(
+    'kernel.conversation.attachment_ai_begin',
+    { attachmentId: job.attachmentId, ...(job.retry ? { retry: true } : {}) },
+    options,
+  );
+  if (!source) return 'gone';
+  if (source.mediaKind === 'audio' && !deps.transcribe?.provider) {
+    await fail('AI_OFF');
+    return 'ai_off';
+  }
+  if (source.mediaKind === 'file' && !deps.writer?.summarizeAttachment) {
+    await fail('AI_OFF');
+    return 'ai_off';
+  }
+  if (deps.limits) {
+    const res = await deps.runtime.execute<UsageReserveResult>(
+      'kernel.usage.reserve',
+      { entries: [{ metric: 'ai_cost', limit: halfOf(deps.limits.ai_cost), amount: '0' }] },
+      options,
+    );
+    if (!res.reserved) {
+      await fail('AI_LIMIT');
+      return 'limit';
+    }
+  }
+  const ticket = deps.budget?.take(job.orgId, `dy-att:${job.attachmentId}`);
+  if (ticket && !ticket.allowed) {
+    await fail('RATE_LIMITED');
+    return 'rate';
+  }
+  let bytes: Uint8Array | null = null;
+  try {
+    try {
+      bytes = await readVerified(
+        deps.store,
+        { key: source.storageKey, generation: source.generation, sha256: source.sha256 },
+        conversationAttachmentMaxBytes(source.mediaKind),
+      );
+    } catch {
+      await fail('BLOB_UNAVAILABLE');
+      return 'blob_error';
+    }
+
+    if (source.mediaKind === 'audio') {
+      const transcribe = deps.transcribe!;
+      const lengthSeconds = await measureAudioSeconds(source, bytes, transcribe.measurer);
+      const reader = new ConversationAudioReader(transcribe.provider);
+      let transcript = '';
+      try {
+        const out = deps.meter
+          ? await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
+              reader.readVoiceNote({ audio: bytes!, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 }),
+            )
+          : await reader.readVoiceNote({ audio: bytes, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 });
+        transcript = out.transcript;
+      } catch (error) {
+        if (error instanceof AiBudgetExhaustedError) {
+          await fail('AI_BUDGET');
+          return 'budget';
+        }
+        if (error instanceof TranscriptionError && error.kind === 'invalid_request') {
+          await fail('UNSUPPORTED_FORMAT');
+          return 'unsupported';
+        }
+        await fail('AI_ERROR');
+        return 'error';
+      }
+      if (transcript.trim() === '') {
+        await fail('EMPTY_TRANSCRIPT');
+        return 'empty';
+      }
+      const done = await deps.runtime.execute<{ recorded: boolean }>(
+        'kernel.conversation.attachment_ai_record',
+        { outcome: 'ready', attachmentId: job.attachmentId, note: transcript },
+        options,
+      );
+      return done.recorded ? 'ready' : 'gone';
+    }
+
+    let extracted: { ok: true; text: string } | { ok: false; code: string };
+    try {
+      extracted = await extractAttachmentText(deps.extract, source.contentType, bytes);
+    } catch {
+      await fail('EXTRACT_FAILED');
+      return 'extract_error';
+    }
+    if (!extracted.ok) {
+      await fail(extracted.code);
+      return 'extract_failed';
+    }
+    if (extracted.text.trim() === '') {
+      await fail('EMPTY_DOCUMENT');
+      return 'empty';
+    }
+    let summaryResult: AttachmentSummaryResult;
+    try {
+      const writer = deps.writer!;
+      const request = { text: extracted.text, fileName: source.fileName, contentType: source.contentType, language: 'vi' as const };
+      summaryResult = deps.meter
+        ? await withAiScope({ orgId: job.orgId, meter: deps.meter }, () => writer.summarizeAttachment!(request))
+        : await writer.summarizeAttachment!(request);
+    } catch (error) {
+      if (error instanceof AiBudgetExhaustedError) {
+        await fail('AI_BUDGET');
+        return 'budget';
+      }
+      await fail('AI_ERROR');
+      return 'error';
+    }
+    if (summaryResult.kind === 'none') {
+      await fail(summaryResult.code === 'EMPTY' ? 'EMPTY_DOCUMENT' : 'SUMMARY_REFUSED');
+      return 'refused';
+    }
+    const done = await deps.runtime.execute<{ recorded: boolean }>(
+      'kernel.conversation.attachment_ai_record',
+      { outcome: 'ready', attachmentId: job.attachmentId, note: summaryResult.summary },
+      options,
+    );
+    return done.recorded ? 'ready' : 'gone';
+  } finally {
+    bytes?.fill(0);
+    ticket?.release();
+  }
+}
+
+export async function failAttachmentAiUnconfigured(runtime: Runtime, job: Pick<ConversationAttachmentAiJob, 'orgId' | 'attachmentId'>): Promise<void> {
+  await runtime.execute(
+    'kernel.conversation.attachment_ai_record',
+    { outcome: 'failed', attachmentId: job.attachmentId, code: 'AI_OFF' },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
+}
+
+export async function resetAttachmentAiUnconfigured(runtime: Runtime, job: Pick<ConversationAttachmentAiJob, 'orgId' | 'attachmentId'>): Promise<void> {
+  await runtime.execute(
+    'kernel.conversation.attachment_ai_record',
+    { outcome: 'reset', attachmentId: job.attachmentId },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
 }
 
 // Drafts that outlived their time (ludy_kernel.conversation_draft_sweep, the worker login's): a request the job never answered is settled after 15

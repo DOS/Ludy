@@ -184,6 +184,8 @@ export interface InboundProcessDeps {
   authservId?: string | undefined;
   // Optional unsubscribe HMAC key ring override for tests; defaults to the configured deployment key ring (#543).
   unsubscribeKeyRing?: UnsubscribeKeyRing | undefined;
+  // When true (production worker), enqueue Dy voice-note transcript / document summary after storing audio/file attachments (#9833).
+  attachmentAiEnabled?: boolean;
 }
 
 // A message kept for later because its org is over a daily limit (#675): the worker queues it again for retryAt and
@@ -589,7 +591,7 @@ async function storeMailImages(
       await deps.runtime.execute('kernel.conversation.attachment_record', { outcome: 'failed', attachmentId: slot.attachmentId, retry: false, code: 'STORE_CONFLICT' }, options);
       continue;
     }
-    await deps.runtime.execute(
+    const recorded = await deps.runtime.execute<{ recorded: boolean }>(
       'kernel.conversation.attachment_record',
       {
         outcome: 'stored',
@@ -605,6 +607,12 @@ async function storeMailImages(
       },
       options,
     );
+    if (recorded.recorded && deps.attachmentAiEnabled && (image.mediaKind === 'audio' || image.mediaKind === 'file')) {
+      await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: slot.attachmentId }, options).catch((err) => {
+        const code = err instanceof DomainError ? err.code : 'UNKNOWN';
+        console.warn(`[inbound] attachment_ai_enqueue failed (${code})`);
+      });
+    }
   }
 }
 

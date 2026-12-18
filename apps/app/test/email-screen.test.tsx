@@ -628,6 +628,28 @@ describe('Email E4 UI panels (#541)', () => {
     expect(person).toContain('no-reply');
     expect(person).toContain('Không có (người nhận không phản hồi được)');
     expect(person).not.toContain('data-testid="coworker-attribution"');
+
+    const inboxDefault = renderWithIntl(
+      'vi',
+      <CampaignSenderSummary
+        campaign={{ fromLocalPart: 'news', replyTo: null, aiDrafted: false }}
+        conversationAddress="hoa-mai@in.example.com"
+        orgSlug="hoa-mai"
+      />,
+    );
+    expect(inboxDefault).toContain('Hộp thư (hoa-mai@in.example.com)');
+    expect(inboxDefault).not.toContain('email-campaign-reply-to-setup-guide');
+
+    const noInbox = renderWithIntl(
+      'en',
+      <CampaignSenderSummary
+        campaign={{ fromLocalPart: 'news', replyTo: null, aiDrafted: false }}
+        conversationAddress={null}
+        orgSlug="hoa-mai"
+      />,
+    );
+    expect(noInbox).toContain('Connect inbound address in Inbox');
+    expect(noInbox).toContain('/hoa-mai/social/inbox');
   });
 
   it('renders A/B campaign and winner badges in list view in Vietnamese and English (#8769)', () => {

@@ -1,12 +1,15 @@
 // Day arithmetic of the Social calendar (#580), in the browser's time zone, kept apart from the screen so it can be
 // tested without one.
+import { SOCIAL_CALENDAR_VIEWS, type SocialCalendarView } from '@ludy/kernel-contract';
 import type { client } from './api.ts';
 import { variantStatusKey, type VariantStatus } from './social.ts';
 
 export type CalendarPost = Awaited<ReturnType<typeof client.social.posts.list>>[number];
 type Post = CalendarPost;
 type Variant = Post['variants'][number];
-export type View = 'month' | 'week';
+export const CALENDAR_VIEWS = SOCIAL_CALENDAR_VIEWS;
+export type View = SocialCalendarView;
+export const isWeekView = (view: View): boolean => view === 'week' || view === 'week-condensed';
 export interface CalendarItem {
   post: Post;
   v: Variant;
@@ -42,6 +45,52 @@ export function viewDays(view: View, anchor: Date): Date[] {
 }
 
 export const dayId = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Viewer timezone offset badge (e.g. "GMT+07:00", "GMT-05:00", "GMT+00:00") for the condensed week header (#9891).
+// Defaults to the runtime's local offset on `at` so it always matches the local day/time arithmetic of the calendar.
+export function viewerTimezoneBadge(at: Date = new Date(), timeZone?: string): string {
+  const date = Number.isNaN(at.getTime()) ? new Date() : at;
+  if (timeZone) {
+    try {
+      const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
+        .formatToParts(date)
+        .find((x) => x.type === 'timeZoneName')?.value;
+      if (part === 'GMT' || part === 'UTC') return 'GMT+00:00';
+      const normalized = part?.replace('\u2212', '-');
+      if (normalized && /^GMT[+-]\d{2}:\d{2}$/.test(normalized)) return normalized;
+    } catch {
+      // Unknown timeZone: fall through to local offset.
+    }
+  }
+  const totalMinutes = -date.getTimezoneOffset();
+  const sign = totalMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(totalMinutes);
+  const hours = String(Math.floor(abs / 60)).padStart(2, '0');
+  const minutes = String(abs % 60).padStart(2, '0');
+  return `GMT${sign}${hours}:${minutes}`;
+}
+
+export type CondensedDayEntry<S extends { at: string } = OpenSlot, B extends { at: number } = { at: number }> =
+  | { kind: 'post'; atMs: number; group: CalendarGroup }
+  | { kind: 'slot'; atMs: number; slot: S }
+  | { kind: 'best'; atMs: number; best: B };
+
+const ENTRY_ORDER: Record<CondensedDayEntry['kind'], number> = { post: 0, slot: 1, best: 2 };
+
+// Merges a day's post chips, open queue slots and recommended best-time slots in chronological order for the
+// condensed week view (#9891), breaking equal timestamps deterministically (posts, then open slots, then best times).
+export function condensedDayEntries<S extends { at: string }, B extends { at: number }>(
+  groups: readonly CalendarGroup[],
+  slots: readonly S[],
+  bestSlots: readonly B[],
+): CondensedDayEntry<S, B>[] {
+  const entries: CondensedDayEntry<S, B>[] = [
+    ...groups.map((group) => ({ kind: 'post' as const, atMs: group.at.getTime(), group })),
+    ...slots.map((slot) => ({ kind: 'slot' as const, atMs: Date.parse(slot.at), slot })),
+    ...bestSlots.map((best) => ({ kind: 'best' as const, atMs: best.at, best })),
+  ];
+  return entries.sort((a, b) => a.atMs - b.atMs || ENTRY_ORDER[a.kind] - ENTRY_ORDER[b.kind]);
+}
 
 // The same time of day on another day, for a drop; with an hour (a drop on the week view's hours), at that hour and
 // the same minutes.

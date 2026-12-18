@@ -1379,3 +1379,185 @@ describe('clearing the uploaded entries', () => {
     expect(createInputs.map((c) => c['summaryTemplate'])).toEqual(['general', 'one_on_one']);
   });
 });
+
+describe('retryAllFailed batch queue recovery (#9900)', () => {
+  it('re-queues only retryable failed items in the active scope, resets meeting-gone/key-mismatch keys, and skips permanent/uploaded/other-org items', async () => {
+    clearCaptureConfigCache();
+    let nowMs = 1_764_700_000_000;
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const otherScope: MeetingRecordingScope = {
+      ...SCOPE,
+      orgId: '22222222-2222-4222-8222-222222222222',
+      orgSlug: 'other-org',
+    };
+    const oldKeyGone = '11111111-1111-4111-8111-111111111111';
+    const oldKeyMismatch = '22222222-2222-4222-8222-222222222222';
+    const createdKeys: Array<unknown> = [];
+    let createdCount = 0;
+
+    const { fn: fetchFn } = scriptedFetch({
+      [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+      [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+      [`${SERVER}/api/meetings/${MEETING_ID_2}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+    });
+
+    await store.save(SCOPE, [
+      {
+        ...storedItem(1, 'failed'),
+        retryable: true,
+        attempts: 5,
+        lastErrorCode: 'MEETING_NOT_FOUND',
+        serverMeetingId: MEETING_ID,
+        serverFileId: FILE_ID,
+        createKey: oldKeyGone,
+      },
+      {
+        ...storedItem(2, 'failed'),
+        retryable: true,
+        attempts: 3,
+        lastErrorCode: 'IDEMPOTENCY_MISMATCH',
+        serverMeetingId: null,
+        createKey: oldKeyMismatch,
+      },
+      {
+        ...storedItem(3, 'failed'),
+        retryable: false,
+        attempts: 1,
+        lastErrorCode: 'CONSENT_METHOD_NOT_ALLOWED',
+      },
+      {
+        ...storedItem(4, 'uploaded'),
+        retryable: false,
+        serverMeetingId: MEETING_ID,
+      },
+    ]);
+    await store.save(otherScope, [
+      {
+        ...storedItem(9, 'failed'),
+        retryable: true,
+        attempts: 4,
+        lastErrorCode: 'NETWORK_ERROR',
+      },
+    ]);
+
+    let notifications = 0;
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async (input: Record<string, unknown>) => {
+              createdKeys.push(input['idempotencyKey']);
+              createdCount += 1;
+              return { meetingId: createdCount === 1 ? MEETING_ID : MEETING_ID_2 };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES,
+      }),
+      deleteLocalFile: async () => undefined,
+      fetchFn,
+      getAccessToken: async () => 'token-valid',
+      now: () => nowMs,
+    });
+    const unsub = controller.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Offline retryAllFailed updates storage atomically without network calls.
+    nowMs += 5_000;
+    const offlineRes = await controller.retryAllFailed(SCOPE, { isOffline: true });
+    expect(offlineRes.retriedCount).toBe(2);
+    expect(notifications).toBe(1);
+    expect(createdCount).toBe(0);
+
+    const item1 = offlineRes.items.find((i) => i.id === 'rec-1');
+    const item2 = offlineRes.items.find((i) => i.id === 'rec-2');
+    const item3 = offlineRes.items.find((i) => i.id === 'rec-3');
+    const item4 = offlineRes.items.find((i) => i.id === 'rec-4');
+
+    expect(item1).toMatchObject({
+      status: 'queued',
+      attempts: 0,
+      nextRetryAt: null,
+      lastErrorCode: null,
+      serverMeetingId: null,
+      serverFileId: null,
+    });
+    expect(item1?.createKey).toMatch(UUID_RE);
+    expect(item1?.createKey).not.toBe(oldKeyGone);
+
+    expect(item2).toMatchObject({
+      status: 'queued',
+      attempts: 0,
+      nextRetryAt: null,
+      lastErrorCode: null,
+    });
+    expect(item2?.createKey).toMatch(UUID_RE);
+    expect(item2?.createKey).not.toBe(oldKeyMismatch);
+
+    // Permanent failure and uploaded row remain untouched.
+    expect(item3).toMatchObject({ status: 'failed', retryable: false, lastErrorCode: 'CONSENT_METHOD_NOT_ALLOWED' });
+    expect(item4).toMatchObject({ status: 'uploaded', serverMeetingId: MEETING_ID });
+
+    // Other org scope remains untouched.
+    const otherItems = await store.load(otherScope);
+    expect(otherItems[0]).toMatchObject({ id: 'rec-9', status: 'failed', attempts: 4, lastErrorCode: 'NETWORK_ERROR' });
+
+    // Drain uploads both re-queued items using their fresh create keys.
+    const drained = await controller.drain(SCOPE, { force: true });
+    expect(drained.uploadedCount).toBe(2);
+    expect(createdKeys).toEqual([item1?.createKey, item2?.createKey]);
+
+    // No retryable failed items left -> no-op with retriedCount 0.
+    const noopRes = await controller.retryAllFailed(SCOPE);
+    expect(noopRes.retriedCount).toBe(0);
+    unsub();
+  });
+
+  it('aborts retryAllFailed cleanly without writing or draining when session scope is inactive', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let active = false;
+    let createCalls = 0;
+
+    await store.save(SCOPE, [
+      { ...storedItem(1, 'failed'), retryable: true, lastErrorCode: 'NETWORK_ERROR' },
+      { ...storedItem(2, 'failed'), retryable: true, lastErrorCode: 'NETWORK_ERROR' },
+    ]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      isScopeActive: () => active,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createCalls += 1;
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const staleRes = await controller.retryAllFailed(SCOPE);
+    expect(staleRes.retriedCount).toBe(0);
+    expect(createCalls).toBe(0);
+    const storedAfter = await store.load(SCOPE);
+    expect(storedAfter.every((i) => i.status === 'failed')).toBe(true);
+
+    // Once active again, retryAllFailed re-queues both items.
+    active = true;
+    const okRes = await controller.retryAllFailed(SCOPE, { isReadOnly: true });
+    expect(okRes.retriedCount).toBe(2);
+    expect(createCalls).toBe(0);
+    expect(okRes.items.every((i) => i.status === 'queued')).toBe(true);
+  });
+});

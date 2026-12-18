@@ -41,9 +41,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'vendor_format', 'file_sha256', 'period_month', 'total_rows', 'matched_employees', 'imported_logs', 'skipped_duplicates', 'anomaly_count', 'error_count', 'status', 'imported_by', 'committed_at', 'created_at', 'updated_at'],
         { source_filename: 'pii' },
       ),
-      // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
+      // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B, #9861 Stage 38A): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'work_location_id', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
       ),
       // Office attendance QR secret hashes per legal entity (#4447 Stage 5C): SHA-256 secret hashes, owner/admin only.
@@ -523,7 +523,7 @@ export const hrManifest = defineModule({
         national_id_sealed: 'national_id',
         tax_code_sealed: 'national_id',
       }),
-      payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'advance_terms_snapshot', 'created_by', 'created_at', 'updated_at'], {
+      payroll_employee: columns(['org_id', 'id', 'legal_entity_id', 'department_id', 'home_location_id', 'allow_cross_branch_shifts', 'job_title', 'user_id', 'status', 'ended_on', 'erased_at', 'finalization_authorized_years', 'is_foreign', 'work_permit_exempt', 'advance_terms_snapshot', 'created_by', 'created_at', 'updated_at'], {
         display_name: 'pii',
         // The code of the bank the person is paid at (#2897): a plain column (a bank's code alone identifies no one), read only by the audited sensitive paths, cleared by the erasure.
         bank_code: 'payment',
@@ -688,9 +688,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'month', 'amount', 'installment_months', 'advance_reason_kind', 'cap_policy_percent', 'cap_warning', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'payroll_run_id', 'created_by', 'created_at', 'updated_at'],
         { reason: 'pii', decision_note: 'pii', cap_override_note: 'pii' },
       ),
-      // Weekly employee shift roster assignments (#5216 Stage 7A, #7864 Stage 18 S18-1 draft/published).
+      // Weekly employee shift roster assignments (#5216 Stage 7A, #7864 Stage 18 S18-1 draft/published, #9861 Stage 38A multi-branch).
       shift_assignment: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'publish_status', 'published_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'work_location_id', 'shift_template_id', 'work_date', 'publish_status', 'published_at', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
       ),
       // Employee self-pickup claims on open shift slots (#7864 Stage 18).
@@ -698,9 +698,13 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'open_slot_id', 'employee_id', 'status', 'reviewed_by', 'reviewed_at', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii', review_note: 'pii' },
       ),
-      // Manager-posted open shift slots for self-pickup (#7864 Stage 18).
+      // Manager-posted open shift slots for self-pickup (#7864 Stage 18, #9861 Stage 38A multi-branch).
       shift_open_slot: columns(
-        ['org_id', 'id', 'legal_entity_id', 'department_id', 'shift_template_id', 'work_date', 'slots_needed', 'status', 'note', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'department_id', 'work_location_id', 'cross_branch_allowed', 'shift_template_id', 'work_date', 'slots_needed', 'status', 'note', 'created_by', 'created_at', 'updated_at'],
+      ),
+      // Shift staffing headcount targets per legal entity / optional branch / department / template / day of week (#9861 Stage 38A S38A-1).
+      shift_staffing_target: columns(
+        ['org_id', 'id', 'legal_entity_id', 'work_location_id', 'department_id', 'shift_template_id', 'day_of_week', 'min_headcount', 'target_headcount', 'archived_at', 'created_by', 'created_at', 'updated_at'],
       ),
       // 1-step shift swap requests approved by active L1 department manager or HR admin (#5216 Stage 7A).
       shift_swap_request: columns(
@@ -720,9 +724,14 @@ export const hrManifest = defineModule({
       timesheet_period: columns(
         ['org_id', 'id', 'legal_entity_id', 'month', 'status', 'deadline_at', 'published_at', 'published_by', 'locked_at', 'locked_by', 'lock_note', 'reopened_at', 'reopened_by', 'reopen_reason', 'created_by', 'created_at', 'updated_at'],
       ),
-      // Opt-in workplace GPS & WiFi geofence configuration per legal entity (#5423 Stage 8B): office/branch master config, no individual PII.
+      // Multi-branch work locations per legal entity (#9861 Stage 38A S38A-1): address marked pii (kept with org, removed on offboarding).
+      work_location: columns(
+        ['org_id', 'id', 'legal_entity_id', 'code', 'name', 'manager_user_id', 'archived_at', 'created_by', 'created_at', 'updated_at'],
+        { address: 'pii' },
+      ),
+      // Opt-in workplace GPS & WiFi geofence configuration per legal entity (#5423 Stage 8B, #9861 Stage 38A): office/branch master config, no individual PII.
       workplace_geofence: columns(
-        ['org_id', 'id', 'legal_entity_id', 'name', 'latitude', 'longitude', 'radius_meters', 'wifi_bssid', 'wifi_ssid', 'enforcement_mode', 'require_on_checkout', 'enabled', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'work_location_id', 'name', 'latitude', 'longitude', 'radius_meters', 'wifi_bssid', 'wifi_ssid', 'enforcement_mode', 'require_on_checkout', 'enabled', 'created_by', 'created_at', 'updated_at'],
       ),
     },
   },
@@ -801,14 +810,16 @@ export const hrManifest = defineModule({
     // Employee salary advance requests and installment schedules (#4527 Stage 6B, #6406 Stage 10B).
     { type: 'hr.salary_advance_installment', table: 'salary_advance_installment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.salary_advance_request', table: 'salary_advance_request', legalEntityScoped: true, audit: 'command' },
-    // SME shift templates, weekly roster assignments, open-shift slots/claims, and 1-step shift swap requests (#5216 Stage 7A, #7864 Stage 18).
+    // SME shift templates, weekly roster assignments, open-shift slots/claims, staffing targets, and 1-step shift swap requests (#5216 Stage 7A, #7864 Stage 18, #9861 Stage 38A).
     { type: 'hr.shift_assignment', table: 'shift_assignment', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_open_claim', table: 'shift_open_claim', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_open_slot', table: 'shift_open_slot', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.shift_staffing_target', table: 'shift_staffing_target', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.timesheet_confirmation', table: 'timesheet_confirmation', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.timesheet_period', table: 'timesheet_period', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.work_location', table: 'work_location', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.workplace_geofence', table: 'workplace_geofence', legalEntityScoped: true, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
