@@ -379,7 +379,7 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(htmlWriter).toContain(`portal-feedback-reply-input-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-reply-btn-${FEEDBACK_1}`);
     expect(htmlWriter).toContain(`portal-feedback-share-comms-${FEEDBACK_1}`);
-    expect(htmlWriter).toContain('Đưa vào Thảo luận');
+    expect(htmlWriter).toContain('Đưa vào Bình luận');
     expect(htmlWriter).not.toContain('Đưa vào Trao đổi');
     expect(catalog('vi').projects.portal.admin.feedbackShareToCommsSuccessToast).toBe(
       'Đã đưa phản hồi vào mục Thảo luận của dự án.',
