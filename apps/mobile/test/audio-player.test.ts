@@ -39,6 +39,8 @@ interface FakeAudioPlayerController {
     released: boolean;
     emitStatus: (status: ExpoAudioPlayerStatusLike) => void;
     setLoaded: (loaded: boolean) => void;
+    setThrowOnPause: (shouldThrow: boolean) => void;
+    setSeekGate: (gate: Promise<void> | null) => void;
   }>;
 }
 
@@ -47,6 +49,7 @@ function createFakeExpoPlayback(options?: {
   duration?: number;
   omitSetAudioMode?: boolean;
   throwOnCreate?: boolean;
+  onSetAudioMode?: () => Promise<void>;
 }): FakeAudioPlayerController {
   const createdSources: FakeAudioPlayerController['createdSources'] = [];
   const audioModes: Array<Record<string, unknown>> = [];
@@ -58,6 +61,9 @@ function createFakeExpoPlayback(options?: {
       : {
           async setAudioModeAsync(mode) {
             audioModes.push({ ...mode });
+            if (options?.onSetAudioMode) {
+              await options.onSetAudioMode();
+            }
           },
         }),
     createAudioPlayer(source, playerOptions) {
@@ -71,6 +77,8 @@ function createFakeExpoPlayback(options?: {
       let currentTime = 0;
       const duration = options?.duration ?? 120;
       let rate = 1;
+      let throwOnPause = false;
+      let seekGate: Promise<void> | null = null;
 
       const record = {
         playCalls: 0,
@@ -90,6 +98,12 @@ function createFakeExpoPlayback(options?: {
         },
         setLoaded(next: boolean) {
           loaded = next;
+        },
+        setThrowOnPause(shouldThrow: boolean) {
+          throwOnPause = shouldThrow;
+        },
+        setSeekGate(gate: Promise<void> | null) {
+          seekGate = gate;
         },
       };
 
@@ -115,10 +129,16 @@ function createFakeExpoPlayback(options?: {
         },
         pause() {
           record.pauseCalls += 1;
+          if (throwOnPause) {
+            throw new Error('native audio pause failed');
+          }
           playing = false;
         },
         async seekTo(seconds: number) {
           record.seekCalls.push(seconds);
+          if (seekGate) {
+            await seekGate;
+          }
           currentTime = seconds;
         },
         setPlaybackRate(nextRate: number) {
@@ -725,6 +745,534 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(fake.players[2]?.seekCalls).toEqual([75]);
     expect(fake.players[2]?.playCalls).toBe(1);
     expect(port.snapshot().status).toBe('playing');
+  });
+
+  it('transitions cleanly from loading to recoverable offline error when connectivity drops mid-load across async checkpoints', async () => {
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 180 };
+
+    // 1) Offline drop during prepareSource: cleans up temp file, aborts activeAbort, exits loading into offline error, and retries cleanly.
+    const fake1 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    const deletedTemps1: string[] = [];
+    const seenSignals1: AbortSignal[] = [];
+    let offline1 = false;
+    let markPrepareEntered!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      markPrepareEntered = resolve;
+    });
+    let releasePrepare!: () => void;
+    const prepareGate = new Promise<void>((resolve) => {
+      releasePrepare = resolve;
+    });
+    let prepareCount = 0;
+
+    const port1 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake1.mod,
+      getAccessToken: async () => 'tok-1',
+      isOffline: () => offline1,
+      prepareSource: async ({ signal }) => {
+        prepareCount += 1;
+        seenSignals1.push(signal);
+        if (prepareCount === 1) {
+          markPrepareEntered();
+          await prepareGate;
+          return { source: { uri: 'file:///private/cache/offline-mid-prepare.m4a' }, isTempFile: true };
+        }
+        return { source: { uri: 'file:///private/cache/offline-retry-ok.m4a' }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        deletedTemps1.push(uri);
+      },
+    });
+
+    const pendingLoad1 = port1.load(target);
+    await prepareEntered;
+    expect(port1.snapshot().status).toBe('loading');
+    expect(port1.snapshot().isBuffering).toBe(true);
+
+    offline1 = true;
+    releasePrepare();
+
+    expect(await pendingLoad1).toEqual({ ok: false, reason: 'offline' });
+    expect(port1.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'offline',
+      retryAfterSeconds: null,
+    });
+    expect(fake1.players).toHaveLength(0);
+    expect(deletedTemps1).toEqual(['file:///private/cache/offline-mid-prepare.m4a']);
+    expect(seenSignals1[0]?.aborted).toBe(true);
+
+    // Coming back online allows a clean retry without stale state.
+    offline1 = false;
+    expect(await port1.play({ target })).toEqual({ ok: true });
+    expect(port1.snapshot().status).toBe('playing');
+    expect(fake1.players).toHaveLength(1);
+    expect(seenSignals1[1]?.aborted).toBe(false);
+
+    // 2) Offline drop during resolveModule, getAccessToken, and setAudioModeAsync (with temp cleanup).
+    let offline2 = false;
+    let markModuleEntered!: () => void;
+    const moduleEntered = new Promise<void>((resolve) => {
+      markModuleEntered = resolve;
+    });
+    let releaseModule!: () => void;
+    const moduleGate = new Promise<void>((resolve) => {
+      releaseModule = resolve;
+    });
+    let markTokenEntered!: () => void;
+    const tokenEntered = new Promise<void>((resolve) => {
+      markTokenEntered = resolve;
+    });
+    let releaseToken!: () => void;
+    const tokenGate = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    let markAudioModeEntered!: () => void;
+    const audioModeEntered = new Promise<void>((resolve) => {
+      markAudioModeEntered = resolve;
+    });
+    let releaseAudioMode!: () => void;
+    const audioModeGate = new Promise<void>((resolve) => {
+      releaseAudioMode = resolve;
+    });
+
+    const deletedTemps2: string[] = [];
+    let audioModeCalls = 0;
+    const fake2 = createFakeExpoPlayback({
+      initiallyLoaded: true,
+      duration: 180,
+      onSetAudioMode: async () => {
+        audioModeCalls += 1;
+        if (audioModeCalls === 1) {
+          markAudioModeEntered();
+          await audioModeGate;
+        }
+      },
+    });
+    let tokenCalls = 0;
+    const port2 = createMeetingAudioPlayerPort({
+      loadModule: async () => {
+        markModuleEntered();
+        await moduleGate;
+        return fake2.mod;
+      },
+      getAccessToken: async () => {
+        tokenCalls += 1;
+        if (tokenCalls === 1) {
+          markTokenEntered();
+          await tokenGate;
+        }
+        return 'tok-2';
+      },
+      isOffline: () => offline2,
+      prepareSource: async () => ({
+        source: { uri: 'file:///private/cache/offline-mid-audiomode.m4a' },
+        isTempFile: true,
+      }),
+      deleteTempFile: async (uri) => {
+        deletedTemps2.push(uri);
+      },
+    });
+
+    const modLoad = port2.load(target);
+    await moduleEntered;
+    expect(port2.snapshot().status).toBe('loading');
+    offline2 = true;
+    releaseModule();
+    expect(await modLoad).toEqual({ ok: false, reason: 'offline' });
+    expect(port2.snapshot()).toMatchObject({ status: 'error', isBuffering: false, errorReason: 'offline', retryAfterSeconds: null });
+
+    offline2 = false;
+    const tokenLoad = port2.load(target);
+    await tokenEntered;
+    expect(port2.snapshot().status).toBe('loading');
+    offline2 = true;
+    releaseToken();
+    expect(await tokenLoad).toEqual({ ok: false, reason: 'offline' });
+    expect(port2.snapshot()).toMatchObject({ status: 'error', isBuffering: false, errorReason: 'offline', retryAfterSeconds: null });
+
+    offline2 = false;
+    const modeLoad = port2.load(target);
+    await audioModeEntered;
+    expect(port2.snapshot().status).toBe('loading');
+    offline2 = true;
+    releaseAudioMode();
+    expect(await modeLoad).toEqual({ ok: false, reason: 'offline' });
+    expect(port2.snapshot()).toMatchObject({ status: 'error', isBuffering: false, errorReason: 'offline', retryAfterSeconds: null });
+    expect(deletedTemps2).toEqual(['file:///private/cache/offline-mid-audiomode.m4a']);
+    expect(fake2.players).toHaveLength(0);
+
+    // 3) Offline drop during ensureLoadedPlayerTokenOrReload on play() / seekTo() transitions cleanly to offline error and releases player.
+    const fake3 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    let offline3 = false;
+    let tokenGate3: Promise<void> | null = null;
+    let markToken3Entered!: () => void;
+    const token3Entered = new Promise<void>((resolve) => {
+      markToken3Entered = resolve;
+    });
+    let releaseToken3!: () => void;
+    const port3 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake3.mod,
+      getAccessToken: async () => {
+        if (tokenGate3) {
+          markToken3Entered();
+          await tokenGate3;
+        }
+        return 'tok-3';
+      },
+      isOffline: () => offline3,
+      fetchFn: (async () => new Response(null, { status: 206 })) as typeof fetch,
+    });
+
+    expect(await port3.play({ target })).toEqual({ ok: true });
+    expect(fake3.players).toHaveLength(1);
+
+    tokenGate3 = new Promise<void>((resolve) => {
+      releaseToken3 = resolve;
+    });
+    const seekWhileGoingOffline = port3.seekTo(60, target);
+    await token3Entered;
+    offline3 = true;
+    releaseToken3();
+    expect(await seekWhileGoingOffline).toEqual({ ok: false, reason: 'offline' });
+    expect(port3.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'offline',
+      retryAfterSeconds: null,
+    });
+    expect(fake3.players[0]?.removed).toBe(true);
+    expect(fake3.players[0]?.released).toBe(true);
+
+    // 4) Offline drop while reading a 401 body does not fire onKernelError and transitions cleanly to offline error.
+    const kernelErrors: unknown[] = [];
+    let offline4 = false;
+    let markJson4Entered!: () => void;
+    const json4Entered = new Promise<void>((resolve) => {
+      markJson4Entered = resolve;
+    });
+    let releaseJson4!: () => void;
+    const json4Gate = new Promise<void>((resolve) => {
+      releaseJson4 = resolve;
+    });
+    const fake4 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    const port4 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake4.mod,
+      getAccessToken: async () => 'tok-4',
+      isOffline: () => offline4,
+      onKernelError: (err) => kernelErrors.push(err),
+      fetchFn: (async () =>
+        ({
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          async json() {
+            markJson4Entered();
+            await json4Gate;
+            return { code: 'UNAUTHORIZED' };
+          },
+        }) as unknown as Response) as typeof fetch,
+    });
+
+    const load4 = port4.load(target);
+    await json4Entered;
+    offline4 = true;
+    releaseJson4();
+    expect(await load4).toEqual({ ok: false, reason: 'offline' });
+    expect(port4.snapshot()).toMatchObject({ status: 'error', isBuffering: false, errorReason: 'offline', retryAfterSeconds: null });
+    expect(kernelErrors).toEqual([]);
+  });
+
+  it('keeps unmount and epoch superseding quiet without overwriting a newer target state even when offline', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 120 });
+    let offline = false;
+    let markM1Entered!: () => void;
+    const m1Entered = new Promise<void>((resolve) => {
+      markM1Entered = resolve;
+    });
+    let releaseM1!: () => void;
+    const m1Gate = new Promise<void>((resolve) => {
+      releaseM1 = resolve;
+    });
+
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => 'tok',
+      isOffline: () => offline,
+      fetchFn: (async (input) => {
+        if (String(input).includes(MEETING_1)) {
+          markM1Entered();
+          await m1Gate;
+        }
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    const target1 = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 120 };
+    const target2 = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_2, durationHintSeconds: 120 };
+
+    const load1 = port.load(target1);
+    await m1Entered;
+
+    expect(await port.load(target2)).toEqual({ ok: true });
+    expect(port.snapshot().meetingId).toBe(MEETING_2);
+    expect(port.snapshot().status).toBe('ready');
+
+    // Even if offline turns true before superseded load1 resumes, load1 must exit quietly and not overwrite target2.
+    offline = true;
+    releaseM1();
+    expect(await load1).toEqual({ ok: false, reason: 'unavailable' });
+    expect(port.snapshot().meetingId).toBe(MEETING_2);
+    expect(port.snapshot().status).toBe('ready');
+    expect(port.snapshot().errorReason).toBeNull();
+  });
+
+  it('recovers across multiple access-token expiries on long recordings while stopping immediate consecutive 401 loops after one retry', async () => {
+    const fake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 5400 });
+    let token = 'tok-1';
+    const seenAuthHeaders: string[] = [];
+
+    const port = createMeetingAudioPlayerPort({
+      loadModule: async () => fake.mod,
+      getAccessToken: async () => token,
+      fetchFn: (async (_url, init) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        seenAuthHeaders.push(hdrs['authorization'] ?? '');
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 5400 };
+    expect(await port.play({ target })).toEqual({ ok: true });
+    expect(fake.players).toHaveLength(1);
+    fake.players[0]!.emitStatus({ isLoaded: true, playing: true, currentTime: 1200, duration: 5400 });
+
+    // First token expiry at 20 minutes.
+    token = 'tok-2';
+    fake.players[0]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1', 'Bearer tok-2']);
+    expect(fake.players).toHaveLength(2);
+    expect(fake.players[1]?.seekCalls).toEqual([1200]);
+    expect(fake.players[1]?.playCalls).toBe(1);
+    expect(port.snapshot().status).toBe('playing');
+
+    // Healthy loaded status resets tokenRecoveryAttempted so a later expiry also recovers.
+    fake.players[1]!.emitStatus({ isLoaded: true, playing: true, currentTime: 2400, duration: 5400 });
+
+    // Second token expiry at 40 minutes.
+    token = 'tok-3';
+    fake.players[1]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1', 'Bearer tok-2', 'Bearer tok-3']);
+    expect(fake.players).toHaveLength(3);
+    expect(fake.players[2]?.seekCalls).toEqual([2400]);
+    expect(fake.players[2]?.playCalls).toBe(1);
+    expect(port.snapshot().status).toBe('playing');
+
+    // Immediate consecutive 401 before any healthy isLoaded status must bail out instead of looping.
+    token = 'tok-4';
+    fake.players[2]!.emitStatus({ isLoaded: false, isBuffering: true, playing: false });
+    fake.players[2]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seenAuthHeaders).toEqual(['Bearer tok-1', 'Bearer tok-2', 'Bearer tok-3']);
+    expect(fake.players).toHaveLength(3);
+    expect(fake.players[2]?.removed).toBe(true);
+    expect(fake.players[2]?.released).toBe(true);
+    expect(port.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'playback-error',
+      retryAfterSeconds: null,
+    });
+  });
+
+  it('handles throwing activePlayer.pause() in togglePlayPause() and pause() by returning playback-error, clearing pending state, and releasing player and temp file', async () => {
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 180 };
+
+    // 1) togglePlayPause() when activePlayer.pause() throws.
+    const fake1 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    const deletedTemps1: string[] = [];
+    let seq1 = 0;
+    const port1 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake1.mod,
+      getAccessToken: async () => 'tok',
+      prepareSource: async () => {
+        seq1 += 1;
+        return { source: { uri: `file:///private/cache/pause-toggle-${seq1}.m4a` }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        deletedTemps1.push(uri);
+      },
+    });
+
+    expect(await port1.play({ target })).toEqual({ ok: true });
+    const p0 = fake1.players[0]!;
+    p0.setThrowOnPause(true);
+
+    const toggleRes = await port1.togglePlayPause(target);
+    expect(toggleRes).toEqual({ ok: false, reason: 'playback-error' });
+    expect(port1.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'playback-error',
+      retryAfterSeconds: null,
+    });
+    expect(p0.pauseCalls).toBe(1);
+    expect(p0.removed).toBe(true);
+    expect(p0.released).toBe(true);
+    expect(deletedTemps1).toEqual(['file:///private/cache/pause-toggle-1.m4a']);
+
+    // Subsequent non-autoplay load starts cleanly without stale seek or autoplay.
+    expect(await port1.load(target)).toEqual({ ok: true });
+    expect(fake1.players[1]?.playCalls).toBe(0);
+    expect(fake1.players[1]?.seekCalls).toEqual([]);
+
+    // 2) pause() when activePlayer.pause() throws during an active seek.
+    const fake2 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    const deletedTemps2: string[] = [];
+    let seq2 = 0;
+    const port2 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake2.mod,
+      getAccessToken: async () => 'tok',
+      prepareSource: async () => {
+        seq2 += 1;
+        return { source: { uri: `file:///private/cache/pause-direct-${seq2}.m4a` }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        deletedTemps2.push(uri);
+      },
+    });
+
+    expect(await port2.play({ target })).toEqual({ ok: true });
+    const p2 = fake2.players[0]!;
+    let releaseSeek!: () => void;
+    p2.setSeekGate(
+      new Promise<void>((resolve) => {
+        releaseSeek = resolve;
+      }),
+    );
+    const inFlightSeek = port2.seekTo(75, target);
+    await Promise.resolve();
+
+    p2.setThrowOnPause(true);
+    port2.pause();
+    releaseSeek();
+    await inFlightSeek;
+    await Promise.resolve();
+
+    expect(port2.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'playback-error',
+      retryAfterSeconds: null,
+    });
+    expect(p2.pauseCalls).toBe(1);
+    expect(p2.removed).toBe(true);
+    expect(p2.released).toBe(true);
+    expect(deletedTemps2).toEqual(['file:///private/cache/pause-direct-1.m4a']);
+
+    expect(await port2.load(target)).toEqual({ ok: true });
+    expect(fake2.players[1]?.playCalls).toBe(0);
+    expect(fake2.players[1]?.seekCalls).toEqual([]);
+    fake2.players[1]!.emitStatus({ isLoaded: true, currentTime: 12, duration: 180, playing: false });
+    expect(port2.snapshot().currentSeconds).toBe(12);
+  });
+
+  it('clears pendingSeekSeconds, pendingAutoPlay, and seekingTargetSeconds on all terminal loadInternal failures', async () => {
+    const target = { serverUrl: SERVER, orgSlug: ORG_A, meetingId: MEETING_1, durationHintSeconds: 180 };
+
+    // 1) Initial offline failure after seekAndPlay clears pending seek and autoplay so a later autoplay:false play never seeks to old target or autoplays.
+    const fake1 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    let offline1 = true;
+    const port1 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake1.mod,
+      getAccessToken: async () => 'tok',
+      isOffline: () => offline1,
+      fetchFn: (async () => new Response(null, { status: 206 })) as typeof fetch,
+    });
+
+    expect(await port1.seekAndPlay(92, target)).toEqual({ ok: false, reason: 'offline' });
+    expect(port1.snapshot().errorReason).toBe('offline');
+
+    offline1 = false;
+    expect(await port1.play({ target, autoplay: false })).toEqual({ ok: true });
+    expect(fake1.players[0]?.seekCalls).toEqual([]);
+    expect(fake1.players[0]?.playCalls).toBe(0);
+    expect(port1.snapshot().status).toBe('ready');
+
+    // 2) Preflight 500 failure while seekTo joined an in-flight load clears pending state cleanly.
+    const fake2 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    let failPreflight = true;
+    let markFetchEntered!: () => void;
+    const fetchEntered = new Promise<void>((resolve) => {
+      markFetchEntered = resolve;
+    });
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const port2 = createMeetingAudioPlayerPort({
+      loadModule: async () => fake2.mod,
+      getAccessToken: async () => 'tok',
+      fetchFn: (async () => {
+        if (failPreflight) {
+          markFetchEntered();
+          await fetchGate;
+          return jsonResponse(500, { code: 'INTERNAL_ERROR' });
+        }
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    const load2 = port2.load(target);
+    await fetchEntered;
+    const queuedSeek = port2.seekTo(85, target);
+    releaseFetch();
+    expect(await load2).toEqual({ ok: false, reason: 'playback-error', retryAfterSeconds: null });
+    expect(await queuedSeek).toEqual({ ok: false, reason: 'playback-error', retryAfterSeconds: null });
+
+    failPreflight = false;
+    expect(await port2.load(target)).toEqual({ ok: true });
+    expect(fake2.players[0]?.seekCalls).toEqual([]);
+    expect(fake2.players[0]?.playCalls).toBe(0);
+    expect(port2.snapshot().currentSeconds).toBe(0);
+
+    // 3) createAudioPlayer failure cleans up temp file and clears pending seek/autoplay.
+    let shouldThrowCreate = true;
+    const deletedTemps3: string[] = [];
+    let seq3 = 0;
+    const fake3 = createFakeExpoPlayback({ initiallyLoaded: true, duration: 180 });
+    const port3 = createMeetingAudioPlayerPort({
+      loadModule: async () => ({
+        setAudioModeAsync: fake3.mod.setAudioModeAsync,
+        createAudioPlayer(source, opts) {
+          if (shouldThrowCreate) {
+            throw new Error('native init failed');
+          }
+          return fake3.mod.createAudioPlayer!(source, opts);
+        },
+      }),
+      getAccessToken: async () => 'tok',
+      prepareSource: async () => {
+        seq3 += 1;
+        return { source: { uri: `file:///private/cache/create-fail-${seq3}.m4a` }, isTempFile: true };
+      },
+      deleteTempFile: async (uri) => {
+        deletedTemps3.push(uri);
+      },
+    });
+
+    expect(await port3.seekAndPlay(64, target)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(deletedTemps3).toEqual(['file:///private/cache/create-fail-1.m4a']);
+    expect(port3.snapshot()).toMatchObject({ status: 'error', isBuffering: false, errorReason: 'unavailable', retryAfterSeconds: null });
+
+    shouldThrowCreate = false;
+    expect(await port3.load(target)).toEqual({ ok: true });
+    expect(fake3.players[0]?.seekCalls).toEqual([]);
+    expect(fake3.players[0]?.playCalls).toBe(0);
+    expect(port3.snapshot().currentSeconds).toBe(0);
   });
 
   it('keeps audio-player and mini-player free of token logging, file-system leaks, and @ludy/kernel-contract', () => {
