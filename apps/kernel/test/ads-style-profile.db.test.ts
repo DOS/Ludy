@@ -195,12 +195,19 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
       ).status,
     ).toBe(403);
 
-    // MCP actor is refused on user-facing style commands/queries.
+    // MCP actor with a real active grant is refused on user-facing style commands/queries.
+    const mcpGrantId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.agent_grant
+         (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test Ads App', 'ads.example.com', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgA, mcpGrantId, ownerA, `client-${mcpGrantId}`, `oauth-${mcpGrantId}`],
+    );
     const mcpActor: UserActor = {
       type: 'user',
       userId: ownerA,
       aal: 'aal1',
-      mcp: { grantId: randomUUID(), clientId: 'c1', clientName: 'Ext', scopes: ['ludy.read'], kind: 'company' },
+      mcp: { grantId: mcpGrantId, clientId: `client-${mcpGrantId}`, clientName: 'Test Ads App', scopes: ['ludy.read'], kind: 'company' },
     };
     expect((await expectRefusal(rt.query('ads.style_profile.get', {}, { actor: mcpActor, orgId: orgA }))).status).toBe(403);
 
@@ -467,7 +474,7 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
       {
         adAccountId: adAccountA,
         objective: 'traffic',
-        brief: 'Ca phe Moc gioi thieu mon tra dao moi tai Quan 3. https://moc.example.com/tra-dao',
+        brief: 'Ca phe Moc gioi thieu mon tra dao moi tai Quan 3. https://moc.example.com/dat-ban',
       },
       { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
     );
