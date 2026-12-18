@@ -16,6 +16,7 @@ import { TranslationTargetPicker, translateBlocked } from './meeting-translation
 import { AiActionButton } from './ai-action-button.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { computeTranscriptProgress } from '../lib/meeting-delivery-workbench.ts';
 import { hasChoice, langTag, pickedTarget } from '../lib/translation-targets.ts';
 
 type Part = TranscriptTranslationView['parts'][number];
@@ -60,6 +61,12 @@ export function TranslatedLine({ part, to }: { part: Part; to: string }) {
   );
 }
 
+interface TranscriptRunVars {
+  reqMeetingId: string;
+  reqTarget: TranslationTarget | undefined;
+  reqEpoch: number;
+}
+
 // `target` is the language the member picked, kept by the transcript so its lines show the same one; `onTarget` changes it. None until they pick (the server then takes the other language of the pair).
 export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { meetingId: string; target?: TranslationTarget | undefined; onTarget?: ((to: TranslationTarget | undefined) => void) | undefined }) {
   const t = useTranslations('meetings.transcript.translation');
@@ -68,42 +75,119 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
   const status = useQuery({ ...orpc.meetings.translation.transcriptStatus.queryOptions({ input: { meetingId, ...(target ? { to: target } : {}) } }), refetchOnWindowFocus: false, placeholderData: keepPreviousData });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
-  // On while this page goes on from one batch to the next; off at the end, at a failure, at a refusal and at the member's stop.
-  const [auto, setAuto] = useState(false);
+  const pickerId = useId();
+  const mountedRef = useRef(true);
+  const scopeRef = useRef<{ meetingId: string; target: TranslationTarget | undefined }>({ meetingId, target });
+  const epochRef = useRef(0);
+  const [epoch, setEpoch] = useState(0);
+  // Scoped auto-batch loop: only active while both meetingId and target match the run the user clicked.
+  const [autoRun, setAutoRun] = useState<{ meetingId: string; target: TranslationTarget | undefined; epoch: number } | null>(null);
   const lastRemaining = useRef<number | null>(null);
   const translate = useMutation({
-    mutationFn: () => orpc.meetings.translation.transcriptTranslate.call({ meetingId, ...(target ? { to: target } : {}) }),
+    mutationFn: (vars: TranscriptRunVars) =>
+      orpc.meetings.translation.transcriptTranslate.call({ meetingId: vars.reqMeetingId, ...(vars.reqTarget ? { to: vars.reqTarget } : {}) }),
     // The mutation stays pending until the status is read again, so the screen never shows the state before the batch that just ended.
-    onSuccess: refresh,
+    onSuccess: (_result, vars) => {
+      if (!mountedRef.current) return;
+      if (vars.reqMeetingId !== scopeRef.current.meetingId || vars.reqTarget !== scopeRef.current.target || vars.reqEpoch !== epochRef.current) {
+        return;
+      }
+      return refresh();
+    },
     // A refusal ends the loop and the status is read again (a run of the member's that is live shows as running there, and the panel waits for it through the status).
-    onError: () => {
-      setAuto(false);
+    onError: (_err, vars) => {
+      if (!mountedRef.current) return;
+      if (vars.reqMeetingId !== scopeRef.current.meetingId || vars.reqTarget !== scopeRef.current.target || vars.reqEpoch !== epochRef.current) {
+        return;
+      }
+      setAutoRun(null);
+      lastRemaining.current = null;
       void refresh();
     },
   });
   const stop = useMutation({
-    mutationFn: () => orpc.meetings.translation.transcriptStop.call({ meetingId }),
-    onSuccess: () => {
-      setAuto(false);
+    mutationFn: (vars: TranscriptRunVars) => orpc.meetings.translation.transcriptStop.call({ meetingId: vars.reqMeetingId }),
+    onSuccess: (_result, vars) => {
+      if (!mountedRef.current) return;
+      if (vars.reqMeetingId !== scopeRef.current.meetingId || vars.reqEpoch !== epochRef.current) {
+        return;
+      }
+      setAutoRun(null);
+      lastRemaining.current = null;
       return refresh();
     },
   });
-  const data = status.data;
-  const last = translate.data;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      lastRemaining.current = null;
+    };
+  }, []);
+
+  // Immediately stop/reset batch state and bump epoch whenever meetingId or target changes so navigating
+  // from Meeting A to Meeting B never fires transcriptTranslate unasked.
+  useEffect(() => {
+    if (scopeRef.current.meetingId === meetingId && scopeRef.current.target === target) return;
+    scopeRef.current = { meetingId, target };
+    epochRef.current += 1;
+    setEpoch(epochRef.current);
+    setAutoRun(null);
+    lastRemaining.current = null;
+    translate.reset();
+    stop.reset();
+  }, [meetingId, target, translate.reset, stop.reset]);
+
+  const sameScope = scopeRef.current.meetingId === meetingId && scopeRef.current.target === target;
+  const auto =
+    sameScope &&
+    autoRun !== null &&
+    autoRun.meetingId === meetingId &&
+    autoRun.target === target &&
+    autoRun.epoch === epoch;
+  const translateMatches =
+    sameScope &&
+    translate.variables?.reqMeetingId === meetingId &&
+    translate.variables?.reqTarget === target &&
+    translate.variables?.reqEpoch === epoch;
+  const stopMatches =
+    sameScope &&
+    stop.variables?.reqMeetingId === meetingId &&
+    stop.variables?.reqTarget === target &&
+    stop.variables?.reqEpoch === epoch;
+
+  const translatePending = translateMatches && translate.isPending;
+  const stopPending = stopMatches && stop.isPending;
+  const last = translateMatches ? translate.data : undefined;
+
   // The next batch, while the one before it kept parts and lines are left. A batch that kept nothing more ends the loop, so a model that keeps skipping lines costs one request, not many.
   useEffect(() => {
-    if (!auto || translate.isPending || stop.isPending || !last) return;
+    if (!mountedRef.current || !auto || !autoRun || translatePending || stopPending || !last) return;
+    if (
+      scopeRef.current.meetingId !== meetingId ||
+      scopeRef.current.target !== target ||
+      epochRef.current !== autoRun.epoch ||
+      translate.variables?.reqMeetingId !== meetingId ||
+      translate.variables?.reqTarget !== target ||
+      translate.variables?.reqEpoch !== autoRun.epoch
+    ) {
+      return;
+    }
     if (last.state === 'failed' || last.remaining === 0 || (lastRemaining.current !== null && last.remaining >= lastRemaining.current)) {
-      setAuto(false);
+      setAutoRun(null);
       return;
     }
     lastRemaining.current = last.remaining;
-    translate.mutate();
-  }, [auto, translate, stop.isPending, last]);
-  // Nothing to show before the server has answered; a deployment without Meetings has no status data, so no panel at all.
+    translate.mutate({ reqMeetingId: meetingId, reqTarget: target, reqEpoch: autoRun.epoch });
+  }, [auto, autoRun, meetingId, target, translatePending, stopPending, last, translate.mutate, translate.variables]);
+
+  // Nothing to show before the server has answered for this meeting; a deployment without Meetings has no status data, so no panel at all.
+  const data = status.data && status.data.meetingId === meetingId ? status.data : undefined;
   if (!data) return null;
   const blocked = translateBlocked(data, ai.status);
-  const running = translate.isPending || auto || data.state === 'running';
+  const running = translatePending || auto || stopPending || data.state === 'running';
   // The language shown: the member's pick at once (the status of a new pick takes a moment and the panel keeps the previous one meanwhile), else what the server answered.
   const shown = target ?? data.to;
   const switching = status.isPlaceholderData;
@@ -111,11 +195,12 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
   const label = shown === 'en' ? t('toEnglish') : shown === 'vi' ? t('toVietnamese') : tt('to', { language: otherNames[shown] });
   const begun = data.translated > 0 || data.stale > 0;
   const finished = begun && data.remaining === 0;
+  const progress = computeTranscriptProgress(data);
   const cost = data.estimate?.cost ?? null;
   const calls = data.estimate?.calls ?? 0;
   const failureCode = last?.state === 'failed' ? last.errorCode : data.state === 'failed' ? data.errorCode : null;
   const failure = failureCode !== null && !running ? knownCode(failureCode) : null;
-  const error = translate.error ?? stop.error;
+  const error = (translateMatches ? translate.error : null) ?? (stopMatches ? stop.error : null);
   const errorCode = (error as { code?: unknown } | null)?.code;
   return (
     <div className="space-y-2 rounded-lg border p-3" data-testid="transcript-translation" data-stage={data.stage ?? undefined}>
@@ -124,19 +209,43 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
           {t('progress', { done: String(data.chunksDone), total: String(data.chunksTotal) })}
         </p>
       )}
+      {data.chunksTotal > 0 && (begun || running) && (
+        <div className="space-y-1" data-testid="transcript-translation-progressbar-wrap">
+          <div
+            role="progressbar"
+            aria-label={t('workbench.progressLabel')}
+            aria-valuenow={progress.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2 w-full overflow-hidden rounded-full bg-muted"
+            data-testid="transcript-translation-progressbar"
+          >
+            <div className="h-full bg-primary transition-[width] duration-200" style={{ width: `${progress.percent}%` }} />
+          </div>
+          <p className="text-xs text-muted-foreground" data-testid="transcript-translation-counts">
+            {t('workbench.counts', {
+              percent: String(progress.percent),
+              remaining: String(progress.remaining),
+              stale: String(progress.stale),
+            })}
+          </p>
+        </div>
+      )}
       {data.stale > 0 && <p className="text-xs text-warning">{t('stale', { count: String(data.stale) })}</p>}
       {/* Whenever there is a choice, also when this language is finished or a run is going (the picker is disabled then): a second language is the main use of it. */}
       {hasChoice(data.targets) && onTarget && (
         <TranslationTargetPicker
-          id="transcript-translate-to"
+          id={pickerId}
           targets={data.targets}
           value={shown}
           disabled={running}
           onChange={(to) => {
             // A new language is a new request: the answer or the failure of the one before is not shown beside it.
+            epochRef.current += 1;
+            setEpoch(epochRef.current);
             translate.reset();
             stop.reset();
-            setAuto(false);
+            setAutoRun(null);
             lastRemaining.current = null;
             onTarget(pickedTarget(to, data.targets));
           }}
@@ -151,10 +260,15 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
           <Button
             size="sm"
             variant="outline"
-            loading={stop.isPending}
+            className="max-md:min-h-11"
+            loading={stopPending}
             onClick={() => {
-              setAuto(false);
-              stop.mutate();
+              const nextEpoch = epochRef.current + 1;
+              epochRef.current = nextEpoch;
+              setEpoch(nextEpoch);
+              setAutoRun(null);
+              lastRemaining.current = null;
+              stop.mutate({ reqMeetingId: meetingId, reqTarget: target, reqEpoch: nextEpoch });
             }}
           >
             {t('stop')}
@@ -169,16 +283,20 @@ export function TranscriptTranslationPanel({ meetingId, target, onTarget }: { me
           <AiActionButton
             size="sm"
             variant={begun ? 'outline' : 'default'}
-            loading={translate.isPending}
-            disabled={translate.isPending || switching}
+            className="max-md:min-h-11"
+            loading={translatePending}
+            disabled={translatePending || switching}
             blockedReason={blocked !== null ? t(`blocked.${blocked}`) : null}
             blockedReasonId={blockedId}
             onClick={() => {
+              const nextEpoch = epochRef.current + 1;
+              epochRef.current = nextEpoch;
+              setEpoch(nextEpoch);
               stop.reset();
               translate.reset();
               lastRemaining.current = data.remaining;
-              setAuto(true);
-              translate.mutate();
+              setAutoRun({ meetingId, target, epoch: nextEpoch });
+              translate.mutate({ reqMeetingId: meetingId, reqTarget: target, reqEpoch: nextEpoch });
             }}
           >
             {begun ? t('continue') : label}
