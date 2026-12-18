@@ -33,7 +33,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { QuoteDealOffers } = await import('../src/components/quote-deal-offers.tsx');
 
-const stage = (n: number, name: string, kind: 'open' | 'won' | 'lost') => ({ id: `00000000-0000-4000-8000-0000000002${n}0`, name, kind, position: n });
+const stage = (n: number, name: string, kind: 'open' | 'won' | 'lost') => ({ id: `00000000-0000-4000-8000-0000000002${n}0`, name, kind, position: n, winProbability: kind === 'won' ? 100 : 0 });
 const STAGES = [stage(1, 'Mới', 'open'), stage(2, 'Đã liên hệ', 'open'), stage(3, 'Báo giá', 'open'), stage(4, 'Thương lượng', 'open'), stage(5, 'Thắng', 'won'), stage(6, 'Thua', 'lost')];
 const dealAt = (n: number, over: Record<string, unknown> = {}) => ({ id: 'deal-1', partyId: 'party-1', title: 'Gói kế toán năm', amount: '1500000', stageId: STAGES[n - 1]!.id, stageKind: STAGES[n - 1]!.kind, expectedClose: null, ownerUserId: null, version: 3, ...over });
 const quote = (over: Record<string, unknown> = {}) => ({ id: 'quote-1', dealId: 'deal-1', number: 'BG-2026-0001', revision: 1, status: 'sent', expired: false, total: '1650000', updatedAt: '2026-11-15T02:00:00.000Z', ...over }) as never;

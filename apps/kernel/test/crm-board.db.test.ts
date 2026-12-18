@@ -121,6 +121,51 @@ suite('crm stages and board on PostgreSQL (#2226)', () => {
     await expect(o.exec(o.owner, 'crm.stage.reorder', { stageIds: [...swapped.slice(1), added[5]!.id] })).rejects.toMatchObject({ code: 'STAGE_ORDER_INVALID' });
   });
 
+  it('sets an open stage win probability, keeps Won at 100 and Lost at 0 (#9551)', async () => {
+    const o = await org();
+    const base = await o.stages();
+    // A fresh pipeline takes the plan's defaults.
+    expect(base.map((s) => [s.name, s.winProbability])).toEqual([
+      ['Mới', 10],
+      ['Đã liên hệ', 25],
+      ['Báo giá', 50],
+      ['Thương lượng', 75],
+      ['Thắng', 100],
+      ['Thua', 0],
+    ]);
+    const quote = base[2]!;
+    await expect(o.exec(o.member, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 60 })).rejects.toMatchObject({ status: 403 });
+    await expect(o.exec(o.viewer, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 60 })).rejects.toMatchObject({ status: 403 });
+    const set = await o.exec<PipelineStage[]>(o.owner, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 60 });
+    expect(set.find((s) => s.id === quote.id)!.winProbability).toBe(60);
+    expect((await o.query<PipelineStage[]>(o.viewer, 'crm.stage.list', {})).find((s) => s.id === quote.id)!.winProbability).toBe(60);
+    // Won and Lost are fixed, an unknown stage is not found, and the value is a whole percent from 0 to 100.
+    await expect(o.exec(o.owner, 'crm.stage.set_probability', { stageId: base[4]!.id, winProbability: 50 })).rejects.toMatchObject({ code: 'STAGE_CLOSING' });
+    await expect(o.exec(o.owner, 'crm.stage.set_probability', { stageId: base[5]!.id, winProbability: 50 })).rejects.toMatchObject({ code: 'STAGE_CLOSING' });
+    await expect(o.exec(o.owner, 'crm.stage.set_probability', { stageId: randomUUID(), winProbability: 50 })).rejects.toMatchObject({ code: 'STAGE_NOT_FOUND' });
+    await expect(o.exec(o.owner, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 101 })).rejects.toMatchObject({ code: 'VALIDATION' });
+    await expect(o.exec(o.owner, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 12.5 })).rejects.toMatchObject({ code: 'VALIDATION' });
+    // A stage added later under a name of its own starts at 0 until someone sets it (a default name counts its default).
+    const added = await o.exec<PipelineStage[]>(o.owner, 'crm.stage.add', { name: 'Ký hợp đồng' });
+    expect(added.find((s) => s.name === 'Ký hợp đồng')!.winProbability).toBe(0);
+    // Renaming an unset default stage keeps the percent it counted.
+    const renamed = await o.exec<PipelineStage[]>(o.owner, 'crm.stage.rename', { stageId: base[1]!.id, name: 'Đã gọi điện' });
+    expect(renamed.find((s) => s.id === base[1]!.id)!.winProbability).toBe(25);
+    // Another org's stage is not this org's to set.
+    const p = await org();
+    await expect(p.exec(p.owner, 'crm.stage.set_probability', { stageId: quote.id, winProbability: 5 })).rejects.toMatchObject({ code: 'STAGE_NOT_FOUND' });
+    expect((await o.stages()).find((s) => s.id === quote.id)!.winProbability).toBe(60);
+    // The database refuses a value out of range even from a superuser.
+    await expect(admin((c) => c.query('UPDATE ludy_crm.pipeline_stage SET win_probability = 101 WHERE org_id = $1 AND id = $2', [o.orgId, quote.id]))).rejects.toThrow(/win_probability/);
+    // A stage is born unset whatever an insert says: only the owner/admin command stores a probability.
+    const born = await admin((c) =>
+      c.query<{ win_probability: number | null }>("INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position, win_probability) VALUES ($1, 'Mới', 'open', 50, 99) RETURNING win_probability", [p.orgId]),
+    );
+    expect(born.rows[0]!.win_probability).toBeNull();
+    // Unset, a stage named as a default one counts that default.
+    expect((await p.query<PipelineStage[]>(p.owner, 'crm.stage.list', {})).find((s) => s.position === 50)!.winProbability).toBe(10);
+  });
+
   it('caps the pipeline at 12 stages and keeps one open stage', async () => {
     const o = await org();
     await o.stages();

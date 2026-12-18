@@ -15,6 +15,7 @@ import {
   zStageRemove,
   zStageRename,
   zStageReorder,
+  zStageSetProbability,
   type Board,
   type BoardColumn,
   type FilterAst,
@@ -86,10 +87,17 @@ export const stageRename = defineCommand({
   target: (input) => ({ type: 'crm.stage', id: input.stageId }),
   handler: async (ctx, input): Promise<PipelineStage[]> => {
     const stages = await lockedStages(ctx);
-    if (!stages.some((s) => s.id === input.stageId)) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    const stage = stages.find((s) => s.id === input.stageId);
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
     const name = oneLine(input.name);
     if (!name) throw new DomainError('INVALID_STAGE_NAME', 422, 'Tên giai đoạn không được để trống');
-    await ctx.trx.updateTable('ludy_crm.pipeline_stage').set({ name, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', input.stageId).execute();
+    // An unset open stage counts the default of its name (#9551), so a rename keeps the percent it counted until now.
+    await ctx.trx
+      .updateTable('ludy_crm.pipeline_stage')
+      .set(stage.kind === 'open' ? { name, updated_at: ctx.now, win_probability: sql<number>`coalesce(win_probability, ${stage.winProbability}::smallint)` } : { name, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.stageId)
+      .execute();
     ctx.audit({ stageId: input.stageId });
     return loadStages(ctx);
   },
@@ -136,7 +144,32 @@ export const stageRemove = defineCommand({
   },
 });
 
-export const stageCommands = [stageAdd, stageRename, stageReorder, stageRemove];
+// An open stage's win probability (#9551), read by the weighted forecast on the board. Won and Lost keep 100 and 0, so
+// setting either is refused rather than stored and ignored.
+export const stageSetProbability = defineCommand({
+  name: 'crm.stage.set_probability',
+  input: zStageSetProbability,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.stage', id: input.stageId }),
+  handler: async (ctx, input): Promise<PipelineStage[]> => {
+    const stages = await lockedStages(ctx);
+    const stage = stages.find((s) => s.id === input.stageId);
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn này');
+    if (stage.kind !== 'open') throw new DomainError('STAGE_CLOSING', 422, 'Giai đoạn Thắng luôn tính 100%, giai đoạn Thua luôn tính 0%');
+    await ctx.trx
+      .updateTable('ludy_crm.pipeline_stage')
+      .set({ win_probability: input.winProbability, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', stage.id)
+      .execute();
+    ctx.audit({ stageId: stage.id, from: stage.winProbability, to: input.winProbability });
+    return loadStages(ctx);
+  },
+});
+
+export const stageCommands = [stageAdd, stageRename, stageReorder, stageRemove, stageSetProbability];
 
 // The board: every open stage with its deals in order, Won and Lost with the deals closed in the last BOARD_CLOSED_DAYS
 // days. Counts and totals come from the database over the same deals, so a long column still adds up.

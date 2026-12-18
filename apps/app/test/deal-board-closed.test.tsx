@@ -34,7 +34,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { DealBoard } = await import('../src/components/deal-board.tsx');
 
-const stage = (id: string, name: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name, kind, position });
+const stage = (id: string, name: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const card: Deal = {
   id: '00000000-0000-4000-8000-000000000001',
   actorOrigin: 'ui',
