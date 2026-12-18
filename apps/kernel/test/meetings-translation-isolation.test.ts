@@ -392,6 +392,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_company_dossier.sql',
       // #9313 (Event-driven Dy action bundles): org_purge restates the full table list adding ludy_crm.dy_action_bundle ahead of ludy_crm.deal, preserving the meetings translation policy intact.
       'ludy_kernel_dy_bundle_wake_and_queues.sql',
+      // #9314 (Per-rep Dy writing style memory): org_purge restates the full table list adding ludy_crm.rep_style_profile ahead of ludy_crm.party_attention_seen, preserving the meetings translation policy intact.
+      'ludy_crm_rep_style_profile.sql',
     ]);
   });
 });

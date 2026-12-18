@@ -55,6 +55,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { closeNextSteps } from './next-steps.ts';
+import { recordRepStyleEditDelta } from './rep-style.ts';
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1158,6 +1159,8 @@ export const dyBundleList = defineQuery({
         JOIN ludy_kernel.party p ON p.org_id = b.org_id AND p.id = b.party_id
         WHERE b.org_id = ${ctx.orgId}::uuid
           ${input.dealId ? sql`AND b.deal_id = ${input.dealId}::uuid` : sql``}
+          ${input.conversationId ? sql`AND b.conversation_id = ${input.conversationId}::uuid` : sql``}
+          ${input.partyId ? sql`AND b.party_id = ${input.partyId}::uuid` : sql``}
           ${input.status ? sql`AND b.status = ${input.status}` : sql`AND b.status <> 'expired'`}
           AND (
             (
@@ -1252,6 +1255,7 @@ interface BundleApproveRow {
   source_version: string | null;
   context_message_ids: string[];
   origin: DyBundleOrigin;
+  ai_grant_id: string | null;
   status: DyBundleStatus;
   items: unknown;
   expires_at: Date;
@@ -1320,7 +1324,7 @@ export const dyBundleApprove = defineCommand({
     // Unlocked pre-read to fail fast and discover target FK IDs before locking in canonical order:
     // deal -> conversation -> party (FOR SHARE) -> conversation_message -> meetings.dy_bundle (SHARED) -> dy_action_bundle -> task.
     const preRowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, ai_grant_id, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid`.execute(ctx.trx);
     const preRow = preRowRes.rows[0];
@@ -1412,7 +1416,7 @@ export const dyBundleApprove = defineCommand({
 
     // Lock dy_action_bundle LAST so we match conversation_erase / purge / message removal / deal_delete / meeting_copies_clear order.
     const rowRes = await sql<BundleApproveRow>`
-      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, status, items, expires_at
+      SELECT id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at, source_version, context_message_ids, origin, ai_grant_id, status, items, expires_at
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);
@@ -1537,6 +1541,15 @@ export const dyBundleApprove = defineCommand({
     const nextStatus: DyBundleStatus = [...available].every((k) => requested.includes(k))
       ? 'applied'
       : 'partially_applied';
+
+    if (
+      requested.includes('reply_draft') &&
+      storedItems.replyDraft !== null &&
+      effectiveReply !== null &&
+      effectiveReply.body !== storedItems.replyDraft.body
+    ) {
+      await recordRepStyleEditDelta(ctx, ctx.actor.userId, storedItems.replyDraft.body, effectiveReply.body);
+    }
 
     await sql`
       UPDATE ludy_crm.dy_action_bundle
@@ -1674,9 +1687,11 @@ export const dyBundleDismiss = defineCommand({
       source_kind: DyBundleSourceKind;
       source_id: string;
       source_version: string | null;
+      origin: DyBundleOrigin;
+      ai_grant_id: string | null;
       status: DyBundleStatus;
     }>`
-      SELECT id, deal_id, conversation_id, source_kind, source_id, source_version, status
+      SELECT id, deal_id, conversation_id, source_kind, source_id, source_version, origin, ai_grant_id, status
       FROM ludy_crm.dy_action_bundle
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.bundleId}::uuid
       FOR UPDATE`.execute(ctx.trx);

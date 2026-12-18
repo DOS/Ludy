@@ -235,6 +235,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Free-text notes on a contact or target account profile that may name or hold contact details of a person (#9551)',
   },
+  // Per-rep Dy writing style optional sign-off (#9314): user-typed short sign-off line (<= 120 chars) that may hold a person's name, phone, or email.
+  'ludy_crm.rep_style_profile.default_sign_off': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional per-rep default sign-off text in Dy writing style preferences that may hold a person name, phone, or email (#9314)',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',
@@ -4381,6 +4387,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.public_verified',
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
+  'ludy_crm.rep_style_profile.default_sign_off',
   'ludy_email.subscription.operator_note',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
@@ -7734,6 +7741,18 @@ export const personalDataErase = defineCommand({
            AND ${profileMentionPred}
          RETURNING pp.id`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', redactedProfileNotes.length);
+
+      // Per-rep Dy writing style optional default sign-off (#9314): clear when mentioning an erased person's name/contact (guarded against short numbers).
+      const repSignOffPred = freeTextMatch(probe, sql.ref('rsp.default_sign_off'));
+      const { rows: clearedRepSignOffs } = await sql<{ id: string }>`
+        UPDATE ludy_crm.rep_style_profile rsp
+           SET default_sign_off = NULL,
+               updated_at = ${ctx.now}
+         WHERE rsp.org_id = ${ctx.orgId}::uuid
+           AND rsp.default_sign_off IS NOT NULL
+           AND ${repSignOffPred}
+         RETURNING rsp.id`.execute(ctx.trx);
+      add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

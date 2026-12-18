@@ -46,6 +46,7 @@ import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
 // Fallback poll interval for lists, counts, and open threads when the SSE stream is down or unavailable (#8202).
@@ -2408,6 +2409,25 @@ export function ConversationThread({
                       {c.subject}
                     </p>
                   )}
+                </div>
+              )}
+              {!hideThreadContent && !c.senderUnverified && c.contact.partyId !== null && (
+                <div className="pt-2">
+                  <DyActionBundleSection
+                    conversationId={c.id}
+                    canEdit={canWriteThread}
+                    compact
+                    onReplyDraftReady={(draft) => {
+                      window.dispatchEvent(
+                        new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
+                          detail: {
+                            conversationId: draft.conversationId ?? c.id,
+                            text: draft.body,
+                          },
+                        }),
+                      );
+                    }}
+                  />
                 </div>
               )}
             </header>

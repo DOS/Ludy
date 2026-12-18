@@ -17,6 +17,7 @@ import {
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { computeInboundSourceVersion } from '@ludy/kernel';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
+import { loadRepStyleForUser } from './rep-style.ts';
 
 const DY_GATE_MESSAGES_MAX = 5;
 const DY_GATE_MESSAGE_CHARS = 400;
@@ -159,6 +160,7 @@ interface DealRow {
   canonical_party_id: string;
   contact_name: string;
   source_conversation_id: string | null;
+  rep_user_id: string | null;
 }
 
 async function isAiGateOpen(ctx: QueryContext, sourceKind: DyBundleSourceKind): Promise<boolean> {
@@ -419,7 +421,8 @@ export const dyBundleEvaluate = defineQuery({
                d.expected_close::text AS expected_close,
                k.id AS canonical_party_id,
                k.name AS contact_name,
-               d.source_conversation_id
+               d.source_conversation_id,
+               COALESCE(d.owner_user_id, d.created_by) AS rep_user_id
         FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
         JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
@@ -452,6 +455,7 @@ export const dyBundleEvaluate = defineQuery({
           continue;
         }
         const quote = await latestQuoteForDeal(ctx, deal.id, deal.canonical_party_id);
+        const repStyle = await loadRepStyleForUser(ctx.trx, ctx.orgId, deal.rep_user_id);
         const conversationId =
           (await verifiedDealSourceConversation(ctx, deal.canonical_party_id, deal.source_conversation_id)) ??
           (await latestConversationForParty(ctx, deal.canonical_party_id));
@@ -474,6 +478,7 @@ export const dyBundleEvaluate = defineQuery({
           },
           inbound: null,
           quote,
+          repStyle,
         });
         candidates.push({
           bundleKey,
@@ -626,7 +631,8 @@ export const dyBundleEvaluate = defineQuery({
              d.expected_close::text AS expected_close,
              ${thread.canonical_party_id}::uuid AS canonical_party_id,
              k.name AS contact_name,
-             d.source_conversation_id
+             d.source_conversation_id,
+             COALESCE(d.owner_user_id, d.created_by) AS rep_user_id
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       JOIN ludy_kernel.party dp ON dp.org_id = d.org_id AND dp.id = d.party_id
@@ -663,6 +669,7 @@ export const dyBundleEvaluate = defineQuery({
       return { outcome: 'skip', skipReason: 'empty_inbound', aiAllowed, candidates: [], externalWakeCandidate: null };
     }
     const quote = await latestQuoteForDeal(ctx, deal.id, deal.canonical_party_id);
+    const repStyle = await loadRepStyleForUser(ctx.trx, ctx.orgId, deal.rep_user_id);
     const facts = zDyBundleFacts.parse({
       sourceKind: 'deal_inbound',
       deal: {
@@ -680,6 +687,7 @@ export const dyBundleEvaluate = defineQuery({
         messages: inbound.messages,
       },
       quote,
+      repStyle,
     });
 
     return {
@@ -790,7 +798,8 @@ export const dyBundleGenerateSource = defineQuery({
              d.expected_close::text AS expected_close,
              k.id AS canonical_party_id,
              k.name AS contact_name,
-             d.source_conversation_id
+             d.source_conversation_id,
+             COALESCE(d.owner_user_id, d.created_by) AS rep_user_id
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
@@ -823,6 +832,7 @@ export const dyBundleGenerateSource = defineQuery({
 
     const aiAllowed = await isAiGateOpen(ctx, input.sourceKind);
     const quote = await latestQuoteForDeal(ctx, deal.id, deal.canonical_party_id);
+    const repStyle = await loadRepStyleForUser(ctx.trx, ctx.orgId, deal.rep_user_id);
 
     if (input.sourceKind === 'meeting_published') {
       if (!input.meeting) {
@@ -852,6 +862,7 @@ export const dyBundleGenerateSource = defineQuery({
           meeting: input.meeting,
           inbound: null,
           quote,
+          repStyle,
         }),
       };
     }
@@ -946,6 +957,7 @@ export const dyBundleGenerateSource = defineQuery({
           messages: inbound.messages,
         },
         quote,
+        repStyle,
       }),
     };
   },

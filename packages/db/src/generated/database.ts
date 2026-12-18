@@ -67,6 +67,7 @@ export interface LudyCrmSchema {
   'ludy_crm.quote_link': CrmQuoteLinkTable;
   'ludy_crm.quote_preset': CrmQuotePresetTable;
   'ludy_crm.quote_setting': CrmQuoteSettingTable;
+  'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
@@ -1532,6 +1533,19 @@ export interface CrmQuoteTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
   sent_pdf_sha256: string | null;
+}
+
+/** ludy_crm.rep_style_profile */
+export interface CrmRepStyleProfileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  user_id: ColumnType<string, string, NotGranted>;
+  salutation: Generated<string>;
+  length_pref: Generated<string>;
+  default_sign_off: string | null;
+  style_hints: Generated<string[]>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.sales_order_delivery */

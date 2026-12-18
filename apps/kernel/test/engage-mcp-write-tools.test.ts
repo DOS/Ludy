@@ -437,9 +437,9 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
     expect(stageCalls[0]?.[0]).toBe('crm.mcp.dy_bundle_stage');
   });
 
-  it('offers ludy_deal_context and ludy_conversation_context only to company grants holding ludy.engage.write', () => {
+  it('offers ludy_deal_context, ludy_conversation_context, and ludy_rep_style_get only to company grants holding ludy.engage.write', () => {
     const names = (actor: UserActor) => listed(actor).map((t) => t.name);
-    for (const toolName of ['ludy_deal_context', 'ludy_conversation_context']) {
+    for (const toolName of ['ludy_deal_context', 'ludy_conversation_context', 'ludy_rep_style_get']) {
       expect(names(grant(['ludy.read'])), toolName).not.toContain(toolName);
       expect(names(grant(['ludy.read', 'ludy.ads.draft'])), toolName).not.toContain(toolName);
       expect(names(grant(['ludy.read', 'ludy.engage.write'])), toolName).toContain(toolName);

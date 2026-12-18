@@ -3197,6 +3197,23 @@
       "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
     },
     {
+      "name": "ludy_rep_style_get",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "userId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "030340471b8bbf384a15b4128205796a92d609e73673beb0ea82f27788dbf27e",
+      "outputSchemaSha256": "7af75b19be8160db83b5f486e9ef91a0e66688b147a6b0cf58a881b39aebba4f"
+    },
+    {
       "name": "ludy_review_link",
       "module": null,
       "writeScope": null,

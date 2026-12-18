@@ -5063,6 +5063,10 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.coworker_telemetry.summary', input, { actor, orgId })),
         ),
       },
+      repStyle: {
+        get: os.crm.repStyle.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.rep_style.get', {}, { actor, orgId }))),
+        set: os.crm.repStyle.set.handler(crmCommand('crm.rep_style.set')),
+      },
       // Quotes of a deal (#2693): reads for every role, writes for the roles that write deals; no command sends anything.
       quotes: {
         list: os.crm.quotes.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.quote.list', input, { actor, orgId }))),
