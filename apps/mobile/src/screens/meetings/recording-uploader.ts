@@ -643,14 +643,16 @@ export async function uploadMeetingRecordingToServer(
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
-    meetingId = created.meetingId;
+    const createdMeetingId = created.meetingId;
+    meetingId = createdMeetingId;
     const onMeetingCreated = input.onMeetingCreated;
-    await runBestEffortCheckpoint(onMeetingCreated ? () => onMeetingCreated(meetingId) : undefined);
+    await runBestEffortCheckpoint(onMeetingCreated ? () => onMeetingCreated(createdMeetingId) : undefined);
   }
 
   if (!meetingId) {
     return { ok: false, kind: 'permanent', code: 'MEETING_NOT_FOUND', retryAfterSeconds: null };
   }
+  const resolvedMeetingId = meetingId;
 
   if (remainingNotes.length > 0) {
     const notesAppend = client?.meetings?.notesAppend;
@@ -766,9 +768,12 @@ export async function uploadMeetingRecordingToServer(
       return mediaOutcome;
     }
 
-    fileId = mediaOutcome.fileId;
+    const uploadedFileId = mediaOutcome.fileId;
+    fileId = uploadedFileId;
     const onMediaUploaded = input.onMediaUploaded;
-    await runBestEffortCheckpoint(onMediaUploaded ? () => onMediaUploaded(meetingId, fileId) : undefined);
+    await runBestEffortCheckpoint(
+      onMediaUploaded ? () => onMediaUploaded(resolvedMeetingId, uploadedFileId) : undefined,
+    );
   }
 
   // Link the calendar event only AFTER audio bytes have uploaded safely so failed/discarded
