@@ -137,7 +137,17 @@ describe('Wave 29D Slice 2 UI: Retainer rollover preview, Wave 28A handoff & per
     expect(julPreview?.feeAmount).toBe('15000000.0000');
     expect(julPreview?.templateCount).toBe(2);
     expect(julPreview?.alreadyExists).toBe(false);
+    expect(julPreview?.overlapsExisting).toBe(false);
     expect(julPreview?.renewalBlocked).toBe(false);
+
+    // Switching cadence to quarterly while 2026-06 already exists flags overlapsExisting on 2026-Q2
+    const quarterlySwitchStatus: ProjectRetainerStatusResult = {
+      ...baseStatusFixture,
+      config: { ...baseStatusFixture.config, cadence: 'quarterly' },
+    };
+    const q2Overlap = buildRetainerRolloverPreview(quarterlySwitchStatus, '2026-05-15');
+    expect(q2Overlap?.window.periodKey).toBe('2026-Q2');
+    expect(q2Overlap?.overlapsExisting).toBe(true);
 
     // Preview for already-existing period flags alreadyExists
     const junPreview = buildRetainerRolloverPreview(baseStatusFixture, '2026-06-15');
@@ -148,12 +158,15 @@ describe('Wave 29D Slice 2 UI: Retainer rollover preview, Wave 28A handoff & per
     const expiredPreview = buildRetainerRolloverPreview(baseStatusFixture, '2027-01-01');
     expect(expiredPreview?.renewalBlocked).toBe(true);
 
-    // Unmaterialized current cycle defaults to currentCycle.startOn
+    // Unmaterialized current cycle defaults to currentCycle.startOn and does not carry in from an unmaterialized cycle
     const unmaterialized: ProjectRetainerStatusResult = {
       ...baseStatusFixture,
       currentCycle: { ...baseStatusFixture.currentCycle!, milestoneId: null },
+      cycles: [],
     };
     expect(resolveDefaultRolloverTargetDate(unmaterialized)).toBe('2026-06-01');
+    const julFromUnmaterialized = buildRetainerRolloverPreview(unmaterialized, '2026-07-01');
+    expect(julFromUnmaterialized?.carryInHours).toBe('0.00');
   });
 
   it('renders manager rollover button and per-cycle Wave 28A billing handoff buttons without em dashes', () => {

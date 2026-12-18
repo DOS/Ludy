@@ -134,10 +134,13 @@ test('Wave 29D Slice 2 E2E: manual retainer rollover preview, Wave 28A drawer ha
   await page.keyboard.press('Escape');
   await expect(billingDrawer).toBeHidden({ timeout: 15_000 });
 
-  // 5) Navigate back to board view and verify subtle retainer period badge on milestones strip
+  // 5) Navigate back to board view, verify subtle retainer period badge, and Axe-audit the milestone strip
   await page.goto(projectPath);
   await expect(page.getByTestId('project-milestones-strip')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('project-milestones-strip')).toContainText(periodKey);
+  const stripAxe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
+  const stripViolations = stripAxe.violations.filter((item) => item.impact === 'serious' || item.impact === 'critical');
+  expect(stripViolations).toEqual([]);
 
   // 6) Desktop (1680px) & Mobile (360px) light/dark WCAG 2.2 AA audit
   const issues: string[] = [];

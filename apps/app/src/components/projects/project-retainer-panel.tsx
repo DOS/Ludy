@@ -139,6 +139,7 @@ export interface RetainerRolloverPreview {
   feeCurrency: ProjectBudgetCurrency | null;
   templateCount: number;
   alreadyExists: boolean;
+  overlapsExisting: boolean;
   renewalBlocked: boolean;
 }
 
@@ -178,7 +179,11 @@ export function buildRetainerRolloverPreview(
   if (status.config.rolloverMode === 'carry_unused') {
     if (status.currentCycle && status.currentCycle.periodKey === window.periodKey) {
       carryInHours = status.currentCycle.carryInHours;
-    } else if (status.currentCycle && addOneCalendarDay(status.currentCycle.endOn) === window.startOn) {
+    } else if (
+      status.currentCycle &&
+      status.currentCycle.milestoneId !== null &&
+      addOneCalendarDay(status.currentCycle.endOn) === window.startOn
+    ) {
       carryInHours = computeRetainerCarryInHours({
         rolloverMode: status.config.rolloverMode,
         previousEffectiveCapHours: status.currentCycle.effectiveCapHours,
@@ -208,6 +213,11 @@ export function buildRetainerRolloverPreview(
   }
 
   const alreadyExists = status.cycles.some((c) => c.periodKey === window.periodKey);
+  const overlapsExisting =
+    !alreadyExists &&
+    status.cycles.some(
+      (c) => c.startOn !== null && c.endOn !== null && c.startOn <= window.endOn && c.endOn >= window.startOn,
+    );
   const renewalBlocked = status.config.renewalOn !== null && window.startOn > status.config.renewalOn;
 
   return {
@@ -218,47 +228,8 @@ export function buildRetainerRolloverPreview(
     feeCurrency: status.config.feeCurrency,
     templateCount: status.config.templateIds.length,
     alreadyExists,
+    overlapsExisting,
     renewalBlocked,
-  };
-}
-
-function synthesizeMilestoneFromCycle(
-  projectId: string,
-  cycle: ProjectRetainerCycleHistoryItem,
-): ProjectMilestone {
-  const nowIso = new Date().toISOString();
-  return {
-    id: cycle.milestoneId,
-    projectId,
-    name: cycle.name,
-    description: null,
-    targetOn: cycle.endOn,
-    status: cycle.status,
-    sortKey: 'a0',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    taskCount: cycle.taskCount,
-    doneTaskCount: cycle.doneTaskCount,
-    billableAmount: cycle.billableAmount,
-    billingCurrency: cycle.billingCurrency,
-    billingStatus: cycle.billingStatus,
-    billingDueOn: cycle.billingDueOn,
-    acceptanceEnvelopeId: null,
-    acceptanceCertificateCode: null,
-    acceptedAt: null,
-    billingProposalId: null,
-    financeDraftId: null,
-    paymentIntentId: null,
-    invoiceRef: cycle.invoiceRef,
-    billedAmount: cycle.billedAmount,
-    billedAt: null,
-    collectedAmount: cycle.collectedAmount,
-    collectedAt: null,
-    retainerPeriodKey: cycle.periodKey,
-    retainerPeriodStartOn: cycle.startOn,
-    retainerPeriodEndOn: cycle.endOn,
-    retainerHoursCapSnapshot: cycle.hoursCapSnapshot,
-    retainerCarryInHours: cycle.carryInHours,
   };
 }
 
@@ -738,11 +709,7 @@ function RetainerRolloverDialogContent({
         ) {
           return;
         }
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
-          queryClient.invalidateQueries({ queryKey: orpc.projects.milestones.list.key() }),
-          queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
-        ]);
+        await queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
         if (
           !isSameOrgContext(context?.originOrg) ||
           context?.originProjectId !== projectIdRef.current ||
@@ -754,6 +721,10 @@ function RetainerRolloverDialogContent({
           setInlineNotice(
             t('retainerRolloverRenewalBlocked', { date: status.config.renewalOn ?? targetDateOn }),
           );
+          return;
+        }
+        if (res.reason === 'overlaps_existing' && res.periodKey) {
+          setInlineNotice(t('retainerRolloverOverlapsExisting', { periodKey: res.periodKey }));
           return;
         }
         if (res.reason === 'already_exists' && res.periodKey) {
@@ -771,7 +742,7 @@ function RetainerRolloverDialogContent({
 
   const handleConfirm = (e: FormEvent) => {
     e.preventDefault();
-    if (rollover.isPending || !preview || preview.renewalBlocked) return;
+    if (rollover.isPending || !preview || preview.renewalBlocked || preview.overlapsExisting) return;
     setInlineNotice(null);
     rollover.mutate({
       projectId,
@@ -889,6 +860,14 @@ function RetainerRolloverDialogContent({
             </Alert>
           )}
 
+          {preview?.overlapsExisting && !preview.renewalBlocked && (
+            <Alert className="border-destructive/40 bg-destructive/10" data-testid="retainer-rollover-overlap-warning">
+              <AlertDescription className="text-xs text-destructive">
+                {t('retainerRolloverOverlapsExisting', { periodKey: preview.window.periodKey })}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {preview?.alreadyExists && !preview.renewalBlocked && (
             <Alert className="border-warning/40 bg-warning/10" data-testid="retainer-rollover-exists-warning">
               <AlertDescription className="text-xs text-foreground">
@@ -909,7 +888,7 @@ function RetainerRolloverDialogContent({
             </Button>
             <Button
               type="submit"
-              disabled={!preview || preview.renewalBlocked}
+              disabled={!preview || preview.renewalBlocked || preview.overlapsExisting}
               loading={rollover.isPending}
               className="min-h-11"
               data-testid="retainer-rollover-confirm-btn"
@@ -945,6 +924,7 @@ function RetainerCycleBillingDrawerHost({
   onClose,
   onUpdated,
 }: RetainerCycleBillingDrawerHostProps) {
+  const tc = useTranslations('common');
   const [manualBillingMilestone, setManualBillingMilestone] = useState<ProjectMilestone | null>(null);
   const milestonesQuery = useQuery(
     orpc.projects.milestones.list.queryOptions({
@@ -952,17 +932,34 @@ function RetainerCycleBillingDrawerHost({
     }),
   );
 
-  const liveMilestone =
-    milestonesQuery.data?.milestones.find((m) => m.id === cycle.milestoneId) ??
-    synthesizeMilestoneFromCycle(projectId, cycle);
+  const liveMilestone = milestonesQuery.data?.milestones.find((m) => m.id === cycle.milestoneId) ?? null;
 
   const handleUpdated = async () => {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
-      queryClient.invalidateQueries({ queryKey: orpc.projects.milestones.list.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
       onUpdated(),
     ]);
   };
+
+  if (milestonesQuery.isPending || milestonesQuery.error || liveMilestone === null) {
+    return (
+      <Sheet open onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+        <SheetContent closeLabel={tc('close')} side="right" className="w-full sm:max-w-lg" data-testid="milestone-billing-drawer">
+          <SheetHeader>
+            <SheetTitle>{cycle.name}</SheetTitle>
+            <SheetDescription>{cycle.periodKey}</SheetDescription>
+          </SheetHeader>
+          <SheetBody className="space-y-3">
+            {milestonesQuery.error ? (
+              <ErrorText>{errorMessage(milestonesQuery.error)}</ErrorText>
+            ) : (
+              <RowsSkeleton rows={4} />
+            )}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
+    );
+  }
 
   return (
     <>

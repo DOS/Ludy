@@ -50,7 +50,7 @@ export async function sweepProjectsRetainerCycles(deps: {
           created += 1;
           progressed += 1;
         } else if (
-          result.reason === 'already_exists' &&
+          (result.reason === 'already_exists' || result.reason === 'overlaps_existing') &&
           result.nextCycleOn !== null &&
           result.nextCycleOn !== row.retainer_next_cycle_on
         ) {

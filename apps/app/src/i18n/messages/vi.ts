@@ -29335,6 +29335,7 @@ export const vi = {
       retainerRolloverConfirmBtn: 'Xác nhận tạo kỳ',
       retainerRolloverRenewalBlocked: 'Hợp đồng đã quá hạn gia hạn ({date}). Hãy cập nhật ngày gia hạn trước khi tạo kỳ mới.',
       retainerRolloverAlreadyExists: 'Kỳ {periodKey} đã tồn tại (không tạo trùng).',
+      retainerRolloverOverlapsExisting: 'Kỳ {periodKey} trùng khoảng thời gian với một kỳ định kỳ đã tạo trước đó.',
       retainerRolloverCreatedNotice: 'Đã tạo kỳ {periodKey} ({tasks} công việc mới).',
       retainerCycleAcceptanceBillingBtn: 'Nghiệm thu & Thu tiền',
       retainerHistoryColActions: 'Thao tác',

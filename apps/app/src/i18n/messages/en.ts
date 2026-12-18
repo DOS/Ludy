@@ -29312,6 +29312,7 @@ export const en = {
       retainerRolloverConfirmBtn: 'Create cycle',
       retainerRolloverRenewalBlocked: 'Contract renewal expired on {date}. Extend the renewal date before generating a new cycle.',
       retainerRolloverAlreadyExists: 'Cycle {periodKey} already exists (no duplicate created).',
+      retainerRolloverOverlapsExisting: 'Cycle {periodKey} overlaps the date range of an existing retainer cycle.',
       retainerRolloverCreatedNotice: 'Created cycle {periodKey} ({tasks} cloned tasks).',
       retainerCycleAcceptanceBillingBtn: 'Acceptance & Billing',
       retainerHistoryColActions: 'Actions',

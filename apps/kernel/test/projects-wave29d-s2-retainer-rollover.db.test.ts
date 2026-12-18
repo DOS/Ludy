@@ -176,7 +176,7 @@ suite('Wave 29D Slice 2: idempotent retainer rollover engine, worker sweep & Wav
     const { label } = await exec<{ label: { id: string } }>(org.orgId, owner.userId, 'projects.label.create', {
       projectId,
       name: 'SEO Monthly',
-      colorToken: 'blue',
+      colorToken: 'label-blue',
     });
     const { template: tpl1 } = await exec<{ template: { id: string } }>(
       org.orgId,
@@ -279,7 +279,7 @@ suite('Wave 29D Slice 2: idempotent retainer rollover engine, worker sweep & Wav
     const auditTask = mayTasks.find((t) => t.title.includes('[SEO] Audit từ khóa tháng (2026-05)'));
     expect(auditTask).toBeDefined();
     expect(auditTask?.priority).toBe('high');
-    expect(auditTask?.labels.map((l) => l.id)).toContain(label.id);
+    expect(auditTask?.labels?.map((l) => l.id)).toContain(label.id);
 
     // 5) Double-trigger idempotency on 2026-05 -> zero duplicate milestone or tasks
     const mayDup = await exec<ProjectRetainerRolloverCycleResult>(
@@ -445,6 +445,25 @@ suite('Wave 29D Slice 2: idempotent retainer rollover engine, worker sweep & Wav
       endOn: '2026-09-30',
       nextCycleOn: '2026-10-01',
       carryInHours: '0.00',
+    });
+
+    // 11) Cadence switch overlap guard: switching from quarterly to monthly cannot double-bill 2026-07 inside 2026-Q3
+    await exec(org.orgId, owner.userId, 'projects.retainer.update_config', {
+      projectId: qProjectId,
+      cadence: 'monthly',
+    });
+    const overlapRes = await exec<ProjectRetainerRolloverCycleResult>(
+      org.orgId,
+      owner.userId,
+      'projects.retainer.rollover_cycle',
+      { projectId: qProjectId, targetDateOn: '2026-07-15' },
+    );
+    expect(overlapRes).toMatchObject({
+      created: false,
+      reason: 'overlaps_existing',
+      periodKey: '2026-07',
+      milestoneId: q3Res.milestoneId,
+      tasksCreated: 0,
     });
   });
 

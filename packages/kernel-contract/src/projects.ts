@@ -4392,6 +4392,7 @@ export type ProjectRetainerStatusResult = z.infer<typeof zProjectRetainerStatusR
 const PROJECT_RETAINER_ROLLOVER_REASONS = [
   'created',
   'already_exists',
+  'overlaps_existing',
   'renewal_expired',
   'not_due',
   'auto_disabled',

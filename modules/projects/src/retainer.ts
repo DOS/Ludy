@@ -92,7 +92,20 @@ function buildRetainerMilestoneName(
   if (!activeNamesLower.has(base.toLowerCase())) return base;
   const withStart = `${base} (${startOn})`;
   if (!activeNamesLower.has(withStart.toLowerCase())) return withStart;
-  return `${base} (${startOn} #2)`;
+  for (let n = 2; n <= PROJECT_MILESTONES_ACTIVE_MAX + 2; n += 1) {
+    const candidate = `${base} (${startOn} #${n})`;
+    if (!activeNamesLower.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${base} (${startOn} #${PROJECT_MILESTONES_ACTIVE_MAX + 3})`;
+}
+
+function shouldAdvanceNextCycleOn(
+  currentNextCycleOn: string | null,
+  windowStartOn: string,
+  windowNextCycleOn: string,
+): boolean {
+  if (currentNextCycleOn === null) return true;
+  return currentNextCycleOn >= windowStartOn && currentNextCycleOn < windowNextCycleOn;
 }
 
 function buildClonedTemplateTaskTitle(
@@ -729,7 +742,7 @@ export const projectRetainerRolloverCycle = defineCommand({
 
     if (existingPeriod) {
       let nextCycleOn = project.retainer_next_cycle_on;
-      if (nextCycleOn === null || nextCycleOn < targetWindow.nextCycleOn) {
+      if (shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
         nextCycleOn = targetWindow.nextCycleOn;
         await ctx.trx
           .updateTable('ludy_projects.project')
@@ -754,6 +767,63 @@ export const projectRetainerRolloverCycle = defineCommand({
         carryInHours: formatRetainerHoursOutput(existingPeriod.retainer_carry_in_hours),
         billableAmount: formatMilestoneMoneyOutput(existingPeriod.billable_amount),
         billingCurrency: existingPeriod.billing_currency as ProjectBudgetCurrency,
+        tasksCreated: 0,
+        notified: 0,
+      };
+    }
+
+    // 4b. Overlap guard across cadence switches (e.g. monthly 2026-07 + 2026-08 -> quarterly 2026-Q3):
+    // NEVER double-bill overlapping calendar dates across any retainer milestone (including archived).
+    const overlappingPeriod = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'id',
+        'retainer_period_key',
+        'retainer_period_start_on',
+        'retainer_period_end_on',
+        'retainer_hours_cap_snapshot',
+        'retainer_carry_in_hours',
+        'billable_amount',
+        'billing_currency',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('retainer_period_key', 'is not', null)
+      .where('retainer_period_start_on', 'is not', null)
+      .where('retainer_period_end_on', 'is not', null)
+      .where('retainer_period_start_on', '<=', targetWindow.endOn)
+      .where('retainer_period_end_on', '>=', targetWindow.startOn)
+      .orderBy('retainer_period_end_on', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+
+    if (overlappingPeriod) {
+      let nextCycleOn = project.retainer_next_cycle_on;
+      if (isSystem && shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
+        nextCycleOn = targetWindow.nextCycleOn;
+        await ctx.trx
+          .updateTable('ludy_projects.project')
+          .set({
+            retainer_next_cycle_on: nextCycleOn,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', project.id)
+          .execute();
+      }
+      return {
+        projectId: project.id,
+        created: false,
+        reason: 'overlaps_existing',
+        periodKey: targetWindow.periodKey,
+        startOn: targetWindow.startOn,
+        endOn: targetWindow.endOn,
+        nextCycleOn,
+        milestoneId: overlappingPeriod.id,
+        hoursCapSnapshot: formatRetainerHoursOutput(overlappingPeriod.retainer_hours_cap_snapshot),
+        carryInHours: formatRetainerHoursOutput(overlappingPeriod.retainer_carry_in_hours),
+        billableAmount: formatMilestoneMoneyOutput(overlappingPeriod.billable_amount),
+        billingCurrency: overlappingPeriod.billing_currency as ProjectBudgetCurrency,
         tasksCreated: 0,
         notified: 0,
       };
@@ -962,9 +1032,9 @@ export const projectRetainerRolloverCycle = defineCommand({
       }
     }
 
-    // 9. Advance retainer_next_cycle_on monotonically.
+    // 9. Advance retainer_next_cycle_on only when rolling over the due cycle (never skip intermediate cycles on far-future manual targets).
     let nextCycleOn = project.retainer_next_cycle_on;
-    if (nextCycleOn === null || nextCycleOn < targetWindow.nextCycleOn) {
+    if (shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
       nextCycleOn = targetWindow.nextCycleOn;
       await ctx.trx
         .updateTable('ludy_projects.project')

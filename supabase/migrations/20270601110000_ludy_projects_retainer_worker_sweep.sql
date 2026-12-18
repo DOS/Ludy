@@ -46,6 +46,13 @@ BEGIN
          END
        ) <= p.retainer_renewal_on
      )
+     AND (
+       SELECT pg_catalog.count(*)
+         FROM ludy_projects.project_milestone pm
+        WHERE pm.org_id = p.org_id
+          AND pm.project_id = p.id
+          AND pm.status <> 'archived'
+     ) < 50
    ORDER BY p.retainer_next_cycle_on ASC, p.org_id ASC, p.id ASC
    LIMIT v_limit;
 END $$;

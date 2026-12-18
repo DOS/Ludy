@@ -173,11 +173,13 @@ export function ProjectMilestonesStrip({
             {ms.retainerPeriodKey && (
               <Badge
                 variant="outline"
-                aria-label={t('softwareMeta.milestoneRetainerPeriodBadge', { periodKey: ms.retainerPeriodKey })}
                 className="px-1.5 py-0 text-xs tabular-nums"
                 data-testid={`milestone-strip-retainer-period-${ms.id}`}
               >
-                {ms.retainerPeriodKey}
+                <span className="sr-only">
+                  {t('softwareMeta.milestoneRetainerPeriodBadge', { periodKey: ms.retainerPeriodKey })}
+                </span>
+                <span aria-hidden="true">{ms.retainerPeriodKey}</span>
               </Badge>
             )}
             <span className="tabular-nums text-muted-foreground">
@@ -827,13 +829,15 @@ export function ProjectMilestonesDialog({
                                 {ms.retainerPeriodKey && (
                                   <Badge
                                     variant="outline"
-                                    aria-label={t('softwareMeta.milestoneRetainerPeriodBadge', {
-                                      periodKey: ms.retainerPeriodKey,
-                                    })}
                                     className="text-xs tabular-nums"
                                     data-testid={`milestone-retainer-period-badge-${ms.id}`}
                                   >
-                                    {ms.retainerPeriodKey}
+                                    <span className="sr-only">
+                                      {t('softwareMeta.milestoneRetainerPeriodBadge', {
+                                        periodKey: ms.retainerPeriodKey,
+                                      })}
+                                    </span>
+                                    <span aria-hidden="true">{ms.retainerPeriodKey}</span>
                                   </Badge>
                                 )}
                                 <Badge variant={MILESTONE_STATUS_VARIANT[ms.status]}>
