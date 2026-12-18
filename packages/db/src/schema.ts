@@ -2997,6 +2997,20 @@ export type HrShiftOpenClaimTable = Refine<
   },
   'legal_entity_id'
 >;
+export type HrShiftStaffingTargetTable = Refine<
+  G.HrShiftStaffingTargetTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrWorkLocationTable = Refine<
+  G.HrWorkLocationTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrShiftSwapRequestTable = Refine<
   G.HrShiftSwapRequestTable,
   {
@@ -4153,10 +4167,12 @@ type Refined = Tables<{
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
+  'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
+  'ludy_hr.work_location': HrWorkLocationTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
