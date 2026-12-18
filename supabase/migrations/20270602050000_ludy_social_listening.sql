@@ -558,6 +558,10 @@ CREATE INDEX IF NOT EXISTS listening_item_org_conversation_idx
   ON ludy_social.listening_item (org_id, conversation_id)
   WHERE conversation_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS listening_item_org_task_idx
+  ON ludy_social.listening_item (org_id, task_id)
+  WHERE task_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS listening_item_created_at_idx
   ON ludy_social.listening_item (created_at, id);
 

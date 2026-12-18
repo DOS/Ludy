@@ -330,7 +330,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
       ),
     );
 
-    const found = await api.query<{ matches: Array<{ column: string; rowId: string | null }> }>(
+    const found = await api.execute<{ matches: Array<{ column: string; rowId: string | null }> }>(
       'kernel.personal_data.find',
       { value: targetEmail },
       { actor: asUser(owner), orgId },

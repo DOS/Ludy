@@ -1456,12 +1456,12 @@ export type SocialListeningSourceTable = Refine<
 export type SocialListeningItemTable = Refine<
   G.SocialListeningItemTable,
   {
-    ingest_channel: ColumnType<SocialListeningIngestChannel, SocialListeningIngestChannel, NotGranted>;
-    item_kind: ColumnType<SocialListeningItemKind, SocialListeningItemKind, NotGranted>;
+    ingest_channel: ColumnType<SocialListeningIngestChannel, SocialListeningIngestChannel, never>;
+    item_kind: ColumnType<SocialListeningItemKind, SocialListeningItemKind, never>;
     sentiment: Generated<SocialListeningSentiment>;
     triage_source: Generated<SocialListeningTriageSource>;
     status: Generated<SocialListeningItemStatus>;
-    actor_origin: ColumnType<SocialListeningActorOrigin, SocialListeningActorOrigin, NotGranted>;
+    actor_origin: ColumnType<SocialListeningActorOrigin, SocialListeningActorOrigin, never>;
   }
 >;
 

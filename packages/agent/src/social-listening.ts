@@ -160,22 +160,28 @@ export async function triageSocialListeningWithUy(
 ): Promise<SocialListeningAiTriageCheckResult> {
   const built = buildSocialListeningTriagePrompt(input);
   const promptHash = hashPrompt({ system: built.system, prompt: built.prompt });
-  const call = options?.generator
-    ? () => options.generator!(built)
-    : () =>
-        generateText({
-          model: chatModel(config),
-          output: Output.object({ schema: zSocialListeningAiTriageOut }),
-          system: built.system,
-          prompt: built.prompt,
-          maxOutputTokens: 1024,
-          abortSignal: AbortSignal.timeout(config.timeoutMs ?? 30_000),
-          ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
-        });
-
-  const result = await metered('social.listening_triage', call, options?.onUsage, undefined, undefined, {
+  const meta = {
     promptHash,
     toolsetHash: EMPTY_TOOLSET_HASH,
-  });
+  };
+  const result = options?.generator
+    ? await metered('social.listening_triage', () => options.generator!(built), options.onUsage, undefined, undefined, meta)
+    : await metered(
+        'social.listening_triage',
+        () =>
+          generateText({
+            model: chatModel(config),
+            output: Output.object({ schema: zSocialListeningAiTriageOut }),
+            system: built.system,
+            prompt: built.prompt,
+            maxOutputTokens: 1024,
+            abortSignal: AbortSignal.timeout(config.timeoutMs ?? 30_000),
+            ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
+          }),
+        options?.onUsage,
+        undefined,
+        undefined,
+        meta,
+      );
   return validateSocialListeningAiTriage(result.output);
 }

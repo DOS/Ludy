@@ -192,7 +192,7 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
         const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
         const appRole = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
         const workerRole = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
-        const pub = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('PUBLIC', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
+        const pub = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('public', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
         const tenant = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, tenantRole])).rows[0]?.ok;
         const app = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, appRole])).rows[0]?.ok;
         const worker = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, workerRole])).rows[0]?.ok;
