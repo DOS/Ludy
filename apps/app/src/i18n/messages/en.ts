@@ -38906,6 +38906,10 @@ export const en = {
         reseal: 'Re-seal HR chat channel target credentials under the active key',
         target: 'Unseal HR chat channel target credentials for delivery or key rotation',
       },
+      notification: {
+        dispatch: 'Dispatch content-free in-app HR notifications from an outbox event',
+        reminders_sweep: 'Sweep due attendance reminders and create in-app and push HR notifications',
+      },
       contractor: {
         ai_check: 'Record a Ly contractor PIT compliance check run (counts only, zero PII or amounts)',
         ai_check_source: 'Read pseudonymized C1..Cn contractor compliance flags for Ly pre-declaration review',

@@ -38,6 +38,8 @@ AS $$
 #variable_conflict use_column
 DECLARE
   v_limit integer := LEAST(GREATEST(coalesce(p_limit, 100), 1), 500);
+  v_apps_off text[];
+  v_hr_off boolean := false;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
      OR ludy_kernel.ctx_org_id() IS NOT NULL
@@ -46,17 +48,17 @@ BEGIN
   END IF;
 
   IF p_org_id IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM ludy_kernel.tenant t
-      WHERE t.org_id = p_org_id AND t.status = 'active'
-    ) THEN
+    SELECT t.apps_off INTO v_apps_off
+    FROM ludy_kernel.tenant t
+    WHERE t.org_id = p_org_id AND t.status = 'active';
+    IF NOT FOUND THEN
       RETURN;
     END IF;
+    v_hr_off := 'hr' = ANY(COALESCE(v_apps_off, ARRAY[]::text[]));
     RETURN QUERY
     WITH candidate AS (
       SELECT n.org_id, n.id AS notification_id
       FROM ludy_kernel.notification n
-      JOIN ludy_kernel.tenant t ON t.org_id = n.org_id AND t.status = 'active'
       JOIN ludy_kernel.tenant_member m ON m.org_id = n.org_id AND m.user_id = n.user_id
       JOIN ludy_kernel.user_account u ON u.id = n.user_id AND u.disabled_at IS NULL
       WHERE n.org_id = p_org_id
@@ -69,10 +71,7 @@ BEGIN
           'hr.shift_published',
           'hr.payslip_published'
         )
-        AND (
-          n.kind NOT LIKE 'hr.%'
-          OR NOT ('hr' = ANY(COALESCE(t.apps_off, ARRAY[]::text[])))
-        )
+        AND (NOT v_hr_off OR n.kind NOT LIKE 'hr.%')
         AND n.read_at IS NULL
         AND n.created_at >= pg_catalog.now() - interval '24 hours'
         AND m.role <> 'viewer'

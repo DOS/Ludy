@@ -38930,6 +38930,10 @@ export const vi = {
         reseal: 'Mã hóa lại thông tin kết nối kênh thông báo nhân sự theo khóa đang hoạt động',
         target: 'Mở niêm phong thông tin đích kênh thông báo nhân sự để gửi tin hoặc xoay khóa',
       },
+      notification: {
+        dispatch: 'Phát thông báo nhân sự trong ứng dụng từ sự kiện hệ thống (không chứa dữ liệu cá nhân)',
+        reminders_sweep: 'Quét định kỳ và tạo thông báo nhắc chấm công nhân sự trong ứng dụng và đẩy',
+      },
       contractor: {
         ai_check: 'Ghi nhận một lần Ly rà soát tuân thủ thuế TNCN cộng tác viên (chỉ số lượng, không lưu PII hay số tiền)',
         ai_check_source: 'Đọc cờ tuân thủ ẩn danh C1..Cn của cộng tác viên để Ly rà soát trước khi xuất bảng kê',
