@@ -867,8 +867,10 @@ export type EvaluateSignPricingTableResult =
 
 export function buildDefaultSignPricingTableSelection(
   config: SignPricingTableConfig,
+  options?: { fallbackToFirstPackage?: boolean | undefined } | undefined,
 ): SignPricingTableSelection | null {
   const mode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
+  const fallbackToFirst = options?.fallbackToFirstPackage === true;
   const addons: Record<string, number> = {};
   for (const addon of config.addons) {
     const minQty = addon.minQty ?? 0;
@@ -888,7 +890,11 @@ export function buildDefaultSignPricingTableSelection(
       }
     }
     if (packageIds.length === 0 && Object.keys(addons).length === 0) {
-      return null;
+      if (fallbackToFirst && config.packages[0]) {
+        packageIds.push(config.packages[0].id);
+      } else {
+        return null;
+      }
     }
     return {
       ...(packageIds[0] ? { packageId: packageIds[0] } : {}),
@@ -897,7 +903,7 @@ export function buildDefaultSignPricingTableSelection(
     };
   }
 
-  const defaultPkg = config.packages.find((p) => p.defaultSelected);
+  const defaultPkg = config.packages.find((p) => p.defaultSelected) ?? (fallbackToFirst ? config.packages[0] : undefined);
   if (!defaultPkg) {
     return null;
   }

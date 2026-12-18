@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Compact sender configuration editor for eSign interactive pricing table fields (Slice 19 #7723, Wave 34A #9928).
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN,
   SIGN_PRICING_TABLE_MAX_ADDONS,
   SIGN_PRICING_TABLE_MAX_PACKAGES,
   SIGN_PRICING_TABLE_MAX_QTY,
@@ -32,17 +34,25 @@ function sanitizeDecimalDigits(raw: string): string {
   return `${parts[0]!.slice(0, 15) || '0'}.${parts[1]!.slice(0, 4)}`;
 }
 
-function sanitizePercentDigits(raw: string): string {
+function sanitizePercentDraft(raw: string): string {
   const cleaned = raw.replace(/[^0-9.]/g, '');
-  if (!cleaned) return '0';
-  const parts = cleaned.split('.');
-  const intPart = (parts[0] ?? '0').slice(0, 3) || '0';
-  const fracPart = parts.length > 1 ? (parts[1] ?? '').slice(0, 4) : '';
-  const candidate = fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
-  const num = Number(candidate);
-  if (!Number.isFinite(num) || num < 0) return '0';
+  if (!cleaned) return '';
+  const dotIdx = cleaned.indexOf('.');
+  if (dotIdx === -1) return cleaned.slice(0, 3);
+  const intPart = cleaned.slice(0, dotIdx).slice(0, 3) || '0';
+  const fracPart = cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 4);
+  return `${intPart}.${fracPart}`;
+}
+
+function normalizePercentForCommit(raw: string): string {
+  const draft = sanitizePercentDraft(raw);
+  if (!draft || draft === '.') return '0';
+  const trimmed = draft.endsWith('.') ? draft.slice(0, -1) : draft;
+  if (!SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN.test(trimmed)) return '0';
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) return '0';
   if (num > 100) return '100';
-  return candidate;
+  return trimmed;
 }
 
 function parseClampedInt(raw: string, min: number, max: number): number {
@@ -91,21 +101,49 @@ export function PricingTableConfigEditor({
   const config: SignPricingTableConfig = readDraftPricingTableConfig(value);
   const selectionMode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
   const currentDiscount = config.discountPercent ?? '0';
+  const [discountDraft, setDiscountDraft] = useState<string>(currentDiscount);
+
+  useEffect(() => {
+    setDiscountDraft(currentDiscount);
+  }, [currentDiscount]);
 
   const setSelectionMode = (mode: SignPricingSelectionMode) => {
     if (disabled || mode === selectionMode) return;
     onChange({ ...config, selectionMode: mode });
   };
 
-  const setDiscountPercent = (nextDiscount: string) => {
+  const commitDiscountPercent = (raw: string) => {
     if (disabled) return;
-    const sanitized = sanitizePercentDigits(nextDiscount);
-    if (sanitized === '0') {
+    const normalized = normalizePercentForCommit(raw);
+    setDiscountDraft(normalized);
+    if (normalized === '0') {
       const { discountPercent: _removed, ...rest } = config;
       onChange(rest);
       return;
     }
-    onChange({ ...config, discountPercent: sanitized });
+    onChange({ ...config, discountPercent: normalized });
+  };
+
+  const handleDiscountDraftChange = (raw: string) => {
+    if (disabled) return;
+    const nextDraft = sanitizePercentDraft(raw);
+    setDiscountDraft(nextDraft);
+    if (nextDraft === '') {
+      const { discountPercent: _removed, ...rest } = config;
+      onChange(rest);
+      return;
+    }
+    if (!nextDraft.endsWith('.') && SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN.test(nextDraft)) {
+      const num = Number(nextDraft);
+      if (Number.isFinite(num) && num >= 0 && num <= 100) {
+        if (num === 0) {
+          const { discountPercent: _removed, ...rest } = config;
+          onChange(rest);
+        } else {
+          onChange({ ...config, discountPercent: nextDraft });
+        }
+      }
+    }
   };
 
   const updatePackage = (index: number, patch: Partial<SignPricingTablePackage>) => {
@@ -261,7 +299,7 @@ export function PricingTableConfigEditor({
               variant={currentDiscount === rate ? 'default' : 'outline'}
               disabled={disabled}
               className="h-6 px-2 text-xs tabular-nums max-md:min-h-11"
-              onClick={() => setDiscountPercent(rate)}
+              onClick={() => commitDiscountPercent(rate)}
               data-testid={`pricing-discount-preset-${rate}`}
             >
               {rate}%
@@ -270,12 +308,13 @@ export function PricingTableConfigEditor({
           <Input
             type="text"
             inputMode="decimal"
-            value={currentDiscount}
+            value={discountDraft}
             disabled={disabled}
             placeholder={t('discountCustomPlaceholder')}
             aria-label={t('discountPercentLabel')}
             className="h-7 w-16 text-xs tabular-nums max-md:min-h-11"
-            onChange={(e) => setDiscountPercent(e.target.value)}
+            onChange={(e) => handleDiscountDraftChange(e.target.value)}
+            onBlur={() => commitDiscountPercent(discountDraft)}
             data-testid="pricing-discount-custom"
           />
         </div>
@@ -347,6 +386,7 @@ export function PricingTableConfigEditor({
                 disabled={disabled}
                 maxLength={300}
                 placeholder={t('descriptionPlaceholder')}
+                aria-label={t('descriptionPlaceholder')}
                 className="h-7 min-w-0 flex-1 text-xs max-md:min-h-11"
                 onChange={(e) => updatePackage(idx, { description: e.target.value.slice(0, 300) })}
                 data-testid={`pricing-package-desc-${idx}`}
@@ -476,6 +516,7 @@ export function PricingTableConfigEditor({
                     disabled={disabled}
                     maxLength={300}
                     placeholder={t('descriptionPlaceholder')}
+                    aria-label={t('descriptionPlaceholder')}
                     className="h-7 min-w-0 flex-1 text-xs max-md:min-h-11"
                     onChange={(e) => updateAddon(idx, { description: e.target.value.slice(0, 300) })}
                     data-testid={`pricing-addon-desc-${idx}`}

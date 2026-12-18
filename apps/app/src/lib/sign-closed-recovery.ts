@@ -266,9 +266,8 @@ function pricingTableTotal(field: { valueText: string | null; options?: unknown 
   if (computed) return positiveDecimal(computed.grandTotal);
   const config = zSignPricingTableConfig.safeParse(field.options);
   if (!config.success) return null;
-  const pkg = config.data.packages.find((p) => p.defaultSelected) ?? config.data.packages[0];
-  if (!pkg) return null;
-  const fallbackSelection = buildDefaultSignPricingTableSelection(config.data) ?? { packageId: pkg.id, addons: {} };
+  const fallbackSelection = buildDefaultSignPricingTableSelection(config.data, { fallbackToFirstPackage: true });
+  if (!fallbackSelection) return null;
   const evaluated = evaluateSignPricingTable(config.data, fallbackSelection, Decimal);
   return evaluated.ok ? positiveDecimal(evaluated.result.grandTotal) : null;
 }

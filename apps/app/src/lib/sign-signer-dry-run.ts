@@ -502,24 +502,12 @@ export function buildInitialDryRunSamples(fields: readonly DryRunFieldInput[]): 
       const cfgParsed = zSignPricingTableConfig.safeParse(field.options);
       if (cfgParsed.success) {
         const cfg = cfgParsed.data;
-        const defaultSelection = buildDefaultSignPricingTableSelection(cfg);
+        const defaultSelection = buildDefaultSignPricingTableSelection(cfg, {
+          fallbackToFirstPackage: field.required,
+        });
         if (defaultSelection) {
           initial[field.id] = {
             valueText: JSON.stringify(defaultSelection),
-          };
-        } else if (field.required && cfg.packages[0]) {
-          const addons: Record<string, number> = {};
-          for (const addon of cfg.addons) {
-            if ((addon.defaultQty ?? 0) > 0) {
-              addons[addon.id] = addon.defaultQty!;
-            }
-          }
-          initial[field.id] = {
-            valueText: JSON.stringify(
-              cfg.selectionMode === 'multi'
-                ? { packageId: cfg.packages[0].id, packageIds: [cfg.packages[0].id], addons }
-                : { packageId: cfg.packages[0].id, addons },
-            ),
           };
         }
       }

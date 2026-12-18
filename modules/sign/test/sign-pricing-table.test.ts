@@ -375,5 +375,37 @@ describe('sign pricing table config & Decimal evaluation (#7723)', () => {
     expect(logicRes.pricingTableErrors).toEqual({});
     expect(logicRes.computedPricingTables['f-multi']?.grandTotal).toBe('14175000');
     expect(logicRes.computedFormulas['f-dep']).toBe('2835000');
+
+    // Fallback selection for server-side approval threshold & pulse valuation must never fail on
+    // 2+ mandatory multi-mode items or minQty >= 1 add-ons.
+    const twoMandatoryMulti: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '10',
+      packages: [
+        { id: 'm1', name: 'Mandatory 1', unitPrice: '6000000', optional: false },
+        { id: 'm2', name: 'Mandatory 2', unitPrice: '4000000', optional: false },
+        { id: 'o1', name: 'Optional 1', unitPrice: '2000000', optional: true },
+      ],
+      addons: [
+        { id: 'a1', name: 'Required Addon', unitPrice: '1000000', allowQuantity: true, minQty: 2, maxQty: 5 },
+      ],
+    };
+    const fallbackMulti = buildDefaultSignPricingTableSelection(twoMandatoryMulti, { fallbackToFirstPackage: true });
+    expect(fallbackMulti).toEqual({
+      packageId: 'm1',
+      packageIds: ['m1', 'm2'],
+      addons: { a1: 2 },
+    });
+    const evalFallbackMulti = evaluateSignPricingTable(twoMandatoryMulti, fallbackMulti, Decimal);
+    expect(evalFallbackMulti.ok).toBe(true);
+    if (evalFallbackMulti.ok) {
+      // (6,000,000 + 4,000,000 + 2,000,000) * 1.10 = 13,200,000
+      expect(evalFallbackMulti.result.grandTotal).toBe('13200000');
+    }
+
+    const fallbackAllOpt = buildDefaultSignPricingTableSelection(allOptionalConfig, { fallbackToFirstPackage: true });
+    expect(fallbackAllOpt).toEqual({ packageId: 'opt_a', packageIds: ['opt_a'], addons: {} });
+    expect(evaluateSignPricingTable(allOptionalConfig, fallbackAllOpt, Decimal).ok).toBe(true);
   });
 });
