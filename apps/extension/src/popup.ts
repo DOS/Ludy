@@ -3421,7 +3421,7 @@ async function backupRecording(meta: RecordingMeta): Promise<void> {
       link.click();
       link.remove();
     } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
     }
   } catch {
     notice = T.backupFailed;
@@ -3543,7 +3543,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   type: 'button',
                   class: 'btn-outline btn-sm',
                   id: `pending-backup-${meta.id}`,
-                  disabled: isBusy || isRetrying,
+                  disabled: isBusy || isRetrying || retryAllBusy,
                   onclick: () => void backupRecording(meta),
                 },
                 T.backup,
