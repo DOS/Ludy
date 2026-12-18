@@ -153,6 +153,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #9725 (Wave 4B Step 2-1): public Finance document-request upload link view and upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_* definers -> opaque 404.
   '/api/finance/document-request/view': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_view -> opaque 404)' },
   '/api/finance/document-request/upload': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link file upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_preflight -> opaque 404)' },
+  // #9750 (CRM quote optional line items and customer self-accept): pending Step 1 PR moves /api/quote/accept from 'pending' to 'sql'.
+  '/api/quote/accept': { app: 'crm', gate: 'pending', why: '#9750 (pending Step 1: public CRM quote direct self-accept gated via publicPageAllowed + ludy_crm.quote_link_accept)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

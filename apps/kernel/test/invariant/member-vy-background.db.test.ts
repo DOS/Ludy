@@ -281,6 +281,8 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
   // #2474 (Step 0): org ad-draft style preference profile for Uy closed to member_vy via member_vy_sealed_closed; graduates into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1.
   { t: "ludy_ads.ad_style_profile", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-01" },
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts closed to member_vy via member_vy_sealed_closed; graduates into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1.
+  { t: "ludy_crm.pre_meeting_brief", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-18" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
