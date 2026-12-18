@@ -2090,6 +2090,19 @@ export type AdsAdAutoboostRuleTable = Refine<
 >;
 export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
 
+// Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474).
+export const AD_STYLE_TONES = ['direct', 'friendly', 'professional', 'balanced'] as const;
+export const AD_STYLE_HEADLINE_LENGTHS = ['short', 'balanced', 'detailed'] as const;
+export const AD_STYLE_CTA_STYLES = ['auto', 'learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message', 'no_button'] as const;
+export type AdsAdStyleProfileTable = Refine<
+  G.AdsAdStyleProfileTable,
+  {
+    tone: Generated<(typeof AD_STYLE_TONES)[number]>;
+    headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
+    cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
+
 // The launch ledger (#2296, W2-2): where an approved plan's launch stands (queued until W2-3's writer runs it). The database's guard holds the moves.
 export const AD_LAUNCH_STATES = ['queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled'] as const;
 export type AdsAdLaunchTable = Refine<
@@ -3966,6 +3979,7 @@ type Refined = Tables<{
   'ludy_ads.ad_object': AdsAdObjectTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;

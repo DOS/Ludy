@@ -10853,6 +10853,14 @@ export function createRpcHandler(
           return runtime.execute('ads.flag_settings_set', rest, { actor, orgId, idempotencyKey });
         }),
       ),
+      // Org ad-draft preference memory for Uy (#2474): drafters read; owners and admins adjust or reset.
+      styleProfile: os.ads.styleProfile.handler(({ context }) => inAds(context, (orgId, actor) => runtime.query('ads.style_profile.get', {}, { actor, orgId }))),
+      setStyleProfile: os.ads.setStyleProfile.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.style_profile.set', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       // Campaign drafts (W1, #2295): built and checked here, nothing leaves Ludy; asking for approval is requestChange (campaign_launch).
       campaignDrafts: os.ads.campaignDrafts.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.drafts', input, { actor, orgId }))),
       campaignDraft: os.ads.campaignDraft.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.campaign.draft', input, { actor, orgId }))),

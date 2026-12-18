@@ -15,6 +15,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/migrate.ts';
 import {
   ACTOR_ORIGINS,
+  AD_STYLE_CTA_STYLES,
+  AD_STYLE_HEADLINE_LENGTHS,
+  AD_STYLE_TONES,
   ANALYTICS_ALERT_SEVERITIES,
   ANALYTICS_CHART_TYPES,
   ANALYTICS_DATA_SOURCE_KINDS,
@@ -774,6 +777,9 @@ const UNIONS = unions({
   'ludy_ads.ad_spend_cap.period': AD_CAP_PERIODS,
   'ludy_ads.ad_spend_cap.scope': AD_CAP_SCOPES,
   'ludy_ads.ad_spend_day.level': AD_LEVELS,
+  'ludy_ads.ad_style_profile.cta_style': AD_STYLE_CTA_STYLES,
+  'ludy_ads.ad_style_profile.headline_length': AD_STYLE_HEADLINE_LENGTHS,
+  'ludy_ads.ad_style_profile.tone': AD_STYLE_TONES,
   'ludy_ads.ad_sync_run.error_kind': AD_ERROR_KINDS,
   'ludy_ads.ad_sync_run.status': AD_SYNC_RUN_STATUSES,
   'ludy_ads.ad_token_revoke.give_up': AD_REVOKE_GIVE_UPS,

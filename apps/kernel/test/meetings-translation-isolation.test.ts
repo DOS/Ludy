@@ -396,6 +396,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_rep_style_profile.sql',
       // #9751 (Wake-driven Dy pre-meeting brief drafts): org_purge restates the full table list adding ludy_crm.pre_meeting_brief ahead of ludy_crm.deal, preserving the meetings translation policy intact.
       'ludy_crm_pre_meeting_brief_and_quiet_days.sql',
+      // #2474 (Org Uy ad-draft preference memory): org_purge restates the full table list adding ludy_ads.ad_style_profile ahead of ludy_ads.ad_flag_setting, preserving the meetings translation policy intact.
+      'ludy_ads_style_profile.sql',
     ]);
   });
 });

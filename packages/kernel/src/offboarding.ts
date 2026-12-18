@@ -418,6 +418,7 @@ export const EXPORT_TABLES = {
   'ads.ad_object': { from: 'ludy_ads.ad_object', omit: [] },
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
+  'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.
