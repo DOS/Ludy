@@ -96,6 +96,17 @@ type SqlAcceptRow =
       message: string;
     };
 
+export class QuoteAcceptError extends Error {
+  readonly code: string;
+  readonly status: 400 | 409 | 410 | 422 | 429;
+  constructor(code: string, status: 400 | 409 | 410 | 422 | 429, message: string) {
+    super(message);
+    this.name = 'QuoteAcceptError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
 export async function quoteAcceptPublic(
   runtime: Runtime,
   body: unknown,
@@ -129,7 +140,7 @@ export async function quoteAcceptPublic(
   if (!res) return null;
   if (!res.ok) {
     const status = res.httpStatus === 409 || res.httpStatus === 410 || res.httpStatus === 422 ? res.httpStatus : 400;
-    throw new DomainError(res.code, status, res.message);
+    throw new QuoteAcceptError(res.code, status, res.message);
   }
   return {
     quoteId: res.quoteId,

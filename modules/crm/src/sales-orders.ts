@@ -146,6 +146,9 @@ export const quoteAccept = defineCommand({
       .where('quote_id', '=', quote.id)
       .orderBy('line_no')
       .execute();
+    // Manual acceptance confirms the quote's frozen default selection (pre-migration rows default selected = true;
+    // post-migration quotes already compute stored totals over selected lines only). accepted_line_nos stays NULL
+    // (NotGranted for tenant UPDATE) so loadLines falls back to l.selected, matching the exact sales_order_line set.
     const orderLines = lines.filter((l) => l.kind === 'text' || l.selected);
     // The stored totals must be the sums of the selected lines: a quote changed behind the command's back is refused, not repaired.
     const sums = sumLineTotals(orderLines.filter((l) => l.kind === 'item').map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));

@@ -297,7 +297,7 @@ import {
   runPublicPreboardingSubmit,
   runPublicPreboardingView,
 } from './hr-preboarding-http.ts';
-import { quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -2894,6 +2894,9 @@ export function createHttpApp(deps: HttpDeps) {
           ? c.json(accepted)
           : c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
       } catch (error) {
+        if (error instanceof QuoteAcceptError) {
+          return c.json({ code: error.code, message: error.message }, error.status);
+        }
         return problem(c, error);
       }
     });

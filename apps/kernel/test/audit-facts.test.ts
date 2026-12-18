@@ -155,7 +155,7 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/ads/src/launch-run.ts': { 'reason <- reason': "why a launch step was dropped, 'stale' or 'settled'" },
   'modules/crm/src/sales-orders.ts': {
     'hasReason <- reason !== null': 'whether a decline gave a reason, a boolean',
-    'lines <- lines.length': 'count of sales order lines copied from an accepted quote',
+    'lines <- orderLines.length': 'count of sales order lines copied from an accepted quote',
   },
   'modules/finance/src/period-lock.ts': { 'reason <- input.reason': "why a period was locked, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/finance/src/stock.ts': { 'reason <- input.reason': "why a stock move was reversed (#2618), a member's free text, in the audit log as the period lock's and the voided number's reasons are, and not in the personal-data registry: #4109" },
