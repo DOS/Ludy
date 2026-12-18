@@ -17,7 +17,7 @@ vi.mock('@tanstack/react-query', () => ({
   useMutation: () => ({ mutate: () => undefined, isPending: false, error: null, reset: () => undefined }),
 }));
 
-const { MessageAttachment, formatAttachmentDuration, attachmentFileTypeBadge } = await import(
+const { MessageAttachment, formatAttachmentDuration, attachmentFileTypeBadge, defaultDownloadFilename } = await import(
   '../src/components/conversation-attachments.tsx'
 );
 
@@ -134,7 +134,7 @@ describe('MessageAttachment (#9833)', () => {
     expect(badEn).toContain('not supported');
   });
 
-  it('formats durations and file type badges accurately', () => {
+  it('formats durations, file type badges, and neutralizes spoofed or bidi download extensions', () => {
     expect(formatAttachmentDuration(0)).toBe('0:00');
     expect(formatAttachmentDuration(65)).toBe('1:05');
     expect(formatAttachmentDuration(null)).toBeNull();
@@ -142,5 +142,33 @@ describe('MessageAttachment (#9833)', () => {
     expect(attachmentFileTypeBadge('application/vnd.openxmlformats-officedocument.wordprocessingml.document')).toBe('DOCX');
     expect(attachmentFileTypeBadge('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')).toBe('XLSX');
     expect(attachmentFileTypeBadge('application/vnd.openxmlformats-officedocument.presentationml.presentation')).toBe('PPTX');
+    expect(
+      defaultDownloadFilename({
+        id: 'a1',
+        mediaKind: 'file',
+        state: 'stored',
+        contentType: 'application/pdf',
+        fileName: 'bao-gia.html',
+        sizeBytes: 100,
+        width: null,
+        height: null,
+        durationSeconds: null,
+        failureCode: null,
+      }),
+    ).toBe('bao-gia.html.pdf');
+    expect(
+      defaultDownloadFilename({
+        id: 'a2',
+        mediaKind: 'file',
+        state: 'stored',
+        contentType: 'application/pdf',
+        fileName: 'doc_\u202Efdp.exe',
+        sizeBytes: 100,
+        width: null,
+        height: null,
+        durationSeconds: null,
+        failureCode: null,
+      }),
+    ).toBe('doc_ fdp.exe.pdf');
   });
 });

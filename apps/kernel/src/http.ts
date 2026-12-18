@@ -8550,6 +8550,27 @@ export function createHttpApp(deps: HttpDeps) {
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
   };
+  const CONVERSATION_ALLOWED_EXTS: Record<ConversationAttachmentType, readonly string[]> = {
+    'image/jpeg': ['jpg', 'jpeg'],
+    'image/png': ['png'],
+    'image/webp': ['webp'],
+    'image/gif': ['gif'],
+    'audio/ogg': ['ogg', 'oga', 'opus'],
+    'audio/mpeg': ['mp3'],
+    'audio/mp4': ['m4a', 'mp4'],
+    'audio/aac': ['aac'],
+    'audio/wav': ['wav'],
+    'audio/webm': ['webm'],
+    'audio/amr': ['amr'],
+    'video/mp4': ['mp4', 'm4v'],
+    'video/webm': ['webm'],
+    'video/quicktime': ['mov'],
+    'video/3gpp': ['3gp', '3gpp'],
+    'application/pdf': ['pdf'],
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['pptx'],
+  };
   const conversationAttachmentDisposition = (
     mediaKind: ConversationAttachmentKind,
     contentType: ConversationAttachmentType,
@@ -8560,8 +8581,14 @@ export function createHttpApp(deps: HttpDeps) {
     if (!forceDownload && mediaKind === 'image' && !fileName) {
       return `inline; filename="image.${ext}"`;
     }
-    const base = fileName ? sanitizeAttachmentFilename(fileName, contentType) : `${mediaKind}.${ext}`;
-    const safeName = /\.[a-z0-9]{1,10}$/i.test(base) ? base : `${base}.${ext}`;
+    // Strip control, zero-width, and Unicode bidirectional override characters before sanitizing.
+    // oxlint-disable-next-line no-control-regex
+    const stripped = fileName ? fileName.replaceAll(/[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, ' ').trim() : '';
+    const base = stripped !== '' ? sanitizeAttachmentFilename(stripped, contentType) : `${mediaKind}.${ext}`;
+    const extMatch = /\.([a-z0-9]{1,10})$/i.exec(base);
+    const actualExt = extMatch?.[1]?.toLowerCase() ?? '';
+    const allowed = CONVERSATION_ALLOWED_EXTS[contentType];
+    const safeName = actualExt !== '' && allowed.includes(actualExt) ? base : `${base}.${ext}`;
     return formatAttachmentContentDisposition(safeName, forceDownload ? 'attachment' : 'inline');
   };
   const parseAttachmentRange = (header: string, totalSize: number): { start: number; end: number } | null => {
@@ -8609,10 +8636,12 @@ export function createHttpApp(deps: HttpDeps) {
       }
       const ref = { key: file.storageKey, generation: file.generation, sha256: file.sha256 };
       const forceDownload = file.mediaKind === 'file' || c.req.query('download') === '1';
+      // Limit HTTP Range requests to audio/video playback so documents always stream through SHA-256-verified openVerified.
+      const supportsRange = file.mediaKind === 'audio' || file.mediaKind === 'video';
       const baseHeaders: Record<string, string> = {
         'content-type': file.contentType,
         'content-disposition': conversationAttachmentDisposition(file.mediaKind, file.contentType, file.fileName, forceDownload),
-        'accept-ranges': 'bytes',
+        'accept-ranges': supportsRange ? 'bytes' : 'none',
         'content-security-policy': "default-src 'none'; sandbox",
         'x-content-type-options': 'nosniff',
         'cross-origin-resource-policy': 'same-site',
@@ -8621,22 +8650,33 @@ export function createHttpApp(deps: HttpDeps) {
 
       const headLen = Math.min(CONVERSATION_ATTACHMENT_HEAD_BYTES, file.sizeBytes);
       if (c.req.method === 'HEAD') {
-        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD || !store.getRange) {
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
           const bytes = await readVerified(store, ref, file.sizeBytes);
           if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
             throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
           }
-        } else {
+        } else if (store.getRange) {
           const head = await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
-          if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+          if (head.byteLength < headLen || !matchesConversationAttachmentSignature(head, file.contentType)) {
             throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+        } else {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            const bytes = await readVerified(store, ref, file.sizeBytes);
+            if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+          } finally {
+            releaseLarge();
           }
         }
         return new Response(null, { status: 200, headers: { ...baseHeaders, 'content-length': String(file.sizeBytes) } });
       }
 
       const rangeHeader = c.req.header('range');
-      if (rangeHeader) {
+      if (supportsRange && rangeHeader) {
         const parsed = parseAttachmentRange(rangeHeader, file.sizeBytes);
         if (!parsed) {
           return new Response(null, {
@@ -8652,24 +8692,39 @@ export function createHttpApp(deps: HttpDeps) {
         const end = Math.min(parsed.end, start + CONVERSATION_ATTACHMENT_RANGE_WINDOW - 1);
         const sliceLen = end - start + 1;
         let slice: Uint8Array;
-        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD || !store.getRange) {
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
           const bytes = await readVerified(store, ref, file.sizeBytes);
           if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
             throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
           }
           slice = bytes.subarray(start, end + 1);
-        } else {
+        } else if (store.getRange) {
           const releaseLarge = large.tryAcquire(user.userId);
           if (!releaseLarge) throw busy(c);
           try {
             slice = await store.getRange(file.storageKey, start, end, file.generation, sliceLen);
+            if (slice.byteLength !== sliceLen) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
             const head =
               start === 0 && slice.byteLength >= headLen
                 ? slice.subarray(0, headLen)
                 : await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
-            if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+            if (head.byteLength < headLen || !matchesConversationAttachmentSignature(head, file.contentType)) {
               throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
             }
+          } finally {
+            releaseLarge();
+          }
+        } else {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            const bytes = await readVerified(store, ref, file.sizeBytes);
+            if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+            slice = bytes.subarray(start, end + 1);
           } finally {
             releaseLarge();
           }

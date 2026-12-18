@@ -71,7 +71,13 @@ function sniffOoxml(bytes: Uint8Array): typeof OOXML_DOCX | typeof OOXML_XLSX | 
   const minEocd = Math.max(0, bytes.byteLength - 65_557);
   let eocdOffset = -1;
   for (let i = bytes.byteLength - 22; i >= minEocd; i--) {
-    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06 &&
+      i + 22 + view.getUint16(i + 20, true) === bytes.byteLength
+    ) {
       eocdOffset = i;
       break;
     }
@@ -79,7 +85,8 @@ function sniffOoxml(bytes: Uint8Array): typeof OOXML_DOCX | typeof OOXML_XLSX | 
   if (eocdOffset >= 0 && eocdOffset + 22 <= bytes.byteLength) {
     const cdSize = view.getUint32(eocdOffset + 12, true);
     const cdOffset = view.getUint32(eocdOffset + 16, true);
-    const cdEnd = Math.min(bytes.byteLength, cdOffset + cdSize);
+    if (cdOffset + cdSize > eocdOffset) return null;
+    const cdEnd = cdOffset + cdSize;
     let pos = cdOffset;
     let scanned = 0;
     while (pos + 46 <= cdEnd && scanned < MAX_ZIP_ENTRIES_SCAN) {
@@ -156,6 +163,37 @@ function sniffWebm(bytes: Uint8Array, expectedKind?: ConversationAttachmentKind)
   return expectedKind === 'audio' ? 'audio/webm' : 'video/webm';
 }
 
+function looksLikeId3v2(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 10 || !startsWith(bytes, [0x49, 0x44, 0x33])) return false;
+  const major = bytes[3] ?? 0;
+  const rev = bytes[4] ?? 0;
+  const flags = bytes[5] ?? 0;
+  if (major < 2 || major > 4 || rev !== 0 || (flags & 0x0f) !== 0) return false;
+  return (bytes[6] ?? 0x80) < 0x80 && (bytes[7] ?? 0x80) < 0x80 && (bytes[8] ?? 0x80) < 0x80 && (bytes[9] ?? 0x80) < 0x80;
+}
+
+// Strict MPEG audio frame header check (rejects UTF-16LE BOM 0xFF 0xFE 0x3C 0x00 since sampleIdx === 3 is reserved).
+function looksLikeMpegFrame(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 4) return false;
+  const b0 = bytes[0] ?? 0;
+  const b1 = bytes[1] ?? 0;
+  const b2 = bytes[2] ?? 0;
+  if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return false;
+  const version = (b1 >> 3) & 0x03;
+  const layer = (b1 >> 1) & 0x03;
+  const bitrateIdx = (b2 >> 4) & 0x0f;
+  const sampleIdx = (b2 >> 2) & 0x03;
+  return version !== 1 && layer !== 0 && bitrateIdx !== 0 && bitrateIdx !== 0x0f && sampleIdx !== 3;
+}
+
+// Strict ADTS AAC frame header: >= 7 bytes, 12-bit syncword 0xFFF, layer bits 00, valid sampling_frequency_index (< 13).
+function looksLikeAdtsAac(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 7) return false;
+  if (bytes[0] !== 0xff || ((bytes[1] ?? 0) & 0xf6) !== 0xf0) return false;
+  const sampleFreqIdx = ((bytes[2] ?? 0xff) >> 2) & 0x0f;
+  return sampleFreqIdx < 13;
+}
+
 // Detects any supported conversation attachment type strictly from its bytes (never trusting headers or extensions).
 // Never accepts HTML, SVG, XML, scripts, executables, or plain ZIP archives.
 export function sniffConversationAttachment(bytes: Uint8Array, expectedKind?: ConversationAttachmentKind): ConversationAttachmentType | null {
@@ -171,11 +209,9 @@ export function sniffConversationAttachment(bytes: Uint8Array, expectedKind?: Co
   if (iso) return iso;
   const webm = sniffWebm(bytes, expectedKind);
   if (webm) return webm;
-  if (startsWith(bytes, [0x49, 0x44, 0x33])) return 'audio/mpeg';
-  // ADTS AAC frame header: 12-bit syncword 0xFFF, layer bits == 00.
-  if (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0) return 'audio/aac';
-  // Raw MPEG audio frame sync: 11-bit syncword, non-zero layer bits, valid bitrate index (< 0xF).
-  if (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0 && ((bytes[1] ?? 0) & 0x06) !== 0x00 && ((bytes[2] ?? 0) & 0xf0) !== 0xf0) return 'audio/mpeg';
+  if (looksLikeId3v2(bytes)) return 'audio/mpeg';
+  if (looksLikeAdtsAac(bytes)) return 'audio/aac';
+  if (looksLikeMpegFrame(bytes)) return 'audio/mpeg';
   return null;
 }
 
@@ -196,12 +232,9 @@ export function matchesConversationAttachmentSignature(head: Uint8Array, content
     return startsWith(head, [0x23, 0x21, 0x41, 0x4d, 0x52, 0x0a]) || startsWith(head, [0x23, 0x21, 0x41, 0x4d, 0x52, 0x2d, 0x57, 0x42, 0x0a]);
   }
   if (contentType === 'audio/mpeg') {
-    return (
-      startsWith(head, [0x49, 0x44, 0x33]) ||
-      (head[0] === 0xff && ((head[1] ?? 0) & 0xe0) === 0xe0 && ((head[1] ?? 0) & 0x06) !== 0x00 && ((head[2] ?? 0) & 0xf0) !== 0xf0)
-    );
+    return looksLikeId3v2(head) || looksLikeMpegFrame(head);
   }
-  if (contentType === 'audio/aac') return head[0] === 0xff && ((head[1] ?? 0) & 0xf6) === 0xf0;
+  if (contentType === 'audio/aac') return looksLikeAdtsAac(head);
   if (contentType === 'audio/mp4') return sniffIsoBmff(head, 'audio') === 'audio/mp4';
   if (contentType === 'video/mp4') return sniffIsoBmff(head, 'video') === 'video/mp4';
   if (contentType === 'video/quicktime') return sniffIsoBmff(head, 'video') === 'video/quicktime';

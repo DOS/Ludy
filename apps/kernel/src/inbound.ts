@@ -382,7 +382,7 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   // oxlint-disable-next-line no-control-regex
   const name = (email.fromName ?? '').replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, 200);
   const mailAttachments = files.images.map((item) => ({
-    kind: item.mediaKind,
+    mediaKind: item.mediaKind,
     ...(item.fileName ? { fileName: item.fileName } : {}),
   }));
   return {

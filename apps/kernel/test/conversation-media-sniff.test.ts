@@ -89,13 +89,18 @@ describe('sniffConversationAttachment & matchesConversationAttachmentSignature (
     expect(sniffConversationAttachment(WEBM, 'audio')).toBe('audio/webm');
   });
 
-  it('refuses HTML, SVG, XML, scripts, plain ZIP archives, and ambiguous OOXML', () => {
+  it('refuses HTML, SVG, XML, UTF-16LE BOM HTML/SVG, fake ID3 text, truncated ADTS, plain ZIP archives, and ambiguous OOXML', () => {
     expect(sniffConversationAttachment(Buffer.from('<html><script>alert(1)</script></html>'))).toBeNull();
     expect(sniffConversationAttachment(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'))).toBeNull();
     expect(sniffConversationAttachment(Buffer.from('<?xml version="1.0"?><doc/>'))).toBeNull();
+    expect(sniffConversationAttachment(Buffer.from([0xff, 0xfe, 0x3c, 0x00, 0x68, 0x00, 0x74, 0x00, 0x6d, 0x00]))).toBeNull();
+    expect(sniffConversationAttachment(Buffer.from('ID3<html><script>alert(1)</script></html>'))).toBeNull();
+    expect(sniffConversationAttachment(Buffer.from([0xff, 0xf1, 0x50, 0x80]))).toBeNull();
     expect(sniffConversationAttachment(PLAIN_ZIP)).toBeNull();
     expect(sniffConversationAttachment(AMBIGUOUS_OOXML)).toBeNull();
     expect(sniffConversationAttachment(Buffer.from('ab'))).toBeNull();
+    expect(matchesConversationAttachmentSignature(Buffer.from([0xff, 0xfe, 0x3c, 0x00]), 'audio/mpeg')).toBe(false);
+    expect(matchesConversationAttachmentSignature(Buffer.from('ID3<html>bad</html>'), 'audio/mpeg')).toBe(false);
   });
 
   it('verifies head signatures for streamed/Range serving and rejects spoofed HTML', () => {
@@ -143,13 +148,13 @@ describe('fetchConversationAttachmentUrl (#9833)', () => {
   });
 
   it('accepts valid PDF bytes, marks HTML as UNSUPPORTED_TYPE with keepRefusal, and marks oversize audio as TOO_LARGE with keepRefusal', async () => {
-    const ok = await fetchConversationAttachmentUrl(`${baseUrl}/ok.pdf`, { hosts: ['127.0.0.1'], egress, expectedKind: 'file' });
+    const ok = await fetchConversationAttachmentUrl(`${baseUrl}/ok.pdf`, { hosts: ['127.0.0.1'], egress, mediaKind: 'file' });
     expect(ok).toMatchObject({ kind: 'attachment', mediaKind: 'file', contentType: 'application/pdf' });
 
-    const bad = await fetchConversationAttachmentUrl(`${baseUrl}/html.pdf`, { hosts: ['127.0.0.1'], egress, expectedKind: 'file' });
+    const bad = await fetchConversationAttachmentUrl(`${baseUrl}/html.pdf`, { hosts: ['127.0.0.1'], egress, mediaKind: 'file' });
     expect(bad).toEqual({ kind: 'failed', retry: false, code: 'UNSUPPORTED_TYPE', keepRefusal: true });
 
-    const big = await fetchConversationAttachmentUrl(`${baseUrl}/big.ogg`, { hosts: ['127.0.0.1'], egress, expectedKind: 'audio' });
+    const big = await fetchConversationAttachmentUrl(`${baseUrl}/big.ogg`, { hosts: ['127.0.0.1'], egress, mediaKind: 'audio' });
     expect(big).toEqual({ kind: 'failed', retry: false, code: 'TOO_LARGE', keepRefusal: true });
   });
 });

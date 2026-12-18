@@ -2037,7 +2037,7 @@ async function reserveMailImages(
   messageId: string,
   connectionId: string,
   count: number,
-  meta?: ReadonlyArray<{ kind: ConversationAttachmentKind; fileName?: string | undefined; durationSeconds?: number | undefined }>,
+  meta?: ConversationEvent['mailAttachments'],
 ): Promise<MailImageSlot[]> {
   const rows = await ctx.trx
     .insertInto('ludy_kernel.conversation_attachment')
@@ -2049,7 +2049,7 @@ async function reserveMailImages(
         message_id: messageId,
         channel_connection_id: connectionId,
         kind: 'email' as const,
-        media_kind: meta?.[i]?.kind ?? 'image',
+        media_kind: meta?.[i]?.mediaKind ?? 'image',
         file_name: meta?.[i]?.fileName ?? null,
         duration_seconds: meta?.[i]?.durationSeconds ?? null,
         storage_key: conversationKey(ctx.orgId, newConversationBlobId()),
@@ -3490,30 +3490,48 @@ export const conversationGet = defineQuery({
         partyOrIdentityErased = erasedCheck[0]?.erased === true;
       }
       if (!partyOrIdentityErased) {
-        const found = await ctx.trx
-          .selectFrom('ludy_kernel.conversation_attachment')
-          .select(['id', 'message_id', 'media_kind', 'state', 'content_type', 'file_name', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code'])
-          .where('org_id', '=', ctx.orgId)
-          .where('state', 'in', ['stored', 'failed'])
-          .where('message_id', 'in', messages.map((m) => m.id))
-          .orderBy('created_at')
-          .orderBy('id')
-          .execute();
-        for (const a of found) {
-          const list = images.get(a.message_id) ?? [];
-          list.push({
-            id: a.id,
-            mediaKind: a.media_kind as ConversationAttachmentKind,
-            state: a.state as 'stored' | 'failed',
-            contentType: (a.content_type as ConversationAttachmentType | null) ?? null,
-            fileName: a.file_name,
-            sizeBytes: a.size_bytes,
-            width: a.width,
-            height: a.height,
-            durationSeconds: a.duration_seconds,
-            failureCode: a.failure_code,
-          });
-          images.set(a.message_id, list);
+        // Also exclude attachments authored by a commenter whose identity or linked party is erased (comment_thread).
+        const erasedAuthorIdentities = new Set<string>();
+        const authorIds = [...new Set(messages.map((m) => m.author_identity_id).filter((id): id is string => id !== null))];
+        if (authorIds.length > 0) {
+          const { rows: erasedAuthors } = await sql<{ id: string }>`
+            SELECT i.id
+              FROM ludy_kernel.conversation_identity i
+              LEFT JOIN ludy_kernel.party p ON p.org_id = i.org_id AND p.id = i.party_id
+             WHERE i.org_id = ${ctx.orgId}::uuid
+               AND i.id = ANY(${authorIds}::uuid[])
+               AND (i.erased_at IS NOT NULL OR p.erased_at IS NOT NULL)`.execute(ctx.trx);
+          for (const ea of erasedAuthors) erasedAuthorIdentities.add(ea.id);
+        }
+        const visibleMessageIds = messages
+          .filter((m) => m.author_identity_id === null || !erasedAuthorIdentities.has(m.author_identity_id))
+          .map((m) => m.id);
+        if (visibleMessageIds.length > 0) {
+          const found = await ctx.trx
+            .selectFrom('ludy_kernel.conversation_attachment')
+            .select(['id', 'message_id', 'media_kind', 'state', 'content_type', 'file_name', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code'])
+            .where('org_id', '=', ctx.orgId)
+            .where('state', 'in', ['stored', 'failed'])
+            .where('message_id', 'in', visibleMessageIds)
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute();
+          for (const a of found) {
+            const list = images.get(a.message_id) ?? [];
+            list.push({
+              id: a.id,
+              mediaKind: a.media_kind as ConversationAttachmentKind,
+              state: a.state as 'stored' | 'failed',
+              contentType: (a.content_type as ConversationAttachmentType | null) ?? null,
+              fileName: a.file_name,
+              sizeBytes: a.size_bytes,
+              width: a.width,
+              height: a.height,
+              durationSeconds: a.duration_seconds,
+              failureCode: a.failure_code,
+            });
+            images.set(a.message_id, list);
+          }
         }
       }
     }

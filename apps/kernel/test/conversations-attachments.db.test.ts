@@ -294,9 +294,9 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       const o = await org();
       const cases: Array<[string, { status?: number; type?: string; body: Buffer | string }, readonly string[], string]> = [
         ['other-host', { type: 'image/png', body: png() }, ['example.invalid'], 'dropped'],
-        ['html', { type: 'image/png', body: '<html><script>alert(1)</script></html>' }, ['127.0.0.1'], 'dropped'],
-        ['svg', { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' }, ['127.0.0.1'], 'dropped'],
-        ['big', { type: 'image/png', body: png(5 * 1024 * 1024) }, ['127.0.0.1'], 'dropped'],
+        ['html', { type: 'image/png', body: '<html><script>alert(1)</script></html>' }, ['127.0.0.1'], 'failed'],
+        ['svg', { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' }, ['127.0.0.1'], 'failed'],
+        ['big', { type: 'image/png', body: png(5 * 1024 * 1024) }, ['127.0.0.1'], 'failed'],
         ['gone', { status: 404, body: '' }, ['127.0.0.1'], 'dropped'],
       ];
       for (const [name, answer, hosts, expected] of cases) {
@@ -817,7 +817,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
           { runtime: worker, store, egress: item.useSsrf ? ssrfEgress : metaEgress },
           { orgId: fb.orgId, connectionId: fb.connectionId, action: 'attachment', attachmentId: row!.id },
         );
-        expect(outcome, item.id).toBe('dropped');
+        expect(outcome, item.id).toBe(item.id === '900800700600500_806' ? 'failed' : 'dropped');
       }
 
       // Blocked hosts, SSRF loopback, and disallowed redirect targets must never be fetched.
@@ -1067,15 +1067,30 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
         { id: pending[2]!.id, mediaKind: 'video', state: 'stored', contentType: 'video/mp4', fileName: 'quay-hang.mp4', sizeBytes: MP4_BYTES.byteLength, width: null, height: null, durationSeconds: 9, failureCode: null },
       ]);
 
-      // PDF is always served as Content-Disposition: attachment (never inline), with nosniff + sandbox CSP.
+      // PDF is always served as Content-Disposition: attachment (never inline), with nosniff + sandbox CSP and no Range bypass.
       const pdfRes = await bytesRoute(o, o.owner, pending[1]!.id);
       expect(pdfRes.status).toBe(200);
       expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
       expect(pdfRes.headers.get('content-disposition')).toMatch(/^attachment;/);
       expect(pdfRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(pdfRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
-      expect(pdfRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(pdfRes.headers.get('accept-ranges')).toBe('none');
       expect(pdfRes.bytes.equals(PDF_BYTES)).toBe(true);
+
+      // Spoofed filename extension (.html on PDF bytes) is neutralized to .pdf in Content-Disposition.
+      answers.set('/spoof.pdf', { type: 'application/pdf', body: PDF_BYTES });
+      await ingest(o, [
+        imageEvent('spoof-ext', [], {
+          text: '[Khách gửi tệp]',
+          attachments: [{ kind: 'file', url: 'https://cdn.zdn.vn/spoof.pdf', fileName: 'bao-gia.html' }],
+        }),
+      ]);
+      const [spoofRow] = (await attachments(o)).filter((a) => a.state === 'pending').slice(-1);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/spoof.pdf'), o.orgId, spoofRow!.id]);
+      expect(await fetchOne(o, spoofRow!.id)).toBe('stored');
+      const spoofRes = await bytesRoute(o, o.owner, spoofRow!.id);
+      expect(spoofRes.status).toBe(200);
+      expect(spoofRes.headers.get('content-disposition')).toContain('bao-gia.html.pdf');
 
       // Audio supports HEAD, valid Range (206), and unsatisfiable Range (416), plus ?download=1 forcing attachment.
       const headRes = await bytesRoute(o, o.owner, pending[0]!.id, { method: 'HEAD' });
@@ -1117,14 +1132,14 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       const conversationId = await threadOf(o, 'pdpl-thread');
       await rows('UPDATE ludy_kernel.conversation SET party_id = $1 WHERE org_id = $2 AND id = $3', [partyId, o.orgId, conversationId]);
 
-      const found = await rt.execute<{ matches: Array<{ column: string; id: string; row: Record<string, unknown> }> }>(
+      const found = await rt.execute<{ matches: Array<{ column: string; rowId: string; row: Record<string, unknown> }> }>(
         'kernel.personal_data.find',
         { value: '0912345678' },
         { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
       );
       const attMatches = found.matches.filter((m) => m.column.startsWith('ludy_kernel.conversation_attachment.'));
       expect(attMatches).toHaveLength(1);
-      expect(attMatches[0]?.id).toBe(att!.id);
+      expect(attMatches[0]?.rowId).toBe(att!.id);
       expect(JSON.stringify(attMatches[0]?.row)).not.toContain('storage_key');
       expect(JSON.stringify(attMatches[0]?.row)).not.toContain('source_url');
 
@@ -1144,6 +1159,64 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(await attachments(o)).toEqual([]);
       const doomedKeys = (await doomed()).map((d) => d.storage_key);
       expect(doomedKeys).toContain(att!.storage_key);
+    });
+
+    it('hides an erased commenter attachment in conversationGet on a multi-author comment thread', async () => {
+      const fb = await org('facebook_page');
+      const nowSec = Math.floor(Date.now() / 1000) - 30;
+      answers.set('/commenter-b.png', { type: 'image/png', body: png() });
+      const [first] = parseFacebookNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'page',
+            entry: [
+              {
+                id: PAGE_ID,
+                time: nowSec,
+                changes: [
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'add',
+                      comment_id: '900800700600500_981',
+                      post_id: POST_ID,
+                      parent_id: POST_ID,
+                      created_time: nowSec,
+                      message: 'Hỏi giá',
+                      from: { id: 'author-a', name: 'Khách A' },
+                    },
+                  },
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'add',
+                      comment_id: '900800700600500_982',
+                      post_id: POST_ID,
+                      parent_id: '900800700600500_981',
+                      created_time: nowSec + 5,
+                      photo: 'https://scontent.xx.fbcdn.net/v/commenter-b.png',
+                      from: { id: 'author-b', name: 'Khách B' },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(fb, first?.events ?? []);
+      const [attB] = await attachments(fb);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/commenter-b.png'), fb.orgId, attB!.id]);
+      expect(await fetchOne(fb, attB!.id)).toBe('stored');
+
+      // Erase commenter B's identity (while thread owner A stays active): conversationGet must hide B's attachment.
+      await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND external_user_id = 'author-b'", [fb.orgId]);
+      const conversationId = await threadOf(fb, '900800700600500_981');
+      const shown = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId }, { actor: asUser(fb.owner), orgId: fb.orgId });
+      expect(shown.messages.flatMap((m) => m.attachments)).toEqual([]);
+      expect((await bytesRoute(fb, fb.owner, attB!.id)).status).toBe(404);
     });
   });
 });

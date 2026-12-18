@@ -226,11 +226,14 @@ const MESSAGING_ATTACHMENT_KINDS = new Set(['image', 'audio', 'video', 'file']);
 
 function fileNameFromMetaAttachment(payload: { url?: unknown; name?: unknown } | null | undefined, kind: 'image' | 'audio' | 'video' | 'file'): string | undefined {
   if (kind === 'image') return undefined;
-  const rawName = typeof payload?.name === 'string' ? clean(payload.name).replaceAll(/[\r\n\t/\\]/g, ' ').trim().slice(0, FILE_NAME_MAX) : '';
+  // Strip control, zero-width, and Unicode bidirectional override characters alongside path separators.
+  // oxlint-disable-next-line no-control-regex
+  const stripUnsafe = (s: string) => clean(s).replaceAll(/[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff/\\]+/g, ' ').trim();
+  const rawName = typeof payload?.name === 'string' ? stripUnsafe(payload.name).slice(0, FILE_NAME_MAX) : '';
   if (rawName !== '') return rawName;
   if (kind === 'file' && typeof payload?.url === 'string') {
     try {
-      const segment = decodeURIComponent(new URL(payload.url).pathname.split('/').pop() ?? '').replaceAll(/[\r\n\t/\\]/g, ' ').trim();
+      const segment = stripUnsafe(decodeURIComponent(new URL(payload.url).pathname.split('/').pop() ?? ''));
       if (segment !== '' && segment.includes('.')) return segment.slice(0, FILE_NAME_MAX);
     } catch {
       return undefined;

@@ -127,8 +127,8 @@ describe('conversationEventOf with attachments', () => {
     expect(made.event.mailImages).toBe(2);
     expect(made.event.mailImageBytes).toBe(PNG.byteLength + PDF.byteLength);
     expect(made.event.mailAttachments).toEqual([
-      { kind: 'image', fileName: 'a.png' },
-      { kind: 'file', fileName: 'b.pdf' },
+      { mediaKind: 'image', fileName: 'a.png' },
+      { mediaKind: 'file', fileName: 'b.pdf' },
     ]);
     expect(made.images).toHaveLength(2);
     expect(made.event.text).toBe('Xin chào\n\nTệp đính kèm (chỉ hiện tên, không lưu nội dung):\n- bad.svg (không phải ảnh hợp lệ, 1 KB)');

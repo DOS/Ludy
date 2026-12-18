@@ -49,31 +49,43 @@ export function attachmentFileTypeBadge(contentType: string | null | undefined):
   }
 }
 
-function defaultDownloadFilename(attachment: ConversationAttachmentView): string {
-  if (attachment.fileName && attachment.fileName.trim() !== '') return attachment.fileName.trim();
-  const extByType: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'audio/ogg': 'ogg',
-    'audio/mpeg': 'mp3',
-    'audio/mp4': 'm4a',
-    'audio/aac': 'aac',
-    'audio/wav': 'wav',
-    'audio/webm': 'webm',
-    'audio/amr': 'amr',
-    'video/mp4': 'mp4',
-    'video/webm': 'webm',
-    'video/quicktime': 'mov',
-    'video/3gpp': '3gp',
-    'application/pdf': 'pdf',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
-  };
-  const ext = (attachment.contentType && extByType[attachment.contentType]) || 'bin';
-  return `${attachment.mediaKind}.${ext}`;
+const ALLOWED_EXT_BY_TYPE: Record<string, readonly string[]> = {
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/png': ['png'],
+  'image/webp': ['webp'],
+  'image/gif': ['gif'],
+  'audio/ogg': ['ogg', 'oga', 'opus'],
+  'audio/mpeg': ['mp3'],
+  'audio/mp4': ['m4a', 'mp4'],
+  'audio/aac': ['aac'],
+  'audio/wav': ['wav'],
+  'audio/webm': ['webm'],
+  'audio/amr': ['amr'],
+  'video/mp4': ['mp4', 'm4v'],
+  'video/webm': ['webm'],
+  'video/quicktime': ['mov'],
+  'video/3gpp': ['3gp', '3gpp'],
+  'application/pdf': ['pdf'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['docx'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['pptx'],
+};
+
+export function defaultDownloadFilename(attachment: ConversationAttachmentView): string {
+  const allowed = (attachment.contentType && ALLOWED_EXT_BY_TYPE[attachment.contentType]) || null;
+  const canonicalExt = allowed?.[0] ?? 'bin';
+  // Strip control, zero-width, Unicode bidi overrides, and path separators from untrusted customer filenames.
+  const cleaned = (attachment.fileName ?? '')
+    // oxlint-disable-next-line no-control-regex
+    .replaceAll(/[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff/\\]+/g, ' ')
+    .replaceAll(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '');
+  if (cleaned === '') return `${attachment.mediaKind}.${canonicalExt}`;
+  const extMatch = /\.([a-z0-9]{1,10})$/i.exec(cleaned);
+  const actualExt = extMatch?.[1]?.toLowerCase() ?? '';
+  if (allowed && actualExt !== '' && allowed.includes(actualExt)) return cleaned;
+  return `${cleaned}.${canonicalExt}`;
 }
 
 function useAttachmentObjectUrl(attachmentId: string, mediaKind: ConversationAttachmentView['mediaKind'], enabled: boolean) {

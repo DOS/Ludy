@@ -1991,4 +1991,41 @@ describe('Meta Click-to-Message referral ad_id parsing (#6825)', () => {
       message: { text: 'Tin nhắn ngoài giờ' },
     });
   });
+
+  it('strips percent-encoded NUL and bidi overrides from Meta file attachment URL basenames (#9833)', () => {
+    const notices = parseFacebookNotices(
+      new TextEncoder().encode(
+        JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              id: PAGE_ID,
+              time: 1_760_000_000,
+              messaging: [
+                {
+                  sender: { id: 'psid-nul' },
+                  recipient: { id: PAGE_ID },
+                  timestamp: 1_760_000_000_000,
+                  message: {
+                    mid: 'm_nul_file',
+                    attachments: [
+                      {
+                        type: 'file',
+                        payload: { url: 'https://cdn.fbsbx.com/v/bao-gia%00%E2%80%AE.pdf' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    const att = notices[0]?.events[0]?.attachments?.[0];
+    expect(att?.kind).toBe('file');
+    expect(att?.fileName).toBe('bao-gia .pdf');
+    expect(att?.fileName).not.toContain('\u0000');
+    expect(att?.fileName).not.toContain('\u202e');
+  });
 });
