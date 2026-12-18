@@ -343,10 +343,10 @@ describe('Wave 29A Slice 3: MyWorkVyPlannerPanel weekly focus planner (#9784)', 
     });
     qc.setQueryData(orpc.ai.meter.queryOptions({ input: { module: 'notes' } }).queryKey, {
       aiOn: false,
-      state: 'off',
+      state: 'none' as const,
       percent: 0,
       scope: null,
-      resetAt: null,
+      resetAt: '2026-12-01',
     });
   });
 
@@ -667,14 +667,19 @@ describe('Wave 29A Slice 3: MyWorkVyPlannerPanel weekly focus planner (#9784)', 
     renderProbe();
 
     let resolvePlan!: (res: WeeklyFocusPlanResult) => void;
-    apiMocks.notesWeeklyFocusPlan.mockImplementationOnce(
-      () =>
-        new Promise<WeeklyFocusPlanResult>((resolve) => {
-          resolvePlan = resolve;
-        }),
-    );
+    let markPlanStarted!: () => void;
+    const planStarted = new Promise<void>((resolve) => {
+      markPlanStarted = resolve;
+    });
+    apiMocks.notesWeeklyFocusPlan.mockImplementationOnce(() => {
+      markPlanStarted();
+      return new Promise<WeeklyFocusPlanResult>((resolve) => {
+        resolvePlan = resolve;
+      });
+    });
 
     (requireByTestId(capturedTree, 'my-work-weekly-rerun-btn').props.onClick as () => void)();
+    await planStarted;
     // Simulate cache clear / org switch while request is in flight.
     bumpCacheEpoch(queryClientState.current);
     apiMocks.currentOrg = 'other-org';
