@@ -71,6 +71,7 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 
 vi.mock('@ludy/ui/components/dialog', () => ({
   Dialog: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div data-testid="dialog">{children}</div> : null),
+  DialogClose: ({ children }: { children: ReactNode }) => <>{children}</>,
   DialogContent: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
   DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
