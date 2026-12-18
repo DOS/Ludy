@@ -671,11 +671,11 @@ export const projectMilestoneUpdateBilling = defineCommand({
 
     switch (input.billingStatus) {
       case 'none': {
-        if (hasLinkedOrCollectedBilling(current)) {
+        if (isBillingProgressLocked(current)) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể đặt lại trạng thái thanh toán khi cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
+            'Không thể đặt lại trạng thái thanh toán khi cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã lập hóa đơn / thu tiền',
           );
         }
         nextAcceptedAt = null;
@@ -687,11 +687,11 @@ export const projectMilestoneUpdateBilling = defineCommand({
         break;
       }
       case 'ready_for_acceptance': {
-        if (hasLinkedOrCollectedBilling(current)) {
+        if (isBillingProgressLocked(current)) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể quay lại bước chờ nghiệm thu khi cột mốc đã gắn chứng từ eSign, hóa đơn hoặc đã ghi nhận thu tiền',
+            'Không thể quay lại bước chờ nghiệm thu khi cột mốc đã gắn chứng từ eSign, hóa đơn hoặc đã lập hóa đơn / thu tiền',
           );
         }
         nextAcceptedAt = null;
@@ -703,11 +703,11 @@ export const projectMilestoneUpdateBilling = defineCommand({
         break;
       }
       case 'accepted': {
-        if (current.finance_draft_id !== null || (currentCollectedDec !== null && currentCollectedDec.greaterThan(0))) {
+        if (isBillingProgressLocked(current)) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể lùi về trạng thái đã nghiệm thu khi cột mốc đã gắn bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
+            'Không thể lùi về trạng thái đã nghiệm thu khi cột mốc đã gắn bản nháp hóa đơn hoặc đã lập hóa đơn / thu tiền',
           );
         }
         nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
@@ -884,19 +884,46 @@ export const projectMilestoneDelete = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_projects.project_milestone')
-      .select(['id', 'finance_draft_id', 'acceptance_envelope_id', 'collected_amount'])
+      .select([
+        'id',
+        'finance_draft_id',
+        'acceptance_envelope_id',
+        'billed_amount',
+        'collected_amount',
+        'billing_status',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.milestoneId)
       .forUpdate()
       .executeTakeFirst();
 
-    if (existing && hasLinkedOrCollectedBilling(existing)) {
+    if (existing && isBillingProgressLocked(existing)) {
       throw new DomainError(
         'MILESTONE_BILLING_DELETE_BLOCKED',
         409,
-        'Không thể xóa cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
+        'Không thể xóa cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã lập hóa đơn / thu tiền',
       );
+    }
+
+    if (existing) {
+      const activeInvoiceProposal = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('milestone_id', '=', existing.id)
+        .where('action_type', '=', 'create_milestone_invoice_draft')
+        .where('status', 'in', ['pending', 'approved'])
+        .limit(1)
+        .executeTakeFirst();
+      if (activeInvoiceProposal) {
+        throw new DomainError(
+          'MILESTONE_BILLING_DELETE_BLOCKED',
+          409,
+          'Không thể xóa cột mốc đang có đề xuất tạo hóa đơn nháp chờ duyệt hoặc đã duyệt',
+        );
+      }
     }
 
     await ctx.trx

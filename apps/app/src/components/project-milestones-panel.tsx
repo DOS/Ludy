@@ -260,15 +260,12 @@ export function MilestoneBillingUpdateDialog({
       invoiceRef: showMoneyInputs ? (trimmedInvoice === '' ? null : trimmedInvoice) : null,
       ...(showMoneyInputs
         ? {
-            billedAmount: trimmedBilled === '' ? null : trimmedBilled,
-            collectedAmount:
-              trimmedCollected === ''
-                ? billingStatus === 'collected'
-                  ? (trimmedBilled || milestone.billableAmount || null)
-                  : billingStatus === 'invoiced'
-                    ? '0'
-                    : null
-                : trimmedCollected,
+            ...(trimmedBilled !== '' ? { billedAmount: trimmedBilled } : {}),
+            ...(trimmedCollected !== ''
+              ? { collectedAmount: trimmedCollected }
+              : billingStatus === 'invoiced'
+                ? { collectedAmount: '0' }
+                : {}),
           }
         : {}),
       billingDueOn: billingDueOn.trim() || null,

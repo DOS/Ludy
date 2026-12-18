@@ -276,6 +276,23 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
     expect(invoiced.milestone.billedAmount).toBe('25000000.0000');
     expect(invoiced.milestone.collectedAmount).toBe('0.0000');
 
+    // Invoiced (uncollected) milestone cannot be moved backwards to pre-invoice states or deleted
+    for (const downgrade of ['none', 'ready_for_acceptance', 'accepted'] as const) {
+      await expect(
+        exec(org.orgId, owner.userId, 'projects.milestone.update_billing', {
+          projectId,
+          milestoneId: createdVnd.milestone.id,
+          billingStatus: downgrade,
+        }),
+      ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+    }
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.delete', {
+        projectId,
+        milestoneId: createdVnd.milestone.id,
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_DELETE_BLOCKED', status: 409 });
+
     // Collected > Billed rejected (422)
     await expect(
       exec(org.orgId, owner.userId, 'projects.milestone.update_billing', {
@@ -401,14 +418,25 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
       ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
     }
 
-    // Create milestone invoice draft proposal: hidden from non-managers in proposal list
-    await exec(org.orgId, owner.userId, 'projects.automation.proposal.create', {
-      projectId,
-      milestoneId: createdVnd.milestone.id,
-      actionType: 'create_milestone_invoice_draft',
-      title: 'Draft invoice for Phase 1',
-      payload: { amount: '25000000' },
-    });
+    // Create milestone invoice draft proposal: hidden from non-managers in proposal list and reject blocked
+    const createdProp = await exec<{ proposal: { id: string } }>(
+      org.orgId,
+      owner.userId,
+      'projects.automation.proposal.create',
+      {
+        projectId,
+        milestoneId: createdVnd.milestone.id,
+        actionType: 'create_milestone_invoice_draft',
+        title: 'Draft invoice for Phase 1',
+        payload: { amount: '25000000' },
+      },
+    );
+    await expect(
+      exec(org.orgId, member.userId, 'projects.automation.proposal.reject', {
+        projectId,
+        proposalId: createdProp.proposal.id,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     const memberProposals = await query<{ proposals: Array<{ actionType: string }> }>(
       org.orgId,
       member.userId,
@@ -423,6 +451,21 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
       { projectId },
     );
     expect(ownerProposals.proposals.some((p) => p.actionType === 'create_milestone_invoice_draft')).toBe(true);
+
+    // Deleting a milestone with a pending create_milestone_invoice_draft proposal is blocked
+    await exec(org.orgId, owner.userId, 'projects.automation.proposal.create', {
+      projectId,
+      milestoneId: createdUsd.milestone.id,
+      actionType: 'create_milestone_invoice_draft',
+      title: 'Draft invoice for Phase 2',
+      payload: { amount: '1500.5' },
+    });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.delete', {
+        projectId,
+        milestoneId: createdUsd.milestone.id,
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_DELETE_BLOCKED', status: 409 });
   });
 
   it('blocks deletion when collected or linked to acceptance/finance draft, enforces proposal unique index, and isolates private/cross-org access', async () => {

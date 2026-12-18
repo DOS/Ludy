@@ -2356,7 +2356,7 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
@@ -2389,6 +2389,9 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
       .executeTakeFirst()) as ProposalRow | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
@@ -2506,6 +2509,9 @@ export const projectAutomationProposalApprove = defineCommand({
       .executeTakeFirst()) as ProposalRow | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
@@ -2767,14 +2773,17 @@ export const projectAutomationProposalReject = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_proposal')
-      .select(['id', 'project_id', 'status'])
+      .select(['id', 'project_id', 'action_type', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.proposalId)
       .forUpdate()
-      .executeTakeFirst()) as { id: string; project_id: string; status: string } | undefined;
+      .executeTakeFirst()) as { id: string; project_id: string; action_type: string; status: string } | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
