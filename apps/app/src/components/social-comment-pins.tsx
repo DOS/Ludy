@@ -184,7 +184,7 @@ function Marker({
       data-testid={pin ? (isClient ? 'client-pin-marker' : 'pin-marker') : 'pin-draft'}
       data-pin-source={pin ? (pin.source ?? 'internal') : undefined}
       className={cn(
-        "absolute flex min-w-6 size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background px-1 text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:after:absolute max-md:after:-inset-2.5 max-md:after:content-['']",
+        "absolute flex h-6 min-w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background px-1 text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:after:absolute max-md:after:-inset-2.5 max-md:after:content-['']",
         pin ? (isClient ? 'bg-warning text-foreground border-primary' : 'bg-primary text-primary-foreground') : 'bg-warning text-foreground',
         className,
       )}

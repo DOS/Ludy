@@ -201,10 +201,10 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'REVIEW_PIN_INVALID' USING ERRCODE = '22023';
   END IF;
-  -- Only a file currently shown by at least one active (non-cancelled, non-removed) channel of this post.
+  -- Matches review_plan_page / review_link_media visibility: any non-cancelled channel of this post.
   IF NOT EXISTS (
     SELECT 1 FROM ludy_social.post_variant v
-    WHERE v.org_id = p_org AND v.post_id = p_post AND v.status NOT IN ('cancelled', 'removed')
+    WHERE v.org_id = p_org AND v.post_id = p_post AND v.status <> 'cancelled'
       AND (
         (pg_catalog.jsonb_typeof(v.media) = 'array' AND v.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', p_file::text)))
         OR (pg_catalog.jsonb_typeof(v.media) IS DISTINCT FROM 'array' AND EXISTS (
