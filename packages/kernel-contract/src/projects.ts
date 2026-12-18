@@ -23,7 +23,7 @@ import {
 } from './projects-meta-fields.ts';
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
-import { zProjectGoalAlignmentBadge, zProjectGoalStatus } from './projects-goals.ts';
+import { zProjectGoalAlignmentBadge, zProjectGoalHrAlignment, zProjectGoalStatus } from './projects-goals.ts';
 import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -521,6 +521,9 @@ export const zProjectCreate = z.strictObject({
   startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
+  // Wave 27 Slice 1 (#9636): direct Company OKR (HR OKR) link, validated through hr.okr.alignment_options.
+  hrOkrObjectiveId: zId.nullable().optional(),
+  hrOkrKeyResultId: zId.nullable().optional(),
 });
 export type ProjectCreateInput = z.infer<typeof zProjectCreate>;
 
@@ -544,6 +547,8 @@ export const zProjectUpdate = z.strictObject({
   startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
+  hrOkrObjectiveId: zId.nullable().optional(),
+  hrOkrKeyResultId: zId.nullable().optional(),
 });
 export type ProjectUpdateInput = z.infer<typeof zProjectUpdate>;
 
@@ -640,6 +645,9 @@ export const zProjectSummary = z.object({
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
+  hrOkrObjectiveId: zId.nullable().optional(),
+  hrOkrKeyResultId: zId.nullable().optional(),
+  hrAlignment: zProjectGoalHrAlignment.nullable().optional(),
   memberCount: z.number().int().nonnegative(),
   openTaskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
@@ -675,6 +683,9 @@ export const zProjectDetail = z.object({
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
+  hrOkrObjectiveId: zId.nullable().optional(),
+  hrOkrKeyResultId: zId.nullable().optional(),
+  hrAlignment: zProjectGoalHrAlignment.nullable().optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
   marginSummary: zProjectMarginSummary.optional(),
   canManage: z.boolean(),
@@ -802,6 +813,8 @@ export const zProjectListInput = z.strictObject({
   status: z.array(zProjectStatus).max(4).optional(),
   search: z.string().trim().min(1).max(120).optional(),
   goalId: zId.optional(),
+  // Wave 27 Slice 1 (#9636): only projects directly linked to this Company OKR objective.
+  hrOkrObjectiveId: zId.optional(),
   cursor: zId.optional(),
   limit: z.number().int().min(1).max(PROJECT_LIST_LIMIT).optional(),
 });
@@ -3498,6 +3511,9 @@ export const zProjectPortfolioItem = z.object({
   derivedStartOn: zLocalDate.nullable(),
   derivedTargetOn: zLocalDate.nullable(),
   healthStatus: zProjectHealthStatus.nullable(),
+  hrOkrObjectiveId: zId.nullable().optional(),
+  hrOkrKeyResultId: zId.nullable().optional(),
+  hrAlignment: zProjectGoalHrAlignment.nullable().optional(),
   totalTasks: z.number().int().nonnegative(),
   completedTasks: z.number().int().nonnegative(),
   inProgressTasks: z.number().int().nonnegative(),
@@ -3519,8 +3535,65 @@ export const zProjectPortfolioOverviewInput = z.strictObject({
   healthStatus: z.union([zProjectHealthStatus, z.literal('unset')]).optional(),
   ownerUserId: zId.optional(),
   search: z.string().trim().min(1).max(120).optional(),
+  // Wave 27 Slice 1 (#9636): only projects directly linked to this Company OKR objective.
+  hrOkrObjectiveId: zId.optional(),
 });
 export type ProjectPortfolioOverviewInput = z.infer<typeof zProjectPortfolioOverviewInput>;
+
+// Wave 27 Slice 1 (#9636, Refs #9635): caller-RLS reverse lookup of projects aligned to a Company OKR.
+// Read strictly under the caller's ludy_tenant RLS (#2604 visibility + le_scope): a private project the
+// caller cannot see is neither listed nor counted.
+export const PROJECTS_OKR_LINKED_PROJECTS_LIMIT = 100;
+export const PROJECTS_OKR_LINK_SOURCES = ['direct', 'goal'] as const;
+export type ProjectsOkrLinkSource = (typeof PROJECTS_OKR_LINK_SOURCES)[number];
+
+export const zProjectsOkrLinkedProjectsAsk = z
+  .strictObject({
+    objectiveIds: z.array(zId).max(PROJECTS_OKR_LINKED_PROJECTS_LIMIT).optional(),
+    keyResultIds: z.array(zId).max(PROJECTS_OKR_LINKED_PROJECTS_LIMIT).optional(),
+    includeArchived: z.boolean().optional(),
+  })
+  .refine(
+    (v) => (v.objectiveIds?.length ?? 0) + (v.keyResultIds?.length ?? 0) > 0,
+    { message: 'Provide at least one objective or key result id', path: ['objectiveIds'] },
+  );
+export type ProjectsOkrLinkedProjectsAsk = z.input<typeof zProjectsOkrLinkedProjectsAsk>;
+
+export const zProjectsOkrLinkTarget = z.object({
+  objectiveId: zId.nullable(),
+  keyResultId: zId.nullable(),
+  source: z.enum(PROJECTS_OKR_LINK_SOURCES),
+});
+export type ProjectsOkrLinkTarget = z.infer<typeof zProjectsOkrLinkTarget>;
+
+export const zProjectsOkrLinkedProject = z.object({
+  projectId: zId,
+  name: z.string(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+  healthStatus: zProjectHealthStatus.nullable(),
+  hrOkrObjectiveId: zId.nullable(),
+  hrOkrKeyResultId: zId.nullable(),
+  sources: z.array(z.enum(PROJECTS_OKR_LINK_SOURCES)).min(1),
+  links: z.array(zProjectsOkrLinkTarget).min(1).optional(),
+  completedTasks: z.number().int().nonnegative(),
+  totalTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  completionPct: z.number().int().min(0).max(100),
+  targetOn: zLocalDate.nullable(),
+  budgetStatus: zProjectBudgetStatus,
+  isSlipping: z.boolean(),
+});
+export type ProjectsOkrLinkedProject = z.infer<typeof zProjectsOkrLinkedProject>;
+
+export const zProjectsOkrLinkedProjectsResult = z.object({
+  asOfDate: zLocalDate,
+  goalsEnabled: z.boolean(),
+  projects: z.array(zProjectsOkrLinkedProject),
+  truncated: z.boolean(),
+});
+export type ProjectsOkrLinkedProjectsResult = z.infer<typeof zProjectsOkrLinkedProjectsResult>;
 
 export const zProjectPortfolioOverviewTotals = z.object({
   projectCount: z.number().int().nonnegative(),
@@ -3551,6 +3624,7 @@ export type ProjectPortfolioOverviewResult = z.infer<typeof zProjectPortfolioOve
 // Wave 17E Slice 3 (Refs #8341): @Vy Monday Portfolio Executive Brief.
 export const PROJECT_PORTFOLIO_BRIEF_RISKY_LIMIT = 10;
 export const PROJECT_PORTFOLIO_BRIEF_OVERLOADED_LIMIT = 5;
+export const PROJECT_PORTFOLIO_BRIEF_OKR_LIMIT = 5;
 
 export const PROJECT_PORTFOLIO_BRIEF_STATES = [
   'used',
@@ -3593,6 +3667,18 @@ export const zProjectPortfolioBriefOverloadedMember = z.object({
 });
 export type ProjectPortfolioBriefOverloadedMember = z.infer<typeof zProjectPortfolioBriefOverloadedMember>;
 
+export const zProjectPortfolioBriefAtRiskOkr = z.object({
+  objectiveId: zId,
+  title: z.string(),
+  quarter: z.string(),
+  slippingProjectCount: z.number().int().positive(),
+  totalLinkedProjectCount: z.number().int().positive(),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  avgDeliveryPct: z.number().int().min(0).max(100),
+});
+export type ProjectPortfolioBriefAtRiskOkr = z.infer<typeof zProjectPortfolioBriefAtRiskOkr>;
+
 export const zProjectPortfolioBriefCounts = z.object({
   totalProjects: z.number().int().nonnegative(),
   onTrackCount: z.number().int().nonnegative(),
@@ -3622,11 +3708,97 @@ export const zProjectPortfolioExecutiveBriefResult = z.object({
   counts: zProjectPortfolioBriefCounts,
   attentionProjects: z.array(zProjectPortfolioBriefProjectSummary),
   overloadedMembers: z.array(zProjectPortfolioBriefOverloadedMember),
+  atRiskOkrs: z.array(zProjectPortfolioBriefAtRiskOkr).optional(),
   includesPrivateProjects: z.boolean(),
   canWrite: z.boolean(),
   truncated: z.boolean(),
 });
 export type ProjectPortfolioExecutiveBriefResult = z.infer<typeof zProjectPortfolioExecutiveBriefResult>;
+
+// Wave 27 Slice 3 (#9638, Refs #9635): On-demand read-only @Vy Company OKR Delivery Risk Advisor.
+export const PROJECT_OKR_RISK_BRIEF_OKRS_MAX = 10;
+export const PROJECT_OKR_RISK_BRIEF_PROJECTS_PER_OKR_MAX = 5;
+
+export const PROJECT_OKR_RISK_BRIEF_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+  'hr_off',
+] as const;
+export const zProjectOkrRiskBriefState = z.enum(PROJECT_OKR_RISK_BRIEF_STATES);
+export type ProjectOkrRiskBriefState = z.infer<typeof zProjectOkrRiskBriefState>;
+
+export const zProjectOkrRiskBriefProjectFact = z.object({
+  projectId: zId,
+  name: z.string(),
+  healthStatus: zProjectHealthStatus.nullable(),
+  completionPct: z.number().int().min(0).max(100),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  budgetStatus: zProjectBudgetStatus,
+  targetOn: zLocalDate.nullable(),
+  isSlipping: z.boolean(),
+});
+export type ProjectOkrRiskBriefProjectFact = z.infer<typeof zProjectOkrRiskBriefProjectFact>;
+
+export const zProjectOkrRiskBriefOkrFact = z.object({
+  objectiveId: zId,
+  title: z.string(),
+  quarter: z.string(),
+  scope: z.enum(['company', 'department', 'individual']),
+  krProgressPct: z.string(),
+  avgDeliveryPct: z.number().int().min(0).max(100),
+  progressGapPct: z.string(),
+  deliveryLaggingBehindKr: z.boolean(),
+  linkedProjectCount: z.number().int().nonnegative(),
+  slippingProjectCount: z.number().int().nonnegative(),
+  overdueTaskCount: z.number().int().nonnegative(),
+  slippingMilestoneCount: z.number().int().nonnegative(),
+  budgetAlertCount: z.number().int().nonnegative(),
+  slippingProjects: z.array(zProjectOkrRiskBriefProjectFact),
+});
+export type ProjectOkrRiskBriefOkrFact = z.infer<typeof zProjectOkrRiskBriefOkrFact>;
+
+export const zProjectOkrRiskBriefCounts = z.object({
+  totalObjectives: z.number().int().nonnegative(),
+  atRiskObjectives: z.number().int().nonnegative(),
+  linkedProjects: z.number().int().nonnegative(),
+  slippingProjects: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  slippingMilestones: z.number().int().nonnegative(),
+  budgetAlertProjects: z.number().int().nonnegative(),
+});
+export type ProjectOkrRiskBriefCounts = z.infer<typeof zProjectOkrRiskBriefCounts>;
+
+export const zProjectOkrRiskBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+  quarter: z.string().regex(/^\d{4}-Q[1-4]$/).optional(),
+  objectiveId: zId.optional(),
+});
+export type ProjectOkrRiskBriefInput = z.infer<typeof zProjectOkrRiskBriefInput>;
+
+export const zProjectOkrRiskBriefResult = z.object({
+  asOfDate: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  quarter: z.string().nullable(),
+  hrAvailable: z.boolean(),
+  aiState: zProjectOkrRiskBriefState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zProjectOkrRiskBriefCounts,
+  atRiskOkrs: z.array(zProjectOkrRiskBriefOkrFact),
+  includesPrivateProjects: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectOkrRiskBriefResult = z.infer<typeof zProjectOkrRiskBriefResult>;
 
 export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';

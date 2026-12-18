@@ -48,11 +48,14 @@ import {
   type MeetingActionFailureReason,
 } from './actions.ts';
 import { evictMeetingFromSnapshot, type CachedMeetingsSnapshot } from './cache.ts';
+import { DecisionsView } from './DecisionsView.tsx';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
 import {
   buildMeetingsListWebPath,
   buildRecordPrefillFromAgendaEvent,
   canRunTranscriptSearch,
+  canShowDecisionsSubTabView,
+  canShowDigestSubTabView,
   clearRevokedMeetingsQueries,
   createMeetingSearchDebouncer,
   filterActiveUpcomingAgendaEvents,
@@ -79,6 +82,7 @@ import {
   type MeetingListItem,
   type MeetingSearchHit,
   type MeetingSearchResult,
+  type MeetingsListSubTab,
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
@@ -87,6 +91,7 @@ import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
 import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
+import { WeeklyDigestView } from './WeeklyDigestView.tsx';
 
 interface MeetingsListScreenProps {
   serverUrl: string;
@@ -109,7 +114,7 @@ interface MeetingsCursor {
   afterId: string;
 }
 
-type MeetingsSubTab = 'meetings' | 'actions';
+type MeetingsSubTab = MeetingsListSubTab;
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -278,6 +283,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
       qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug] }),
     ]);
   }, [qc, serverUrl, orgSlug]);
 
@@ -827,6 +833,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setSelectedSegmentId(null);
           setSelectedSearchQuery(null);
         }}
+        onOpenMeeting={handleOpenMeetingById}
         onMeetingNotFound={(notFoundId) => {
           setSelectedMeetingSummary((prev) => (prev?.id === notFoundId ? null : prev));
           setCachedSnapshot((prev) =>
@@ -921,6 +928,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             selected={subTab === 'actions'}
             onPress={() => setSubTab('actions')}
           />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.decisions')}
+            selected={subTab === 'decisions'}
+            onPress={() => setSubTab('decisions')}
+          />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.digest')}
+            selected={subTab === 'digest'}
+            onPress={() => setSubTab('digest')}
+          />
         </View>
       ) : null}
     </View>
@@ -929,6 +948,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   if (access.showOpenActionsView) {
     return (
       <OpenActionsView
+        key={`open-actions:${serverUrl}:${orgSlug}:${userId ?? ''}`}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -939,6 +959,53 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         headerContent={sharedHeader}
         onOpenMeeting={handleOpenMeetingById}
         onAllCountChange={setOpenActionsTotal}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showDecisionsView = canShowDecisionsSubTabView({ subTab, isBlocked });
+  if (showDecisionsView) {
+    return (
+      <DecisionsView
+        key={`decisions:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showDecisionsView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showDigestView = canShowDigestSubTabView({ subTab, isBlocked });
+  if (showDigestView) {
+    return (
+      <WeeklyDigestView
+        key={`digest:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showDigestView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
         onScopeRevoked={(reason) => {
           setChildRevocationReason(reason);
           setCachedSnapshot(null);

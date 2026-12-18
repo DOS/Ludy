@@ -363,8 +363,8 @@ export const PROJECT_AUTOMATION_STARTER_TEMPLATES: readonly ProjectAutomationSta
       en: 'Alert on 80% budget burn / negative margin',
     },
     description: {
-      vi: 'Khi chi phí dự án vượt 80% hoặc 100% dự toán hoặc biên lợi nhuận chuyển âm, báo ngay cho chủ dự án và tạo việc rà soát ngân sách.',
-      en: 'When project cost crosses 80% or 100% of budget or gross margin turns negative, notify the project owner and create a budget review task.',
+      vi: 'Khi chi phí dự án vượt 80% hoặc 100% dự toán hoặc biên lợi nhuận chuyển âm, báo riêng cho chủ dự án để kiểm soát tài chính.',
+      en: 'When project cost crosses 80% or 100% of budget or gross margin turns negative, privately notify the project owner for financial review.',
     },
   },
 ] as const;
@@ -573,17 +573,10 @@ export function buildStarterRuleInput(
       return {
         ...base,
         conditions: [],
-        actions: [
-          { type: 'notify_member', target: 'project_owner' },
-          {
-            type: 'create_task',
-            title:
-              locale === 'en'
-                ? 'Review project budget burn & margin'
-                : 'Rà soát chi phí vượt ngưỡng & biên lợi nhuận dự án',
-            priority: 'high',
-          },
-        ],
+        // Manager-private by default (#9584): avoid pre-filling a board-visible task that could
+        // act as a coarse threshold-crossing side-channel for non-manager readers. Managers can
+        // still opt into create_task explicitly via the Automation Studio action builder.
+        actions: [{ type: 'notify_member', target: 'project_owner' }],
       };
   }
 }

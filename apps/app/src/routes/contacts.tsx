@@ -8,7 +8,17 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafePartyWebsiteUrl, type Contact, type CrmHygieneBatchItem, type FilterAst, type SavedViewSort } from '@ludy/kernel-contract';
+import {
+  PARTY_LIFECYCLE_STAGES,
+  TARGET_ACCOUNT_TIERS,
+  isSafePartyWebsiteUrl,
+  type Contact,
+  type CrmHygieneBatchItem,
+  type FilterAst,
+  type PartyLifecycleStage,
+  type SavedViewSort,
+  type TargetAccountTier,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -25,10 +35,13 @@ import { AddContactPanel } from '../components/add-contact-panel.tsx';
 import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
+import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
 import { ContactHygieneBadges, HygieneRiskBanner, indexHygieneBatch, isCrmAiEnabled, readPartyHygieneResult } from '../components/crm-hygiene-badge.tsx';
+import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
 import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
+import { DealActivityTimeline } from '../components/deal-activity-timeline.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { EditParty } from '../components/party-edit.tsx';
@@ -241,7 +254,16 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
                 </>
               )}
               {canEdit && !editing && <ContactProfileSuggestions key={contact.id} partyId={contact.id} hasCompany={contact.company !== null} canEdit={canEdit} />}
+              {!editing && <ContactLifecycleEditor key={`lc-${contact.id}`} partyId={contact.id} initialProfile={contact.profile} canEdit={canEdit} />}
               {contact.kind === 'person' ? <PersonCompany person={contact} canEdit={canEdit} /> : <CompanyPeople company={contact} canEdit={canEdit} />}
+              {contact.kind === 'organization' && (
+                <CompanyDossierPanel
+                  key={`company-dossier-${contact.id}`}
+                  partyId={contact.id}
+                  canEdit={canEdit}
+                  headingId={`company-dossier-heading-${contact.id}`}
+                />
+              )}
               <ContactAttention partyId={contact.id} canEdit={canEdit} />
             </TabsContent>
 
@@ -252,6 +274,13 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
             </TabsContent>
 
             <TabsContent value="notes" keepMounted className="space-y-4 pt-3">
+              <DealActivityTimeline
+                key={`party-activity-${contact.id}`}
+                mode="party"
+                partyId={contact.id}
+                partyName={contact.name}
+                canEdit={canEdit}
+              />
               {notesInstalled() && <RecordNotesPanel slug={slug} target={{ targetType: 'kernel.party', targetId: contact.id }} headingId={`notes-${contact.id}`} label={tn('panel.toggleOf', { name: contact.name })} />}
               <ContactTimeline partyId={contact.id} />
             </TabsContent>
@@ -304,6 +333,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canManageConnectors = org.data?.role === 'owner' || org.data?.role === 'admin';
   // The screen's filter and sort: what the bar shows, and what a picked view sets. The server answers for the filter below.
   const [bar, setBar] = useState<ContactFilterState>(EMPTY_CONTACT_FILTER);
   const [sort, setSort] = useState<SavedViewSort | null>(null);
@@ -361,6 +391,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (mode === 'people' && bar.email !== '' ? 1 : 0) +
     (mode === 'people' && bar.phone !== '' ? 1 : 0) +
     (mode === 'companies' && bar.taxCode !== '' ? 1 : 0) +
+    (bar.lifecycleStage !== '' ? 1 : 0) +
+    (bar.targetTier !== '' ? 1 : 0) +
     (sort !== null ? 1 : 0);
   const toggleContact = (id: string) => {
     const next = activeOpenId === id ? null : id;
@@ -487,7 +519,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
         </TabsList>
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
-            <CrmEnrichmentPanel key={`${slug}:${mode}`} canEdit={canEdit} defaultScope={mode === 'companies' ? 'companies' : 'contacts'} />
+            <CrmEnrichmentPanel
+              key={`${slug}:${mode}`}
+              canEdit={canEdit}
+              canManageConnectors={canManageConnectors}
+              defaultScope={mode === 'companies' ? 'companies' : 'contacts'}
+            />
           )}
         </TabsContent>
         <TabsContent value="list" keepMounted>
@@ -591,6 +628,42 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
                 {mode === 'people' && triSelect('phone', t('filters.hasPhone'))}
                 {mode === 'companies' && triSelect('taxCode', t('filters.hasTaxCode'))}
                 <div className="flex flex-col gap-1">
+                  <Label htmlFor="contact-lifecycle-filter" className="text-xs text-subtle-foreground">
+                    {t('lifecycle.stageLabel')}
+                  </Label>
+                  <NativeSelect
+                    id="contact-lifecycle-filter"
+                    size="sm"
+                    value={bar.lifecycleStage}
+                    onChange={(e) => setBar({ ...bar, lifecycleStage: e.target.value as '' | PartyLifecycleStage })}
+                  >
+                    <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                    {PARTY_LIFECYCLE_STAGES.map((stage) => (
+                      <NativeSelectOption key={stage} value={stage}>
+                        {t(`lifecycle.stage.${stage}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="contact-target-tier-filter" className="text-xs text-subtle-foreground">
+                    {t('lifecycle.tierLabel')}
+                  </Label>
+                  <NativeSelect
+                    id="contact-target-tier-filter"
+                    size="sm"
+                    value={bar.targetTier}
+                    onChange={(e) => setBar({ ...bar, targetTier: e.target.value as '' | TargetAccountTier })}
+                  >
+                    <NativeSelectOption value="">{t('filters.any')}</NativeSelectOption>
+                    {TARGET_ACCOUNT_TIERS.map((tier) => (
+                      <NativeSelectOption key={tier} value={tier}>
+                        {t(`lifecycle.tier.${tier}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="flex flex-col gap-1">
                   <Label htmlFor="contact-sort" className="text-xs text-subtle-foreground">
                     {t('filters.sort')}
                   </Label>
@@ -634,6 +707,42 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           ) : undefined
         }
       />
+      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t('lifecycle.quickFiltersLabel')} data-testid="contact-lifecycle-chips">
+        {PARTY_LIFECYCLE_STAGES.map((stage) => {
+          const active = bar.lifecycleStage === stage;
+          return (
+            <Button
+              key={stage}
+              type="button"
+              size="sm"
+              variant={active ? 'default' : 'outline'}
+              aria-pressed={active}
+              className={PHONE_TARGET}
+              onClick={() => setBar({ ...bar, lifecycleStage: active ? '' : stage })}
+              data-testid={`contact-chip-stage-${stage}`}
+            >
+              {t(`lifecycle.stage.${stage}`)}
+            </Button>
+          );
+        })}
+        {TARGET_ACCOUNT_TIERS.map((tier) => {
+          const active = bar.targetTier === tier;
+          return (
+            <Button
+              key={tier}
+              type="button"
+              size="sm"
+              variant={active ? 'default' : 'outline'}
+              aria-pressed={active}
+              className={PHONE_TARGET}
+              onClick={() => setBar({ ...bar, targetTier: active ? '' : tier })}
+              data-testid={`contact-chip-tier-${tier}`}
+            >
+              {t(`lifecycle.tier.${tier}`)}
+            </Button>
+          );
+        })}
+      </div>
       {deepContactId !== null && dismissedDeepId !== deepContactId && deepContactQuery.isError && (
         <div className="mb-3">
           <ErrorText>{errorMessage(deepContactQuery.error)}</ErrorText>
@@ -706,6 +815,7 @@ export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 
               {contact.name}
             </button>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+            <ContactLifecycleBadges profile={contact.profile} />
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         ) : (
@@ -714,6 +824,7 @@ export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 
               {contact.name}
             </button>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
+            <ContactLifecycleBadges profile={contact.profile} />
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}
           </div>
         )}

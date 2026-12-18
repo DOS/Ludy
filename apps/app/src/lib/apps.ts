@@ -58,7 +58,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings', 'messenger'],
   crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
@@ -279,6 +279,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
   tasks: 'ca nhom team tasks',
+  messenger: 'tin nhan chat kenh dm thao luan messenger channels',
   myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',

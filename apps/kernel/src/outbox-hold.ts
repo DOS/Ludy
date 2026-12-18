@@ -35,6 +35,7 @@ const TIME_BOUND_EVENTS: ReadonlySet<string> = new Set(['social.comment.retry_re
 export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'projects.recurring.advanced',
   'sign.envelope.inspect_queued',
+  'sign.envelope.prep_pages_queued',
   'sign.envelope.document_inspect_queued',
   'sign.template.inspect_queued',
   'sign.template.document_inspect_queued',
@@ -45,6 +46,7 @@ export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
 
 // The kernel events whose consumer is an app's job: file extraction is Finance's, and agent task GitHub sync is Projects's (#5159).
 const KERNEL_EVENT_APPS: Readonly<Record<string, string>> = {
+  'kernel.conversation.inbound_recorded': 'crm',
   'kernel.file.ingested': 'finance',
   'kernel.file.reextract_requested': 'finance',
   'kernel.task.github_transitioned': 'projects',

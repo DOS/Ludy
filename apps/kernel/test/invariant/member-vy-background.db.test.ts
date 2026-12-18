@@ -247,6 +247,9 @@ type PendingMemberVySealedClosedPolicyEntry = MemberVySealedClosedPolicyEntry & 
   expires: string;
 };
 const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
+  { t: "ludy_crm.dy_action_bundle", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_crm.enrichment_external_proposal", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_crm.rep_style_profile", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.approval_delegation", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.attendance_import_batch", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.bhxh_c12_reconcile", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -274,10 +277,8 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 ];
 // Two-step pending member_vy_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1).
-const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
-  { t: "ludy_crm.dy_action_bundle", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
-  { t: "ludy_crm.enrichment_external_proposal", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
-];
+// Graduated ludy_crm.dy_action_bundle (#9313), ludy_crm.enrichment_external_proposal (#9548), and ludy_crm.rep_style_profile (#9314, Step 0 #9697) into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1.
+const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
   ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,

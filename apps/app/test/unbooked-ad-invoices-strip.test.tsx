@@ -185,6 +185,11 @@ describe('UnbookedAdInvoicesStrip (#9564)', () => {
     expect(html).toContain('Google Asia Pacific Pte. Ltd. (0123456789)');
     expect(html).toContain(`data-testid="ad-invoice-rate-${invA.id}"`);
     expect(html).toContain('disabled=""');
+    // Mobile UX (#9671): responsive widths without wrapper h-8 mismatch or text-xs iOS auto-zoom on Input.
+    expect(html).toContain('w-full sm:w-56');
+    expect(html).toContain('w-full sm:w-32');
+    expect(html).not.toContain('w-56 h-8');
+    expect(html).not.toContain('w-32 h-8');
   });
 });
 

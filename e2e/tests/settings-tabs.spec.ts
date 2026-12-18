@@ -19,7 +19,7 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
 
   await expect(page.getByRole('list', { name: 'Các thẻ của màn hình' })).toHaveCount(0);
   await expect(railSettings).toHaveAttribute('aria-current', 'true');
-  const menu = page.getByRole('navigation').getByRole('region', { name: 'Cài đặt', exact: true });
+  const menu = page.getByRole('navigation', { name: 'Menu chính' }).getByRole('region', { name: 'Cài đặt', exact: true });
   await expect(menu.getByRole('link')).toHaveText(Object.values(SETTINGS_TAB));
   await expect(menu.getByRole('link', { name: SETTINGS_TAB.org, exact: true })).toHaveAttribute('aria-current', 'page');
 

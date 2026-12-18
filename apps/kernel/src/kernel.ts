@@ -12,6 +12,7 @@ import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './m
 import {
   AdsCampaignWriter,
   ConversationWriter,
+  DyBundleWriter,
   EmailWriter,
   InboxReader,
   InvoiceExtractor,
@@ -23,6 +24,7 @@ import {
   TodayWriter,
   WeeklyWriter,
   createAgentProvisioningHttpClient,
+  generateMessengerVyReplyText,
   createExternalAgentHttpClient,
   type AgentProvisioningPort,
   type ExternalAgentChatPort,
@@ -92,6 +94,7 @@ import { createExtractClient } from '@ludy/extract-contract';
 import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/kernel-contract';
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
+  TaxLookupLimiter,
   buildKernelCommands,
   createEntitlementsReader,
   kernelManifest,
@@ -127,6 +130,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
+import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
 import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -255,6 +259,8 @@ export interface KernelAdapters {
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
+  // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
+  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) through the same endpoint; null: no draft is made and "Vy soạn" says so.
   conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
@@ -282,7 +288,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'signAcceptanceDraft'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'signAcceptanceDraft'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -482,6 +488,7 @@ export function moduleDefinitions(
     sign: () => ({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
+    messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
   };
   const enabled = config.LUDY_MODULES.map((module) => all[module]());
   return { commands: enabled.flatMap((m) => m.commands), queries: enabled.flatMap((m) => m.queries) };
@@ -524,6 +531,7 @@ const MODULE_MANIFESTS: Record<ModuleId, ModuleManifest> = {
   sign: signManifest,
   hr: hrManifest,
   analytics: analyticsManifest,
+  messenger: messengerManifest,
 };
 
 export function moduleManifests(config: Pick<Config, 'LUDY_MODULES'>): ModuleManifest[] {
@@ -1413,6 +1421,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     today: adapters.today ?? null,
     weekly: adapters.weekly ?? null,
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
+    dyBundleWriter: adapters.dyBundleWriter ?? null,
     inboxReader: adapters.inboxReader ?? null,
     summaryModel: adapters.summaryModel ?? null,
     signAi: adapters.signAi ?? null,
@@ -1424,6 +1433,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     nativePush: adapters.nativePush ?? null,
     partyTaxLookup: adapters.partyTaxLookup ?? {
       provider: defaultPartyTaxLookupProvider(config),
+      limiter: new TaxLookupLimiter(),
       onQuotaWarning: ({ orgId, provider, usedPercent }) => {
         console.warn(`[tax-lookup] WARNING org=${orgId} provider=${provider} quotaUsedPercent=${usedPercent}`);
       },
@@ -1708,7 +1718,11 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
           channels: (() => {
             const oauthHubClient = buildOAuthHubHttpClient(config);
-            return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) };
+            const messengerAiConfig =
+              config.AI_BASE_URL && config.AI_MODEL
+                ? { baseURL: config.AI_BASE_URL, apiKey: config.AI_API_KEY ?? null, model: config.AI_MODEL, supportsStructuredOutputs: config.AI_STRUCTURED_OUTPUTS === 'true', maxRetries: config.AI_MAX_RETRIES }
+                : null;
+            return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}), ...(messengerAiConfig ? { messengerVyResponder: (prompt: Readonly<{ system: string; user: string }>, signal: AbortSignal) => generateMessengerVyReplyText(messengerAiConfig, prompt, signal) } : {}) };
           })(),
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
@@ -1741,7 +1755,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
         const instance = hostname().slice(0, 50);
-        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker');
+        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'granted');
@@ -1760,6 +1774,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             conversationWriter: resolved.conversationWriter,
             agentProvisioning: resolved.agentProvisioning,
             adsCampaignWriter: resolved.adsCampaignWriter,
+            dyBundleWriter: resolved.dyBundleWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
@@ -1993,6 +2008,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
     today: aiConfig ? new TodayWriter(aiConfig) : null,
     weekly: aiConfig ? new WeeklyWriter(aiConfig) : null,
     adsCampaignWriter: aiConfig ? new AdsCampaignWriter(aiConfig) : null,
+    dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     inboxReader: aiConfig ? new InboxReader(aiConfig) : null,
     summaryModel: aiConfig ? summaryModelPort(aiConfig) : null,
     signAi: aiConfig ? new SignAiReader(aiConfig) : null,

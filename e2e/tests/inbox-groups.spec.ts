@@ -27,7 +27,7 @@ const invoice = (number: number, month: string) => ({
 
 async function goToInbox(page: Page) {
   await openApp(page, 'Tài chính');
-  await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
 }
 
 test('a vendor group of clean invoices is approved in one action, and a rule shows how often it was corrected', async ({ page }) => {
@@ -132,7 +132,7 @@ test('a vendor group of clean invoices is approved in one action, and a rule sho
       await prompt.click();
     }
     await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'accounting');
     const card = page.locator('[aria-label="Quy tắc định khoản đã học"]');
     const row = card.getByRole('listitem');

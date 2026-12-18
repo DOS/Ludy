@@ -9,6 +9,7 @@ import {
   type FinanceAdInvoicePostingStatusResult,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
+import { booksOn } from './books.ts';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -38,17 +39,10 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     .toFixed(0);
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
-  // I need to look up the legal entity regime to determine default account.
+  const entryDate = source.issueDate ?? lastDayOf(source.month);
   const resolvedLeId = await resolveLegalEntity(ctx, source.legalEntityId);
-  const regimeRow = await ctx.trx
-    .selectFrom('ludy_finance.legal_entity_books')
-    .select('regime')
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', resolvedLeId)
-    .executeTakeFirst();
-  const regime = regimeRow?.regime ?? 'TT133';
-  
-  const defaultExpenseAccount = regime === 'TT133' ? '6421' : '6418';
+  const books = await booksOn(ctx, resolvedLeId, entryDate);
+  const defaultExpenseAccount = books.regime.toLowerCase() === 'tt133' ? '6421' : '6418';
   const expenseAccount = source.expenseAccountCode ?? defaultExpenseAccount;
 
   const sourceSupplierPartyId =
@@ -120,11 +114,10 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   }
 
   return {
-    date: source.issueDate ?? lastDayOf(source.month),
+    date: entryDate,
     legalEntityId: resolvedLeId,
     description: `Posted Ad Invoice ${source.externalInvoiceId} (${source.month})`,
     lines,
-
   };
 }
 

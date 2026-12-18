@@ -208,8 +208,8 @@ describe('IntegrationsSection', () => {
         locale,
       });
       const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
-      expect(forms).toHaveLength(5);
-      assertLabeledControls(html, forms, 17);
+      expect(forms).toHaveLength(6);
+      assertLabeledControls(html, forms, 20);
 
       const labels = locale === 'en' ? en : viMessages;
       expect(html).toContain(`>${labels.bankFeeds.tingee.clientIdLabel}</label>`);

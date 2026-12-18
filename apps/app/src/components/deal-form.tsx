@@ -30,6 +30,8 @@ export const refreshDeals = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
   // An edit or a move closes the deal's next step, and a done or a snooze changes the badge: the next steps read again with the deals.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.nextSteps.key() });
+  // Sales revenue target attainment tracks won and open deals (#9551 Slice 2).
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.targets.progress.key() });
 };
 
 export interface Member {

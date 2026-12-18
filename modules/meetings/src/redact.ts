@@ -22,7 +22,7 @@ import {
   zTranscriptRedacted,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { countUnsentFollowupMails, dropFollowupPayloads, lockFollowup } from './followup-erase.ts';
+import { countUnsentFollowupMails, dropFollowupPayloads, lockDyBundleMeeting, lockFollowup } from './followup-erase.ts';
 import { flagsAfterEdit } from './results.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
@@ -617,6 +617,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
     // The follow-up lock first (#5923), the order the meeting delete commands and the follow-up send take (that lock, then the meeting row), so a send running at the same moment either finishes first (its mail
     // is dropped below with the others) or waits and reads the redacted rows; no two of them can wait on each other.
     await lockFollowup(ctx, input.meetingId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     // Lock meeting first, then child draft rows in personal_erase's order (meeting -> segments -> results -> action items -> chapters).
     const { rows: lockedMeetings } = await sql<{ id: string; title: string; place: string | null; version: string }>`
       SELECT id, title, place, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version

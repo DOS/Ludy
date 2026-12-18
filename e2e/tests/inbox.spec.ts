@@ -119,7 +119,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('vendor, document and entry lists', async () => {
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Mua hàng');
@@ -189,7 +189,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
 
   await test.step('VAT working for September 2026 and its Excel export (#316)', async () => {
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: 'Thuế', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Thuế', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Tờ khai thuế GTGT' })).toBeVisible();
     await page.getByLabel('Kỳ khai', { exact: true }).selectOption('month');
     await page.getByLabel('Năm', { exact: true }).selectOption('2026');
@@ -258,7 +258,7 @@ test('sign up, upload an e-invoice, approve it, then find it in the lists, the e
   });
 
   await test.step('add a sub-account in Settings and make it the vendor default (#319)', async () => {
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
     await nav.getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await openSettingsTab(page, 'accounting');
     await page.getByRole('button', { name: 'Thêm tài khoản con' }).click();

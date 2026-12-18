@@ -51,7 +51,7 @@ const MACHINERY = new Set([
   'ludy_finance.marketplace_hook_notice',
   // The sealed copy of a closed ads connection's token (W2-1, #2296): read only by the revoke worker through a definer.
   'ludy_ads.ad_token_seal',
-  // #9548 (Step 0): definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
@@ -158,17 +158,13 @@ const PENDING_TABLES = new Set<string>([
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
-  // #9550 (Step 0): CRM manual meeting, call, and note activity log (deal_id nullable, REVOKE DELETE soft-deleted via deleted_at, column-level GRANT UPDATE, RESTRICTIVE insert/update). Lands before its migration.
-  'ludy_crm.activity_log',
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
-  'ludy_crm.dy_action_bundle',
-  // #9548 (Step 0): CRM BYO external enrichment connectors (owner/admin write, user/system select), definer-only sealed credentials (MACHINERY), and human-reviewed external enrichment proposals (INSERT-only mcp_engage_write staging + human review, DELETE revoked). Land before their tables.
-  'ludy_crm.enrichment_connector',
-  'ludy_crm.enrichment_connector_secret',
-  'ludy_crm.enrichment_external_proposal',
-  // #9546 (Step 0): CRM batch company enrichment run history and recurring schedule (org_id scoped, REVOKE DELETE, worker/admin write gates). Lands before their tables.
-  'ludy_crm.enrichment_run',
-  'ludy_crm.enrichment_schedule',
+  // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
+  // #9552 Step 0 (#9611) -> Step 1: ludy_crm.company_dossier graduated to active RLS checks.
+  // #9313 Step 0 -> Step 1: ludy_crm.dy_action_bundle graduated to active RLS checks.
+  // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
+  // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
+  // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
+  // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -179,6 +175,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
@@ -214,12 +211,7 @@ const PENDING_TABLES = new Set<string>([
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): ludy_messenger core tenant tables (org_id, apply_tenant_rls, channel visibility/membership + user/system-only read RLS). Land before their tables.
-  'ludy_messenger.channel',
-  'ludy_messenger.channel_member',
-  'ludy_messenger.message',
-  'ludy_messenger.message_reaction',
-  'ludy_messenger.read_cursor',
+  // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -293,6 +285,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -512,12 +505,14 @@ const MEMBER_VY_UNREACHED = new Map<string, ReadonlyArray<'update' | 'delete'>>(
   ['ludy_crm.deal_setting', ['update', 'delete']],
   ['ludy_crm.enrichment_run', ['update']],
   ['ludy_crm.enrichment_schedule', ['update']],
+  ['ludy_crm.party_profile', ['update']],
   ['ludy_crm.quote', ['update', 'delete']],
   ['ludy_crm.quote_line', ['update', 'delete']],
   ['ludy_crm.quote_link', ['update']],
   ['ludy_crm.quote_preset', ['update']],
   ['ludy_crm.quote_setting', ['update', 'delete']],
   ['ludy_crm.sales_order', ['update']],
+  ['ludy_crm.sales_target', ['update', 'delete']],
   ['ludy_finance.channel_order_line', ['update']],
   ['ludy_finance.collection_setting', ['update']],
   ['ludy_finance.customer_collection', ['update']],
@@ -1000,6 +995,16 @@ let expenseBudgetMonthSeq = 0;
 const expenseBudgetMonth = () => {
   const n = expenseBudgetMonthSeq++;
   return `${2030 + Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, '0')}`;
+};
+// A sales revenue target (#9551 Slice 2) is unique per (org_id, period_kind, period_start) for org scope: each seeded row takes the next month from 2032-01.
+let salesTargetMonthSeq = 0;
+const salesTargetMonth = () => {
+  const n = salesTargetMonthSeq++;
+  const year = 2032 + Math.floor(n / 12);
+  const monthIndex = n % 12;
+  const month = String(monthIndex + 1).padStart(2, '0');
+  const lastDay = String(new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate()).padStart(2, '0');
+  return { start: `${year}-${month}-01`, end: `${year}-${month}-${lastDay}` };
 };
 // A warehouse (#7040, Refs #2525) has a unique case-insensitive code per legal entity.
 let stockWarehouseSeq = 0;
@@ -2212,6 +2217,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9552 (graduated from Step 0 #9611): partner pitch deck & company profile 3-column verifiable dossier (org_id scoped, REVOKE DELETE, column-level GRANT UPDATE, narrow mcp_engage_write UPDATE for tainted mcpResearch).
+  'ludy_crm.company_dossier': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        party_id: o.party,
+        source_filename: `deck-${tag()}.pdf`,
+        status: 'ready',
+        created_by_user_id: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
   // A deal of the CRM pipeline (#2225): on a party of the org and in an open stage made for the row. Tenant roles write
   // it whole but who created it and its ids, so the update probe assigns a column they may change.
   'ludy_crm.deal': {
@@ -2250,7 +2269,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9313 (Step 1): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked).
   'ludy_crm.dy_action_bundle': {
     noInsertControl: 'only the system worker or sealed engage MCP context stages Dy action bundles; a user context is refused (crm-dy-bundles.db.test.ts tests it)',
     make: (o) => {
@@ -2274,18 +2293,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           origin: 'builtin',
           coworker: 'sales',
           status: 'pending',
-          items: JSON.stringify([{ key: 'deal_note', kind: 'deal_note', title: 'RLS test note', payload: { text: 'test' }, status: 'pending' }]),
+          items: JSON.stringify({
+            dealNote: { summary: 'RLS test note', nextStep: null, dueOn: null },
+            replyDraft: null,
+            proposedTask: null,
+          }),
           expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
         },
       };
     },
     update: { set: 'updated_at = updated_at' },
   },
-  // #9548 (Step 0): org-scoped BYO external enrichment connector (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #9548: org-scoped BYO external enrichment connector (user/system read; owner/admin or system write).
   'ludy_crm.enrichment_connector': {
     make: (o) => ({ row: crmEnrichmentConnectorRow(o) }),
   },
-  // #9548 (Step 0): definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  // #9548: definer-only sealed CredentialBroker envelope per CRM enrichment connector (MACHINERY, zero grants to login/tenant roles).
   'ludy_crm.enrichment_connector_secret': {
     make: (o) => {
       const connector = crmEnrichmentConnectorRow(o);
@@ -2295,7 +2318,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9548 (Step 0): human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9548: human-reviewed external enrichment proposal queue (staged by users or sealed mcp_engage_write context, decided by humans; DELETE revoked).
   'ludy_crm.enrichment_external_proposal': {
     make: (o) => ({
       row: {
@@ -2396,6 +2419,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'seen_event_at = seen_event_at' },
   },
+  // #9551 (Slice 2, step 0): CRM-local Target Accounts & Contact Lifecycle Stage profile (1:1 per org+party, DELETE revoked, column update grant, owner/admin/member write). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_profile': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'organization', name: `RLS target account ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          lifecycle_stage: 'target',
+          target_tier: 'a',
+          target_owner_user_id: o.owner,
+          target_notes: 'RLS matrix target account',
+          updated_by: o.owner,
+        },
+      };
+    },
+    update: { set: 'lifecycle_stage = lifecycle_stage' },
+  },
   // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_zns_consent': {
     make: (o) => {
@@ -2495,6 +2538,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'valid_days = valid_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #9314 (Step 1, graduated from Step 0 #9697): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
+  // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
+  'ludy_crm.rep_style_profile': {
+    noInsertControl: 'one row per member (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id)); a rep writes their own via crm.rep_style.set (crm-rep-style.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        salutation: 'auto',
+        length_pref: 'balanced',
+      },
+    }),
+    update: { set: 'salutation = salutation' },
   },
   // The sales order of an accepted quote (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): one per quote, in the quote's issuing entity (named by issuer_entity_id, so it
   // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
@@ -2651,6 +2709,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #9551 (Slice 2, step 0): Monthly/quarterly org or member Sales Revenue Target in VND (owner/admin write, column update grant on target_amount/currency/updated_*). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.sales_target': {
+    make: (o) => {
+      const period = salesTargetMonth();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_kind: 'month',
+          period_start: period.start,
+          period_end: period.end,
+          scope_kind: 'org',
+          target_amount: '500000000.00',
+          currency: 'VND',
+          created_by_user_id: o.owner,
+        },
+      };
+    },
+    update: { set: 'target_amount = target_amount' },
   },
   // #6823 (GHN shipment from a sales order, step 0): one row per org per carrier (UNIQUE (org_id, carrier)) pointing to the sealed carrier credential in ludy_kernel.channel_connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.shipping_carrier_config': {
@@ -4170,6 +4248,41 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): inbound-only payment collection intent (dynamic QR / payment link / VA) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_intent': {
+    update: { set: 'status = status', blindSet: "status = 'pending'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        reference_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        status: 'pending',
+        description: `RLS payment intent ${tag()}`,
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): idempotent inbound webhook event log (UNIQUE (org_id, provider, external_tx_id)) with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_collection_webhook_event': {
+    update: { set: 'processing_status = processing_status', blindSet: "processing_status = 'received'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        external_tx_id: `tx-${tag()}`,
+        amount: '100000.0000',
+        currency: 'VND',
+        paid_at: '2026-12-17T00:00:00.000Z',
+        signature_sha512: 'a'.repeat(128),
+        processing_status: 'received',
+      },
+    }),
+  },
   // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
   'ludy_finance.payment_reminder_log': {
@@ -4706,6 +4819,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, party_id: party, debit_account: '6422' },
       };
     },
+  },
+  // #9532 (Tingee payment collection & VA foundation, step 0 of 2): per-partner or per-invoice Virtual Account (VA) assignment with tenant RLS via apply_tenant_rls. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.virtual_account_assignment': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        provider: 'sandbox',
+        scope_kind: 'invoice',
+        reference_id: `INV-${tag()}`,
+        account_number: `VA-${tag()}`,
+        account_name: `RLS VA ${tag()}`,
+        bank_code: 'MB',
+        currency: 'VND',
+        status: 'active',
+        created_by: o.owner,
+      },
+    }),
   },
   // #6671 (Stage 12B, Step 0): out-of-office date-bounded operational approval delegation (owner/admin management and delegator/delegate linked-member read in a user context; sealed-closed to mcp_* and member_vy; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
   'ludy_hr.approval_delegation': {

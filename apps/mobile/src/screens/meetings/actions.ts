@@ -5,28 +5,84 @@ import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
+  buildHighlightAddPayload,
+  buildHighlightRemovePayload,
+  canRemoveMeetingHighlight,
+  isValidHighlightSecond,
+  type MeetingHighlight,
+  type MeetingHighlightAdded,
+  type MeetingHighlightRemoved,
+  type MeetingHighlights,
+} from './highlights.ts';
+import {
   ACTION_ITEM_TITLE_MAX,
+  appendNoteLineToBody,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildChaptersSavePayload,
+  buildDecisionRegisterInput,
+  buildMeetingLinkAddPayload,
+  buildMeetingLinkRemovePayload,
   buildMeetingListInput,
+  buildNotesSavePayload,
   buildOpenActionsInput,
+  buildOpenFocusAskInput,
+  normalizeDigestDays,
+  buildRedactionPayload,
   buildSaveSummaryPayload,
+  buildSeriesSetPayload,
+  buildSetTemplatePayload,
+  buildTranscriptCorrectPayload,
+  buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
+  buildTranscriptWordLookalikesInput,
+  buildTranscriptWordMatchesInput,
   buildUpcomingPrepCards,
+  canBulkReplaceDraftTranscript,
+  canCorrectDraftTranscriptSegment,
   canEditActionItem,
   canManageMeetingMinutesLinks,
+  canManageMeetingSeries,
+  canViewMeetingSeries,
+  cleanMeetingLabelText,
   cleanSpeakerDisplayName,
+  decodeTranscriptExportPayload,
+  filterActiveOrgTemplates,
+  filterEligibleSeriesPreviousMeetings,
+  hasDuplicateMeetingLabel,
   isLikelyNetworkError,
   isMeetingForbiddenError,
   isMeetingNotFoundError,
   isMeetingsModuleUnavailableError,
+  isMobileTranscriptExportFormat,
+  isOptionalModuleForbiddenError,
+  isOptionalModuleUnavailableError,
+  isRecorderUserId,
   MAX_BULK_ACCEPT_ITEMS,
+  MAX_DEAL_LOOKUP_PARTIES,
+  MAX_LINKABLE_PROJECTS,
+  MEETING_LINK_SUGGEST_MAX,
+  MEETING_LABELS_MAX,
+  meetingLabelKey,
+  normalizeResolvedMeetingLinks,
   offeredPositionsForItem,
+  PARTY_SEARCH_LIMIT,
+  PARTY_SEARCH_MIN_CHARS,
+  PARTY_SEARCH_QUERY_MAX,
+  resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeRedactedResult,
+  sanitizeRedactionCandidatesResponse,
+  sanitizeSeriesOpenItemsResponse,
+  sanitizeTranscriptWordLookalikesAnswer,
+  sanitizeTranscriptWordLookalikesStatus,
+  sanitizeTranscriptWordMatches,
   sanitizeUpcomingAgendaList,
   selectCleanActionItems,
+  SERIES_PICKER_LIST_LIMIT,
   validateMeetingAskQuestion,
+  validateMeetingLabel,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
   type ActionItemCreated,
@@ -34,42 +90,87 @@ import {
   type ActionItemEditBaseline,
   type ActionItemEditDraft,
   type ActionItemEdited,
+  type ChapterDraftRow,
   type ChartPosition,
+  type DecisionRegister,
+  type DigestAnswer,
+  type DigestDays,
+  type DigestFacts,
+  type DigestStatus,
+  type DecodedTranscriptExport,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
+  type MeetingAddableLinkKind,
   type MeetingAskAnswer,
   type MeetingAskLines,
   type MeetingAskStatus,
+  type MeetingChapters,
+  type MeetingChaptersCopied,
+  type MeetingChaptersRunResult,
+  type MeetingChaptersSaved,
+  type MeetingChaptersStatus,
+  type MeetingContextHistory,
+  type MeetingDealPickerItem,
+  type MeetingDeleted,
   type MeetingDetail,
   type MeetingDraftReviewed,
   type MeetingFailureReasonKey,
+  type MeetingLabelAdded,
+  type MeetingLabelItem,
+  type MeetingLabelRemoved,
   type MeetingLink,
+  type MeetingLinkRemoved,
+  type MeetingLinksSnapshot,
+  type MeetingLinkSuggested,
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingNotes,
+  type MeetingNotesEnhanced,
+  type MeetingNotesPreview,
+  type MeetingNotesSaved,
+  type MeetingPartyChoice,
+  type MeetingProjectPickerItem,
+  type MeetingReaderResult,
+  type MeetingRedactionCandidate,
+  type MeetingRedactionCandidates,
   type MeetingRenamed,
   type MeetingResultPublished,
   type MeetingResults,
   type MeetingResultSaved,
   type MeetingSearchResult,
   type MeetingSeatOption,
+  type MeetingSeriesOpenItems,
+  type MeetingSeriesSetResult,
   type MeetingSpeakerNamed,
   type MeetingSpeakerSuggestions,
   type MeetingSummarized,
   type MeetingSummaryCopied,
   type MeetingSummaryStatus,
   type MeetingSummaryTemplate,
+  type MeetingTemplateSetDone,
   type MeetingTranscript,
+  type MeetingTranscriptCorrected,
+  type MeetingTranscriptRedacted,
+  type MeetingTranscriptWordLookalikesAnswer,
+  type MeetingTranscriptWordLookalikesStatus,
+  type MeetingTranscriptWordMatch,
+  type MeetingTranscriptWordMatches,
+  type MeetingTranscriptWordReplaced,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
   type MinutesLinkSwitch,
   type MinutesTemplateCopy,
+  type MinutesTemplateView,
+  type MobileTranscriptExportFormat,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
   type OpenActionOwnerScope,
+  type OpenFocusAnswer,
   type OrgMemberSummary,
+  type ResolvedMeetingLink,
   type UpcomingAgendaEvent,
   type UpcomingPrepCard,
 } from './model.ts';
@@ -157,6 +258,21 @@ function mapMeetingError<T>(
       retryAfterSeconds: rate.retryAfterSeconds,
     };
   }
+  if (code === 'DIGEST_OFF') {
+    return { ok: false, reason: 'digest-off', code };
+  }
+  if (code === 'DIGEST_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'digest-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'OPEN_FOCUS_OFF') {
+    return { ok: false, reason: 'open-focus-off', code };
+  }
   if (code === 'SPEAKER_LABEL_GONE') {
     return { ok: false, reason: 'speaker-label-gone', code };
   }
@@ -225,6 +341,15 @@ function mapMeetingError<T>(
   if (code === 'TEMPLATE_MISMATCH') {
     return { ok: false, reason: 'template-mismatch', code };
   }
+  if (code === 'MINUTES_TEMPLATE_NOT_FOUND') {
+    return { ok: false, reason: 'minutes-template-not-found', code };
+  }
+  if (code === 'MINUTES_TEMPLATE_ARCHIVED') {
+    return { ok: false, reason: 'minutes-template-archived', code };
+  }
+  if (code === 'MINUTES_PUBLISHED' || code === 'TEMPLATE_LOCKED') {
+    return { ok: false, reason: 'template-locked', code };
+  }
   if (code === 'SUMMARY_REQUIRED') {
     return { ok: false, reason: 'invalid-input', code };
   }
@@ -239,6 +364,150 @@ function mapMeetingError<T>(
   }
   if (code === 'MEETING_TITLE_TOO_LONG') {
     return { ok: false, reason: 'meeting-title-too-long', code };
+  }
+  if (code === 'LINK_TARGET_NOT_FOUND') {
+    return { ok: false, reason: 'link-target-not-found', code };
+  }
+  if (code === 'LINK_NOT_FOUND') {
+    return { ok: false, reason: 'link-not-found', code };
+  }
+  if (code === 'MEETING_HAS_DEAL') {
+    return { ok: false, reason: 'meeting-has-deal', code };
+  }
+  if (code === 'MEETING_HAS_PROJECT') {
+    return { ok: false, reason: 'meeting-has-project', code };
+  }
+  if (code === 'DEAL_LINK_UNAVAILABLE') {
+    return { ok: false, reason: 'deal-link-unavailable', code };
+  }
+  if (code === 'PROJECT_LINK_UNAVAILABLE') {
+    return { ok: false, reason: 'project-link-unavailable', code };
+  }
+  if (code === 'MEETING_LABEL_INVALID') {
+    return { ok: false, reason: 'label-invalid', code };
+  }
+  if (code === 'MEETING_LABEL_LIMIT') {
+    return { ok: false, reason: 'label-limit', code };
+  }
+  if (code === 'MEETING_LABEL_NOT_FOUND') {
+    return { ok: false, reason: 'label-not-found', code };
+  }
+  if (code === 'NOTES_STALE') {
+    return { ok: false, reason: 'notes-stale', code };
+  }
+  if (code === 'NOTES_TOO_LONG') {
+    return { ok: false, reason: 'notes-too-long', code };
+  }
+  if (code === 'NOTES_EMPTY') {
+    return { ok: false, reason: 'notes-empty', code };
+  }
+  if (code === 'TRANSCRIPT_EXPORT_EMPTY') {
+    return { ok: false, reason: 'transcript-export-empty', code };
+  }
+  if (code === 'CHAPTER_NOT_ANCHORED') {
+    return { ok: false, reason: 'chapter-not-anchored', code };
+  }
+  if (code === 'CHAPTER_DUPLICATE_SECOND') {
+    return { ok: false, reason: 'chapter-duplicate-second', code };
+  }
+  if (code === 'CHAPTER_TITLE_EMPTY') {
+    return { ok: false, reason: 'chapter-title-empty', code };
+  }
+  if (code === 'CHAPTER_TITLE_TOO_LONG') {
+    return { ok: false, reason: 'chapter-title-too-long', code };
+  }
+  if (code === 'CHAPTER_TITLE_MULTILINE') {
+    return { ok: false, reason: 'chapter-title-multiline', code };
+  }
+  if (code === 'CHAPTER_TITLE_CONTROL') {
+    return { ok: false, reason: 'chapter-title-control', code };
+  }
+  if (code === 'CHAPTER_TITLE_CONTACT') {
+    return { ok: false, reason: 'chapter-title-contact', code };
+  }
+  if (code === 'CHAPTERS_ALREADY_COPIED') {
+    return { ok: false, reason: 'chapters-already-copied', code };
+  }
+  if (code === 'CHAPTERS_STALE') {
+    return { ok: false, reason: 'chapters-stale', code };
+  }
+  if (code === 'DRAFT_CHAPTERS_EXIST') {
+    return { ok: false, reason: 'draft-chapters-exist', code };
+  }
+  if (code === 'HIGHLIGHT_LIMIT') {
+    return { ok: false, reason: 'highlight-limit', code };
+  }
+  if (code === 'HIGHLIGHT_NOT_ANCHORED') {
+    return { ok: false, reason: 'highlight-not-anchored', code };
+  }
+  if (code === 'HIGHLIGHT_NOT_FOUND') {
+    return { ok: false, reason: 'highlight-not-found', code };
+  }
+  if (code === 'TRANSCRIPT_SEGMENT_NOT_FOUND') {
+    return { ok: false, reason: 'transcript-segment-not-found', code };
+  }
+  if (code === 'REDACTION_STALE') {
+    return { ok: false, reason: 'redaction-stale', code };
+  }
+  if (code === 'REDACTION_SPAN_MISMATCH') {
+    return { ok: false, reason: 'redaction-span-mismatch', code };
+  }
+  if (code === 'REDACTION_DUPLICATE_SELECTION') {
+    return { ok: false, reason: 'redaction-duplicate-selection', code };
+  }
+  if (code === 'REDACTION_PUBLISHED_IMMUTABLE') {
+    return { ok: false, reason: 'redaction-published-immutable', code };
+  }
+  if (code === 'REDACTION_TOO_LONG') {
+    return { ok: false, reason: 'redaction-too-long', code };
+  }
+  if (code === 'SERIES_SELF') {
+    return { ok: false, reason: 'series-self', code };
+  }
+  if (code === 'SERIES_ORDER') {
+    return { ok: false, reason: 'series-order', code };
+  }
+  if (code === 'SERIES_CONFLICT') {
+    return { ok: false, reason: 'series-conflict', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_INVALID') {
+    return { ok: false, reason: 'transcript-word-invalid', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_UNCHANGED') {
+    return { ok: false, reason: 'transcript-word-unchanged', code };
+  }
+  if (code === 'TRANSCRIPT_NOT_DRAFT') {
+    return { ok: false, reason: 'transcript-not-draft', code };
+  }
+  if (code === 'TRANSCRIPT_SEGMENT_STALE') {
+    return { ok: false, reason: 'transcript-segment-stale', code };
+  }
+  if (code === 'TRANSCRIPT_WORD_NOT_FOUND') {
+    return { ok: false, reason: 'transcript-word-not-found', code };
+  }
+  if (code === 'TRANSCRIPT_TEXT_TOO_LONG') {
+    return { ok: false, reason: 'transcript-text-too-long', code };
+  }
+  if (code === 'TRANSCRIPT_REPLACEMENT_HAS_PERSONAL_DATA') {
+    return { ok: false, reason: 'transcript-replacement-personal-data', code };
+  }
+  if (code === 'WORD_LOOKALIKES_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'word-lookalikes-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'WORD_LOOKALIKES_TOO_LONG') {
+    return { ok: false, reason: 'word-lookalikes-too-long', code };
+  }
+  if (code === 'WORD_LOOKALIKES_TIMEOUT') {
+    return { ok: false, reason: 'word-lookalikes-timeout', code };
+  }
+  if (code === 'WORD_LOOKALIKES_FAILED') {
+    return { ok: false, reason: 'word-lookalikes-failed', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -571,6 +840,11 @@ export async function loadOpenActionItems(
   input: {
     role: OrgRole;
     ownerScope?: OpenActionOwnerScope;
+    overdueOnly?: boolean;
+    partyId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    q?: string | null;
     limit?: number;
     offset?: number;
     includeChart?: boolean;
@@ -579,9 +853,13 @@ export async function loadOpenActionItems(
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
 
-  const ownerScope = input.ownerScope === 'mine' ? 'mine' : 'all';
   const requestInput = buildOpenActionsInput({
-    ownerScope,
+    ...(input.ownerScope !== undefined ? { ownerScope: input.ownerScope } : {}),
+    ...(input.overdueOnly !== undefined ? { overdueOnly: input.overdueOnly } : {}),
+    ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
+    ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+    ...(input.q !== undefined ? { q: input.q } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(input.offset !== undefined ? { offset: input.offset } : {}),
   });
@@ -601,6 +879,116 @@ export async function loadOpenActionItems(
       chartPositions,
     },
   };
+}
+
+/**
+ * On-demand "What to do first?" prioritization (`meetings.openFocus.pick`) over the current
+ * Open Actions filters. Never auto-invoked on mount; returns either Vy picks (`by: 'vy'`) or
+ * deterministic rule-ranked top 5 (`by: 'rules'`) when AI is off, budget is spent, or checks fail.
+ */
+export async function pickOpenActionsFocus(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    ownerScope?: OpenActionOwnerScope;
+    overdueOnly?: boolean;
+    partyId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    q?: string | null;
+  },
+): Promise<MeetingActionOutcome<OpenFocusAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const payload = buildOpenFocusAskInput({
+    ...(input.ownerScope !== undefined ? { ownerScope: input.ownerScope } : {}),
+    ...(input.overdueOnly !== undefined ? { overdueOnly: input.overdueOnly } : {}),
+    ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
+    ...(input.dealId !== undefined ? { dealId: input.dealId } : {}),
+    ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+    ...(input.q !== undefined ? { q: input.q } : {}),
+  });
+
+  try {
+    const answer = await deps.client.meetings.openFocus.pick(payload);
+    return { ok: true, value: answer };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic Weekly Digest facts (`meetings.digest.facts`) for the last 7, 14, or 30
+ * Vietnam calendar days across readable meetings under caller RLS. Audited sensitive read; zero AI.
+ */
+export async function loadWeeklyDigestFacts(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    days?: DigestDays;
+  },
+): Promise<MeetingActionOutcome<DigestFacts>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const days = normalizeDigestDays(input.days);
+  try {
+    const facts = await deps.client.meetings.digest.facts({ days });
+    return { ok: true, value: facts };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether Vy may generate an optional Weekly Digest recap (`meetings.digest.status`).
+ * Skips the network call cleanly when deployment AI is off.
+ */
+export async function loadWeeklyDigestStatus(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<DigestStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) {
+    return { ok: true, value: { enabled: false, reason: 'off', estimate: null } };
+  }
+
+  try {
+    const status = await deps.client.meetings.digest.status({});
+    return { ok: true, value: status };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Explicit, opt-in Vy Weekly Digest recap (`meetings.digest.recap`) over numbered facts for the
+ * selected window. Never auto-run on mount; ephemeral and budget-metered on the server.
+ */
+export async function runWeeklyDigestRecap(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    days?: DigestDays;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<DigestAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) return { ok: false, reason: 'digest-off' };
+
+  const days = normalizeDigestDays(input.days);
+  try {
+    const answer = await deps.client.meetings.digest.recap({ days });
+    return { ok: true, value: answer };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
 }
 
 export interface DismissActionItemInput {
@@ -1361,9 +1749,9 @@ export async function renameMeetingSpeaker(
  */
 export async function loadMeetingOrgMembers(
   deps: MeetingActionDeps,
-  input: { role: OrgRole; isRecorder: boolean },
+  input: { role: OrgRole; isRecorder: boolean; includeNonRecorder?: boolean },
 ): Promise<OrgMemberSummary[]> {
-  if (deps.isOffline || input.role === 'viewer' || !input.isRecorder) {
+  if (deps.isOffline || input.role === 'viewer' || (!input.isRecorder && !input.includeNonRecorder)) {
     return [];
   }
   const orgGetFn = (deps.client as { org?: { get?: () => Promise<{ members?: OrgMemberSummary[] }> } }).org?.get;
@@ -1555,6 +1943,1837 @@ export async function renameMeetingTitle(
       title: validated.title,
     });
     return { ok: true, value: renamed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads active (non-archived) custom minutes templates for the current org (`meetings.template.list`).
+ * Recorder and non-viewer only; works deterministically with AI off.
+ */
+export async function loadMeetingOrgTemplates(
+  deps: MeetingActionDeps,
+  input: { isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MinutesTemplateView[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  try {
+    const res = await deps.client.meetings.template.list({});
+    return { ok: true, value: filterActiveOrgTemplates(res.templates) };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Switches a meeting's minutes template post-recording (`meetings.setTemplate`).
+ * Passes `templateId` if and only if `summaryTemplate === 'custom'`.
+ * Works deterministically with AI off; recorder and non-viewer only.
+ */
+export async function setMeetingSummaryTemplate(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    summaryTemplate: MeetingSummaryTemplate;
+    templateId?: string | null;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingTemplateSetDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildSetTemplatePayload({
+    meetingId: input.meetingId,
+    summaryTemplate: input.summaryTemplate,
+    templateId: input.templateId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const updated = await deps.client.meetings.setTemplate(built.payload);
+    return { ok: true, value: updated };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Grants an eligible active non-viewer org member read access to an `'attendees'` meeting (`meetings.readers.add`).
+ * Recorder and non-viewer only; works deterministically with AI off.
+ */
+export async function addMeetingReader(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    userId: string;
+    visibility: string | null | undefined;
+    recorderUserId?: string | null;
+    existingReaders?: readonly string[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingReaderResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (resolveMeetingVisibilityMode(input.visibility) !== 'attendees') {
+    return { ok: false, reason: 'not-attendees-visibility' };
+  }
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.userId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (
+    isRecorderUserId(input.userId, input.recorderUserId) ||
+    input.existingReaders?.some((id) => id.toLowerCase() === input.userId.toLowerCase())
+  ) {
+    return { ok: false, reason: 'reader-already-added' };
+  }
+
+  try {
+    const added = await deps.client.meetings.readers.add({
+      meetingId: input.meetingId,
+      userId: input.userId,
+    });
+    return { ok: true, value: added };
+  } catch (error) {
+    const mapped = mapMeetingError<MeetingReaderResult>(error, deps.onKernelError);
+    if (!mapped.ok && mapped.reason === 'invalid-reader') {
+      return { ok: false, reason: 'reader-ineligible', code: mapped.code };
+    }
+    return mapped;
+  }
+}
+
+/**
+ * Removes a non-recorder reader from an `'attendees'` meeting (`meetings.readers.remove`) after explicit human confirmation.
+ * Never allows removing the meeting recorder.
+ */
+export async function removeMeetingReader(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    userId: string;
+    visibility: string | null | undefined;
+    recorderUserId: string | null | undefined;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingReaderResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (resolveMeetingVisibilityMode(input.visibility) !== 'attendees') {
+    return { ok: false, reason: 'not-attendees-visibility' };
+  }
+  if (!input.confirmed || !isValidUuid(input.meetingId) || !isValidUuid(input.userId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (isRecorderUserId(input.userId, input.recorderUserId)) {
+    return { ok: false, reason: 'cannot-remove-recorder' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.readers.remove({
+      meetingId: input.meetingId,
+      userId: input.userId,
+    });
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Permanently deletes a meeting recorded by the current user (`meetings.delete`) after explicit human confirmation.
+ * Never calls `ownerDelete`; recorder and non-viewer only.
+ */
+export async function deleteMeeting(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingDeleted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const deleted = await deps.client.meetings.delete({
+      meetingId: input.meetingId,
+    });
+    return { ok: true, value: deleted };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3l: Post-meeting entity linking, Vy link suggestions, and meeting labels (#9610) ---
+
+function mapOptionalModuleError<T>(
+  error: unknown,
+  moduleKind: 'crm' | 'projects',
+  entityNotFoundCodes: readonly string[],
+  onKernelError?: (error: unknown) => void,
+): MeetingActionOutcome<T> {
+  if (isStepUpRequired(error) || isMfaRequired(error)) {
+    onKernelError?.(error);
+    return { ok: false, reason: 'kernel-step-up' };
+  }
+  if (isAuthBlockingError(error)) {
+    onKernelError?.(error);
+    return { ok: false, reason: 'auth' };
+  }
+  const { code } = readErrorCodeAndStatus(error);
+  if (
+    isOptionalModuleUnavailableError(error, entityNotFoundCodes) ||
+    isOptionalModuleForbiddenError(error)
+  ) {
+    return {
+      ok: false,
+      reason: moduleKind === 'crm' ? 'crm-module-disabled' : 'projects-module-disabled',
+      code,
+    };
+  }
+  const rate = isRateLimitedError(error);
+  if (rate.rateLimited) {
+    return {
+      ok: false,
+      reason: 'rate-limited',
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (isLikelyNetworkError(error)) {
+    return { ok: false, reason: 'offline' };
+  }
+  return { ok: false, reason: 'refused', code };
+}
+
+/**
+ * Loads links for one meeting (`meetings.links.list`) and resolves display names for at most one
+ * linked Deal (`crm.deals.get`) and at most one linked Project (`projects.get`).
+ * Gracefully handles disabled/forbidden CRM or Projects modules without failing the links list.
+ */
+export async function loadMeetingLinks(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingLinksSnapshot>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  let rawLinks: MeetingLink[];
+  try {
+    rawLinks = await deps.client.meetings.links.list({ meetingId: input.meetingId });
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  let crmUnavailable = false;
+  let projectsUnavailable = false;
+
+  const dealLink = rawLinks.find(
+    (link) => link.kind === 'deal' && (!link.label || link.label.trim().length === 0) && isValidUuid(link.targetId),
+  );
+  const projectLink = rawLinks.find(
+    (link) => link.kind === 'project' && (!link.label || link.label.trim().length === 0) && isValidUuid(link.targetId),
+  );
+
+  const dealGetFn = (
+    deps.client as {
+      crm?: { deals?: { get?: (args: { dealId: string }) => Promise<{ title: string; partyName: string }> } };
+    }
+  ).crm?.deals?.get;
+  const projectGetFn = (
+    deps.client as {
+      projects?: { get?: (args: { id: string }) => Promise<{ name: string }> };
+    }
+  ).projects?.get;
+
+  const [dealRes, projectRes] = await Promise.allSettled([
+    dealLink && typeof dealGetFn === 'function'
+      ? dealGetFn({ dealId: dealLink.targetId })
+      : Promise.resolve(null),
+    projectLink && typeof projectGetFn === 'function'
+      ? projectGetFn({ id: projectLink.targetId })
+      : Promise.resolve(null),
+  ]);
+
+  let resolvedDealName: string | null = null;
+  if (dealRes.status === 'fulfilled' && dealRes.value) {
+    const title = typeof dealRes.value.title === 'string' ? dealRes.value.title.trim() : '';
+    const partyName = typeof dealRes.value.partyName === 'string' ? dealRes.value.partyName.trim() : '';
+    if (title.length > 0) {
+      resolvedDealName = partyName.length > 0 ? `${title} (${partyName})` : title;
+    }
+  } else if (dealRes.status === 'rejected') {
+    const err = dealRes.reason;
+    if (isStepUpRequired(err) || isMfaRequired(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'kernel-step-up' };
+    }
+    if (isAuthBlockingError(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'auth' };
+    }
+    if (
+      isOptionalModuleUnavailableError(err, ['DEAL_NOT_FOUND']) ||
+      isOptionalModuleForbiddenError(err)
+    ) {
+      crmUnavailable = true;
+    }
+  }
+
+  let resolvedProjectName: string | null = null;
+  if (projectRes.status === 'fulfilled' && projectRes.value) {
+    const name = typeof projectRes.value.name === 'string' ? projectRes.value.name.trim() : '';
+    if (name.length > 0) {
+      resolvedProjectName = name;
+    }
+  } else if (projectRes.status === 'rejected') {
+    const err = projectRes.reason;
+    if (isStepUpRequired(err) || isMfaRequired(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'kernel-step-up' };
+    }
+    if (isAuthBlockingError(err)) {
+      deps.onKernelError?.(err);
+      return { ok: false, reason: 'auth' };
+    }
+    if (
+      isOptionalModuleUnavailableError(err, ['PROJECT_NOT_FOUND']) ||
+      isOptionalModuleForbiddenError(err)
+    ) {
+      projectsUnavailable = true;
+    }
+  }
+
+  const resolved: ResolvedMeetingLink[] = rawLinks.map((link) => {
+    let displayName: string | null =
+      typeof link.label === 'string' && link.label.trim().length > 0 ? link.label.trim() : null;
+    if (!displayName && dealLink && link.id === dealLink.id) {
+      displayName = resolvedDealName;
+    }
+    if (!displayName && projectLink && link.id === projectLink.id) {
+      displayName = resolvedProjectName;
+    }
+    return {
+      id: link.id,
+      meetingId: link.meetingId,
+      kind: link.kind,
+      targetId: link.targetId,
+      displayName,
+      createdBy: link.createdBy,
+      createdAt: link.createdAt,
+    };
+  });
+
+  return {
+    ok: true,
+    value: {
+      links: normalizeResolvedMeetingLinks(resolved),
+      crmUnavailable,
+      projectsUnavailable,
+    },
+  };
+}
+
+/**
+ * Links a Customer (`party`), Deal (`deal`), or Project (`project`) to a meeting (`meetings.links.add`).
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function addMeetingLink(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    kind: MeetingAddableLinkKind;
+    targetId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingLink>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildMeetingLinkAddPayload({
+    meetingId: input.meetingId,
+    kind: input.kind,
+    targetId: input.targetId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const added = await deps.client.meetings.links.add(built.payload);
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes an entity link from a meeting (`meetings.links.remove`) after explicit human confirmation.
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function removeMeetingLink(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    linkId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLinkRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
+
+  const built = buildMeetingLinkRemovePayload({
+    meetingId: input.meetingId,
+    linkId: input.linkId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.links.remove(built.payload);
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads Vy's tainted contact and deal link proposals (`meetings.links.suggest`) for the meeting recorder.
+ * Works deterministically with AI off and from calendar invitees even without a transcript; never auto-links.
+ */
+export async function loadMeetingLinkSuggestions(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    hasTranscript?: boolean;
+    aiEnabled?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLinkSuggested>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.links.suggest({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: {
+        tainted: true,
+        ai: raw.ai,
+        parties: Array.isArray(raw.parties) ? raw.parties.slice(0, MEETING_LINK_SUGGEST_MAX) : [],
+        deals: Array.isArray(raw.deals) ? raw.deals.slice(0, MEETING_LINK_SUGGEST_MAX) : [],
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Searches org customers/parties via `crm.parties.search` for post-meeting entity linking.
+ * Bounded by query length (2..100) and `PARTY_SEARCH_LIMIT`; degrades cleanly when CRM is disabled.
+ */
+export async function searchMeetingParties(
+  deps: MeetingActionDeps,
+  input: {
+    query: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    limit?: number;
+  },
+): Promise<MeetingActionOutcome<MeetingPartyChoice[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const rawTrimmed = input.query.replaceAll('\u0000', '').trim();
+  let trimmed = rawTrimmed.slice(0, PARTY_SEARCH_QUERY_MAX);
+  if (trimmed.length > 0 && rawTrimmed.length > PARTY_SEARCH_QUERY_MAX) {
+    const lastCode = trimmed.charCodeAt(trimmed.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      trimmed = trimmed.slice(0, -1);
+    }
+  }
+  if (trimmed.length < PARTY_SEARCH_MIN_CHARS) {
+    return { ok: true, value: [] };
+  }
+  const limit = Math.max(1, Math.min(Math.trunc(input.limit ?? 10), PARTY_SEARCH_LIMIT));
+
+  try {
+    const found = await deps.client.crm.parties.search({ q: trimmed, limit });
+    return { ok: true, value: Array.isArray(found) ? found.slice(0, limit) : [] };
+  } catch (error) {
+    return mapOptionalModuleError(error, 'crm', ['PARTY_NOT_FOUND'], deps.onKernelError);
+  }
+}
+
+/**
+ * Loads CRM deals for linked customer parties via `crm.deals.byParty` (bounded to first 5 unique parties).
+ * Degrades cleanly when CRM is disabled or forbidden without revoking the Meetings session.
+ */
+export async function loadMeetingPartyDeals(
+  deps: MeetingActionDeps,
+  input: {
+    partyIds: readonly string[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingDealPickerItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const uniquePartyIds: string[] = [];
+  const seenParty = new Set<string>();
+  for (const rawId of input.partyIds) {
+    if (!isValidUuid(rawId)) continue;
+    const key = rawId.toLowerCase();
+    if (seenParty.has(key)) continue;
+    seenParty.add(key);
+    uniquePartyIds.push(rawId);
+    if (uniquePartyIds.length >= MAX_DEAL_LOOKUP_PARTIES) break;
+  }
+  if (uniquePartyIds.length === 0) {
+    return { ok: true, value: [] };
+  }
+
+  const results = await Promise.allSettled(
+    uniquePartyIds.map((partyId) => deps.client.crm.deals.byParty({ partyId })),
+  );
+
+  const seenDeals = new Set<string>();
+  const deals: MeetingDealPickerItem[] = [];
+  let firstError: unknown = null;
+  let crmDisabledError: unknown = null;
+  let fulfilledCount = 0;
+
+  for (const res of results) {
+    if (res.status === 'fulfilled') {
+      fulfilledCount += 1;
+      for (const deal of res.value ?? []) {
+        if (!deal || !isValidUuid(deal.id)) continue;
+        const key = deal.id.toLowerCase();
+        if (seenDeals.has(key)) continue;
+        seenDeals.add(key);
+        const title = typeof deal.title === 'string' ? deal.title.trim() : '';
+        const partyName = typeof deal.partyName === 'string' ? deal.partyName.trim() : '';
+        if (title.length === 0) continue;
+        deals.push({
+          id: deal.id,
+          title,
+          partyId: deal.partyId,
+          partyName,
+          stageKind: deal.stageKind,
+        });
+      }
+    } else {
+      const err = res.reason;
+      if (isStepUpRequired(err) || isMfaRequired(err)) {
+        deps.onKernelError?.(err);
+        return { ok: false, reason: 'kernel-step-up' };
+      }
+      if (isAuthBlockingError(err)) {
+        deps.onKernelError?.(err);
+        return { ok: false, reason: 'auth' };
+      }
+      if (
+        isOptionalModuleUnavailableError(err, ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND']) ||
+        isOptionalModuleForbiddenError(err)
+      ) {
+        crmDisabledError = crmDisabledError ?? err;
+      } else {
+        firstError = firstError ?? err;
+      }
+    }
+  }
+
+  if (fulfilledCount === 0) {
+    if (crmDisabledError) {
+      return mapOptionalModuleError(
+        crmDisabledError,
+        'crm',
+        ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND'],
+        deps.onKernelError,
+      );
+    }
+    if (firstError) {
+      return mapOptionalModuleError(
+        firstError,
+        'crm',
+        ['DEAL_NOT_FOUND', 'PARTY_NOT_FOUND'],
+        deps.onKernelError,
+      );
+    }
+  }
+
+  return { ok: true, value: deals };
+}
+
+/**
+ * Loads active/on-hold Projects (`projects.list`) that the recorder can link to a meeting.
+ * Degrades cleanly when the Projects module is disabled or forbidden without revoking Meetings.
+ */
+export async function loadMeetingLinkableProjects(
+  deps: MeetingActionDeps,
+  input: { isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingProjectPickerItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  try {
+    const res = await deps.client.projects.list({
+      status: ['active', 'on_hold'],
+      limit: MAX_LINKABLE_PROJECTS,
+    });
+    const seen = new Set<string>();
+    const out: MeetingProjectPickerItem[] = [];
+    for (const proj of res.projects ?? []) {
+      if (!proj || !isValidUuid(proj.id)) continue;
+      const key = proj.id.toLowerCase();
+      const name = typeof proj.name === 'string' ? proj.name.trim() : '';
+      if (name.length === 0 || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: proj.id, name, status: proj.status });
+      if (out.length >= MAX_LINKABLE_PROJECTS) break;
+    }
+    return { ok: true, value: out };
+  } catch (error) {
+    return mapOptionalModuleError(error, 'projects', ['PROJECT_NOT_FOUND'], deps.onKernelError);
+  }
+}
+
+/**
+ * Loads plain-text labels attached to a meeting (`meetings.label.list`).
+ * Non-viewer members who can read the meeting see its labels.
+ */
+export async function loadMeetingLabels(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingLabelItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const res = await deps.client.meetings.label.list({ meetingId: input.meetingId });
+    const seen = new Set<string>();
+    const out: MeetingLabelItem[] = [];
+    for (const item of res.labels ?? []) {
+      if (!item || !isValidUuid(item.id)) continue;
+      const idKey = item.id.toLowerCase();
+      const label = cleanMeetingLabelText(item.label);
+      if (label.length === 0 || seen.has(idKey)) continue;
+      seen.add(idKey);
+      out.push({ id: item.id, label });
+      if (out.length >= MEETING_LABELS_MAX) break;
+    }
+    return { ok: true, value: out };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds a plain-text label to a meeting (`meetings.label.add`).
+ * Validates against the exact contract rules (max 40 code points, no control chars, no `@`, no 7+ digit runs),
+ * enforces the 5-label cap, and handles case-insensitive duplicates idempotently.
+ */
+export async function addMeetingLabel(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    label: string;
+    existingLabels?: readonly MeetingLabelItem[];
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingLabelAdded>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  const problem = validateMeetingLabel(input.label);
+  if (problem !== null) {
+    return { ok: false, reason: 'label-invalid' };
+  }
+  const cleaned = cleanMeetingLabelText(input.label);
+  const existing = input.existingLabels ?? [];
+  if (hasDuplicateMeetingLabel(existing, cleaned)) {
+    const matched = existing.find((item) => meetingLabelKey(item.label) === meetingLabelKey(cleaned));
+    if (matched) {
+      return {
+        ok: true,
+        value: {
+          meetingId: input.meetingId,
+          labelId: matched.id,
+          label: matched.label,
+          created: false,
+        },
+      };
+    }
+  }
+  if (existing.length >= MEETING_LABELS_MAX) {
+    return { ok: false, reason: 'label-limit' };
+  }
+
+  try {
+    const added = await deps.client.meetings.label.add({
+      meetingId: input.meetingId,
+      label: cleaned,
+    });
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a plain-text label from a meeting (`meetings.label.remove`) after explicit confirmation.
+ * Recorder and non-viewer only; works 100% deterministically with AI off.
+ */
+export async function removeMeetingLabel(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    labelId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    confirmed: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLabelRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.confirmed || !isValidUuid(input.meetingId) || !isValidUuid(input.labelId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const removed = await deps.client.meetings.label.remove({
+      meetingId: input.meetingId,
+      labelId: input.labelId,
+    });
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3m: Recorder rough notes, Vy expansion preview, and transcript export/share (#9632) ---
+
+/**
+ * Loads the recorder's private rough notes (`meetings.results.notesGet`).
+ * Strictly recorder-only and non-viewer; audited sensitive read on the kernel.
+ */
+export async function loadMeetingNotes(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingNotes>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.results.notesGet({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: {
+        meetingId: raw.meetingId,
+        body: typeof raw.body === 'string' ? raw.body : '',
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves or clears (when empty) the recorder's private rough notes (`meetings.results.notesSave`)
+ * with optimistic locking (`basedOn`). Works 100% deterministically with AI off.
+ */
+export async function saveMeetingNotes(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    body: string;
+    basedOn: string | null;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesSaved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildNotesSavePayload({
+    meetingId: input.meetingId,
+    body: input.body,
+    basedOn: input.basedOn,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.notesSave(built.payload);
+    return {
+      ok: true,
+      value: {
+        meetingId: saved.meetingId,
+        saved: Boolean(saved.saved),
+        updatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : null,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Runs Vy's "Viết lại đầy đủ" expansion over the recorder's saved rough notes and transcript
+ * (`meetings.results.enhance`). Strictly recorder-only and requires AI on, saved non-empty notes,
+ * and a transcript; never modifies draft minutes directly.
+ */
+export async function enhanceMeetingNotesWithVy(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+    hasTranscript: boolean;
+    savedBody: string;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesEnhanced>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.hasTranscript) return { ok: false, reason: 'transcript-empty' };
+  if (typeof input.savedBody !== 'string' || input.savedBody.trim().length === 0) {
+    return { ok: false, reason: 'notes-empty' };
+  }
+
+  try {
+    const enhanced = await deps.client.meetings.results.enhance({ meetingId: input.meetingId });
+    return { ok: true, value: enhanced };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the tainted preview of a finished Vy rough-notes expansion (`meetings.results.enhancePreview`),
+ * keeping the recorder's own verbatim lines distinct from lines Vy added from the transcript.
+ */
+export async function loadMeetingNotesEnhancePreview(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    runId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingNotesPreview>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.runId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const preview = await deps.client.meetings.results.enhancePreview({
+      meetingId: input.meetingId,
+      runId: input.runId,
+    });
+    return { ok: true, value: preview };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Exports a reader-scoped, redaction-safe `.txt` or `.srt` transcript via `meetings.transcript.download`
+ * and safely decodes its base64 payload to UTF-8 text ready for React Native `Share.share(...)`.
+ */
+export async function downloadMeetingTranscriptExport(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    format: MobileTranscriptExportFormat;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<DecodedTranscriptExport>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId) || !isMobileTranscriptExportFormat(input.format)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.download({
+      meetingId: input.meetingId,
+      format: input.format,
+    });
+    const decoded = decodeTranscriptExportPayload(raw);
+    if (!decoded.ok) {
+      return { ok: false, reason: decoded.reason };
+    }
+    return { ok: true, value: decoded.value };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3n: Chapters, Decision Register, and Prior Context History (#9658) ---
+
+/**
+ * Loads meeting chapters (`meetings.results.chaptersGet`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers. Defensively strips any draft
+ * chapters or `draftVersion` when caller is not the recorder.
+ */
+export async function loadMeetingChapters(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingChapters>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.results.chaptersGet({ meetingId: input.meetingId });
+    const published = Array.isArray(raw.published) ? raw.published : [];
+    const draft = input.isRecorder && Array.isArray(raw.draft) ? raw.draft : [];
+    return {
+      ok: true,
+      value: {
+        meetingId: raw.meetingId,
+        published,
+        draft,
+        ...(input.isRecorder && typeof raw.draftVersion === 'string'
+          ? { draftVersion: raw.draftVersion }
+          : {}),
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves or clears (when empty) the recorder's draft chapters (`meetings.results.chaptersSave`)
+ * with optimistic locking (`basedOn`). Works 100% deterministically with AI off.
+ */
+export async function saveMeetingChapters(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rows: readonly Pick<ChapterDraftRow, 'title' | 'startSeconds'>[];
+    basedOn?: string | undefined;
+    isRecorder: boolean;
+    role: OrgRole;
+    validAnchors?: ReadonlySet<number> | null;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersSaved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildChaptersSavePayload({
+    meetingId: input.meetingId,
+    rows: input.rows,
+    basedOn: input.basedOn,
+    validAnchors: input.validAnchors,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.chaptersSave(built.payload);
+    return { ok: true, value: saved };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether the deployment and org allow the recorder's Vy to suggest chapters
+ * (`meetings.results.chaptersStatus`).
+ */
+export async function loadMeetingChaptersStatus(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; isRecorder: boolean; role: OrgRole; aiEnabled: boolean },
+): Promise<MeetingActionOutcome<MeetingChaptersStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: { meetingId: input.meetingId, enabled: false, reason: 'off' },
+    };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const status = await deps.client.meetings.results.chaptersStatus({ meetingId: input.meetingId });
+    return { ok: true, value: status };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Triggers a private Vy auto-chapters run (`meetings.results.chaptersRun`).
+ * Strictly recorder-only, requires AI on and a transcript; produces a tainted preview run
+ * that is never copied into draft chapters without an explicit tap.
+ */
+export async function runMeetingChaptersWithVy(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+    hasTranscript: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersRunResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.hasTranscript) return { ok: false, reason: 'transcript-empty' };
+
+  try {
+    const result = await deps.client.meetings.results.chaptersRun({ meetingId: input.meetingId });
+    return { ok: true, value: result };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Copies a finished Vy auto-chapters run into the recorder's draft chapters
+ * (`meetings.results.chaptersCopy`) only on explicit human tap.
+ */
+export async function copyMeetingVyChaptersToDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    runId: string;
+    isRecorder: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChaptersCopied>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+  if (!isValidUuid(input.meetingId) || !isValidUuid(input.runId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const copied = await deps.client.meetings.results.chaptersCopy({
+      meetingId: input.meetingId,
+      runId: input.runId,
+    });
+    return { ok: true, value: copied };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads one page of published decisions across readable meetings (`meetings.decisions.list`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers; works 100% deterministically with AI off.
+ */
+export async function loadDecisionRegister(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    q?: string | null;
+    seriesId?: string | null;
+    dealId?: string | null;
+    projectId?: string | null;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<MeetingActionOutcome<DecisionRegister>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const payload = buildDecisionRegisterInput({
+    q: input.q,
+    seriesId: input.seriesId,
+    dealId: input.dealId,
+    projectId: input.projectId,
+    limit: input.limit,
+    offset: input.offset,
+  });
+
+  try {
+    const page = await deps.client.meetings.decisions.list(payload);
+    return { ok: true, value: page };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads Prior Context History from up to 5 earlier readable meetings sharing a linked
+ * project, customer, or deal (`meetings.series.contextHistory`).
+ * Audited sensitive read; kernel `ROLES` excludes viewers; deterministic (zero AI).
+ */
+export async function loadMeetingContextHistory(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingContextHistory>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const history = await deps.client.meetings.series.contextHistory({ meetingId: input.meetingId });
+    return { ok: true, value: history };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export interface AppendedContextHistoryNoteResult {
+  meetingId: string;
+  body: string;
+  updatedAt: string | null;
+  alreadyPresent: boolean;
+}
+
+/**
+ * Safely appends one prior context line into the recorder's private rough notes via
+ * `meetings.results.notesGet` + `meetings.results.notesSave` with `basedOn` optimistic lock.
+ * Idempotent when the exact line is already present; refuses without truncation if over limit.
+ */
+export async function appendContextHistoryItemToNotes(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    line: string;
+    isRecorder: boolean;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<AppendedContextHistoryNoteResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (typeof input.line !== 'string' || input.line.trim().length === 0) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  let current: MeetingNotes;
+  try {
+    const raw = await deps.client.meetings.results.notesGet({ meetingId: input.meetingId });
+    current = {
+      meetingId: raw.meetingId,
+      body: typeof raw.body === 'string' ? raw.body : '',
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+
+  const appended = appendNoteLineToBody(current.body, input.line);
+  if (appended.status === 'invalid') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (appended.status === 'too-long') {
+    return { ok: false, reason: 'notes-too-long' };
+  }
+  if (appended.status === 'duplicate') {
+    return {
+      ok: true,
+      value: {
+        meetingId: input.meetingId,
+        body: current.body,
+        updatedAt: current.updatedAt,
+        alreadyPresent: true,
+      },
+    };
+  }
+
+  const built = buildNotesSavePayload({
+    meetingId: input.meetingId,
+    body: appended.body,
+    basedOn: current.updatedAt,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const saved = await deps.client.meetings.results.notesSave(built.payload);
+    return {
+      ok: true,
+      value: {
+        meetingId: saved.meetingId,
+        body: built.payload.body,
+        updatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : null,
+        alreadyPresent: false,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads transcript highlights/bookmarks for a meeting (`meetings.highlight.list`).
+ * Kernel `ROLES` excludes viewers; returns only second anchors and author metadata (zero line text).
+ */
+export async function loadMeetingHighlights(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingHighlights>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.highlight.list({ meetingId: input.meetingId });
+    const highlights = Array.isArray(raw.highlights)
+      ? raw.highlights.filter(
+          (h): h is MeetingHighlight =>
+            Boolean(h) &&
+            typeof h.id === 'string' &&
+            isValidHighlightSecond(h.startSeconds) &&
+            isValidHighlightSecond(h.endSeconds) &&
+            h.endSeconds >= h.startSeconds &&
+            typeof h.mine === 'boolean' &&
+            (h.markedBy === null || typeof h.markedBy === 'string'),
+        )
+      : [];
+    return {
+      ok: true,
+      value: {
+        meetingId: typeof raw.meetingId === 'string' ? raw.meetingId : input.meetingId,
+        highlights,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds an anchor-only transcript highlight (`meetings.highlight.add`).
+ * Kernel `ROLES` excludes viewers and requires published line anchors (max 50/member).
+ */
+export async function addMeetingHighlight(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    startSeconds: number;
+    endSeconds: number;
+    role: OrgRole;
+  },
+): Promise<MeetingActionOutcome<MeetingHighlightAdded>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const built = buildHighlightAddPayload({
+    meetingId: input.meetingId,
+    startSeconds: input.startSeconds,
+    endSeconds: input.endSeconds,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const added = await deps.client.meetings.highlight.add(built.payload);
+    return { ok: true, value: added };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a highlight (`meetings.highlight.remove`).
+ * Enforces kernel ownership rule: caller may remove their own mark, or recorder may remove any mark; viewers never.
+ */
+export async function removeMeetingHighlight(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    highlightId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    mine: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingHighlightRemoved>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canRemoveMeetingHighlight({ role: input.role, isRecorder: input.isRecorder, mine: input.mine })) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildHighlightRemovePayload({
+    meetingId: input.meetingId,
+    highlightId: input.highlightId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  try {
+    const removed = await deps.client.meetings.highlight.remove(built.payload);
+    return { ok: true, value: removed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3p: Draft transcript line correction & pre-publish PII redaction review (#9695, Refs #4889) ---
+
+/**
+ * Corrects a single draft transcript segment's text and/or speaker label (`meetings.transcript.correct`).
+ * Strictly recorder-only, non-viewer, online, and draft-stage only; sends only changed fields.
+ */
+export async function correctDraftTranscriptSegment(
+  deps: MeetingActionDeps,
+  input: {
+    segmentId: string;
+    originalText: string;
+    originalSpeakerLabel: string;
+    rawText: string;
+    rawSpeakerLabel: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    segmentStage?: string | null;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptCorrected>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canCorrectDraftTranscriptSegment({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      segmentStage: input.segmentStage,
+      isReadOnly: false,
+    })
+  ) {
+    return { ok: false, reason: 'refused' };
+  }
+
+  const built = buildTranscriptCorrectPayload({
+    segmentId: input.segmentId,
+    originalText: input.originalText,
+    originalSpeakerLabel: input.originalSpeakerLabel,
+    rawText: input.rawText,
+    rawSpeakerLabel: input.rawSpeakerLabel,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const corrected = await deps.client.meetings.transcript.correct(built.payload);
+    return { ok: true, value: corrected };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily loads deterministic PII redaction candidates for a draft meeting (`meetings.transcript.redactCandidates`).
+ * Audited sensitive read: strictly recorder-only, non-viewer, online, never called on already-published meetings.
+ */
+export async function loadMeetingRedactionCandidates(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedOnly?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingRedactionCandidates>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.hasPublishedOnly === true) {
+    return { ok: false, reason: 'redaction-published-immutable' };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.transcript.redactCandidates({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeRedactionCandidatesResponse(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Applies irreversible deterministic redaction to confirmed draft PII candidates (`meetings.transcript.redact`).
+ * Strictly recorder-only, non-viewer, online, draft-stage, and requires explicit `confirmed: true`.
+ */
+export async function redactMeetingDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    confirmed: boolean;
+    candidates: readonly MeetingRedactionCandidate[];
+    selectedKeys: ReadonlySet<string>;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedOnly?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptRedacted>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.hasPublishedOnly === true) {
+    return { ok: false, reason: 'redaction-published-immutable' };
+  }
+
+  const built = buildRedactionPayload({
+    meetingId: input.meetingId,
+    confirmed: input.confirmed,
+    candidates: input.candidates,
+    selectedKeys: input.selectedKeys,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.redact(built.payload);
+    return {
+      ok: true,
+      value: sanitizeRedactedResult(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3r: Recurring Series Follow-Through & Draft Bulk Exact-Word Replace with Vy Look-Alikes (#9709, Refs #4889) ---
+
+/**
+ * Loads recurring series status and carried-over open items from the previous meeting in the
+ * series (`meetings.series.openItems`). Audited sensitive read; excludes viewers; zero AI.
+ */
+export async function loadMeetingSeriesOpenItems(
+  deps: MeetingActionDeps,
+  input: { meetingId: string; role: OrgRole },
+): Promise<MeetingActionOutcome<MeetingSeriesOpenItems>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canViewMeetingSeries({ role: input.role })) return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.series.openItems({ meetingId: input.meetingId });
+    return {
+      ok: true,
+      value: sanitizeSeriesOpenItemsResponse(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads eligible earlier meetings for the Series Picker using `meetings.list({ limit: 100 })`
+ * (never calling a non-existent `meetings.series.list` RPC) and filters client-side to earlier
+ * meetings recorded by the same recorder.
+ */
+export async function loadEligibleSeriesPreviousMeetings(
+  deps: MeetingActionDeps,
+  input: {
+    currentMeetingId: string;
+    currentStartedAt: string | null | undefined;
+    currentCreatedAt?: string | null | undefined;
+    recorderUserId: string | null | undefined;
+    role: OrgRole;
+    isRecorder: boolean;
+  },
+): Promise<MeetingActionOutcome<{ items: MeetingListItem[]; truncated: boolean }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingSeries({ role: input.role, isRecorder: input.isRecorder, isReadOnly: false })) {
+    return { ok: false, reason: 'auth' };
+  }
+  if (!isValidUuid(input.currentMeetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const rawList = await deps.client.meetings.list({ limit: SERIES_PICKER_LIST_LIMIT });
+    const list = Array.isArray(rawList) ? rawList : [];
+    const eligible = filterEligibleSeriesPreviousMeetings({
+      meetings: list,
+      currentMeetingId: input.currentMeetingId,
+      currentStartedAt: input.currentStartedAt,
+      currentCreatedAt: input.currentCreatedAt,
+      recorderUserId: input.recorderUserId,
+    });
+    return {
+      ok: true,
+      value: {
+        items: eligible,
+        truncated: list.length >= SERIES_PICKER_LIST_LIMIT,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Links, switches, or unlinks the meeting's recurring series via `meetings.series.set`.
+ * Recorder-only, non-viewer, online. When switching from an existing series to a different
+ * earlier meeting, unlinks first (`previousMeetingId: null`) before linking the new prior meeting
+ * so two separate series are never merged inadvertently or rejected with `SERIES_CONFLICT`.
+ */
+export async function setMeetingSeries(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    previousMeetingId: string | null;
+    currentInSeries?: boolean;
+    currentPreviousMeetingId?: string | null;
+    role: OrgRole;
+    isRecorder: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingSeriesSetResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingSeries({ role: input.role, isRecorder: input.isRecorder, isReadOnly: false })) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildSeriesSetPayload({
+    meetingId: input.meetingId,
+    previousMeetingId: input.previousMeetingId,
+  });
+  if (!built.ok) {
+    return { ok: false, reason: built.reason };
+  }
+
+  if (
+    built.payload.previousMeetingId !== null &&
+    input.currentInSeries === true &&
+    typeof input.currentPreviousMeetingId === 'string' &&
+    input.currentPreviousMeetingId.toLowerCase() === built.payload.previousMeetingId.toLowerCase()
+  ) {
+    return {
+      ok: true,
+      value: { meetingId: built.payload.meetingId, inSeries: true },
+    };
+  }
+
+  let didUnlink = false;
+  try {
+    if (built.payload.previousMeetingId !== null && input.currentInSeries === true) {
+      await deps.client.meetings.series.set({
+        meetingId: built.payload.meetingId,
+        previousMeetingId: null,
+      });
+      didUnlink = true;
+    }
+    const result = await deps.client.meetings.series.set(built.payload);
+    return { ok: true, value: result };
+  } catch (error) {
+    if (
+      didUnlink &&
+      typeof input.currentPreviousMeetingId === 'string' &&
+      isValidUuid(input.currentPreviousMeetingId)
+    ) {
+      await deps.client.meetings.series
+        .set({
+          meetingId: built.payload.meetingId,
+          previousMeetingId: input.currentPreviousMeetingId,
+        })
+        .catch(() => undefined);
+    }
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Deterministic exact-word match preview across draft transcript lines (`meetings.transcript.wordMatches`).
+ * Works 100% with AI off; strictly recorder-only, non-viewer, online, draft stage.
+ */
+export async function previewDraftWordMatches(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordMatches>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+
+  const built = buildTranscriptWordMatchesInput({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+  });
+  if (!built.ok) {
+    return {
+      ok: false,
+      reason: built.reason === 'word-invalid' ? 'transcript-word-invalid' : 'invalid-input',
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordMatches(built.payload);
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordMatches(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Applies deterministic bulk exact-word replacement to human-selected draft lines
+ * (`meetings.transcript.replaceWord`). Works 100% with AI off; requires explicit
+ * `confirmed: true`, recorder-only, non-viewer, online, and draft stage.
+ */
+export async function replaceDraftTranscriptWord(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    rawTo: string;
+    matches: readonly MeetingTranscriptWordMatch[];
+    selectedVersions: ReadonlyMap<string, string>;
+    confirmed: boolean;
+    idempotencyKey?: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordReplaced>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (input.confirmed !== true) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  const built = buildTranscriptReplaceWordPayload({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+    rawTo: input.rawTo,
+    matches: input.matches,
+    selectedVersions: input.selectedVersions,
+    idempotencyKey: input.idempotencyKey,
+  });
+  if (!built.ok) {
+    if (built.reason === 'word-invalid') {
+      return { ok: false, reason: 'transcript-word-invalid' };
+    }
+    if (built.reason === 'unchanged') {
+      return { ok: false, reason: 'transcript-word-unchanged' };
+    }
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const replaced = await deps.client.meetings.transcript.replaceWord(built.payload);
+    return { ok: true, value: replaced };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Checks whether optional Vy look-alike mishearing suggestions are available for this draft
+ * (`meetings.transcript.wordLookalikesStatus`). Returns `available: false, reason: 'off'`
+ * locally without an RPC call when `aiEnabled === false`.
+ */
+export async function loadWordLookalikesStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordLookalikesStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: {
+        meetingId: input.meetingId,
+        available: false,
+        reason: 'off',
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordLookalikesStatus({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordLookalikesStatus(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in on-demand Vy look-alike suggestion call (`meetings.transcript.wordLookalikes`).
+ * Results are tainted candidates only and MUST NEVER auto-apply without human preview + confirmation.
+ */
+export async function fetchWordLookalikeSuggestions(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    rawFrom: string;
+    rawTo: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    transcriptStage?: string | null;
+    hasDraftSegments?: boolean;
+    aiEnabled: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranscriptWordLookalikesAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canBulkReplaceDraftTranscript({
+      role: input.role,
+      isRecorder: input.isRecorder,
+      transcriptStage: input.transcriptStage,
+      isReadOnly: false,
+      hasDraftSegments: input.hasDraftSegments,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-not-draft' };
+  }
+  if (!input.aiEnabled) {
+    return { ok: false, reason: 'summary-off' };
+  }
+
+  const built = buildTranscriptWordLookalikesInput({
+    meetingId: input.meetingId,
+    rawFrom: input.rawFrom,
+    rawTo: input.rawTo,
+  });
+  if (!built.ok) {
+    if (built.reason === 'word-invalid') {
+      return { ok: false, reason: 'transcript-word-invalid' };
+    }
+    if (built.reason === 'unchanged') {
+      return { ok: false, reason: 'transcript-word-unchanged' };
+    }
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.transcript.wordLookalikes(built.payload);
+    return {
+      ok: true,
+      value: sanitizeTranscriptWordLookalikesAnswer(raw),
+    };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

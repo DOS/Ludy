@@ -21,6 +21,7 @@ import {
   filterManagerialPnlRows,
   pairTotalDiffAmount,
   resolveMonthEndHashTab,
+  resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
@@ -634,5 +635,13 @@ describe('MonthEndHubView rendering', () => {
     expect(findQuery(['financeMonthEnd', 'crossAudit'])).toMatchObject({ enabled: true, refetchInterval: false });
     expect(findQuery(['financeMonthEnd', 'taxFilingReceipts', 'list'])).toMatchObject({ enabled: false, refetchInterval: false });
     expect(findQuery(['financeMonthClose', 'get'])).toMatchObject({ enabled: false, refetchInterval: false });
+  });
+
+  it('resolves valid ?month=YYYY-MM query param and rejects invalid values (#9672)', () => {
+    expect(resolveMonthEndHubMonth('?tab=cross_audit&month=2026-12')).toBe('2026-12');
+    expect(resolveMonthEndHubMonth('?month=2026-01')).toBe('2026-01');
+    expect(resolveMonthEndHubMonth('?month=2026-13')).toBeNull();
+    expect(resolveMonthEndHubMonth('?month=not-a-month')).toBeNull();
+    expect(resolveMonthEndHubMonth('')).toBeNull();
   });
 });

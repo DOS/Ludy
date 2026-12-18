@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mobile Open Actions tab: cross-meeting open action items with All/Mine scope filter, 1-tap Accept, and recorder-only non-destructive Dismiss with confirmation (issue #9217).
+// Mobile Open Actions tab: quick-triage filters (All/Mine/Unassigned/Overdue), debounced keyword &
+// entity filters, flat/meeting/owner grouping, 1-tap plain-text checklist share, on-demand
+// "What to do first?" (`meetings.openFocus.pick`), 1-tap Accept, and recorder-only Dismiss (#9217, #9700).
 
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
   Pressable,
   RefreshControl,
+  Share,
   Text,
+  TextInput,
   View,
 } from 'react-native';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -20,6 +25,7 @@ import {
   ChoiceChip,
   PrimaryButton,
   SecondaryButton,
+  SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
@@ -28,21 +34,41 @@ import {
   acceptOpenActionItem,
   dismissMeetingActionItem,
   loadOpenActionItems,
+  pickOpenActionsFocus,
   type LoadedOpenActionItems,
   type MeetingActionFailureReason,
 } from './actions.ts';
 import {
   canDismissOpenAction,
   clearRevokedMeetingsQueries,
+  createMeetingSearchDebouncer,
+  mapOpenFocusWhyKey,
+  MEETING_SEARCH_DEBOUNCE_MS,
   mergeOpenActionPages,
   nextOpenActionsOffset,
   OPEN_ACTIONS_PAGE_LIMIT,
+  OPEN_ACTIONS_SEARCH_MAX,
+  OPEN_ACTIONS_WORDS_MAX,
   openActionTaskStatusLabelKey,
   resolveOpenActionAcceptState,
   safeMeetingErrorKey,
   type ChartPosition,
   type OpenActionItemRow,
+  type OpenActionOwnerScope,
+  type OpenFocusAnswer,
 } from './model.ts';
+import {
+  buildOpenActionsFlatListItems,
+  countOpenActionsSearchWords,
+  formatOpenActionsChecklistForShare,
+  hasActiveOpenActionsFilters,
+  hasActiveOpenActionsQueryFilters,
+  normalizeOpenActionsSearchQuery,
+  OPEN_ACTIONS_GROUP_MODES,
+  type OpenActionsGroupMode,
+  type OpenActionsListEntry,
+} from './open-actions-filters.ts';
+import { copyOrShareQuoteText } from './transcript-search.ts';
 
 export interface OpenActionsViewProps {
   serverUrl: string;
@@ -52,13 +78,17 @@ export interface OpenActionsViewProps {
   locale: Locale;
   isReadOnly?: boolean;
   isActiveTab?: boolean;
+  sharePort?: SharePort;
   headerContent: ReactNode;
   onOpenMeeting: (meetingId: string) => void;
   onAllCountChange?: (count: number | null) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
-type OpenActionsOwnerFilter = 'all' | 'mine';
+type QueryReasonError = Error & {
+  reason?: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+};
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -111,7 +141,10 @@ function OpenActionCard(props: {
 
   const isAccepted = state.isAccepted || acceptedLocally;
   const dismissible = canDismissOpenAction(row, role);
-  const dueLabel = row.whenDate ? formatDateShort(row.whenDate, locale) : row.when.trim();
+  const whoText = typeof row.who === 'string' ? row.who.trim() : '';
+  const whenText = typeof row.when === 'string' ? row.when.trim() : '';
+  const titleText = typeof row.title === 'string' ? row.title.trim() : '';
+  const dueLabel = row.whenDate ? formatDateShort(row.whenDate, locale) : whenText;
   const preselectedSeat =
     state.preselectedSeatId
       ? state.offeredSeats.find((s) => s.id === state.preselectedSeatId) ?? null
@@ -145,9 +178,9 @@ function OpenActionCard(props: {
 
       <Text style={[styles.cardTitle, { color: palette.text }]}>{row.title}</Text>
 
-      {row.who.trim() ? (
+      {whoText ? (
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {t('meetings.detail.whoLabel', { who: row.who.trim() })}
+          {t('meetings.detail.whoLabel', { who: whoText })}
         </Text>
       ) : null}
 
@@ -217,7 +250,7 @@ function OpenActionCard(props: {
                 label={acceptBusy ? t('meetings.detail.accepting') : t('meetings.detail.acceptButton')}
                 accessibilityLabel={t('meetings.detail.acceptA11y', { title: row.title })}
                 busy={acceptBusy}
-                disabled={anyBusy || !selectedSeatId || row.title.trim().length === 0}
+                disabled={anyBusy || !selectedSeatId || titleText.length === 0}
                 onPress={() => onAccept(row, selectedSeatId)}
               />
               {dismissible ? (
@@ -243,6 +276,131 @@ function OpenActionCard(props: {
   );
 }
 
+function OpenFocusPanel(props: {
+  answer: OpenFocusAnswer;
+  locale: Locale;
+  onOpenMeeting: (meetingId: string) => void;
+  onClose: () => void;
+}) {
+  const { answer, locale, onOpenMeeting, onClose } = props;
+  const palette = usePalette();
+  const skippedContacts = Math.max(0, answer.rows - answer.offered);
+
+  return (
+    <View
+      style={[
+        styles.card,
+        { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+      ]}
+    >
+      <View style={styles.row}>
+        <SectionHeading>
+          {answer.by === 'vy'
+            ? t('meetings.openActions.focus.byVy')
+            : t('meetings.openActions.focus.byRules')}
+        </SectionHeading>
+        <Badge
+          label={answer.by === 'vy' ? t('meetings.digest.vyAiBadge') : t('meetings.openActions.focus.byRules')}
+          tone={answer.by === 'vy' ? 'info' : 'warn'}
+        />
+      </View>
+
+      {answer.by === 'rules' ? (
+        <Body tone="muted">
+          {answer.why !== null
+            ? `${t('meetings.openActions.focus.rulesHint')} ${t(mapOpenFocusWhyKey(answer.why))}`
+            : t('meetings.openActions.focus.rulesHint')}
+        </Body>
+      ) : null}
+
+      {answer.picks.length === 0 ? (
+        <Body tone="muted">{t('meetings.openActions.focus.none')}</Body>
+      ) : (
+        <View style={{ gap: 8 }}>
+          {answer.picks.map((pick, index) => (
+            <View
+              key={pick.id}
+              style={[
+                styles.card,
+                {
+                  padding: 12,
+                  borderColor: palette.border,
+                  backgroundColor: palette.background,
+                  gap: 6,
+                },
+              ]}
+            >
+              <View style={styles.actionsRow}>
+                {pick.overdue ? (
+                  <Badge label={t('meetings.openActions.overdueBadge')} tone="danger" />
+                ) : null}
+                {!pick.assigned ? (
+                  <Badge label={t('meetings.openActions.unassignedBadge')} tone="warn" />
+                ) : null}
+              </View>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                {`${index + 1}. ${pick.title}`}
+              </Text>
+              {pick.whenDate ? (
+                <Text style={[styles.meta, { color: pick.overdue ? palette.danger : palette.muted }]}>
+                  {t('meetings.openActions.focus.dueDate', {
+                    date: formatDateShort(pick.whenDate, locale),
+                  })}
+                </Text>
+              ) : null}
+              {pick.reason ? (
+                <Text style={[styles.body, { color: palette.text }]}>{pick.reason}</Text>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('meetings.openActions.openMeeting', { title: pick.meetingTitle })}
+                onPress={() => onOpenMeeting(pick.meetingId)}
+                style={{
+                  minHeight: 48,
+                  minWidth: 48,
+                  justifyContent: 'center',
+                  alignSelf: 'flex-start',
+                  paddingVertical: 4,
+                }}
+              >
+                <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
+                  {pick.meetingTitle}
+                </Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {answer.more ? (
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('meetings.openActions.focus.more', { count: String(answer.rows) })}
+        </Text>
+      ) : null}
+      {skippedContacts > 0 ? (
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('meetings.openActions.focus.contactSkipped', { count: String(skippedContacts) })}
+        </Text>
+      ) : null}
+      {answer.dropped > 0 ? (
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('meetings.openActions.focus.dropped', { count: String(answer.dropped) })}
+        </Text>
+      ) : null}
+      <Text style={[styles.meta, { color: palette.muted }]}>
+        {t('meetings.openActions.focus.private')}
+      </Text>
+
+      <View style={styles.actionsRow}>
+        <SecondaryButton
+          label={t('meetings.openActions.focus.close')}
+          onPress={onClose}
+        />
+      </View>
+    </View>
+  );
+}
+
 export function OpenActionsView(props: OpenActionsViewProps) {
   const {
     serverUrl,
@@ -252,6 +410,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     locale,
     isReadOnly = false,
     isActiveTab = true,
+    sharePort,
     headerContent,
     onOpenMeeting,
     onAllCountChange,
@@ -260,45 +419,155 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const activeSharePort = useMemo<SharePort>(
+    () =>
+      sharePort ??
+      createSharePort({
+        openShareSheet: (content) => Share.share(content),
+      }),
+    [sharePort],
+  );
 
-  const [ownerScope, setOwnerScope] = useState<OpenActionsOwnerFilter>('all');
+  const [ownerScope, setOwnerScope] = useState<OpenActionOwnerScope>('all');
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [rawQuery, setRawQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
+  const [selectedDealId, setSelectedDealId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [groupBy, setGroupBy] = useState<OpenActionsGroupMode>('flat');
+
   const [actingItem, setActingItem] = useState<{ id: string; mode: 'accept' | 'dismiss' } | null>(null);
   const [acceptedIds, setAcceptedIds] = useState<Record<string, boolean>>({});
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [itemFeedback, setItemFeedback] = useState<Record<string, { tone: 'info' | 'danger'; text: string }>>({});
-  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
 
+  const [focusBusy, setFocusBusy] = useState(false);
+  const [focusAnswer, setFocusAnswer] = useState<OpenFocusAnswer | null>(null);
+  const [focusError, setFocusError] = useState<string | null>(null);
+  const [sharingChecklist, setSharingChecklist] = useState(false);
+
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const mountedRef = useRef(true);
   const actingItemRef = useRef<string | null>(null);
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const focusSeqRef = useRef(0);
+  const shareSeqRef = useRef(0);
+  const scopeRef = useRef(currentScope);
+  const revokedErrRef = useRef<Error | null>(null);
+  const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
 
   useEffect(() => {
     mountedRef.current = true;
+    const debouncer = debouncerRef.current;
     return () => {
       mountedRef.current = false;
+      debouncer.cancel();
     };
   }, []);
 
   useEffect(() => {
+    scopeRef.current = currentScope;
+    debouncerRef.current.cancel();
     actingItemRef.current = null;
+    focusSeqRef.current += 1;
+    shareSeqRef.current += 1;
+    revokedErrRef.current = null;
     setOwnerScope('all');
+    setOverdueOnly(false);
+    setRawQuery('');
+    setDebouncedQuery('');
+    setSelectedPartyId(null);
+    setSelectedDealId(null);
+    setSelectedProjectId(null);
+    setGroupBy('flat');
     setActingItem(null);
     setAcceptedIds({});
     setDismissedIds({});
     setItemFeedback({});
     setBannerNotice(null);
+    setFocusBusy(false);
+    setFocusAnswer(null);
+    setFocusError(null);
+    setSharingChecklist(false);
+  }, [currentScope]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillValid =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid && mountedRef.current) {
+        focusSeqRef.current += 1;
+        setFocusBusy(false);
+        setFocusAnswer(null);
+        setFocusError(null);
+      }
+    });
   }, [serverUrl, orgSlug, userId]);
 
+  // Clear stale on-demand focus picks whenever query filters change so picks never outlive their filter scope.
+  useEffect(() => {
+    focusSeqRef.current += 1;
+    setFocusBusy(false);
+    setFocusAnswer(null);
+    setFocusError(null);
+  }, [ownerScope, overdueOnly, debouncedQuery, selectedPartyId, selectedDealId, selectedProjectId]);
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    return mountedRef.current && scopeRef.current === activeScope && isSameTenantSessionEpoch(startEpoch);
+  }
+
   const openActionsQueryKey = useMemo(
-    () => ['meetings', 'open-actions', serverUrl, orgSlug, userId ?? '', ownerScope] as const,
-    [serverUrl, orgSlug, userId, ownerScope],
+    () =>
+      [
+        'meetings',
+        'open-actions',
+        serverUrl,
+        orgSlug,
+        userId ?? '',
+        ownerScope,
+        overdueOnly ? 'overdue' : 'all-due',
+        debouncedQuery,
+        selectedPartyId ?? '',
+        selectedDealId ?? '',
+        selectedProjectId ?? '',
+      ] as const,
+    [
+      serverUrl,
+      orgSlug,
+      userId,
+      ownerScope,
+      overdueOnly,
+      debouncedQuery,
+      selectedPartyId,
+      selectedDealId,
+      selectedProjectId,
+    ],
   );
 
   // `meetings.actionItems.openList` is an audited read across readable meetings; keep refetchOnWindowFocus off.
   const actionsQuery = useInfiniteQuery<
     LoadedOpenActionItems,
-    Error & { reason?: MeetingActionFailureReason },
+    QueryReasonError,
     InfiniteData<LoadedOpenActionItems>,
     typeof openActionsQueryKey,
     number
@@ -316,36 +585,26 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         {
           role,
           ownerScope,
+          overdueOnly,
+          partyId: selectedPartyId,
+          dealId: selectedDealId,
+          projectId: selectedProjectId,
+          q: debouncedQuery,
           limit: OPEN_ACTIONS_PAGE_LIMIT,
           offset: pageParam,
           includeChart: pageParam === 0,
         },
       );
 
-      const cur = session.state();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
-
-      if (!stillActive) {
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-          clearRevokedMeetingsQueries(qc, {
-            serverUrl,
-            orgSlug,
-            preserveQueryKey: openActionsQueryKey,
-          });
-          onScopeRevoked?.(outcome.reason);
-        }
-        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
       }
 
       return outcome.value;
@@ -362,8 +621,53 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     refetchOnWindowFocus: false,
   });
 
+  useEffect(() => {
+    const err = actionsQuery.error;
+    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
+      if (revokedErrRef.current !== err) {
+        revokedErrRef.current = err;
+        void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+        clearRevokedMeetingsQueries(qc, {
+          serverUrl,
+          orgSlug,
+          preserveQueryKey: openActionsQueryKey,
+        });
+        onScopeRevoked?.(err.reason);
+      }
+    } else if (!err) {
+      revokedErrRef.current = null;
+    }
+  }, [actionsQuery.error, serverUrl, orgSlug, userId, qc, openActionsQueryKey, onScopeRevoked]);
+
   const firstPageResult = actionsQuery.data?.pages[0]?.result ?? null;
   const chartPositions = actionsQuery.data?.pages[0]?.chartPositions ?? [];
+  const partyOptions = firstPageResult?.partyOptions ?? [];
+  const dealOptions = firstPageResult?.dealOptions ?? [];
+  const projectOptions = firstPageResult?.projectOptions ?? [];
+
+  const filterState = useMemo(
+    () => ({
+      ownerScope,
+      overdueOnly,
+      q: debouncedQuery,
+      partyId: selectedPartyId,
+      dealId: selectedDealId,
+      projectId: selectedProjectId,
+      groupBy,
+    }),
+    [
+      ownerScope,
+      overdueOnly,
+      debouncedQuery,
+      selectedPartyId,
+      selectedDealId,
+      selectedProjectId,
+      groupBy,
+    ],
+  );
+  const hasQueryFilters = hasActiveOpenActionsQueryFilters(filterState);
+  const hasAnyFiltersOrGrouping = hasActiveOpenActionsFilters(filterState);
+  const wordsCount = useMemo(() => countOpenActionsSearchWords(rawQuery), [rawQuery]);
 
   useEffect(() => {
     if (role === 'viewer') {
@@ -377,28 +681,16 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       }
       return;
     }
-    if (ownerScope !== 'all') return;
+    if (hasQueryFilters) return;
     if (firstPageResult) {
       onAllCountChange?.(firstPageResult.totalOpen);
     }
-  }, [role, ownerScope, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
+  }, [role, hasQueryFilters, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
 
   function formatOutcomeError(outcome: { reason: MeetingActionFailureReason; retryAfterSeconds?: number | null }): string {
     return outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
       ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
       : t(safeMeetingErrorKey(outcome.reason));
-  }
-
-  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
-    const cur = session.state();
-    return (
-      scopeRef.current === activeScope &&
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
-    );
   }
 
   async function invalidateRowQueries(targetMeetingId: string) {
@@ -409,13 +701,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         exact: true,
       }),
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug] }),
     ]);
   }
 
   async function handleAcceptRow(row: OpenActionItemRow, positionId: string | null) {
     if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || role === 'viewer') return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+    const activeScope = currentScope;
     actingItemRef.current = row.id;
     setActingItem({ id: row.id, mode: 'accept' });
     setBannerNotice(null);
@@ -440,12 +733,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (!isSameTenantSessionEpoch(startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
-        if (mountedRef.current) {
+        if (isSameTenantEpoch(activeScope, startEpoch)) {
           setItemFeedback((prev) => ({
             ...prev,
             [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
@@ -461,7 +754,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         return;
       }
 
-      if (mountedRef.current) {
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        focusSeqRef.current += 1;
+        setFocusBusy(false);
+        setFocusAnswer(null);
+        setFocusError(null);
         setAcceptedIds((prev) => ({ ...prev, [row.id]: true }));
         setItemFeedback((prev) => ({
           ...prev,
@@ -500,7 +797,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+    const activeScope = currentScope;
     actingItemRef.current = row.id;
     setActingItem({ id: row.id, mode: 'dismiss' });
     setBannerNotice(null);
@@ -524,12 +821,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (!isSameTenantSessionEpoch(startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
-        if (mountedRef.current) {
+        if (isSameTenantEpoch(activeScope, startEpoch)) {
           setItemFeedback((prev) => ({
             ...prev,
             [row.id]: { tone: 'danger', text: formatOutcomeError(outcome) },
@@ -545,9 +842,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         return;
       }
 
-      if (mountedRef.current) {
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        focusSeqRef.current += 1;
+        setFocusBusy(false);
+        setFocusAnswer(null);
+        setFocusError(null);
         setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
-        setBannerNotice(t('meetings.openActions.dismissedSuccess'));
+        setBannerNotice({ tone: 'info', text: t('meetings.openActions.dismissedSuccess') });
       }
 
       await invalidateRowQueries(row.meetingId);
@@ -589,28 +890,195 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const isForbidden = errorReason === 'auth';
   const isOffline = isReadOnly || errorReason === 'offline';
 
-  const mergedRows = actionsQuery.data
-    ? mergeOpenActionPages(actionsQuery.data.pages.map((p) => p.result.rows))
-    : [];
-  const visibleRows = mergedRows.filter((row) => !dismissedIds[row.id]);
+  const mergedRows = useMemo(
+    () =>
+      actionsQuery.data
+        ? mergeOpenActionPages(actionsQuery.data.pages.map((p) => p.result.rows))
+        : [],
+    [actionsQuery.data],
+  );
+  const visibleRows = useMemo(
+    () => mergedRows.filter((row) => !dismissedIds[row.id]),
+    [mergedRows, dismissedIds],
+  );
   const blockedList = isViewer || isModuleDisabled || isForbidden || isOffline;
 
-  function handleChangeScope(nextScope: OpenActionsOwnerFilter) {
+  const unassignedGroupLabel = t('meetings.openActions.unassignedGroupLabel');
+  const listEntries = useMemo<OpenActionsListEntry[]>(
+    () =>
+      blockedList
+        ? []
+        : buildOpenActionsFlatListItems(visibleRows, groupBy, locale, unassignedGroupLabel),
+    [blockedList, visibleRows, groupBy, locale, unassignedGroupLabel],
+  );
+
+  const handleQueryChange = useCallback((next: string) => {
+    setRawQuery(next);
+    debouncerRef.current.schedule(next, (value) => {
+      setDebouncedQuery(normalizeOpenActionsSearchQuery(value));
+    });
+  }, []);
+
+  const handleClearQuery = useCallback(() => {
+    debouncerRef.current.cancel();
+    setRawQuery('');
+    setDebouncedQuery('');
+  }, []);
+
+  const handleResetFilters = useCallback(() => {
+    debouncerRef.current.cancel();
+    setRawQuery('');
+    setDebouncedQuery('');
+    setOwnerScope('all');
+    setOverdueOnly(false);
+    setSelectedPartyId(null);
+    setSelectedDealId(null);
+    setSelectedProjectId(null);
+    setGroupBy('flat');
+    setBannerNotice(null);
+    focusSeqRef.current += 1;
+    setFocusBusy(false);
+    setFocusAnswer(null);
+    setFocusError(null);
+  }, []);
+
+  function handleChangeScope(nextScope: OpenActionOwnerScope) {
     if (ownerScope === nextScope) return;
     setBannerNotice(null);
     setOwnerScope(nextScope);
   }
 
   function handleRefresh() {
+    if (isViewer || isReadOnly) return;
     setBannerNotice(null);
     void actionsQuery.refetch();
   }
 
+  async function handleRunOpenFocus() {
+    if (!mountedRef.current || isOffline || isViewer || focusBusy) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const seq = ++focusSeqRef.current;
+    setFocusBusy(true);
+    setFocusError(null);
+
+    try {
+      const outcome = await pickOpenActionsFocus(
+        {
+          client,
+          isOffline,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          role,
+          ownerScope,
+          overdueOnly,
+          partyId: selectedPartyId,
+          dealId: selectedDealId,
+          projectId: selectedProjectId,
+          q: debouncedQuery,
+        },
+      );
+
+      if (!isSameTenantSessionEpoch(startEpoch)) {
+        return;
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          if (isSameTenantEpoch(activeScope, startEpoch)) {
+            setFocusAnswer(null);
+            setFocusError(null);
+          }
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (isSameTenantEpoch(activeScope, startEpoch) && focusSeqRef.current === seq) {
+          setFocusError(
+            outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
+              ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
+              : outcome.reason === 'rate-limited' ||
+                  outcome.reason === 'kernel-step-up' ||
+                  outcome.reason === 'ai-budget' ||
+                  outcome.reason === 'ai-stopped' ||
+                  outcome.reason === 'vy-not-allowed' ||
+                  outcome.reason === 'open-focus-off'
+                ? t(safeMeetingErrorKey(outcome.reason))
+                : t('meetings.openActions.focus.error'),
+          );
+        }
+        return;
+      }
+
+      if (isSameTenantEpoch(activeScope, startEpoch) && focusSeqRef.current === seq) {
+        setFocusAnswer(outcome.value);
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && focusSeqRef.current === seq) {
+        setFocusBusy(false);
+      }
+    }
+  }
+
+  async function handleShareChecklist() {
+    if (!mountedRef.current || sharingChecklist || blockedList || visibleRows.length === 0) return;
+    const text = formatOpenActionsChecklistForShare({
+      rows: visibleRows,
+      groupBy,
+      locale,
+    });
+    if (!text) return;
+
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const seq = ++shareSeqRef.current;
+    setSharingChecklist(true);
+    setBannerNotice(null);
+
+    try {
+      const outcome = await copyOrShareQuoteText(
+        text,
+        activeSharePort,
+        t('meetings.openActions.shareTitle'),
+      );
+      if (!isSameTenantEpoch(activeScope, startEpoch) || shareSeqRef.current !== seq) {
+        return;
+      }
+      if (outcome === 'copied') {
+        setBannerNotice({ tone: 'info', text: t('meetings.openActions.shareCopied') });
+      } else if (outcome === 'shared') {
+        setBannerNotice({ tone: 'info', text: t('meetings.openActions.shareShared') });
+      } else if (outcome === 'unavailable') {
+        setBannerNotice({ tone: 'danger', text: t('meetings.openActions.shareUnavailable') });
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        setSharingChecklist(false);
+      }
+    }
+  }
+
+  const emptyMessage =
+    hasQueryFilters &&
+    (overdueOnly ||
+      debouncedQuery.length > 0 ||
+      selectedPartyId !== null ||
+      selectedDealId !== null ||
+      selectedProjectId !== null)
+      ? t('meetings.openActions.emptyFiltered')
+      : ownerScope === 'mine'
+        ? t('meetings.openActions.emptyMine')
+        : ownerScope === 'unassigned'
+          ? t('meetings.openActions.emptyUnassigned')
+          : t('meetings.openActions.emptyAll');
+
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <FlatList
-        data={blockedList ? [] : visibleRows}
-        keyExtractor={(row) => row.id}
+        data={listEntries}
+        keyExtractor={(entry) => entry.key}
         ItemSeparatorComponent={RowSeparator}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -624,7 +1092,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             {headerContent}
 
             {!isViewer && !isModuleDisabled && !isForbidden ? (
-              <View style={{ gap: 8 }}>
+              <View style={{ gap: 10 }}>
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
                   {t('meetings.openActions.filterLabel')}
                 </Text>
@@ -639,7 +1107,152 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                     selected={ownerScope === 'mine'}
                     onPress={() => handleChangeScope('mine')}
                   />
-                  {!isReadOnly ? (
+                  <ChoiceChip
+                    label={t('meetings.openActions.filter.unassigned')}
+                    selected={ownerScope === 'unassigned'}
+                    onPress={() => handleChangeScope('unassigned')}
+                  />
+                  <ChoiceChip
+                    label={t('meetings.openActions.filter.overdueOnly')}
+                    selected={overdueOnly}
+                    onPress={() => {
+                      setBannerNotice(null);
+                      setOverdueOnly((prev) => !prev);
+                    }}
+                  />
+                </View>
+
+                <TextInput
+                  accessibilityLabel={t('meetings.openActions.searchLabel')}
+                  value={rawQuery}
+                  onChangeText={handleQueryChange}
+                  onSubmitEditing={() => debouncerRef.current.flush()}
+                  maxLength={OPEN_ACTIONS_SEARCH_MAX}
+                  placeholder={t('meetings.openActions.searchPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  autoCorrect={false}
+                  returnKeyType="search"
+                  style={[
+                    styles.input,
+                    {
+                      borderColor: palette.border,
+                      color: palette.text,
+                      backgroundColor: palette.surface,
+                    },
+                  ]}
+                />
+
+                {wordsCount > OPEN_ACTIONS_WORDS_MAX ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('meetings.openActions.wordsMaxHint', { count: String(OPEN_ACTIONS_WORDS_MAX) })}
+                  </Text>
+                ) : null}
+
+                {partyOptions.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                      {t('meetings.openActions.filterPartyLabel')}
+                    </Text>
+                    <View style={styles.actionsRow}>
+                      <ChoiceChip
+                        label={t('meetings.openActions.filterEntityAll')}
+                        selected={selectedPartyId === null}
+                        onPress={() => setSelectedPartyId(null)}
+                      />
+                      {partyOptions.map((option) => (
+                        <ChoiceChip
+                          key={option.id}
+                          label={option.name}
+                          selected={selectedPartyId === option.id}
+                          onPress={() =>
+                            setSelectedPartyId((prev) => (prev === option.id ? null : option.id))
+                          }
+                        />
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                {dealOptions.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                      {t('meetings.openActions.filterDealLabel')}
+                    </Text>
+                    <View style={styles.actionsRow}>
+                      <ChoiceChip
+                        label={t('meetings.openActions.filterEntityAll')}
+                        selected={selectedDealId === null}
+                        onPress={() => setSelectedDealId(null)}
+                      />
+                      {dealOptions.map((option) => (
+                        <ChoiceChip
+                          key={option.id}
+                          label={option.name}
+                          selected={selectedDealId === option.id}
+                          onPress={() =>
+                            setSelectedDealId((prev) => (prev === option.id ? null : option.id))
+                          }
+                        />
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                {projectOptions.length > 0 ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                      {t('meetings.openActions.filterProjectLabel')}
+                    </Text>
+                    <View style={styles.actionsRow}>
+                      <ChoiceChip
+                        label={t('meetings.openActions.filterEntityAll')}
+                        selected={selectedProjectId === null}
+                        onPress={() => setSelectedProjectId(null)}
+                      />
+                      {projectOptions.map((option) => (
+                        <ChoiceChip
+                          key={option.id}
+                          label={option.name}
+                          selected={selectedProjectId === option.id}
+                          onPress={() =>
+                            setSelectedProjectId((prev) => (prev === option.id ? null : option.id))
+                          }
+                        />
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={{ gap: 6 }}>
+                  <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                    {t('meetings.openActions.groupLabel')}
+                  </Text>
+                  <View style={styles.actionsRow}>
+                    {OPEN_ACTIONS_GROUP_MODES.map((mode) => (
+                      <ChoiceChip
+                        key={mode}
+                        label={t(`meetings.openActions.group.${mode}`)}
+                        selected={groupBy === mode}
+                        onPress={() => setGroupBy(mode)}
+                      />
+                    ))}
+                  </View>
+                </View>
+
+                <View style={styles.actionsRow}>
+                  {rawQuery.length > 0 ? (
+                    <SecondaryButton
+                      label={t('meetings.openActions.searchClear')}
+                      onPress={handleClearQuery}
+                    />
+                  ) : null}
+                  {hasAnyFiltersOrGrouping ? (
+                    <SecondaryButton
+                      label={t('meetings.openActions.resetFilters')}
+                      onPress={handleResetFilters}
+                    />
+                  ) : null}
+                  {!isOffline ? (
                     <SecondaryButton
                       label={t('meetings.refresh')}
                       busy={actionsQuery.isFetching && !actionsQuery.isPending}
@@ -647,6 +1260,52 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                     />
                   ) : null}
                 </View>
+
+                {!isOffline ? (
+                  <View style={{ gap: 8 }}>
+                    <View style={styles.actionsRow}>
+                      <PrimaryButton
+                        label={
+                          focusBusy
+                            ? t('meetings.openActions.focus.running')
+                            : t('meetings.openActions.focus.button')
+                        }
+                        busy={focusBusy}
+                        disabled={focusBusy || actingItem !== null}
+                        onPress={() => void handleRunOpenFocus()}
+                      />
+                      {visibleRows.length > 0 ? (
+                        <SecondaryButton
+                          label={t('meetings.openActions.shareButton')}
+                          busy={sharingChecklist}
+                          disabled={sharingChecklist}
+                          onPress={() => void handleShareChecklist()}
+                        />
+                      ) : null}
+                    </View>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('meetings.openActions.focus.hint')}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {focusError ? (
+                  <Banner tone="danger">
+                    <Body tone="danger">{focusError}</Body>
+                  </Banner>
+                ) : null}
+
+                {focusAnswer ? (
+                  <OpenFocusPanel
+                    answer={focusAnswer}
+                    locale={locale}
+                    onOpenMeeting={onOpenMeeting}
+                    onClose={() => {
+                      setFocusAnswer(null);
+                      setFocusError(null);
+                    }}
+                  />
+                ) : null}
 
                 {firstPageResult && !isOffline && !actionsQuery.isError ? (
                   <View style={styles.actionsRow}>
@@ -666,8 +1325,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             ) : null}
 
             {bannerNotice ? (
-              <Banner tone="info">
-                <Body>{bannerNotice}</Body>
+              <Banner tone={bannerNotice.tone}>
+                <Body tone={bannerNotice.tone === 'danger' ? 'danger' : 'normal'}>
+                  {bannerNotice.text}
+                </Body>
               </Banner>
             ) : null}
 
@@ -690,9 +1351,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             ) : actionsQuery.isError ? (
               <Banner tone="danger">
                 <Body tone="danger">
-                  {errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
-                    ? t(safeMeetingErrorKey(errorReason))
-                    : t('meetings.openActions.error.generic')}
+                  {errorReason === 'rate-limited' && actionsQuery.error.retryAfterSeconds
+                    ? t('meetings.detail.error.rateLimitedWait', {
+                        seconds: String(actionsQuery.error.retryAfterSeconds),
+                      })
+                    : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
+                      ? t(safeMeetingErrorKey(errorReason))
+                      : t('meetings.openActions.error.generic')}
                 </Body>
               </Banner>
             ) : null}
@@ -706,11 +1371,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             </View>
           ) : !blockedList && !actionsQuery.isError ? (
             <Banner tone="info">
-              <Body tone="muted">
-                {ownerScope === 'mine'
-                  ? t('meetings.openActions.emptyMine')
-                  : t('meetings.openActions.emptyAll')}
-              </Body>
+              <Body tone="muted">{emptyMessage}</Body>
             </Banner>
           ) : undefined
         }
@@ -729,23 +1390,60 @@ export function OpenActionsView(props: OpenActionsViewProps) {
             </View>
           ) : undefined
         }
-        renderItem={({ item }) => (
-          <OpenActionCard
-            row={item}
-            role={role}
-            locale={locale}
-            isReadOnly={isOffline}
-            chartPositions={chartPositions}
-            acceptedLocally={Boolean(acceptedIds[item.id])}
-            acceptBusy={actingItem?.id === item.id && actingItem.mode === 'accept'}
-            dismissBusy={actingItem?.id === item.id && actingItem.mode === 'dismiss'}
-            anyBusy={actingItem !== null}
-            feedback={itemFeedback[item.id] ?? null}
-            onAccept={(target, positionId) => void handleAcceptRow(target, positionId)}
-            onDismiss={handleConfirmDismiss}
-            onOpenMeeting={onOpenMeeting}
-          />
-        )}
+        renderItem={({ item }) => {
+          if (item.kind === 'header') {
+            return item.meetingId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('meetings.openActions.openMeeting', { title: item.title })}
+                onPress={() => onOpenMeeting(item.meetingId!)}
+                style={{
+                  minHeight: 48,
+                  justifyContent: 'center',
+                  paddingVertical: 4,
+                  gap: 2,
+                }}
+              >
+                <View style={styles.row}>
+                  <Text style={[styles.sectionTitle, { color: palette.primary, flex: 1 }]}>
+                    {item.subtitle ? `${item.title} (${item.subtitle})` : item.title}
+                  </Text>
+                  <Badge
+                    label={t('meetings.openActions.groupCount', { count: String(item.count) })}
+                    tone="info"
+                  />
+                </View>
+              </Pressable>
+            ) : (
+              <View style={[styles.row, { paddingVertical: 4 }]}>
+                <SectionHeading>{item.title}</SectionHeading>
+                <Badge
+                  label={t('meetings.openActions.groupCount', { count: String(item.count) })}
+                  tone="info"
+                />
+              </View>
+            );
+          }
+
+          const row = item.row;
+          return (
+            <OpenActionCard
+              row={row}
+              role={role}
+              locale={locale}
+              isReadOnly={isOffline}
+              chartPositions={chartPositions}
+              acceptedLocally={Boolean(acceptedIds[row.id])}
+              acceptBusy={actingItem?.id === row.id && actingItem.mode === 'accept'}
+              dismissBusy={actingItem?.id === row.id && actingItem.mode === 'dismiss'}
+              anyBusy={actingItem !== null}
+              feedback={itemFeedback[row.id] ?? null}
+              onAccept={(target, positionId) => void handleAcceptRow(target, positionId)}
+              onDismiss={handleConfirmDismiss}
+              onOpenMeeting={onOpenMeeting}
+            />
+          );
+        }}
       />
     </View>
   );

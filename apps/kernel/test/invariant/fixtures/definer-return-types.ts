@@ -5,8 +5,8 @@
 // owner decision of 2026-11-17 in the Meetings PO session: asked "add a sixth exception to the meetings definer-return rule: one text column `term`, worker login only, behind the audio gate, in two steps", the owner answered "1."),
 // and by one more for #4043 (the org glossary terms read for the recorder's own text features; owner decision of 2026-11-20 UTC / 2026-11-21 +07:00 in the AI Meeting Notes PO session popup A1, #4043#issuecomment-7048555673: JOY selected Option 1, a narrow recorder-only definer returning `term text` after a user-context recorder check, pre-listed in an invariant PR first),
 // and by one more for #4822 (the published minutes read through a link by a person outside the org; owner decision of 2026-11-25 relayed by the Meetings PO, quoted at #4822#issuecomment-7154345140: the 8th locked exception, `minutes_link_view`, option 1, pre-listed in an invariant PR first),
-// and by one more for #9313 (published org-visible deal-linked meeting minutes read by worker for Dy Action Bundle generation, ADR-0047 point 7; owner decision of 2026-12-16 at #9313#issuecomment-7773671128: the 9th locked exception, `dy_bundle_meeting_source`, Option 1, single `minutes jsonb` column, executable by `ludy_worker` alone, pre-listed in two steps via `PENDING_HOOK_DEFINER_TEXT` first):
-// nine named functions (eight active plus one pending Step 1 graduation) may return named columns of named types, because the delivery job must read the address, the sealed secrets and the stored body of what it sends, the tables are definer-only, the transcription run must read the names it
+// and by one more for #9313 (published org-visible deal-linked meeting minutes read by worker for Dy Action Bundle generation, ADR-0047 point 7; owner decision of 2026-12-16 at #9313#issuecomment-7773671128: the 9th locked exception, `dy_bundle_meeting_source`, Option 1, single `minutes jsonb` column, executable by `ludy_worker` alone):
+// nine named functions may return named columns of named types, because the delivery job must read the address, the sealed secrets and the stored body of what it sends, the tables are definer-only, the transcription run must read the names it
 // sends behind the audio door, the recorder's text features must read the org glossary while members cannot read the glossary table directly, the public minutes page must read the published minutes of one linked meeting for a reader who is no member, and the CRM worker must read org-visible published minutes of deal-linked meetings (`dy_bundle_meeting_source`). The exception is exact:
 // a function name, a column name and a column type, each pinned, and the roles that may execute the function are pinned with it (HOOK_DEFINER_EXECUTORS, asserted by the database test).
 // Anything else in ludy_meetings that returns text, jsonb or an array of text still fails. Kept in this directory so the suite stays self-contained.
@@ -28,11 +28,6 @@ export const HOOK_DEFINER_TEXT: Readonly<Record<string, Readonly<Record<string, 
   // #4822: the published minutes of the one meeting a live link names, for the outsider's page only: ONE jsonb column `page` (the title, the summary, the decisions, the action items and the org's name,
   // published rows only; the meeting id comes only from the resolved link row, never from the caller). Zero rows for every refusal. No other column.
   minutes_link_view: { page: 'jsonb' },
-};
-
-// Pre-listed pending Step 1 exception (#9313#issuecomment-7773671128) graduating into HOOK_DEFINER_TEXT alongside its migration:
-// permits the definer's exact signature during Step 1 without weakening the #5033 check requiring active HOOK_DEFINER_TEXT entries in Postgres.
-export const PENDING_HOOK_DEFINER_TEXT: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   // #9313: published org-visible deal-linked meeting summary, decisions, dealIds, and outward-safe action item titles for CRM Dy Action Bundle evaluation/generation (`ludy_worker` in `ctx_actor_type() = 'system'` alone). ONE jsonb column `minutes`, never `body`, never raw transcripts, never attendees-only meetings, never expired retention text.
   dy_bundle_meeting_source: { minutes: 'jsonb' },
 };
@@ -66,11 +61,7 @@ export function validateDefinerReturnType(rawRetType: string, proname = ''): { o
   const norm = rawRetType.toLowerCase().trim();
   if (norm === 'trigger') return { ok: true };
   const stripped = norm.replace(/^setof\s+/, '');
-  const exception = Object.hasOwn(HOOK_DEFINER_TEXT, proname)
-    ? HOOK_DEFINER_TEXT[proname]
-    : Object.hasOwn(PENDING_HOOK_DEFINER_TEXT, proname)
-      ? PENDING_HOOK_DEFINER_TEXT[proname]
-      : undefined;
+  const exception = Object.hasOwn(HOOK_DEFINER_TEXT, proname) ? HOOK_DEFINER_TEXT[proname] : undefined;
   const exactOnly = EXACT_SCHEMA_DEFINERS.has(proname);
   if (!exactOnly && ALLOWED_SCALARS.has(stripped)) return { ok: true };
   const tableMatch = stripped.match(/^table\s*\((.*)\)$/);

@@ -91,6 +91,7 @@ suite('finance.books_health.summary', () => {
     expect(result.band).toBe('attention');
     expect(result.priorityHint.topKey).toBe('month_close_readiness');
     expect(result.month).toBe('2026-10');
+    expect(result.purchasePeriod).toBeNull();
   });
 
   it('reads quarterly portal list for missing purchase invoices', async () => {
@@ -111,6 +112,7 @@ suite('finance.books_health.summary', () => {
 
     const missingItems = result12.items.find(i => i.key === 'missing_purchase_invoices');
     expect(missingItems?.count).toBe(2);
+    expect(result12.purchasePeriod).toBe('2026-Q4');
 
     // 4. Query for 2026-11 (middle month of Q4)
     const result11 = (await rt.query('finance.books_health.summary', {
@@ -120,5 +122,6 @@ suite('finance.books_health.summary', () => {
     // For 2026-11, portalPeriods is ['2026-11']. It shouldn't read the Q4 list.
     const missingItems11 = result11.items.find(i => i.key === 'missing_purchase_invoices');
     expect(missingItems11?.count).toBe(0);
+    expect(result11.purchasePeriod).toBeNull();
   });
 });

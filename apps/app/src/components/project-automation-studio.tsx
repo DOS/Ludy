@@ -2095,8 +2095,22 @@ export function ProjectAutomationStudio({
                               placeholder={t('automations.form.actionTaskTitlePlaceholder')}
                               maxLength={PROJECT_AUTOMATION_RULE_TASK_TITLE_MAX}
                               required
+                              aria-describedby={
+                                triggerEvent === 'budget.threshold_crossed'
+                                  ? `${formId}-act-task-budget-note-${idx}`
+                                  : undefined
+                              }
                               data-testid={`automation-create-task-title-${idx}`}
                             />
+                            {triggerEvent === 'budget.threshold_crossed' && (
+                              <p
+                                id={`${formId}-act-task-budget-note-${idx}`}
+                                className="text-xs text-muted-foreground"
+                                data-testid={`automation-budget-create-task-note-${idx}`}
+                              >
+                                {t('automations.form.budgetCreateTaskVisibilityNote')}
+                              </p>
+                            )}
                             <div className="grid gap-2 sm:grid-cols-3">
                               <div className="space-y-1">
                                 <Label htmlFor={`${formId}-act-task-priority-${idx}`}>{t('automations.form.actionPriorityLabel')}</Label>

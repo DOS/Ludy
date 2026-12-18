@@ -80,7 +80,12 @@ import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../c
 import { NoteSopReadReceipt } from '../components/notes/note-sop-read-receipt.tsx';
 import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
-import { NewFromTemplateButton, NoteVersionHistoryButton, SaveAsTemplateButton } from '../components/note-templates-history.tsx';
+import {
+  canRestoreNoteVersion,
+  NewFromTemplateButton,
+  NoteVersionHistoryButton,
+  SaveAsTemplateButton,
+} from '../components/note-templates-history.tsx';
 import {
   NoteRevisionConflictBanner,
   NoteSubpageTreeList,
@@ -358,12 +363,22 @@ function Editor({
       },
     }),
   ).current;
+  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: role !== undefined });
+  const wholeOrgScope = orgDetail.data?.wholeOrgScope;
   const manager = role === 'owner' || role === 'admin';
   const writer = role !== undefined && role !== 'viewer';
   const mayManage = writer && (note.mine || (note.visibility === 'org' && manager));
   const inTrash = note.deletedAt !== null;
   const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
+  const canRestoreHistory = canRestoreNoteVersion({
+    note,
+    role,
+    wholeOrgScope,
+    editable,
+    locked,
+    saveConflictOrError: state === 'conflict' || state === 'error',
+  });
   // Derive mode from live `editable` unless the member explicitly picked a mode; prevents cold-load `role === undefined` from locking the editor into preview.
   const editorMode: NoteEditorMode = editable ? (userEditorMode ?? 'write') : 'preview';
   const isPreviewOnly = editorMode === 'preview';
@@ -2894,7 +2909,7 @@ function Editor({
             currentTitle={liveTitle}
             currentBody={liveBody}
             currentTags={liveTags}
-            canRestore={note.mine && editable && !locked && state !== 'conflict' && state !== 'error'}
+            canRestore={canRestoreHistory}
             disabled={blocked}
             beforeOpen={beforeOpenHistory}
             prepareRestore={beforeAction}
@@ -2928,6 +2943,7 @@ function Editor({
           note={note}
           slug={slug}
           role={role}
+          wholeOrgScope={wholeOrgScope}
           currentUserId={currentUserId}
           currentList={back.list}
           notebooks={notebooks}
@@ -3123,11 +3139,23 @@ export function NotesPage() {
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const workspaceMoreBtnRef = useRef<HTMLButtonElement>(null);
   const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  const [knowledgeQaInitialQuestion, setKnowledgeQaInitialQuestion] = useState(
+    search.askVy === '1' && search.askQ ? search.askQ : '',
+  );
+  const prevQaSlugRef = useRef(slug);
   const [wikiAuditOpen, setWikiAuditOpen] = useState(false);
   useEffect(() => {
+    if (prevQaSlugRef.current !== slug) {
+      prevQaSlugRef.current = slug;
+      setKnowledgeQaOpen(search.askVy === '1');
+      setKnowledgeQaInitialQuestion(search.askVy === '1' && search.askQ ? search.askQ : '');
+    }
     if (search.askVy === '1') {
+      if (search.askQ) {
+        setKnowledgeQaInitialQuestion(search.askQ);
+      }
       setKnowledgeQaOpen(true);
-      const { askVy: _ignored, ...rest } = search;
+      const { askVy: _ignored, askQ: _ignoredQ, ...rest } = search;
       void navigate({ to: '/$slug/notes', params: { slug }, search: rest, replace: true });
     }
   }, [search, navigate, slug]);
@@ -4047,7 +4075,21 @@ export function NotesPage() {
           <NoteKnowledgeQaPanel
             slug={slug}
             open={knowledgeQaOpen}
-            onOpenChange={setKnowledgeQaOpen}
+            onOpenChange={(nextOpen) => {
+              setKnowledgeQaOpen(nextOpen);
+              if (!nextOpen) setKnowledgeQaInitialQuestion('');
+            }}
+            initialQuestion={knowledgeQaInitialQuestion}
+            notebooks={notebooksList}
+            canSaveAsNote={writer}
+            onSavedNoteCreated={() => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              void refreshNotes();
+            }}
+            onOpenSavedNote={(noteId) => {
+              if (!isSameOrgContext(slug, activePageSlugRef)) return;
+              go({ list: 'mine', note: noteId });
+            }}
             onSelectCitation={(citation) => {
               go({
                 list: citation.visibility === 'org' ? 'shared' : 'mine',

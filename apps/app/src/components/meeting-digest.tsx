@@ -5,10 +5,11 @@
 // no figure or date they do not hold), the answer lives only in this component's state and is never stored.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
@@ -18,10 +19,12 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { copyPlainText, formatWeeklyDigestPlainText, isDigestAnswerStale } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Reading the facts is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const EMPTY_MEMBERS: readonly { userId: string; displayName: string | null; email: string }[] = [];
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DIGEST_TIMEOUT', 'DIGEST_FAILED', 'DIGEST_UNPARSABLE', 'DIGEST_TOO_LONG', 'DIGEST_NOTHING', 'DIGEST_BUSY'] as const;
 
 // How a fixed code of a failed answer reads: the codes this screen knows, else the general words.
@@ -31,29 +34,159 @@ export function digestFailureKey(code: string | null): (typeof KNOWN_FAILURES)[n
 
 export function MeetingDigest({ slug }: { slug: string }) {
   const t = useTranslations('meetings.digest');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [days, setDays] = useState<DigestAsk['days']>(7);
   // The picker changes the facts below it while the focus stays on it: once the new window has loaded, a polite line says which one is shown (WCAG 4.1.3). Empty until the member uses the picker.
   const [picked, setPicked] = useState(false);
+  const [vyRecap, setVyRecap] = useState<{ slug: string; days: DigestAsk['days']; answer: DigestAnswer } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [digestEpoch, setDigestEpoch] = useState(0);
+  const digestEpochRef = useRef(0);
+  digestEpochRef.current = digestEpoch;
+
+  const clearCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }, []);
+
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setDigestEpoch((e) => e + 1);
+    setVyRecap(null);
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }
+
+  useEffect(() => {
+    clearCopyFeedback();
+  }, [slug, clearCopyFeedback]);
+
+  useEffect(
+    () => () => {
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
   // The card stays on screen while another window loads (the picker the member just used must not vanish).
   const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
   // The numbered facts once per render: the count and the key both read them (#7311).
-  const lines = data ? digestLines(data) : [];
+  const lines = useMemo(() => (data ? digestLines(data) : []), [data]);
+  const pageKey = useMemo(
+    () => factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`)),
+    [lines],
+  );
+  const freshVyAnswer = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error || !vyRecap) return null;
+    if (vyRecap.slug !== slug || vyRecap.days !== data.days) return null;
+    if (vyRecap.answer.state !== 'written' || vyRecap.answer.sentences.length === 0) return null;
+    if (isDigestAnswerStale(vyRecap.answer, lines.length, pageKey)) return null;
+    return vyRecap.answer;
+  }, [data, facts.isPlaceholderData, facts.error, vyRecap, slug, lines.length, pageKey]);
+  const digestText = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error) return '';
+    return formatWeeklyDigestPlainText(data, {
+      locale,
+      members,
+      vyAnswer: freshVyAnswer,
+      vyAnswerDays: vyRecap?.days,
+    });
+  }, [data, facts.isPlaceholderData, facts.error, locale, members, freshVyAnswer, vyRecap?.days]);
+  const canCopyDigest = digestText !== '';
+
+  const handleCopyDigest = () => {
+    if (!data || !canCopyDigest) return;
+    const seq = ++copyRequestSeqRef.current;
+    const windowDays = data.days;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(digestText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyDigestStatus', { count: windowDays }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopied(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyDigestFailed'));
+      }
+    });
+  };
+
   // The first read failed: the error stands alone. A window the member picked failed: the card stays with its picker (they may pick another window) and the error sits in it, so the focus is not lost (WCAG 2.4.3).
   if (facts.error && !data && !picked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
   // Nothing else is shown until the facts have been read.
   if (!data && !facts.error) return null;
+  const currentDigestEpoch = digestEpoch;
   return (
     <Card data-testid="meeting-digest">
       <CardHeader>
-        <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-          {t('title')}
-        </CardTitle>
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+          <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+            {t('title')}
+          </CardTitle>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canCopyDigest}
+              onClick={handleCopyDigest}
+              className="max-md:min-h-11"
+              data-testid="digest-copy"
+            >
+              {copied ? t('copiedDigest') : t('copyDigest')}
+            </Button>
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="digest-copy-status"
+              className={copyFailed ? 'text-xs text-destructive' : copyStatus ? 'text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {copyStatus ?? ''}
+            </span>
+          </div>
+        </div>
         <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{t('description')}</span>
           <NativeSelect aria-label={t('window')} value={String(days)} onChange={(e) => {
+              const nextDays = Number(e.target.value) as DigestAsk['days'];
               setPicked(true);
-              setDays(Number(e.target.value) as DigestAsk['days']);
+              setDays(nextDays);
+              if (nextDays !== days) {
+                setDigestEpoch((n) => n + 1);
+                setVyRecap(null);
+                clearCopyFeedback();
+              }
             }}
             data-testid="digest-window"
           >
@@ -90,7 +223,17 @@ export function MeetingDigest({ slug }: { slug: string }) {
                 {t('cut')}
               </p>
             )}
-            <VyWords key={days} days={days} count={lines.length} pageKey={factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
+            <VyWords
+              key={`${slug}:${days}:${currentDigestEpoch}`}
+              days={days}
+              count={lines.length}
+              pageKey={pageKey}
+              onAnswerChange={(answer) => {
+                if (digestEpochRef.current !== currentDigestEpoch) return;
+                clearCopyFeedback();
+                setVyRecap(answer ? { slug, days, answer } : null);
+              }}
+            />
           </>
         )}
       </CardContent>
@@ -135,14 +278,42 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
 }
 
 // The click: Vy's two or three sentences. Absent when AI is off (no model, the deployment's switch, no right to work with Vy), with the reason said when the member could expect it to be there.
-function VyWords({ days, count, pageKey }: { days: DigestAsk['days']; count: number; pageKey: string }) {
+function VyWords({
+  days,
+  count,
+  pageKey,
+  onAnswerChange,
+}: {
+  days: DigestAsk['days'];
+  count: number;
+  pageKey: string;
+  onAnswerChange: (answer: DigestAnswer | null) => void;
+}) {
   const t = useTranslations('meetings.digest');
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.digest.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
-  const recap = useMutation({ mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }) });
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const recap = useMutation({
+    mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }),
+    onMutate: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+    onSuccess: (answer) => {
+      if (mountedRef.current) onAnswerChange(answer);
+    },
+    onError: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+  });
   if (!status.data) return null;
   const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole digest: no button and no message about what is not there.
@@ -188,7 +359,7 @@ export function DigestResult({ answer, count, pageKey }: { answer: DigestAnswer;
           ))}
         </ol>
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
-        {((count !== undefined && answer.lines !== count) || (pageKey !== undefined && answer.factsKey !== undefined && answer.factsKey !== pageKey)) && (
+        {isDigestAnswerStale(answer, count, pageKey) && (
           <p className="text-xs text-destructive" role="status" data-testid="digest-stale">
             {t('stale')}
           </p>

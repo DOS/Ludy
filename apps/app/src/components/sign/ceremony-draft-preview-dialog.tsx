@@ -53,6 +53,7 @@ const ALL_FIELD_TYPES: readonly SignFieldType[] = [
   'radio',
   'attachment',
   'pricing_table',
+  'image',
 ];
 
 export function CeremonyDraftPreviewDialog({

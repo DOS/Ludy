@@ -57,7 +57,7 @@ test('a clean bank match is asked for and approved in one action, then listed wi
     const path = join(dir, 'thang-11.csv');
     writeFileSync(path, `﻿${HEADER}\n${LINES.join('\n')}\nTổng cộng;;;1.991.000;;\n`);
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: 'Ngân hàng' }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Ngân hàng' }).click();
     await expect(page.getByRole('heading', { name: 'Sao kê ngân hàng' })).toBeVisible();
     await page.getByLabel('Tháng').fill('2026-11');
     await page.getByLabel('File sao kê (.xlsx, .csv)').setInputFiles(path);

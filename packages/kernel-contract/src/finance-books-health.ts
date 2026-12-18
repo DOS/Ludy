@@ -14,6 +14,7 @@ export type FinanceBooksHealthInput = z.infer<typeof zFinanceBooksHealthInput>;
 export const zFinanceBooksHealthResult = z.object({
   month: z.string(),
   legalEntityId: z.string(),
+  purchasePeriod: z.string().nullable(),
   score: z.number(),
   band: z.enum(['healthy', 'attention', 'critical']),
   items: z.array(z.object({

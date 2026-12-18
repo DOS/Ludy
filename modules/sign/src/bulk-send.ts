@@ -69,9 +69,11 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
+  parseFieldValidation,
   parseSharedSummary,
   rethrowSignInvalidSigner,
   sendDraftEnvelope,
+  serializeFieldValidation,
   toSignMicroNorm,
   userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 import { parseMergeVariables } from './templates.ts';
@@ -228,6 +230,7 @@ interface EligibleTemplateBundle {
     field_key: string | null;
     condition_json: unknown;
     formula_json: unknown;
+    validation_json?: unknown;
   }>;
   mergeVariables: string[];
   anySourceDocx: boolean;
@@ -579,6 +582,7 @@ async function resolveBulkTemplateEligibility(
       'field_key',
       'condition_json',
       'formula_json',
+      'validation_json',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('template_id', '=', tpl.id)
@@ -1669,6 +1673,7 @@ const bulkSendProcessRecipient = defineCommand({
       'options_json',
       'condition_json',
       'formula_json',
+      'validation_json',
       'created_at',
       'updated_at',
     ]),
@@ -2055,6 +2060,7 @@ const bulkSendProcessRecipient = defineCommand({
       const instOptions = parseFieldOptions(f.options_json);
       const instCondition = parseFieldCondition(f.condition_json);
       const instFormula = parseFieldFormula(f.formula_json);
+      const instValidation = parseFieldValidation(f.validation_json);
       const targetEnvDocId = envDocByIndex.get(f.doc_index ?? 1) ?? doc1EnvDocId;
       return [
         {
@@ -2076,6 +2082,7 @@ const bulkSendProcessRecipient = defineCommand({
           options_json: instOptions ? JSON.stringify(instOptions) : null,
           condition_json: instCondition ? JSON.stringify(instCondition) : null,
           formula_json: instFormula ? JSON.stringify(instFormula) : null,
+          validation_json: serializeFieldValidation(f.field_type, instValidation),
           created_at: ctx.now,
           updated_at: ctx.now,
         },

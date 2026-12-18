@@ -15,6 +15,7 @@ import {
   type SidebarSignData,
 } from '../components/app-nav.tsx';
 import { GlobalTopBar } from '../components/global-top-bar.tsx';
+import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -62,6 +63,7 @@ import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
+import { totalMessengerUnread } from '../lib/messenger.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission } from '../lib/vy.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
@@ -191,6 +193,14 @@ export function OrgLayout() {
   const financeOn = NAV.some((n) => n.module === 'finance');
   const notesOn = installedModules().includes('notes');
   const projectsOn = installedModules().includes('projects');
+  const messengerOn = installedModules().includes('messenger');
+  const messengerChannelsQuery = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }),
+    enabled: messengerOn && Boolean(org),
+    staleTime: 30_000,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const messengerUnread = unreadLabel(totalMessengerUnread(messengerChannelsQuery.data ?? []));
   const hrOn = installedModules().includes('hr');
   const hrEmployeeSearchOn = hrOn && managerHere;
   const hrQuickActionRole: HrQuickActionRole = !hrOn
@@ -773,7 +783,7 @@ export function OrgLayout() {
       // The unread post updates are the badge of Bài đăng's notification submenu item: Marketing's switcher still shows the dot.
       appDots={{ marketing: unread !== null }}
       // The pending count sits on the Documents item and its Chờ duyệt submenu item (#3225, #7972).
-      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread }}
+      badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread, messenger: messengerUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
       sidebarNotes={sidebarNotes}
@@ -804,7 +814,7 @@ export function OrgLayout() {
 
   return (
     <TooltipProvider>
-    <div className="flex min-h-full flex-col bg-background">
+    <div className="flex min-h-full w-full max-w-full flex-col overflow-x-clip bg-background">
       {/* The first stop of the keyboard (WCAG 2.4.1, #2115): fixed, so the sticky top bar / phone header never covers it. */}
       <a
         href="#main-content"
@@ -861,7 +871,22 @@ export function OrgLayout() {
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
       </div>
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 w-full min-w-0 flex-1">
+        <AppRail
+          variant="desktop"
+          slug={slug}
+          apps={apps}
+          currentAppId={screenApp ?? null}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+          appDots={{ marketing: unread !== null }}
+          vyOpen={vyDrawerOpen}
+          onOpenVy={() => {
+            setVyPrompt(null);
+            setVyDrawerOpen((prev) => !prev);
+          }}
+          canUseVy={canUseVy}
+          gmName={gmName}
+        />
         <aside
           ref={desktopSidebarRef}
           data-testid="desktop-sidebar"
@@ -871,16 +896,34 @@ export function OrgLayout() {
             'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
             sidebarCollapsed
               ? 'pointer-events-none w-0 border-r-0 opacity-0'
-              : 'w-60 border-r border-sidebar-border opacity-100',
+              : 'w-48 border-r border-sidebar-border opacity-100',
           )}
         >
-          <div className="flex min-h-0 w-60 flex-1 flex-col">
+          <div className="flex min-h-0 w-48 flex-1 flex-col">
             {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
           </div>
         </aside>
         <div className="min-w-0 flex-1 overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
-            {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            <div className="flex min-h-0 flex-1">
+              <AppRail
+                variant="drawer"
+                slug={slug}
+                apps={apps}
+                currentAppId={screenApp ?? null}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+                appDots={{ marketing: unread !== null }}
+                vyOpen={vyDrawerOpen}
+                onOpenVy={() => {
+                  setMenuOpen(false);
+                  setVyPrompt(null);
+                  setVyDrawerOpen((prev) => !prev);
+                }}
+                canUseVy={canUseVy}
+                gmName={gmName}
+              />
+              {shellNav({ mode: 'drawer', onNavigate: () => setMenuOpen(false) })}
+            </div>
           </NavDrawer>
           {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
           <main

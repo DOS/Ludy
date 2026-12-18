@@ -3,6 +3,7 @@ import { defineQuery, DomainError } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import {
   zFinanceVoucherPrintPayloadInput,
+  zVoucherFxSettlement,
   type FinanceVoucherPrintPayloadResult,
   type FinanceVoucherPrintPayloadLine,
   voucherCode,
@@ -10,6 +11,8 @@ import {
 import type { MemberRole } from '@ludy/db';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 import { dongInWords, money, toMoney } from '@ludy/l10n-vn';
+import { buildVoucherJournalEntries } from './domain/cash-voucher.ts';
+import { latestRevision } from './source-entry.ts';
 
 export interface JournalLineForPrint {
   account_code: string;
@@ -33,6 +36,19 @@ function preferredSettlementPrefixes(vatCode: string): readonly string[] {
   return ['131', '111', '112', '331'];
 }
 
+function isFxDiffAccount(code: string): boolean {
+  return code.startsWith('515') || code.startsWith('635');
+}
+
+function preferredFxControlPrefixes(fxCode: string): readonly string[] {
+  if (fxCode.startsWith('515')) return ['331', '131'];
+  return ['131', '331'];
+}
+
+function isCashOrBankAccount(code: string): boolean {
+  return code.startsWith('111') || code.startsWith('112');
+}
+
 function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: number, creditCount: number): string | null {
   if (!debit.memo) return credit.memo;
   if (!credit.memo) return debit.memo;
@@ -41,6 +57,14 @@ function pickPairedMemo(debit: SideBucket, credit: SideBucket, debitCount: numbe
   const creditIsVat = isVatAccount(credit.accountCode);
   if (debitIsVat && !creditIsVat) return debit.memo;
   if (creditIsVat && !debitIsVat) return credit.memo;
+  const debitIsFx = isFxDiffAccount(debit.accountCode);
+  const creditIsFx = isFxDiffAccount(credit.accountCode);
+  if (debitIsFx && !creditIsFx) return debit.memo;
+  if (creditIsFx && !debitIsFx) return credit.memo;
+  const debitIsCash = isCashOrBankAccount(debit.accountCode);
+  const creditIsCash = isCashOrBankAccount(credit.accountCode);
+  if (debitIsCash && !creditIsCash) return credit.memo;
+  if (creditIsCash && !debitIsCash) return debit.memo;
   if (debitCount === 1 && creditCount > 1) return credit.memo;
   return debit.memo;
 }
@@ -109,6 +133,30 @@ export function buildVoucherPrintLinesFromJournal(
     }
   }
 
+  // Pair FX gain/loss lines (515* / 635*) with receivable/payable control accounts (131* / 331*) before
+  // generic greedy pairing so multi-line FX vouchers never pair 515/635 against unrelated VND revenue/expense lines.
+  const fxLines: FinanceVoucherPrintPayloadLine[] = [];
+  for (const d of debits) {
+    if (!isFxDiffAccount(d.accountCode) || d.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredFxControlPrefixes(d.accountCode)) {
+      for (const c of credits) {
+        if (d.remaining.lessThanOrEqualTo(0)) break;
+        if (c.remaining.lessThanOrEqualTo(0) || !c.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, fxLines);
+      }
+    }
+  }
+  for (const c of credits) {
+    if (!isFxDiffAccount(c.accountCode) || c.remaining.lessThanOrEqualTo(0)) continue;
+    for (const prefix of preferredFxControlPrefixes(c.accountCode)) {
+      for (const d of debits) {
+        if (c.remaining.lessThanOrEqualTo(0)) break;
+        if (d.remaining.lessThanOrEqualTo(0) || !d.accountCode.startsWith(prefix)) continue;
+        pairBuckets(d, c, debits.length, credits.length, currency, fxLines);
+      }
+    }
+  }
+
   const mainLines: FinanceVoucherPrintPayloadLine[] = [];
   let di = 0;
   let ci = 0;
@@ -129,7 +177,7 @@ export function buildVoucherPrintLinesFromJournal(
     if (c.remaining.lessThanOrEqualTo(0)) ci++;
   }
 
-  const result = [...mainLines, ...vatLines];
+  const result = [...mainLines, ...vatLines, ...fxLines];
 
   while (di < debits.length) {
     const d = debits[di++]!;
@@ -176,6 +224,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'v.id')
           .on('j.source_type', '=', 'finance.cash_voucher')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join
@@ -202,18 +251,7 @@ export const printPayload = defineQuery({
           .orderBy('line_no')
           .execute();
         
-        for (const jl of jlines) {
-          if (jl.account_code === cv.cash_account) continue;
-          if (money(jl.debit).greaterThan(0)) {
-            lines.push({
-              debitAccount: jl.account_code, creditAccount: cv.cash_account, amount: jl.debit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          } else if (money(jl.credit).greaterThan(0)) {
-            lines.push({
-              debitAccount: cv.cash_account, creditAccount: jl.account_code, amount: jl.credit, currency: 'VND', memo: jl.memo ?? cv.description,
-            });
-          }
-        }
+        lines.push(...buildVoucherPrintLinesFromJournal(jlines, 'VND'));
       }
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
@@ -260,6 +298,7 @@ export const printPayload = defineQuery({
           .onRef('j.source_id', '=', 'd.id')
           .on('j.source_type', '=', 'finance.purchase_document')
           .on('j.reverses_entry_id', 'is', null)
+          .on(latestRevision('j'))
       )
       .leftJoin('ludy_finance.journal_entry as rev', (join) =>
         join
@@ -272,7 +311,7 @@ export const printPayload = defineQuery({
           .onRef('v.document_id', '=', 'd.id')
       )
       .select(['d.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date'])
-      .select(['d.currency', 'd.total', 'd.foreign_total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
+      .select(['d.total', 'd.vat_amount', 'p.name as party_name', 'p.tax_code as party_tax_code', 'p.address as party_address'])
       .select(['e.name as company_name', 'e.is_default as is_default_entity', 't.address as tenant_address', 'e.tax_code as company_tax_code', 'j.id as entry_id'])
       .select(['rev.id as reversed_by_id', 'v.document_id as voided_id'])
       .where('d.org_id', '=', ctx.orgId)
@@ -299,11 +338,15 @@ export const printPayload = defineQuery({
           .orderBy('line_no')
           .execute();
         for (const pl of plines) {
+          const lineAmt = money(pl.amount);
+          const isNegative = lineAmt.lessThan(0);
+          const rawDebit = pd.direction === 'purchase' ? pl.debit_account : (pl.debit_account ?? '131');
+          const rawCredit = pd.direction === 'purchase' ? (pl.credit_account ?? '331') : pl.credit_account;
           lines.push({
-            debitAccount: pd.direction === 'purchase' ? pl.debit_account : pl.credit_account,
-            creditAccount: pd.direction === 'purchase' ? pl.credit_account : pl.debit_account,
-            amount: pd.currency !== 'VND' && pd.foreign_total ? pl.amount : pl.amount,
-            currency: pd.currency !== 'VND' && pd.foreign_total ? pd.currency : 'VND',
+            debitAccount: isNegative ? rawCredit : rawDebit,
+            creditAccount: isNegative ? rawDebit : rawCredit,
+            amount: toMoney(lineAmt.abs()),
+            currency: 'VND',
             memo: pl.description ?? null,
             itemName: pl.description,
             unit: pl.unit,
@@ -311,11 +354,17 @@ export const printPayload = defineQuery({
             unitPrice: pl.unit_price ?? undefined,
           });
         }
-        if (pd.vat_amount && money(pd.vat_amount).greaterThan(0)) {
+        if (pd.vat_amount && !money(pd.vat_amount).isZero()) {
+          const vatAmt = money(pd.vat_amount);
+          const isNegativeVat = vatAmt.lessThan(0);
+          const counterAccount =
+            pd.direction === 'purchase' ? (plines[0]?.credit_account ?? '331') : (plines[0]?.debit_account ?? '131');
+          const rawDebit = pd.direction === 'purchase' ? '1331' : counterAccount;
+          const rawCredit = pd.direction === 'purchase' ? counterAccount : '33311';
           lines.push({
-            debitAccount: pd.direction === 'purchase' ? '1331' : (lines[0]?.debitAccount ?? null),
-            creditAccount: pd.direction === 'purchase' ? (lines[0]?.creditAccount ?? null) : '33311',
-            amount: pd.vat_amount,
+            debitAccount: isNegativeVat ? rawCredit : rawDebit,
+            creditAccount: isNegativeVat ? rawDebit : rawCredit,
+            amount: toMoney(vatAmt.abs()),
             currency: 'VND',
             memo: 'Thuế GTGT',
           });
@@ -342,9 +391,9 @@ export const printPayload = defineQuery({
         partyName: pd.party_name ?? null,
         partyAddress: pd.party_address ?? null,
         reason: null,
-        totalAmount: pd.entry_id ? pd.total : (pd.currency !== 'VND' && pd.foreign_total ? pd.foreign_total : pd.total),
-        currency: pd.entry_id ? 'VND' : (pd.currency !== 'VND' && pd.foreign_total ? pd.currency : 'VND'),
-        amountInWords: pd.entry_id ? (dongInWords(pd.total) ?? null) : ((pd.currency === 'VND' || !pd.foreign_total) ? (dongInWords(pd.total) ?? null) : null),
+        totalAmount: pd.total,
+        currency: 'VND',
+        amountInWords: dongInWords(pd.total) ?? null,
         lines,
         signatures,
         draftWatermark: !pd.entry_id || !!pd.reversed_by_id || !!pd.voided_id,
@@ -375,25 +424,33 @@ export const printPayload = defineQuery({
         lines: z.array(z.object({
           account: z.string(),
           amount: z.string(),
-          memo: z.string().nullable().optional()
+          memo: z.string().nullable().optional(),
+          fxSettlement: zVoucherFxSettlement.optional(),
         }))
       });
       const parsed = payloadSchema.safeParse(prop.payload);
       if (!parsed.success) throw new DomainError('VOUCHER_NOT_FOUND', 404, 'Không tìm thấy chứng từ');
       const payload = parsed.data;
-      const lines: FinanceVoucherPrintPayloadLine[] = [];
-      if (payload.lines && Array.isArray(payload.lines)) {
-        for (const line of payload.lines) {
-          const isPayment = payload.type === 'cash_payment' || payload.type === 'bank_debit';
-          lines.push({
-            debitAccount: isPayment ? line.account : payload.cashAccount,
-            creditAccount: !isPayment ? line.account : payload.cashAccount,
-            amount: line.amount,
-            currency: 'VND',
-            memo: line.memo ?? payload.description,
-          });
-        }
-      }
+      const journalDrafts = buildVoucherJournalEntries({
+        type: payload.type,
+        cashAccount: payload.cashAccount,
+        description: payload.description ?? '',
+        lines: payload.lines.map((line) => ({
+          account: line.account,
+          amount: line.amount,
+          ...(line.memo ? { memo: line.memo } : {}),
+          ...(line.fxSettlement ? { fxSettlement: line.fxSettlement } : {}),
+        })),
+      });
+      const lines = buildVoucherPrintLinesFromJournal(
+        journalDrafts.map((j) => ({
+          account_code: j.accountCode,
+          debit: j.debit,
+          credit: j.credit,
+          memo: j.memo || null,
+        })),
+        'VND',
+      );
 
       let template: '01-TT' | '02-TT' | 'UNC' | '01-VT' | '02-VT';
       let signatures: string[] = [];

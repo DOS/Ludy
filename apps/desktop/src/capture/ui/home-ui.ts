@@ -4,8 +4,11 @@ import type {
   HomeAction,
   HomeAgendaPrep,
   HomeMacPermissions,
+  HomeRecentFilterId,
   HomeRecentMeeting,
   HomeRecentMeetingStatus,
+  HomeRecentStatusBucket,
+  HomeRecentStatusCounts,
   HomeUpcomingEvent,
   HomeViewState,
 } from './home-model.ts';
@@ -42,7 +45,9 @@ export interface HomeDomElements {
   readonly upcomingList?: HTMLElement | null;
   readonly upcomingEmpty?: HTMLElement | null;
   readonly recentSection?: HTMLElement | null;
+  readonly recentFilters?: HTMLElement | null;
   readonly recentList?: HTMLElement | null;
+  readonly recentEmpty?: HTMLElement | null;
   readonly recentRefreshBtn?: HTMLButtonElement | null;
   readonly macPermsSection?: HTMLElement | null;
   readonly macPermsList?: HTMLElement | null;
@@ -311,7 +316,24 @@ function renderUpcoming(
     title.textContent = ev.title;
     titleRow.appendChild(title);
 
-    if (ev.imminent) {
+    if (ev.countdown) {
+      if (ev.imminent && ev.countdown.kind === 'imminent' && ev.countdown.label !== 'Sắp bắt đầu') {
+        const imminentBadge = doc.createElement('span');
+        imminentBadge.className = 'home-perm-badge home-imminent-badge';
+        imminentBadge.dataset.tone = 'warn';
+        imminentBadge.textContent = 'Sắp bắt đầu';
+        titleRow.appendChild(imminentBadge);
+      }
+      const countdownBadge = doc.createElement('span');
+      countdownBadge.className =
+        ev.countdown.label === 'Sắp bắt đầu'
+          ? 'home-perm-badge home-imminent-badge home-countdown-badge'
+          : 'home-perm-badge home-countdown-badge';
+      countdownBadge.dataset.tone = ev.countdown.tone;
+      countdownBadge.dataset.countdown = ev.countdown.kind;
+      countdownBadge.textContent = ev.countdown.label;
+      titleRow.appendChild(countdownBadge);
+    } else if (ev.imminent) {
       const badge = doc.createElement('span');
       badge.className = 'home-perm-badge home-imminent-badge';
       badge.dataset.tone = 'warn';
@@ -365,10 +387,54 @@ const RECENT_STATUS_SPECS: Record<
   error: { label: 'Lỗi', tone: 'danger' },
 };
 
+// Self-contained copy of Home recent-meeting filter buckets so home-ui.js has zero runtime module imports under ludy-desktop://ui/.
+const RECENT_FILTER_SPECS: readonly { id: HomeRecentFilterId; label: string }[] = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'ready', label: 'Sẵn sàng' },
+  { id: 'processing', label: 'Đang xử lý' },
+  { id: 'error', label: 'Lỗi' },
+];
+
+const RECENT_FILTER_EMPTY_TEXT: Record<HomeRecentFilterId, string> = {
+  all: 'Chưa có cuộc họp vừa ghi nào.',
+  ready: 'Chưa có cuộc họp nào sẵn sàng.',
+  processing: 'Không có cuộc họp nào đang xử lý.',
+  error: 'Không có cuộc họp nào bị lỗi.',
+};
+
+function recentStatusBucket(status: HomeRecentMeetingStatus | undefined): HomeRecentStatusBucket {
+  if (status === 'completed') return 'ready';
+  if (status === 'error') return 'error';
+  return 'processing';
+}
+
+function recentStatusCounts(items: readonly HomeRecentMeeting[]): HomeRecentStatusCounts {
+  const counts: HomeRecentStatusCounts = {
+    all: items.length,
+    ready: 0,
+    processing: 0,
+    error: 0,
+  };
+  for (const item of items) {
+    counts[recentStatusBucket(item.status)] += 1;
+  }
+  return counts;
+}
+
+function filterRecentByStatus(
+  items: readonly HomeRecentMeeting[],
+  filter: HomeRecentFilterId,
+): HomeRecentMeeting[] {
+  if (filter === 'all') return [...items];
+  return items.filter((item) => recentStatusBucket(item.status) === filter);
+}
+
 function renderRecentMeetings(
   elements: HomeDomElements,
   items: readonly HomeRecentMeeting[],
   recentRefreshing: boolean,
+  activeFilter: HomeRecentFilterId,
+  onSelectFilter: (filter: HomeRecentFilterId) => void,
   onOpenRecentMeeting: ((meetingId: string) => void) | undefined,
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
@@ -383,20 +449,76 @@ function renderRecentMeetings(
   }
   const section = elements.recentSection;
   const list = elements.recentList;
+  const filtersBox = elements.recentFilters;
+  const emptyEl = elements.recentEmpty;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify(items);
+  const nextKey = JSON.stringify({ items, activeFilter });
   if (nextKey === prevKey) return prevKey;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
+  const focusedFilterId =
+    active && filtersBox && filtersBox.contains(active) ? (active.dataset?.recentFilter ?? null) : null;
   const focusedMeetingId = active && list.contains(active) ? (active.dataset?.meetingId ?? null) : null;
 
   section.classList.toggle('hidden', items.length === 0);
   list.textContent = '';
+  if (filtersBox) {
+    filtersBox.textContent = '';
+    filtersBox.classList.toggle('hidden', items.length === 0);
+  }
+  if (emptyEl) {
+    emptyEl.textContent = '';
+    emptyEl.classList.toggle('hidden', true);
+  }
   if (items.length === 0) return nextKey;
 
+  let refocusFilterTarget: HTMLButtonElement | null = null;
+  if (filtersBox) {
+    const counts = recentStatusCounts(items);
+    for (const spec of RECENT_FILTER_SPECS) {
+      const count = counts[spec.id];
+      const pill = doc.createElement('button');
+      pill.type = 'button';
+      pill.className = 'home-filter-pill';
+      pill.dataset.recentFilter = spec.id;
+      const isSelected = activeFilter === spec.id;
+      pill.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
+      pill.setAttribute?.('aria-label', `${spec.label} (${count} cuộc họp)`);
+
+      const labelSpan = doc.createElement('span');
+      labelSpan.className = 'home-filter-label';
+      labelSpan.textContent = spec.label;
+      pill.appendChild(labelSpan);
+
+      const countSpan = doc.createElement('span');
+      countSpan.className = 'home-filter-count';
+      countSpan.setAttribute?.('aria-hidden', 'true');
+      countSpan.textContent = String(count);
+      pill.appendChild(countSpan);
+
+      pill.addEventListener('click', () => {
+        onSelectFilter(spec.id);
+      });
+      filtersBox.appendChild(pill);
+      if (focusedFilterId !== null && spec.id === focusedFilterId) {
+        refocusFilterTarget = pill;
+      }
+    }
+  }
+
+  const visibleItems = filterRecentByStatus(items, activeFilter);
+  if (visibleItems.length === 0) {
+    if (emptyEl) {
+      emptyEl.textContent = RECENT_FILTER_EMPTY_TEXT[activeFilter];
+      emptyEl.classList.toggle('hidden', false);
+    }
+    refocusFilterTarget?.focus();
+    return nextKey;
+  }
+
   let refocusTarget: HTMLButtonElement | null = null;
-  for (const item of items) {
+  for (const item of visibleItems) {
     const li = doc.createElement('li');
     li.className = 'home-recent-item';
 
@@ -450,7 +572,7 @@ function renderRecentMeetings(
     }
   }
 
-  refocusTarget?.focus();
+  (refocusFilterTarget ?? refocusTarget)?.focus();
   return nextKey;
 }
 
@@ -613,7 +735,25 @@ export function createHomeApplier(
   let prevUpcomingKey: string | null = null;
   let prevRecentKey: string | null = null;
   let prevMacPermsKey: string | null = null;
+  let activeRecentFilter: HomeRecentFilterId = 'all';
+  let latestRecentItems: readonly HomeRecentMeeting[] = [];
+  let latestRecentRefreshing = false;
   const collapsedAgendaIds = new Set<string>();
+
+  const onSelectRecentFilter = (nextFilter: HomeRecentFilterId): void => {
+    if (nextFilter === activeRecentFilter) return;
+    activeRecentFilter = nextFilter;
+    prevRecentKey = renderRecentMeetings(
+      elements,
+      latestRecentItems,
+      latestRecentRefreshing,
+      activeRecentFilter,
+      onSelectRecentFilter,
+      callbacks.onOpenRecentMeeting,
+      prevRecentKey,
+      doc,
+    );
+  };
 
   return (state: HomeViewState | null): void => {
     if (!state) return;
@@ -646,10 +786,15 @@ export function createHomeApplier(
       prevUpcomingKey,
       doc,
     );
+    latestRecentItems = state.recentMeetings ?? [];
+    latestRecentRefreshing = Boolean(state.recentRefreshing);
+    if (latestRecentItems.length === 0) activeRecentFilter = 'all';
     prevRecentKey = renderRecentMeetings(
       elements,
-      state.recentMeetings ?? [],
-      Boolean(state.recentRefreshing),
+      latestRecentItems,
+      latestRecentRefreshing,
+      activeRecentFilter,
+      onSelectRecentFilter,
       callbacks.onOpenRecentMeeting,
       prevRecentKey,
       doc,
@@ -713,7 +858,9 @@ export function bootHomeUi(): void {
   const upcomingToggle = document.getElementById('home-upcoming-toggle');
   const upcomingBody = document.getElementById('home-upcoming-body');
   const recentSection = document.getElementById('home-recent');
+  const recentFilters = document.getElementById('home-recent-filters');
   const recentList = document.getElementById('home-recent-list');
+  const recentEmpty = document.getElementById('home-recent-empty');
   const recentRefresh = document.getElementById('home-recent-refresh') as HTMLButtonElement | null;
   const recentToggle = document.getElementById('home-recent-toggle');
   const recentBody = document.getElementById('home-recent-body');
@@ -745,7 +892,9 @@ export function bootHomeUi(): void {
       upcomingList,
       upcomingEmpty,
       recentSection,
+      recentFilters,
       recentList,
+      recentEmpty,
       recentRefreshBtn: recentRefresh,
       macPermsSection,
       macPermsList,

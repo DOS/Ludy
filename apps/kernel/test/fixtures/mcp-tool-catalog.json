@@ -1600,6 +1600,26 @@
       "outputSchemaSha256": "4e47ffa1ccb43fdb2c0ef0d284f679e602c457c20fbe9b01575ba7a7b8683e5a"
     },
     {
+      "name": "ludy_conversation_context",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "conversationId",
+        "messagesLimit"
+      ],
+      "required": [
+        "conversationId"
+      ],
+      "inputSchemaSha256": "d058cbd2fa0062349a82e4696f6cfda634805387c48b554edf3155a874b8d111",
+      "outputSchemaSha256": "51e6a67ff6fb2cebaff37187fb0836b958198b7ee6bb2b44de016538adbed4c0"
+    },
+    {
       "name": "ludy_conversation_follow_up",
       "module": null,
       "writeScope": "ludy.engage.write",
@@ -1836,6 +1856,46 @@
       "outputSchemaSha256": "f08ff8308646a15f3aa6a9257730db5713b44f201d6638ca55961934ce0ed518"
     },
     {
+      "name": "ludy_crm_dossier_attach_research",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dossierId",
+        "findings"
+      ],
+      "required": [
+        "dossierId",
+        "findings"
+      ],
+      "inputSchemaSha256": "68ba43d0073d9b74537debe2aa28c8206050677f851f6b5aaaf06941797047f9",
+      "outputSchemaSha256": "3d0c8fbcb3de723d326e122fe97d09fa94da8c97f6acacd88faf71ca3b241183"
+    },
+    {
+      "name": "ludy_crm_dossier_get",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dossierId"
+      ],
+      "required": [
+        "dossierId"
+      ],
+      "inputSchemaSha256": "a0e27b65fd11b8b19a95c75b5147f8c666d933bf394f67b15ce2e05434188a10",
+      "outputSchemaSha256": "f7ced5052fd9528859ba3b5fb92c48dddc65d94a5b199fd9202c91fe79acf8ad"
+    },
+    {
       "name": "ludy_deal",
       "module": "crm",
       "writeScope": null,
@@ -1853,6 +1913,26 @@
       ],
       "inputSchemaSha256": "6e8e6a13ab284a95ae3d0fe883d90efc6d76c45e6ba481749ab6588f8407f5cd",
       "outputSchemaSha256": "58eec024fe5bf4cbd11ad75ff6de442150053d0e1c3fd2e73f6db302605d497e"
+    },
+    {
+      "name": "ludy_deal_context",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "dealId",
+        "meetingId"
+      ],
+      "required": [
+        "dealId"
+      ],
+      "inputSchemaSha256": "753253c4f9c46799396ccfb758719fc40415c93c6a7db545a0329d90eee40abd",
+      "outputSchemaSha256": "6e9ea62f8ee354374dad3663f685dd0a7137d2cb8e5cd46b30046842f83d870f"
     },
     {
       "name": "ludy_deal_create",
@@ -2242,6 +2322,30 @@
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
       "outputSchemaSha256": "ccb8dd8a98d9ccdbb2b157aa3ffa9e714c41f5584b618746768e752e4678addc"
+    },
+    {
+      "name": "ludy_enrichment_propose_external",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "field",
+        "partyId",
+        "proposedValue",
+        "sourceLabel"
+      ],
+      "required": [
+        "field",
+        "partyId",
+        "proposedValue"
+      ],
+      "inputSchemaSha256": "092b9a7bae81547f43a339d17839d67a429fa5d77fd09a2b17ed79bead375694",
+      "outputSchemaSha256": "1807bb26a05a8646734ca148e5a12767d5c100045165cdcf975b008452a24fcb"
     },
     {
       "name": "ludy_finance_cash_forecast",
@@ -2906,6 +3010,40 @@
       "outputSchemaSha256": "e58dedbdbc0ac5e1d794c11d11fa2e368f41ca80c1a2cc16244cfc0da2a4c5b9"
     },
     {
+      "name": "ludy_propose_bundle",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "agent_run_ref",
+        "conversationId",
+        "dealId",
+        "dealNote",
+        "idempotencyKey",
+        "proposedTask",
+        "replyDraft",
+        "sourceId",
+        "sourceKind",
+        "sourceOccurredAt",
+        "sourceSnapshotToken",
+        "wake_event_id"
+      ],
+      "required": [
+        "dealId",
+        "idempotencyKey",
+        "sourceId",
+        "sourceKind",
+        "sourceSnapshotToken"
+      ],
+      "inputSchemaSha256": "dcce581bb2fe6a622f221fd2d98fcc931fe5903cab94f0eaa972a971794ff231",
+      "outputSchemaSha256": "2547706595bb6fb7f96d35df0b9663c401deb26097942e02087e205297f3dcc4"
+    },
+    {
       "name": "ludy_quote",
       "module": "crm",
       "writeScope": null,
@@ -3057,6 +3195,23 @@
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
       "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+    },
+    {
+      "name": "ludy_rep_style_get",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "userId"
+      ],
+      "required": [],
+      "inputSchemaSha256": "030340471b8bbf384a15b4128205796a92d609e73673beb0ea82f27788dbf27e",
+      "outputSchemaSha256": "7af75b19be8160db83b5f486e9ef91a0e66688b147a6b0cf58a881b39aebba4f"
     },
     {
       "name": "ludy_review_link",

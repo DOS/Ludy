@@ -207,4 +207,53 @@ describe('buildVoucherPrintLinesFromJournal', () => {
       { debitAccount: '331', creditAccount: null, amount: '10', currency: 'VND', memo: 'Base' },
     ]);
   });
+
+  it('prints a foreign-currency cash payment with FX gain without fabricating a receipt line', () => {
+    const rows: JournalLineForPrint[] = [
+      { account_code: '331', debit: '2450000', credit: '0', memo: 'Pay supplier' },
+      { account_code: '515', debit: '0', credit: '49000', memo: 'FX gain' },
+      { account_code: '1121', debit: '0', credit: '2401000', memo: 'Bank' },
+    ];
+    const lines = buildVoucherPrintLinesFromJournal(rows, 'VND');
+
+    expect(lines.some((l) => l.debitAccount === '1121')).toBe(false);
+    expect(lines.every((l) => l.debitAccount === '331' && l.creditAccount !== null)).toBe(true);
+    expect(sum(lines.map((l) => l.amount)).toString()).toBe('2450000');
+    expect(lines.find((l) => l.creditAccount === '1121')?.amount).toBe('2401000');
+    expect(lines.find((l) => l.creditAccount === '515')?.memo).toBe('FX gain');
+  });
+
+  it('pairs FX gain 515 against payable 331 instead of unrelated VND expense lines on multi-line vouchers', () => {
+    const rows: JournalLineForPrint[] = [
+      { account_code: '6422', debit: '500000', credit: '0', memo: 'VND office expense' },
+      { account_code: '331', debit: '2450000', credit: '0', memo: 'Pay USD supplier' },
+      { account_code: '515', debit: '0', credit: '49000', memo: 'Lãi chênh lệch tỷ giá HĐ 1C26T/001' },
+      { account_code: '1121', debit: '0', credit: '2901000', memo: 'Bank payment' },
+    ];
+    const lines = buildVoucherPrintLinesFromJournal(rows, 'VND');
+
+    expect(lines).toEqual([
+      { debitAccount: '6422', creditAccount: '1121', amount: '500000', currency: 'VND', memo: 'VND office expense' },
+      { debitAccount: '331', creditAccount: '1121', amount: '2401000', currency: 'VND', memo: 'Pay USD supplier' },
+      { debitAccount: '331', creditAccount: '515', amount: '49000', currency: 'VND', memo: 'Lãi chênh lệch tỷ giá HĐ 1C26T/001' },
+    ]);
+    assertExactAccountTotals(rows, lines);
+  });
+
+  it('pairs FX loss 635 against receivable 131 instead of unrelated VND revenue lines on multi-line vouchers', () => {
+    const rows: JournalLineForPrint[] = [
+      { account_code: '1121', debit: '3000000', credit: '0', memo: 'Bank receipt' },
+      { account_code: '131', debit: '0', credit: '2450000', memo: 'Collect USD customer' },
+      { account_code: '635', debit: '50000', credit: '0', memo: 'Lỗ chênh lệch tỷ giá HĐ 1C26T/002' },
+      { account_code: '5111', debit: '0', credit: '600000', memo: 'VND service revenue' },
+    ];
+    const lines = buildVoucherPrintLinesFromJournal(rows, 'VND');
+
+    expect(lines).toEqual([
+      { debitAccount: '1121', creditAccount: '131', amount: '2400000', currency: 'VND', memo: 'Collect USD customer' },
+      { debitAccount: '1121', creditAccount: '5111', amount: '600000', currency: 'VND', memo: 'VND service revenue' },
+      { debitAccount: '635', creditAccount: '131', amount: '50000', currency: 'VND', memo: 'Lỗ chênh lệch tỷ giá HĐ 1C26T/002' },
+    ]);
+    assertExactAccountTotals(rows, lines);
+  });
 });

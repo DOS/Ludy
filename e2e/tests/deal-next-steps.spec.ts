@@ -18,7 +18,7 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cơ hội' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   const titles = ['Gói kế toán năm', 'Tư vấn thuế', 'Báo cáo tài chính', 'Quyết toán cuối năm'];

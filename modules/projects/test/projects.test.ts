@@ -439,6 +439,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.meta_field.ai_schema_source',
       'projects.meta_field.list',
       'projects.milestone.list',
+      'projects.okr.linked_projects',
+      'projects.okr.risk_brief_inputs',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
       'projects.portal.link.list',

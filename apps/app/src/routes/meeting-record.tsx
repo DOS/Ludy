@@ -8,8 +8,9 @@
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
@@ -36,6 +37,17 @@ import { MeetingSeries } from '../components/meeting-series.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { formatTime } from '../lib/format.ts';
+import {
+  formatQuickMeetingTitle,
+  MAX_UPCOMING_QUICK_PICK,
+  QUICK_TITLE_MAX_CHARS,
+  resolveQuickTitleLocale,
+  selectUpcomingQuickPickEvents,
+  type QuickPickAgendaEvent,
+  type QuickTitleLocale,
+} from '../lib/meeting-quick-title.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -94,6 +106,11 @@ export function insertTimestampAtCursor(
 }
 
 type RecordPrefill = { title?: string; projectId?: string; partyId?: string; dealId?: string; calendarEventId?: string; agendaId?: string };
+
+function safeEventTime(iso: string, locale: QuickTitleLocale): string {
+  if (!iso || Number.isNaN(Date.parse(iso))) return '';
+  return formatTime(iso, locale);
+}
 
 function RecordPrepContext({
   slug,
@@ -424,6 +441,7 @@ function LiveScratchpad({
 
 export function MeetingRecordPage() {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
   const navigate = useNavigate();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { userId } = useMe();
@@ -434,8 +452,12 @@ export function MeetingRecordPage() {
   const phase = recorder.phase;
   // A booking opens this screen with its title, contact and calendar event (L1, #2587); project, customer, and deal pages can also prefill context targets (#8913).
   const prefill = useSearch({ strict: false }) as RecordPrefill;
+  const urlAgendaId = prefill.agendaId?.trim() || undefined;
+  const hasUrlAgenda = urlAgendaId !== undefined;
   const [mode, setMode] = useState<'live' | 'upload'>('live');
   const [title, setTitle] = useState(prefill.title ?? '');
+  const [selectedAgenda, setSelectedAgenda] = useState<{ id: string; title: string } | null>(null);
+  const activeAgendaId = urlAgendaId ?? selectedAgenda?.id;
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   // The minutes template (A4, #3162): the general summary unless the recorder picks another; changeable later on the meeting's page.
@@ -468,6 +490,84 @@ export function MeetingRecordPage() {
   // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
   const [formError, setFormError] = useState<string | null>(null);
   const error = formError ?? recorder.error;
+  const titleLocked = phase !== 'idle' || uploadingFile || uploadMeetingCreated;
+  const isIdleForm = !titleLocked;
+  const modulesVersion = useModulesVersion();
+  const meetingsEnabled = useMemo(() => {
+    void modulesVersion;
+    try {
+      return installedModules().includes('meetings');
+    } catch {
+      return false;
+    }
+  }, [modulesVersion]);
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    ...READ_ONCE,
+    retry: false,
+  });
+  const canReadAgenda = orgQuery.data !== undefined && orgQuery.data.role !== 'viewer';
+  const quickPickQueryEnabled = isIdleForm && !hasUrlAgenda && meetingsEnabled && canReadAgenda;
+  const upcomingAgendaQuery = useQuery({
+    ...orpc.meetings.agenda.list.queryOptions({ input: { range: 'upcoming' } }),
+    enabled: quickPickQueryEnabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const upcomingEvents = useMemo(
+    () =>
+      quickPickQueryEnabled && upcomingAgendaQuery.data?.enabled === true && !upcomingAgendaQuery.error
+        ? selectUpcomingQuickPickEvents(upcomingAgendaQuery.data.events, MAX_UPCOMING_QUICK_PICK)
+        : [],
+    [quickPickQueryEnabled, upcomingAgendaQuery.data, upcomingAgendaQuery.error],
+  );
+  const navKey = `${slug ?? ''}\0${urlAgendaId ?? ''}\0${prefill.title ?? ''}`;
+  const prevNavKeyRef = useRef(navKey);
+  useEffect(() => {
+    if (prevNavKeyRef.current === navKey) return;
+    prevNavKeyRef.current = navKey;
+    setSelectedAgenda(null);
+    if (phase === 'idle' && !uploadingFile && !uploadMeetingCreated) {
+      setTitle(prefill.title ?? '');
+    }
+  }, [navKey, phase, uploadingFile, uploadMeetingCreated, prefill.title]);
+
+  const handleTitleChange = (next: string) => {
+    if (titleLocked) return;
+    setTitle(next);
+    if (selectedAgenda !== null && next.trim() === '') {
+      setSelectedAgenda(null);
+    }
+  };
+
+  const handleQuickTitle = () => {
+    if (titleLocked) return;
+    setFormError(null);
+    setSelectedAgenda(null);
+    setTitle(formatQuickMeetingTitle(locale));
+  };
+
+  const handlePickAgenda = (event: QuickPickAgendaEvent) => {
+    if (titleLocked) return;
+    setFormError(null);
+    if (selectedAgenda?.id === event.id) {
+      const prevTitle = selectedAgenda.title;
+      setSelectedAgenda(null);
+      setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
+      return;
+    }
+    const pickedTitle = event.title !== '' ? event.title : t('agenda.untitled');
+    setSelectedAgenda({ id: event.id, title: pickedTitle });
+    setTitle(pickedTitle);
+  };
+
+  const handleClearAgenda = () => {
+    if (titleLocked || selectedAgenda === null) return;
+    const prevTitle = selectedAgenda.title;
+    setSelectedAgenda(null);
+    setTitle((current) => (current.trim() === prevTitle.trim() ? '' : current));
+  };
   const [elapsed, setElapsed] = useState(0);
   const [recoverable, setRecoverable] = useState<RecordingMeta[]>([]);
   const busyId = recorder.busyId;
@@ -542,6 +642,7 @@ export function MeetingRecordPage() {
       return;
     }
     const selectedContext = meetingContextPayload(context, contextData);
+    const startPrefill: RecordPrefill = activeAgendaId !== undefined ? { ...prefill, agendaId: activeAgendaId } : prefill;
     await startRecording({
       store,
       scope,
@@ -556,7 +657,7 @@ export function MeetingRecordPage() {
       projectId: selectedContext.projectId ?? '',
       partyId: selectedContext.partyId ?? '',
       dealId: selectedContext.dealId ?? '',
-      prefill,
+      prefill: startPrefill,
     });
   };
 
@@ -590,7 +691,7 @@ export function MeetingRecordPage() {
         setUploadMeetingCreated(true);
         const extraLinks = [
           ...(prefill.calendarEventId ? [orpc.meetings.links.add.call({ meetingId: made.meetingId, kind: 'calendar_event' as const, targetId: prefill.calendarEventId })] : []),
-          ...(prefill.agendaId ? [orpc.meetings.agenda.link.call({ agendaId: prefill.agendaId, meetingId: made.meetingId })] : []),
+          ...(activeAgendaId ? [orpc.meetings.agenda.link.call({ agendaId: activeAgendaId, meetingId: made.meetingId })] : []),
         ];
         if (extraLinks.length > 0) {
           const results = await Promise.allSettled(extraLinks);
@@ -657,7 +758,7 @@ export function MeetingRecordPage() {
   const effectivePrefill: RecordPrefill = {
     ...(prefill.title !== undefined ? { title: prefill.title } : {}),
     ...(prefill.calendarEventId !== undefined ? { calendarEventId: prefill.calendarEventId } : {}),
-    ...(prefill.agendaId !== undefined ? { agendaId: prefill.agendaId } : {}),
+    ...(activeAgendaId !== undefined ? { agendaId: activeAgendaId } : {}),
     ...selectedContext,
   };
 
@@ -796,8 +897,94 @@ export function MeetingRecordPage() {
             {uploadMeetingCreated && <p className="text-xs text-muted-foreground">{t('form.lockedHint')}</p>}
             <div className="space-y-1">
               <Label htmlFor="record-title">{t('form.title')}</Label>
-              <Input id="record-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('form.titlePlaceholder')} disabled={uploadMeetingCreated} />
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                <Input
+                  id="record-title"
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  placeholder={t('form.titlePlaceholder')}
+                  disabled={titleLocked}
+                  maxLength={QUICK_TITLE_MAX_CHARS}
+                  className="min-w-0 flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  disabled={titleLocked}
+                  aria-label={t('form.quickTitleAria')}
+                  onClick={handleQuickTitle}
+                  data-testid="record-quick-title"
+                >
+                  {t('form.quickTitle')}
+                </Button>
+              </div>
             </div>
+            {isIdleForm && !hasUrlAgenda && (upcomingEvents.length > 0 || selectedAgenda !== null) && (
+              <section
+                className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"
+                aria-labelledby="record-upcoming-heading"
+                data-testid="record-upcoming-strip"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="record-upcoming-heading" className="text-xs font-semibold text-foreground">
+                    {t('record.quickPick.title')}
+                  </h2>
+                  {selectedAgenda !== null && (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-testid="record-agenda-selected">
+                      <Badge variant="secondary" className="min-w-0 max-w-full">
+                        <span className="truncate">{t('record.quickPick.linked', { title: selectedAgenda.title })}</span>
+                      </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-auto px-2 py-1 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                        aria-label={t('record.quickPick.clearAria')}
+                        onClick={handleClearAgenda}
+                        data-testid="record-agenda-clear"
+                      >
+                        {t('record.quickPick.clear')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                {upcomingEvents.length > 0 && (
+                  <div className="flex flex-wrap gap-2" role="group" aria-labelledby="record-upcoming-heading">
+                    {upcomingEvents.map((event) => {
+                      const displayTitle = event.title !== '' ? event.title : t('agenda.untitled');
+                      const isSelected = selectedAgenda?.id === event.id;
+                      const startText = safeEventTime(event.startsAt, locale);
+                      const endText = safeEventTime(event.endsAt, locale);
+                      const timeRange = startText && endText ? `${startText} - ${endText}` : startText || endText;
+                      return (
+                        <Button
+                          key={event.id}
+                          type="button"
+                          variant={isSelected ? 'default' : 'outline'}
+                          size="sm"
+                          aria-pressed={isSelected}
+                          aria-label={
+                            timeRange
+                              ? t('record.quickPick.chipAria', { title: displayTitle, time: timeRange })
+                              : displayTitle
+                          }
+                          className="h-auto max-w-full justify-start gap-2 py-1.5 text-left max-md:min-h-11 pointer-coarse:min-h-11"
+                          onClick={() => handlePickAgenda(event)}
+                          data-testid={`record-agenda-chip-${event.id}`}
+                        >
+                          {startText !== '' && (
+                            <span className="shrink-0 font-mono text-xs tabular-nums opacity-80">{startText}</span>
+                          )}
+                          <span className="truncate">{displayTitle}</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="min-w-0 space-y-1">
                 <Label htmlFor="record-lang">{t('form.language')}</Label>

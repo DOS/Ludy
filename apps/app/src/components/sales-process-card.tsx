@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { DealStaleSetting } from './deal-stale-setting.tsx';
+import { RepStyleSetting } from './rep-style-setting.tsx';
 import { refreshDeals } from './deal-form.tsx';
 import { BookingPrepSetting } from './booking-prep-setting.tsx';
 import { BookingZnsSetting } from './booking-zns-setting.tsx';
@@ -40,6 +41,7 @@ export function SalesProcessCard() {
       <div className="mt-4 space-y-6">
         <PipelineSettings />
         <DealStaleSetting />
+        <RepStyleSetting />
         <BookingPrepSetting />
         <BookingZnsSetting />
         <OrderZnsSettings />
