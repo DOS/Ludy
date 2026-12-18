@@ -170,12 +170,17 @@ export const bankMultiMatchCandidates = defineQuery({
       fit = fitOf(matchLines, invoices, allocations);
     }
     const unallocated = unallocatedOf(matchLines, allocations);
+    const invoiceDateById = new Map(invoices.map((inv) => [inv.id.toLowerCase(), inv.date]));
     const drafts =
       fit === 'none'
         ? []
         : lines.map((line, i) => {
             const lineAllocations = allocations
-              .filter((a) => a.bankLineId.toLowerCase() === line.id.toLowerCase())
+              .filter(
+                (a) =>
+                  a.bankLineId.toLowerCase() === line.id.toLowerCase() &&
+                  (invoiceDateById.get(a.invoiceId.toLowerCase()) ?? '') <= line.date,
+              )
               .map((a) => ({ documentId: a.invoiceId, amount: new Decimal(a.amount).toFixed(0) }));
             const request: CashVoucherRequest = {
               type: inflow ? 'bank_credit' : 'bank_debit',
