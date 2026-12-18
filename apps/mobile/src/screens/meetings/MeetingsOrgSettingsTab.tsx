@@ -40,13 +40,14 @@ export function MeetingsOrgSettingsTab({
 
   useEffect(() => {
     if (query.data) {
-      if (audio === null || video === null || text === null) {
+      if (audio === null || video === null || text === null || !settingsDirty) {
         setAudio(query.data.settings.audioRetentionDays);
         setVideo(query.data.settings.videoRetentionDays);
         setText(query.data.settings.textRetentionDays);
       }
     }
-  }, [query.data, audio, video, text]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.dataUpdatedAt]);
 
   function handleAudioSelect(val: number) {
     setAudio(val);

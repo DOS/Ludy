@@ -115,7 +115,7 @@ const filtered = useMemo(() => {
       Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationEmpty'));
       return;
     }
-    const titles = new Set(cleanSections.map((s) => s.title));
+    const titles = new Set(cleanSections.map((s) => s.title.toLowerCase()));
     if (titles.size !== cleanSections.length) {
       Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationDuplicate'));
       return;

@@ -5,7 +5,7 @@ import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
-import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState } from './slice3z-model.ts';
+import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState, MeetingConsentPolicyValue, TemplateSectionInput } from './slice3z-model.ts';
 import {
   buildHighlightAddPayload,
   buildHighlightRemovePayload,

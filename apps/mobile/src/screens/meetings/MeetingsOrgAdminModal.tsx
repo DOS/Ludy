@@ -1404,9 +1404,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     if (!res.ok) {
                       handleAdminOutcomeFailure(res);
                       setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
+                      return false;
                     } else {
                       setSettingsFeedback(null);
                       void orgSettingsQuery.refetch();
+                      return true;
                     }
                   }}
 
@@ -1420,9 +1422,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     if (!res.ok) {
                       handleAdminOutcomeFailure(res);
                       setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
+                      return false;
                     } else {
                       setSettingsFeedback(null);
                       void qc.invalidateQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] });
+                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey });
                       return true;
                     }
                   }}
@@ -1437,9 +1441,11 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     if (!res.ok) {
                       handleAdminOutcomeFailure(res);
                       setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
+                      return false;
                     } else {
                       setSettingsFeedback(null);
                       void qc.invalidateQueries({ queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug] });
+                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey });
                       return true;
                     }
                   }}
