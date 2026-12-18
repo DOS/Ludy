@@ -184,7 +184,9 @@ export interface MeetingRecordingQueueStore {
   putMemoryBytes(scope: MeetingRecordingScope, itemId: string, bytes: Uint8Array): void;
   getMemoryBytes(scope: MeetingRecordingScope, itemId: string): Uint8Array | null;
   deleteMemoryBytes(scope: MeetingRecordingScope, itemId: string): void;
-  listScopes(): Promise<MeetingRecordingScope[]>;
+  // `requireReadable`: a manifest that is there and cannot be read rejects with RecordingQueueUnreadableError instead of reading as no accounts (the sweep must not take it for
+  // an empty queue and record a run over it, #9994). Without it the call keeps reading an unreadable manifest as no accounts.
+  listScopes(options?: { requireReadable?: boolean }): Promise<MeetingRecordingScope[]>;
   // Every account's entries at once, for the file sweep. `readable` is false when anything could not be read (the manifest is there but invalid, a slot's meta or chunk is missing
   // or invalid, the secure store throws): the sweep then judges no file, because an entry it cannot see may still name one.
   snapshot(): Promise<MeetingRecordingSnapshot>;
@@ -195,6 +197,14 @@ export interface MeetingRecordingQueueStore {
   markScopeForRecovery(scope: MeetingRecordingScope): void;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clear(): Promise<void>;
+}
+
+// The manifest is there and cannot be read (bad JSON, the secure store locked): not an empty queue.
+export class RecordingQueueUnreadableError extends Error {
+  constructor() {
+    super('recording queue manifest unreadable');
+    this.name = 'RecordingQueueUnreadableError';
+  }
 }
 
 const encoder = new TextEncoder();
@@ -1248,9 +1258,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       });
     },
 
-    listScopes() {
+    listScopes(options) {
       return serialize(async () => {
         const read = await readManifest();
+        if (read.unreadable && options?.requireReadable) throw new RecordingQueueUnreadableError();
         // The sweep asks for the accounts first: a stray slot is taken back here, so the queue it then reads is the whole one.
         const manifest = read.unreadable ? read : await adoptStrays(read);
         return manifest.slots.map((s) => ({

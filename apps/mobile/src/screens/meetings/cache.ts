@@ -643,18 +643,25 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
 
     load(serverUrl, orgSlug, userId) {
       if (!userId) return Promise.resolve(null);
+      // A sign-out or clear() called while this load waits or runs wins: nothing read before it is returned, and the pruned copy is not written back over it (#9994).
+      const expectedEpoch = clearEpoch;
       return serialize(async () => {
+        if (clearEpoch !== expectedEpoch) return null;
         const snapshot = await loadUnlocked(serverUrl, orgSlug, userId);
-        if (!snapshot) return null;
+        if (clearEpoch !== expectedEpoch || !snapshot) return null;
         const details = withinMaxAge(snapshot.details, now());
         if (Object.keys(details).length === Object.keys(snapshot.details).length) return snapshot;
         // Too old to show: not returned, and rewritten without them so they do not stay in the keystore. The time of the last list refresh is kept as it was.
         const pruned = { ...snapshot, details };
         try {
-          const saved = await saveUnlocked({ serverUrl: snapshot.serverUrl, orgSlug: snapshot.orgSlug, userId: snapshot.userId, savedAt: snapshot.savedAt, meetings: snapshot.meetings, details });
+          const saved = await saveUnlocked(
+            { serverUrl: snapshot.serverUrl, orgSlug: snapshot.orgSlug, userId: snapshot.userId, savedAt: snapshot.savedAt, meetings: snapshot.meetings, details },
+            { expectedEpoch },
+          );
+          if (clearEpoch !== expectedEpoch) return null;
           return saved ?? pruned;
         } catch {
-          return pruned;
+          return clearEpoch !== expectedEpoch ? null : pruned;
         }
       });
     },

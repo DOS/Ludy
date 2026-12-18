@@ -276,4 +276,32 @@ describe('meetings persisted tenant-scoped read cache', () => {
     // Kept: the one on the page and the one older than the page (it may be beyond it). Dropped: newer, equal, unknown.
     expect(Object.keys(refreshed?.details ?? {}).sort()).toEqual([on.id, older.id].sort());
   });
+
+  // #9994: a sign-out (clear) or an org leave (clearScope) while a load that prunes an old copy is in flight wins: the load returns nothing and writes nothing back.
+  for (const how of ['clear', 'clearScope'] as const) {
+    it(`returns nothing and writes nothing back when ${how}() runs while a pruning load is in flight`, async () => {
+      const store = memoryStore();
+      const m1 = makeMeetingListItem(1);
+      const savedAt = 1_764_500_000_000;
+      const writer = createMeetingsCache(store, { now: () => savedAt });
+      await writer.upsertList({ ...scope, savedAt, items: [m1] });
+      await writer.upsertDetail({ ...scope, savedAt, meeting: makeMeetingDetail(m1), results: makeResults(m1.id) });
+
+      const cache = createMeetingsCache(store, { now: () => savedAt + MAX_DETAIL_AGE_MS + 1 });
+      const realGet = store.get.bind(store);
+      let cleared = null as Promise<void> | null;
+      // The clear lands after the load has read the copy and before it writes the pruned one back.
+      store.get = async (key: string) => {
+        const value = await realGet(key);
+        if (cleared === null && key === 'ludy.meetings.cache.meta.v1') cleared = how === 'clear' ? cache.clear() : cache.clearScope(scope);
+        return value;
+      };
+      const loaded = await cache.load(SERVER, 'org-alpha', 'user-1');
+      await cleared;
+      expect(cleared).not.toBeNull();
+      expect(loaded).toBeNull();
+      expect(store.data.get('ludy.meetings.cache.meta.v1')).toBeUndefined();
+      expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.'))).toEqual([]);
+    });
+  }
 });
