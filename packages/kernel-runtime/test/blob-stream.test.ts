@@ -65,7 +65,7 @@ describe('BlobStore streaming reads and openVerified (#414)', () => {
     const payload = randomBytes(150_000);
     const sha = sha256Hex(payload);
     const key = fileKey(orgId, sha);
-    const generation = await store.put(key, payload, 'video/mp4');
+    const generation = await store.put(key, payload);
 
     // Overwrite file on disk behind the store's back.
     await writeFile(join(dir, key), randomBytes(150_000));
@@ -81,7 +81,7 @@ describe('BlobStore streaming reads and openVerified (#414)', () => {
     const payload = randomBytes(70_000);
     const sha = sha256Hex(payload);
     const key = fileKey(orgId, sha);
-    const generation = await store.put(key, payload, 'video/mp4');
+    const generation = await store.put(key, payload);
 
     await expect(openVerified(store, { key, generation, sha256: sha }, 69_999)).rejects.toBeInstanceOf(BlobTooLargeError);
     await expect(store.open(fileKey(orgId, '0'.repeat(64)))).rejects.toBeInstanceOf(BlobNotFoundError);
