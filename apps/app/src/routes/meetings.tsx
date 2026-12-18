@@ -193,6 +193,15 @@ export function RetentionSettingsCard() {
   const [draft, setDraft] = useState<MeetingSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A synchronous lock: two clicks in the same frame both see `saving === false`, so the state alone would send the write twice.
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const current = draft ?? settingsQuery.data ?? null;
 
   const change = (patch: Partial<MeetingSettings>) => {
@@ -204,18 +213,21 @@ export function RetentionSettingsCard() {
   };
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
       await orpc.meetings.settings.set.call(draft);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.settings.key() });
+      if (!mountedRef.current) return;
       setDraft(null);
       toast(t('saved'), 'success');
     } catch (err) {
-      setError(errorMessage(err));
+      if (mountedRef.current) setError(errorMessage(err));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -264,7 +276,7 @@ export function RetentionSettingsCard() {
         </div>
         {error ? <ErrorText>{error}</ErrorText> : null}
         {canEdit ? (
-          <Button onClick={() => void save()} loading={saving} disabled={!draft}>
+          <Button onClick={() => void save()} loading={saving} disabled={!draft || saving}>
             {t('save')}
           </Button>
         ) : (
@@ -316,6 +328,7 @@ export function NewMeetingFormPanel({
   const [transcriptExtracting, setTranscriptExtracting] = useState(false);
   const transcriptPick = useRef(0);
   const transcriptAbort = useRef<AbortController | null>(null);
+  const transcriptInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => {
     transcriptAbort.current?.abort();
   }, []);
@@ -323,6 +336,8 @@ export function NewMeetingFormPanel({
   const transcriptKey = useRef(crypto.randomUUID());
   const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
   const [submitting, setSubmitting] = useState(false);
+  // A synchronous lock next to the state: a double click or Enter in the same frame sees the old `submitting` and would make two meetings.
+  const submittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // A failed upload leaves the meeting created: a retry keeps it and sends only the media that has not gone yet.
@@ -344,6 +359,30 @@ export function NewMeetingFormPanel({
     audioFile !== null ||
     videoFile !== null ||
     transcriptFile !== null;
+
+  // Picking a recording replaces the transcript file: a refused or half-read transcript must not keep blocking the form once audio or video is chosen.
+  const dropTranscriptForMedia = () => {
+    transcriptPick.current += 1;
+    transcriptAbort.current?.abort();
+    transcriptAbort.current = null;
+    setTranscriptFile(null);
+    setTranscriptProblem(null);
+    setTranscriptReading(false);
+    setTranscriptExtracting(false);
+    if (transcriptInputRef.current) transcriptInputRef.current.value = '';
+  };
+
+  const pickMedia = (kind: 'audio' | 'video', file: File | null) => {
+    if (file !== null) dropTranscriptForMedia();
+    if (kind === 'audio') setAudioFile(file);
+    else setVideoFile(file);
+  };
+
+  const toggleKeepVideo = (checked: boolean) => {
+    setKeepVideo(checked);
+    // A video chosen and then not kept would still turn the transcript input off and keep the form dirty.
+    if (!checked && !uploadedRef.current.has('video')) setVideoFile(null);
+  };
 
   const pickTranscript = async (file: File | null): Promise<void> => {
     const pick = (transcriptPick.current += 1);
@@ -414,7 +453,7 @@ export function NewMeetingFormPanel({
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || submittingRef.current) return;
     setFormError(null);
 
     if (!title.trim()) {
@@ -439,6 +478,7 @@ export function NewMeetingFormPanel({
       return;
     }
 
+    submittingRef.current = true;
     try {
       setSubmitting(true);
       if (transcriptFile !== null) {
@@ -496,6 +536,7 @@ export function NewMeetingFormPanel({
       }
       setFormError(errorMessage(err));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -516,7 +557,7 @@ export function NewMeetingFormPanel({
           <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
             {t('form.cancel')}
           </Button>
-          <Button type="submit" disabled={(strictConsent && (!consentAgreed || !effectiveConsentMethod)) || transcriptReading || transcriptProblem !== null} loading={submitting}>
+          <Button type="submit" disabled={(strictConsent && (!consentAgreed || !effectiveConsentMethod)) || transcriptReading || transcriptProblem !== null || submitting} loading={submitting}>
             {t('form.submit')}
           </Button>
         </>
@@ -566,7 +607,7 @@ export function NewMeetingFormPanel({
             className="w-full"
             value={language}
             onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}
-            disabled={meetingCreated}
+            disabled={meetingCreated || submitting}
           >
             <NativeSelectOption value="vi">{t('form.langVi')}</NativeSelectOption>
             <NativeSelectOption value="en">{t('form.langEn')}</NativeSelectOption>
@@ -580,7 +621,7 @@ export function NewMeetingFormPanel({
             className="w-full"
             value={visibility}
             onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}
-            disabled={meetingCreated}
+            disabled={meetingCreated || submitting}
           >
             <NativeSelectOption value="attendees">{t('form.visibilityAttendees')}</NativeSelectOption>
             <NativeSelectOption value="org">{t('form.visibilityOrg')}</NativeSelectOption>
@@ -606,8 +647,8 @@ export function NewMeetingFormPanel({
           type="file"
           accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
           aria-describedby="meeting-audio-hint"
-          onChange={(e) => setAudioFile(e.target.files?.[0] ?? null)}
-          disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading}
+          onChange={(e) => pickMedia('audio', e.target.files?.[0] ?? null)}
+          disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading || submitting}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
@@ -618,12 +659,13 @@ export function NewMeetingFormPanel({
         <Label htmlFor="meeting-transcript-file">{t('form.transcriptFile')}</Label>
         <Input
           id="meeting-transcript-file"
+          ref={transcriptInputRef}
           type="file"
           accept=".vtt,.srt,.txt,.docx,.pdf,text/vtt,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
           aria-describedby={`meeting-transcript-file-hint${transcriptProblem !== null ? ' meeting-transcript-file-error' : ''}${audioFile !== null || videoFile !== null ? ' meeting-transcript-file-off' : ''}`}
           aria-invalid={transcriptProblem !== null}
           onChange={(e) => void pickTranscript(e.target.files?.[0] ?? null)}
-          disabled={meetingCreated || audioFile !== null || videoFile !== null}
+          disabled={meetingCreated || audioFile !== null || videoFile !== null || submitting}
         />
         <p id="meeting-transcript-file-hint" className="text-xs text-muted-foreground">
           {t('form.transcriptFileHint')}
@@ -655,8 +697,8 @@ export function NewMeetingFormPanel({
           <Checkbox
             id="keep-video"
             checked={keepVideo}
-            onCheckedChange={(checked) => setKeepVideo(Boolean(checked))}
-            disabled={meetingCreated || transcriptFile !== null}
+            onCheckedChange={(checked) => toggleKeepVideo(Boolean(checked))}
+            disabled={meetingCreated || transcriptFile !== null || transcriptReading || submitting}
           />
           <Label htmlFor="keep-video" className="cursor-pointer max-md:min-h-11">
             {t('form.keepVideo')}
@@ -670,8 +712,8 @@ export function NewMeetingFormPanel({
               id="meeting-video"
               type="file"
               accept="video/*,.mp4,.mov,.webm,.m4v"
-              onChange={(e) => setVideoFile(e.target.files?.[0] ?? null)}
-              disabled={uploadedKinds.includes('video') || transcriptFile !== null}
+              onChange={(e) => pickMedia('video', e.target.files?.[0] ?? null)}
+              disabled={uploadedKinds.includes('video') || transcriptFile !== null || transcriptReading || submitting}
             />
           </div>
         )}
@@ -698,7 +740,7 @@ export function NewMeetingFormPanel({
               value={effectiveConsentMethod}
               onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)}
               required
-              disabled={meetingCreated}
+              disabled={meetingCreated || submitting}
             >
               <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
               <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
@@ -713,7 +755,7 @@ export function NewMeetingFormPanel({
               id="consent-agreed"
               checked={consentAgreed}
               onCheckedChange={(c) => setConsentAgreed(Boolean(c))}
-              disabled={meetingCreated}
+              disabled={meetingCreated || submitting}
             />
             <Label htmlFor="consent-agreed" className="cursor-pointer text-xs leading-snug font-medium text-foreground max-md:min-h-11">
               {t('form.consentConfirmCheckbox')}
