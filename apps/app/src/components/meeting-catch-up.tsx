@@ -4,12 +4,19 @@
 //   - "Cập nhật nhanh cho tôi" (`write`), Vy's ephemeral cited lines over published minutes only, scrolling smoothly to cited decisions/items.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import type { CatchUpAnswer, CatchUpCitation, CatchUpStatus } from '@ludy/kernel-contract';
+import { vietnamToday, type CatchUpAnswer, type CatchUpCitation, type CatchUpStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  classifyCatchUpUrgency,
+  copyAnalyticsText,
+  formatCatchUpChecklist,
+  type CatchUpUrgency,
+} from '../lib/meeting-analytics-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount (#5792).
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -89,27 +96,86 @@ export function CatchUpResult({ answer }: { answer: CatchUpAnswer }) {
   );
 }
 
-/** Reader-only catch-up panel showing code-built "Việc của bạn" and Vy's cited summary. */
-export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
+// Keyed by `meetingId` so current-session Vy lines and copy feedback reset cleanly when switching meetings.
+function MeetingCatchUpPanel({
+  meetingId,
+  status,
+  todayIso,
+}: {
+  meetingId: string;
+  status: CatchUpStatus;
+  todayIso: string;
+}) {
   const t = useTranslations('meetings.catchUp');
   const f = useFormat();
-  const statusQuery = useQuery({ ...orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const run = useMutation({ mutationFn: () => orpc.meetings.catchUp.write.call({ meetingId }) });
-  const status: CatchUpStatus | undefined = statusQuery.data;
-  if (!status) return null;
-  // The card is mounted for readers only (meeting-results.tsx), and the recorder is shown nothing here (#7431).
-  if (status.reason === 'is_recorder' || status.reason === 'not_published' || status.reason === 'redacted') return null;
+  const copy = useCopyFeedback(copyAnalyticsText);
 
   const hasYourItems = status.yourItems.length > 0;
   const showBlockedNote = !status.available && (status.reason === 'forbidden' || status.reason === 'paused' || status.reason === 'budget');
-  if (!hasYourItems && !status.available && !showBlockedNote) return null;
-
   const answer = run.data;
+  const hasVyLines = answer?.state === 'written' && answer.lines.length > 0;
   const totalEstimateTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
+
+  const checklistText = formatCatchUpChecklist(status.yourItems, {
+    todayIso,
+    vyAnswer: answer,
+    labels: {
+      title: t('title'),
+      yourItemsTitle: t('yourItemsTitle'),
+      overdue: t('urgencyOverdue'),
+      today: t('urgencyToday'),
+      duePrefix: t('copyDuePrefix'),
+      statusAccepted: t('itemAccepted'),
+      statusSuggested: t('itemSuggested'),
+      vyTitle: t('copyVyTitle'),
+      vyNote: t('taintedNote'),
+      citeDecision: (index) => t('citeDecision', { index: String(index) }),
+      citeItem: t('citeItem'),
+    },
+  });
+
+  const renderUrgencyBadge = (urgency: CatchUpUrgency) => {
+    if (urgency === 'overdue') {
+      return (
+        <Badge variant="destructive" data-testid="catch-up-urgency-overdue">
+          {t('urgencyOverdue')}
+        </Badge>
+      );
+    }
+    if (urgency === 'today') {
+      return (
+        <Badge variant="warning" data-testid="catch-up-urgency-today">
+          {t('urgencyToday')}
+        </Badge>
+      );
+    }
+    return null;
+  };
 
   return (
     <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-catch-up" aria-label={t('title')}>
-      <h3 className="text-sm font-medium">{t('title')}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">{t('title')}</h3>
+        {(hasYourItems || hasVyLines) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={checklistText === ''}
+              onClick={() => copy.run(checklistText)}
+              data-testid="catch-up-copy"
+            >
+              {copy.state === 'copied' ? t('copiedChecklist') : t('copyChecklist')}
+            </Button>
+            <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="catch-up-copy-status">
+              {copy.state === 'copied' ? t('copiedChecklistStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+            </span>
+          </div>
+        )}
+      </div>
 
       {hasYourItems && (
         <div className="space-y-2" data-testid="catch-up-your-items">
@@ -118,25 +184,29 @@ export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
             <p className="text-xs text-muted-foreground">{t('yourItemsHint')}</p>
           </div>
           <ul className="divide-y">
-            {status.yourItems.map((item) => (
-              <li key={item.itemId} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
-                <button
-                  type="button"
-                  onClick={() => scrollToCatchUpTarget(`meeting-action-${item.itemId}`)}
-                  className="inline-flex min-h-11 items-center text-left font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {item.title}
-                </button>
-                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                  {item.who && <span>{item.who}</span>}
-                  {(item.whenDate ?? item.when) && <span>{item.whenDate ?? item.when}</span>}
-                  <Badge variant={item.status === 'accepted' ? 'default' : 'secondary'}>
-                    {t(item.status === 'accepted' ? 'itemAccepted' : 'itemSuggested')}
-                  </Badge>
-                  {item.matchedBy === 'name' && <Badge variant="outline">{t('matchedByName')}</Badge>}
-                </div>
-              </li>
-            ))}
+            {status.yourItems.map((item) => {
+              const urgency = classifyCatchUpUrgency(item, todayIso);
+              return (
+                <li key={item.itemId} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
+                  <button
+                    type="button"
+                    onClick={() => scrollToCatchUpTarget(`meeting-action-${item.itemId}`)}
+                    className="inline-flex min-h-11 items-center text-left font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {item.title}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    {item.who && <span>{item.who}</span>}
+                    {(item.whenDate ?? item.when) && <span>{item.whenDate ?? item.when}</span>}
+                    {renderUrgencyBadge(urgency)}
+                    <Badge variant={item.status === 'accepted' ? 'default' : 'secondary'}>
+                      {t(item.status === 'accepted' ? 'itemAccepted' : 'itemSuggested')}
+                    </Badge>
+                    {item.matchedBy === 'name' && <Badge variant="outline">{t('matchedByName')}</Badge>}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
@@ -148,6 +218,7 @@ export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
               type="button"
               size="sm"
               variant="outline"
+              className="max-md:min-h-11"
               loading={run.isPending}
               disabled={run.isPending}
               onClick={() => run.mutate()}
@@ -178,4 +249,19 @@ export function MeetingCatchUp({ meetingId }: { meetingId: string }) {
       )}
     </section>
   );
+}
+
+/** Reader-only catch-up panel showing code-built "Việc của bạn" and Vy's cited summary. */
+export function MeetingCatchUp({ meetingId, today }: { meetingId: string; today?: string }) {
+  const statusQuery = useQuery({ ...orpc.meetings.catchUp.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
+  const status: CatchUpStatus | undefined = statusQuery.data;
+  if (!status) return null;
+  // The card is mounted for readers only (meeting-results.tsx), and the recorder is shown nothing here (#7431).
+  if (status.reason === 'is_recorder' || status.reason === 'not_published' || status.reason === 'redacted') return null;
+
+  const hasYourItems = status.yourItems.length > 0;
+  const showBlockedNote = !status.available && (status.reason === 'forbidden' || status.reason === 'paused' || status.reason === 'budget');
+  if (!hasYourItems && !status.available && !showBlockedNote) return null;
+
+  return <MeetingCatchUpPanel key={meetingId} meetingId={meetingId} status={status} todayIso={today ?? vietnamToday()} />;
 }

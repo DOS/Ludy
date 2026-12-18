@@ -14,8 +14,10 @@ import {
 import { projectsToday } from './today.ts';
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
 import {
@@ -24,10 +26,12 @@ import {
   type ProjectOkrRiskBriefInputs,
 } from './okr-alignment.ts';
 export {
+  projectsCashGapBriefInputs,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
@@ -163,6 +167,10 @@ import {
   projectMilestoneQueries,
   projectMilestoneUpdate,
 } from './milestones.ts';
+import {
+  projectMilestoneBridgeCommands,
+  projectMilestoneBridgeQueries,
+} from './milestone-billing-bridge.ts';
 import {
   projectIssueTemplateCommands,
   projectIssueTemplateCreate,
@@ -768,6 +776,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectBulkCommands,
   ...projectGoalCommands,
   ...projectMilestoneCommands,
+  ...projectMilestoneBridgeCommands,
   ...projectIssueTemplateCommands,
   ...projectSubIssueCommands,
   ...projectTaskAttachmentCommands,
@@ -804,6 +813,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectsToday,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,
@@ -824,6 +834,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSavedViewQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
+  ...projectMilestoneBridgeQueries,
   ...projectIssueTemplateQueries,
   projectIssueTriageSuggestSource,
   ...projectSubIssueQueries,

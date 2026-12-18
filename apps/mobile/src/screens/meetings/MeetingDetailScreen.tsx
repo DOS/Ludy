@@ -73,6 +73,7 @@ import {
   secondOf,
   type MeetingHighlights,
 } from './highlights.ts';
+import { MeetingBriefCard } from './MeetingBriefCard.tsx';
 import { MeetingChaptersCard } from './MeetingChaptersCard.tsx';
 import { MeetingContextHistoryCard } from './MeetingContextHistoryCard.tsx';
 import { MeetingHighlightsCard } from './MeetingHighlightsCard.tsx';
@@ -81,8 +82,10 @@ import { MeetingLinksCard } from './MeetingLinksCard.tsx';
 import { MeetingNotesCard } from './MeetingNotesCard.tsx';
 import { MeetingRedactionModal } from './MeetingRedactionModal.tsx';
 import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
+import { MeetingTrackerHitsCard } from './MeetingTrackerHitsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
+import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
@@ -2728,6 +2731,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    qc.removeQueries({
+      queryKey: ['meetings', 'brief-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
     setEditingSegment(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -2742,6 +2749,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'decisions', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'brief-facts', serverUrl, orgSlug] }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'next-status', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: true,
+      }),
+      qc.invalidateQueries({
+        queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug, userId ?? '', meetingId],
+        exact: true,
+      }),
       qc.invalidateQueries({
         queryKey: ['meetings', 'chapters', serverUrl, orgSlug, userId ?? '', meetingId],
         exact: true,
@@ -2811,6 +2827,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     void qc.invalidateQueries({
       queryKey: ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'next-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'brief-facts', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'brief-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
     void qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
@@ -3921,6 +3953,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 />
               ) : null}
 
+              {effectiveIsRecorder && role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
+                <NextMeetingCard
+                  key={`next-meeting:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  meetingTitle={meeting.title}
+                  results={results}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={effectiveIsRecorder}
+                  locale={locale}
+                  isReadOnly={effectiveReadOnly}
+                  resultsRestricted={resultsRestricted}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
+
               {!resultsRestricted && hasPublishedMinutes ? (
                 <MinutesLinkCard
                   meetingId={meetingId}
@@ -4266,6 +4319,28 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           ) : null}
 
           {role !== 'viewer' ? (
+            <MeetingBriefCard
+              key={`brief:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              aiEnabled={aiEnabled}
+              orgMembers={orgMembers}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
+              onOpenMeeting={onOpenMeeting}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' ? (
             <SeriesFollowThroughCard
               key={`series-follow:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
               meetingId={meetingId}
@@ -4383,6 +4458,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               hasLiveDetail={Boolean(liveData?.meeting)}
               sharePort={activeSharePort}
               onJumpToHighlight={handleJumpToChapter}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' ? (
+            <MeetingTrackerHitsCard
+              key={`tracker-hits:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              transcriptSignature={transcriptSignature}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              accessRevoked={accessRevoked}
+              onJumpToSecond={handleJumpToChapter}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />

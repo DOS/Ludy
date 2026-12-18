@@ -169,7 +169,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/booking-feed.ts': { modules: ['crm'], why: 'the booking calendar feed, served only when crm is installed (http.ts)' },
   'apps/kernel/src/booking-page.ts': { modules: ['crm'], why: 'public booking routes, registered only when crm is installed (http.ts)' },
   'apps/kernel/src/calendar-feed.ts': { modules: ['social'], why: 'the post calendar feed, served only when social is installed (http.ts)' },
-  'apps/kernel/src/crm-worker.ts': { modules: ['crm'], why: 'the contact import staging sweep, worked and scheduled only when crm is installed (worker.ts)' },
+  'apps/kernel/src/crm-worker.ts': { modules: ['crm', 'meetings'], why: 'CRM worker sweeps run only when crm is installed (worker.ts); upcoming org-visible CRM-linked meeting discovery calls ludy_meetings.pre_meeting_brief_orgs strictly guarded on runtime.installed(\'meetings\') (#9751)' },
   'apps/kernel/src/credential-reseal.ts': { modules: ['crm', 'email', 'hr', 'meetings', 'social'], why: 'the DKIM keys of sender domains are resealed only when email is installed, and counted whatever is installed; CRM BYO enrichment connector keys (#9548) are resealed only when crm is installed and counted whatever is installed; the chat alert targets are resealed only when social is installed; HR chat notification targets (ludy_hr.chat_channel_target, #7126) are resealed even when hr is turned off (runsWhenOff) via worker definers; media keys are resealed only when meetings is installed; the channel credentials are kernel work' },
   'apps/kernel/src/marketplace-push-hook.ts': { modules: ['finance'], why: "the route's half of a marketplace push (#4346, #4315): the lookup of a hook by its key's hash and the put of the raw push, both crove_finance definers of the API login, run only when finance is installed (http.ts)" },
   'apps/kernel/src/marketplace-push-relay.ts': { modules: ['finance'], why: "the worker's relay of a marketplace's signed push (#4327, #4315): the worker-only crove_finance definers that claim and delete the waiting pushes, count a refused one and sweep the old ones, run only when finance is installed (worker.ts)" },
@@ -194,6 +194,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/hr-interview-booking-http.ts': {
     modules: ['hr'],
     why: 'the orgless 1-time candidate interview slot picker view and confirm routes (ludy_hr.public_interview_booking_* definers, #6012), mounted only when hr is installed (http.ts)',
+  },
+  'apps/kernel/src/hr-notification-sweep.ts': {
+    modules: ['hr'],
+    why: 'the Stage 37 S37-1 native HR attendance reminder sweep (#9727): paginates worker-only ludy_hr.notification_reminders_due_orgs and runs hr.notification.reminders_sweep only when hr is installed (worker.ts)',
   },
   'apps/kernel/src/hr-preboarding-http.ts': {
     modules: ['hr'],
@@ -242,10 +246,14 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-anchor.ts': { modules: ['sign'], why: 'the post-seal hash anchoring sweep (ADR-0069, #9230): the worker-only ludy_sign.anchor_sweep_candidates definer lists eligible sealed envelopes, worked and scheduled only when sign is installed and a non-none provider is configured (worker.ts)' },
   'apps/kernel/src/sign-bulk-worker.ts': { modules: ['sign'], why: 'eSign bulk-send fan-out worker and stale batch cleanup sweep, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
+  'apps/kernel/src/document-request-link.ts': {
+    modules: ['finance'],
+    why: 'orgless public Finance document-request upload link routes (#9725, Wave 4B Step 2-1): calls ludy_finance.document_request_public_view, document_request_public_preflight, and document_request_public_record_upload behind publicPageAllowed, registered only when finance is installed (http.ts)',
+  },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
-    modules: ['crm', 'email', 'meetings', 'notes', 'projects', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, #9082, #9409, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, click, and open-pixel routes (mounted only when email is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal/intake/calendar-feed routes (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+    modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],
+    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, #9082, #9409, #9725, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, click, and open-pixel routes (mounted only when email is installed), ludy_finance.public_page_org only from finance public document-request upload link routes behind POST /api/finance/document-request/* (mounted only when finance is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal/intake/calendar-feed routes (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

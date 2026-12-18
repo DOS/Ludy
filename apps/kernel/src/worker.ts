@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -14,6 +14,7 @@ import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
+import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -89,7 +90,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -264,6 +265,7 @@ export const NOTIFY_COMMANDS: ReadonlyMap<string, { module: string; command: str
   ...KERNEL_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'kernel', command: 'kernel.notification.dispatch' }]),
   ...FINANCE_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'finance', command: 'finance.notification.dispatch' }]),
   ...SIGN_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'sign', command: 'sign.notification.dispatch' }]),
+  ...HR_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'hr', command: 'hr.notification.dispatch' }]),
   // The recorder's "minutes draft ready" notice and its mail (#3730).
   [SUMMARY_READY_EVENT, { module: 'meetings', command: 'meetings.summary.ready_notice' }],
   // A tracked word in the minutes of a new meeting, for the members who opted in and read it (#4873).
@@ -272,6 +274,7 @@ export const NOTIFY_COMMANDS: ReadonlyMap<string, { module: string; command: str
 const NOTIFY_RETRY_LIMIT = 3;
 // A booking's confirmation (#1318): a failure retries soon, since the visitor's page is waiting on it.
 const BOOKING_RETRY_LIMIT = 3;
+const HR_NOTIFYING_SET: ReadonlySet<string> = new Set(HR_NOTIFYING_EVENTS);
 const NOTIFYING: ReadonlySet<string> = new Set(NOTIFYING_EVENTS);
 // Team chat alerts (#863): one job per alerting event, never retried. pg-boss refuses a second job with the same
 // singleton key in the same slot of this many seconds, even once the first is done, so a relay batch sent again after a
@@ -2168,6 +2171,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           // Then the words of the bookings that have ended or been cancelled are cleared (data minimization).
           const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
           if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended or cancelled bookings in ${ended.orgs} orgs`);
+          // Wake-driven Dy pre-meeting brief drafts (#9751): stage upcoming booking & org-visible CRM meeting briefs, then scrub expired ones.
+          const preBriefs = await sweepPreMeetingBriefs({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+          if (preBriefs.staged > 0) console.log(`[crm-pre-meeting-brief] staged ${preBriefs.staged} briefs in ${preBriefs.orgs} orgs`);
+          const preBriefsExpired = await sweepPreMeetingBriefsExpired({ runtime: deps.runtime, workerDb: deps.workerDb });
+          if (preBriefsExpired.expired > 0) console.log(`[crm-pre-meeting-brief] expired ${preBriefsExpired.expired} briefs in ${preBriefsExpired.orgs} orgs`);
         } finally {
           await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0))`.execute(db);
         }
@@ -3755,7 +3763,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.warn(`[kernel-push] ${job.data.eventId.slice(0, 8)} not queued`, error instanceof Error ? error.name : 'error');
       }
     }
-    if (deps.nativePush && job.data.type === 'kernel.proposal.created') void nativePushSweep(job.data.orgId);
+    if (deps.nativePush && (job.data.type === 'kernel.proposal.created' || HR_NOTIFYING_SET.has(job.data.type))) {
+      void nativePushSweep(job.data.orgId);
+    }
   });
 
   // Mobile native push (#4883): send content-free notification payloads via the configured NativePushSender adapter.
@@ -4377,6 +4387,32 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       : null;
   if (hrChatRemindersTimer) {
     hrChatRemindersTimer.unref();
+  }
+
+  let hrNotificationRemindersSweeping = false;
+  let hrNotificationRemindersCursorOrgId: string | null = null;
+  const hrNotificationRemindersSweep = async () => {
+    if (hrNotificationRemindersSweeping || stopped) return;
+    hrNotificationRemindersSweeping = true;
+    try {
+      const totals = await runHrNotificationRemindersSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        cursorOrgId: hrNotificationRemindersCursorOrgId,
+        ...(deps.nativePush ? { onNotifiedOrg: (orgId) => void nativePushSweep(orgId) } : {}),
+      });
+      hrNotificationRemindersCursorOrgId = totals.nextCursorOrgId;
+    } catch (error) {
+      console.error('[hr-notification-reminders] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrNotificationRemindersSweeping = false;
+    }
+  };
+  const hrNotificationRemindersTimer = deps.runtime.installed('hr')
+    ? setInterval(() => void hrNotificationRemindersSweep(), HR_NOTIFICATION_REMINDERS_SWEEP_MS)
+    : null;
+  if (hrNotificationRemindersTimer) {
+    hrNotificationRemindersTimer.unref();
   }
 
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
@@ -6081,6 +6117,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       ? { certificateCode: row.payload.certificateCode.trim() }
                       : {}),
                   };
+                } else if (
+                  row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
+                  typeof row.payload.intentId === 'string' &&
+                  typeof row.payload.amount === 'string' &&
+                  (row.payload.currency === undefined ||
+                    row.payload.currency === 'VND' ||
+                    row.payload.currency === 'USD' ||
+                    row.payload.currency === 'EUR')
+                ) {
+                  // Cross-app Finance payment collection webhook -> Projects milestone collection sync (#9733).
+                  // Guarded by runtime.appOn(orgId, 'projects', { fresh: true }) inside runProjectsAutomationDispatchJob.
+                  dispatchJob = {
+                    kind: 'payment_collection_received',
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    intentId: row.payload.intentId,
+                    amount: row.payload.amount,
+                    ...(row.payload.currency !== undefined ? { currency: row.payload.currency } : {}),
+                    ...(typeof row.payload.paidAt === 'string' ? { paidAt: row.payload.paidAt } : {}),
+                    ...(typeof row.payload.provider === 'string' && row.payload.provider.trim().length > 0
+                      ? { provider: row.payload.provider.trim().slice(0, 32) }
+                      : {}),
+                  };
                 }
                 if (dispatchJob) {
                   const singletonId =
@@ -6438,6 +6497,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);
     if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);
+    if (hrNotificationRemindersTimer) clearInterval(hrNotificationRemindersTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);

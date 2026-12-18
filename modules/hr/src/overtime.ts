@@ -488,6 +488,12 @@ export const selfOvertimeSubmit = defineCommand({
     ]);
     const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'overtime',
+      requestId: inserted.id,
+      legalEntityId: inserted.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: inserted.id,
       employeeId: emp.id,

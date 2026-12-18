@@ -135,6 +135,10 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/social/src/bulk-edit.ts': {
     'skipped <- result.skipped.map((s) => ({ post_id: s.postId, reason: s.reason }))': 'the post ids left out and why',
     'reason <- s.reason': "why a post was left out, a code of the bulk edit result (a closed set)",
+    '...facts <- facts': 'audit wrapper parameter spreading the caller-supplied audit keys, not ludy_crm.pre_meeting_brief.facts (#9751)',
+  },
+  'modules/meetings/src/live-assemble.ts': {
+    'missingSeqs <- missing.slice(0, 50)': 'integer sequence numbers of missing live audio chunks derived from local assemble plan object named facts, not ludy_crm.pre_meeting_brief.facts (#9751)',
   },
   'modules/social/src/evergreen.ts': { "reason <- ' '": 'why evergreen was switched off, a code written out at the call' },
   'modules/social/src/publish-hold.ts': {
@@ -861,7 +865,8 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
         const value = declared ? (declared[1] as string) : listed;
         if (declared) expect(new RegExp(`\\b${value}\\s*(?::[^=;]+)?= ${escape(declared[2] as string)}`).test(code), `${file}: ${entry}`).toBe(true);
         const shorthand = key === value && new RegExp(`[{,]\\s*${key}\\s*[,}]`).test(code);
-        expect(shorthand || code.includes(`${key}: ${value}`), `${file}: ${entry}`).toBe(true);
+        const spread = key === `...${value}` && code.includes(key);
+        expect(shorthand || spread || code.includes(`${key}: ${value}`), `${file}: ${entry}`).toBe(true);
       }
     }
   });
@@ -897,7 +902,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     // An index into something that is not a row (`input.entries[i]`, a const map of names) is not a column read.
     expect(check("const field = { tax_code: 'taxCode' } as const;\nctx.audit({ changed: changed.map((k) => field[k]), item: input.entries[i] });")).toEqual([]);
     // Objects pushed or set into a built container are read as facts; a Map's key that names a column needs auditValue.
-    expect(check('const facts = [];\nfacts.push({ email: value });\nctx.audit({ facts });')).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
+    expect(check('const entries = [];\nentries.push({ email: value });\nctx.audit({ entries });')).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
     expect(check("const m = new Map<string, string>();\nm.set('tax_code', before.code);\nctx.audit({ m });")).toEqual(['m: m.tax_code is a classified column and its value is not auditValue(...)']);
     expect(check('ctx.audit({ previous: { [field]: before.tax_code } });')).toEqual(['[field]: the value reads the classified column tax_code outside auditValue(...)']);
     expect(check('ctx.audit({ previous: { [party.email]: true } });')).toEqual(['[party.email]: the value reads the classified column email outside auditValue(...)']);
@@ -906,7 +911,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check('function targetFact(targetId: string) { return { targetId }; }\nctx.audit({ ...targetFact(party.email) });')).toEqual([
       '...targetFact(...): the value reads the classified column email outside auditValue(...)',
     ]);
-    expect(check('const facts = {};\nfunction unrelated() { const facts = {}; facts.email = party.email; }\nctx.audit({ facts });')).toEqual([]);
+    expect(check('const entries = {};\nfunction unrelated() { const entries = {}; entries.email = party.email; }\nctx.audit({ entries });')).toEqual([]);
     expect(check("const m = new Map<string, number>();\nm.set(column, rows);\nctx.audit({ erased: Object.fromEntries(m) });")).toEqual([]);
     expect(check(loop('before.tax_code'))).toEqual(['previous: the value reads the classified column tax_code outside auditValue(...)']);
     expect(check(["const values = [];", 'values.push(party.email);', 'ctx.audit({ values });'].join('\n'))).toEqual(['values: the value reads the classified column email outside auditValue(...)']);
@@ -1015,7 +1020,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check("ctx.audit({ code: row['tax_code'] });")).toEqual(['code: the value reads the classified column tax_code by name outside auditValue(...)']);
     expect(check("ctx.audit({ kind: auditValue(PARTY, 'kind', before.tax_code) });")).toEqual(['kind: auditValue names kind but reads tax_code']);
     // A wrapper: the facts of each call are its own, and one not written out is refused.
-    const wrapper = ['function audit(ctx: CommandContext, result: R, facts: Record<string, unknown>) {', '  ctx.audit({ ...facts, done: result.done.length });', '}'].join('\n');
+    const wrapper = ['function audit(ctx: CommandContext, result: R, meta: Record<string, unknown>) {', '  ctx.audit({ ...meta, done: result.done.length });', '}'].join('\n');
     expect(check(`${wrapper}\naudit(ctx, result, { add: input.add });`)).toEqual([]);
     expect(check(`${wrapper}\naudit(ctx, result, { email: input.email });`)).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
     expect(check(`${wrapper}\naudit(ctx, result, someFacts);`)).toEqual(['audit(...): audit passes its argument to ctx.audit; write the facts out as an object literal at the call']);
@@ -1026,8 +1031,8 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     // A parameter the helper masks itself does not make it a wrapper; one with no call in its file cannot be read.
     const record = "function record(ctx: C, code: string) {\n  ctx.audit({ previous: auditValue(PARTY, 'tax_code', code) });\n}";
     expect(check(`${record}\nrecord(ctx, party.tax_code);`)).toEqual([]);
-    expect(check('export function record(ctx: C, facts: F) {\n  ctx.audit({ ...facts });\n}')).toEqual([
-      'record(...): record passes its parameter facts to ctx.audit and has no call in this file to read',
+    expect(check('export function record(ctx: C, meta: F) {\n  ctx.audit({ ...meta });\n}')).toEqual([
+      'record(...): record passes its parameter meta to ctx.audit and has no call in this file to read',
     ]);
   });
 
@@ -1040,7 +1045,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check(`${aliased}\nctx.audit({ previous: before.code });`)).toEqual(['previous: the value reads the classified column tax_code as code outside auditValue(...)']);
     expect(check(`${aliased}\nctx.audit({ partyId: before.id });`)).toEqual([]);
     // What a name is given after its declaration: an assignment, a merge, Object.assign, a declaration with no value.
-    expect(check('let facts = { id };\nfacts = { ...facts, email: p.email };\nctx.audit(facts);')).toEqual([
+    expect(check('let meta = { id };\nmeta = { ...meta, email: p.email };\nctx.audit(meta);')).toEqual([
       'email: the key names a classified column and its value is not auditValue(...)',
     ]);
     expect(check('let previous = {};\nprevious = { code: p.tax_code };\nctx.audit({ previous });')).toEqual([

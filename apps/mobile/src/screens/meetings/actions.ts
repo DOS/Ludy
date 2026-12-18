@@ -2,6 +2,7 @@
 // Meetings list, detail/minutes loader, and explicit one-tap action-item accept executors with offline, viewer, and auth guards (issue #4889, Slice 3a).
 
 import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
+import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
@@ -26,9 +27,12 @@ import {
   buildFollowupNoteInput,
   buildFollowupSendPayload,
   buildFollowupWordingInput,
+  buildLoadWeekInput,
+  buildMeetingBriefTargetInput,
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
+  buildNextMeetingConfirmPayload,
   buildNotesSavePayload,
   buildOpenActionsInput,
   buildOpenFocusAskInput,
@@ -37,6 +41,11 @@ import {
   buildSaveSummaryPayload,
   buildSeriesSetPayload,
   buildSetTemplatePayload,
+  buildTrackerAddInput,
+  buildTrackerAlertSetInput,
+  buildTrackerHitsInput,
+  buildTrackerRemoveInput,
+  buildTrackerWeekInput,
   buildTranscriptCorrectPayload,
   buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
@@ -48,6 +57,8 @@ import {
   canEditActionItem,
   canManageMeetingMinutesLinks,
   canManageMeetingSeries,
+  canManageMeetingTrackers,
+  canViewMeetingLoad,
   canViewMeetingSeries,
   cleanMeetingLabelText,
   cleanSpeakerDisplayName,
@@ -88,6 +99,17 @@ import {
   sanitizeFollowupReplyStatus,
   sanitizeFollowupSent,
   sanitizeFollowupWording,
+  sanitizeMeetingBriefAnswer,
+  sanitizeMeetingBriefFacts,
+  sanitizeMeetingBriefStatus,
+  sanitizeMeetingLoadWeek,
+  sanitizeMeetingTrackerAlertState,
+  sanitizeMeetingTrackerDone,
+  sanitizeMeetingTrackerHits,
+  sanitizeMeetingTrackerTerms,
+  sanitizeMeetingTrackerWeek,
+  sanitizeNextMeetingConfirmed,
+  sanitizeNextMeetingStatus,
   sanitizeRedactedResult,
   sanitizeRedactionCandidatesResponse,
   sanitizeSeriesOpenItemsResponse,
@@ -121,6 +143,9 @@ import {
   type MeetingAskAnswer,
   type MeetingAskLines,
   type MeetingAskStatus,
+  type MeetingBriefAnswer,
+  type MeetingBriefFacts,
+  type MeetingBriefStatus,
   type MeetingChapters,
   type MeetingChaptersCopied,
   type MeetingChaptersRunResult,
@@ -156,6 +181,7 @@ import {
   type MeetingLinkTargetOption,
   type MeetingLinkTargets,
   type MeetingListItem,
+  type MeetingLoadWeek,
   type MeetingNotes,
   type MeetingNotesEnhanced,
   type MeetingNotesPreview,
@@ -180,6 +206,11 @@ import {
   type MeetingSummaryStatus,
   type MeetingSummaryTemplate,
   type MeetingTemplateSetDone,
+  type MeetingTrackerAlertState,
+  type MeetingTrackerDone,
+  type MeetingTrackerHits,
+  type MeetingTrackerTermsResult,
+  type MeetingTrackerWeek,
   type MeetingTranscript,
   type MeetingTranscriptCorrected,
   type MeetingTranscriptRedacted,
@@ -195,6 +226,8 @@ import {
   type MinutesTemplateCopy,
   type MinutesTemplateView,
   type MobileTranscriptExportFormat,
+  type NextMeetingConfirmed,
+  type NextMeetingStatus,
   type OpenActionItemDismissed,
   type OpenActionItemRow,
   type OpenActionItemsResult,
@@ -623,6 +656,39 @@ function mapMeetingError<T>(
       code,
       retryAfterSeconds: rate.retryAfterSeconds,
     };
+  }
+  if (code === 'NEXT_MEETING_NO_MINUTES') {
+    return { ok: false, reason: 'next-meeting-no-minutes', code };
+  }
+  if (code === 'NEXT_MEETING_DATE_INVALID') {
+    return { ok: false, reason: 'next-meeting-date-invalid', code };
+  }
+  if (code === 'NEXT_MEETING_PAST') {
+    return { ok: false, reason: 'next-meeting-past', code };
+  }
+  if (code === 'NEXT_MEETING_SLOT_BUSY') {
+    return { ok: false, reason: 'next-meeting-slot-busy', code };
+  }
+  if (code === 'BRIEF_OFF') {
+    return { ok: false, reason: 'brief-off', code };
+  }
+  if (code === 'BRIEF_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'brief-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'TRACKER_TERM_TAKEN') {
+    return { ok: false, reason: 'tracker-term-taken', code };
+  }
+  if (code === 'TRACKER_MAX') {
+    return { ok: false, reason: 'tracker-max', code };
+  }
+  if (code === 'TRACKER_TERM_NOT_FOUND') {
+    return { ok: false, reason: 'tracker-term-not-found', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -4348,6 +4414,398 @@ export async function runMeetingFollowupReplyCheck(
     return {
       ok: true,
       value: sanitizeFollowupReplyCheckAnswer(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3u: Next-Meeting Calendar Block, Meeting-Level Pre-Meeting Brief & Keyword Tracker Hits (#9756) ---
+
+/**
+ * Loads deterministic next-meeting candidate days (from published action items) or up to 3 free
+ * calendar days for the recorder (`meetings.next.status`, zero AI).
+ */
+export async function loadNextMeetingStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<NextMeetingStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.next.status({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeNextMeetingStatus(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Explicitly confirms adding ONE manual block for the next meeting to the recorder's own calendar
+ * (`meetings.next.confirm`, R1 internal side effect, zero AI). Requires `confirmed === true`.
+ */
+export async function confirmNextMeeting(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    day: string;
+    startMinute: number | null;
+    lengthMinutes: number;
+    confirmed: boolean;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<NextMeetingConfirmed>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildNextMeetingConfirmPayload({
+    meetingId: input.meetingId,
+    day: input.day,
+    startMinute: input.startMinute,
+    lengthMinutes: input.lengthMinutes,
+    confirmed: input.confirmed,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.next.confirm(built.payload);
+    const parsed = sanitizeNextMeetingConfirmed(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic pre-meeting context facts (`meetings.brief.facts`, zero AI, row-secured per member).
+ */
+export async function loadMeetingBriefFacts(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingBriefFacts>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const built = buildMeetingBriefTargetInput(input.meetingId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.brief.facts(built.payload);
+    return {
+      ok: true,
+      value: sanitizeMeetingBriefFacts(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily checks whether the member's Vy can write a 2-3 sentence brief recap (`meetings.brief.status`).
+ * Skips the RPC completely when `aiEnabled === false`.
+ */
+export async function loadMeetingBriefStatus(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingBriefStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: { enabled: false, reason: 'off', estimate: null },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.brief.status({});
+    return {
+      ok: true,
+      value: sanitizeMeetingBriefStatus(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in member-scoped Vy 2-3 sentence pre-meeting brief recap (`meetings.brief.write`).
+ * Skips the RPC completely when `aiEnabled === false`; output is ephemeral, private, and tainted.
+ */
+export async function writeMeetingBrief(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingBriefAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) return { ok: false, reason: 'brief-off' };
+
+  const built = buildMeetingBriefTargetInput(input.meetingId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.brief.write(built.payload);
+    return {
+      ok: true,
+      value: sanitizeMeetingBriefAnswer(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic keyword tracker hits and seek timestamps for one meeting (`meetings.tracker.hits`, zero AI).
+ */
+export async function loadMeetingTrackerHits(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerHits>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  const built = buildTrackerHitsInput(input.meetingId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.tracker.hits(built.payload);
+    return {
+      ok: true,
+      value: sanitizeMeetingTrackerHits(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3v: Insights & Search Triage Hub (#9764) ---
+
+/**
+ * Loads deterministic weekly keyword tracker hits across readable meetings (`meetings.tracker.week`, zero AI).
+ */
+export async function loadMeetingTrackerWeek(
+  deps: MeetingActionDeps,
+  input: {
+    weeksBack: number;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerWeek>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.tracker.week(buildTrackerWeekInput(input.weeksBack));
+    return {
+      ok: true,
+      value: sanitizeMeetingTrackerWeek(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the organization's tracked keyword list (`meetings.tracker.list`, zero AI).
+ */
+export async function loadMeetingTrackerTerms(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerTermsResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.tracker.list({});
+    return {
+      ok: true,
+      value: sanitizeMeetingTrackerTerms(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds a tracked keyword or phrase (`meetings.tracker.add`, owner/admin only, zero AI).
+ */
+export async function addMeetingTrackerTerm(
+  deps: MeetingActionDeps,
+  input: {
+    term: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingTrackers({ role: input.role })) return { ok: false, reason: 'auth' };
+
+  const built = buildTrackerAddInput(input.term);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.tracker.add(built.payload);
+    const parsed = sanitizeMeetingTrackerDone(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a tracked keyword (`meetings.tracker.remove`, owner/admin only, zero AI).
+ */
+export async function removeMeetingTrackerTerm(
+  deps: MeetingActionDeps,
+  input: {
+    termId: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageMeetingTrackers({ role: input.role })) return { ok: false, reason: 'auth' };
+
+  const built = buildTrackerRemoveInput(input.termId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.tracker.remove(built.payload);
+    const parsed = sanitizeMeetingTrackerDone(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the calling member's personal keyword alert toggle (`meetings.tracker.alertGet`, zero AI).
+ */
+export async function loadMeetingTrackerAlert(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerAlertState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.tracker.alertGet({});
+    return {
+      ok: true,
+      value: sanitizeMeetingTrackerAlertState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Updates the calling member's personal keyword alert toggle (`meetings.tracker.alertSet`, zero AI).
+ */
+export async function setMeetingTrackerAlert(
+  deps: MeetingActionDeps,
+  input: {
+    on: boolean;
+    language: Locale;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTrackerAlertState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.tracker.alertSet(
+      buildTrackerAlertSetInput({ on: input.on, language: input.language }),
+    );
+    return {
+      ok: true,
+      value: sanitizeMeetingTrackerAlertState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic Weekly Meeting Load & recurring-series trim candidates (`meetings.load.week`, zero AI).
+ * Strictly owner/admin only: never issues the RPC for member or viewer roles.
+ */
+export async function loadMeetingLoadWeek(
+  deps: MeetingActionDeps,
+  input: {
+    weeksBack: number;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingLoadWeek>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canViewMeetingLoad({ role: input.role })) return { ok: false, reason: 'auth' };
+
+  const built = buildLoadWeekInput(input.weeksBack);
+  try {
+    const raw = await deps.client.meetings.load.week(built);
+    return {
+      ok: true,
+      value: sanitizeMeetingLoadWeek(raw, built.weeksBack),
     };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);

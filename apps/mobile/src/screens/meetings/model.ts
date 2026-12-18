@@ -1635,6 +1635,15 @@ export type MeetingFailureReasonKey =
   | 'followup-reply-no-inbox'
   | 'followup-reply-auto-draft-off'
   | 'followup-reply-busy'
+  | 'next-meeting-no-minutes'
+  | 'next-meeting-date-invalid'
+  | 'next-meeting-past'
+  | 'next-meeting-slot-busy'
+  | 'brief-off'
+  | 'brief-busy'
+  | 'tracker-term-taken'
+  | 'tracker-max'
+  | 'tracker-term-not-found'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1772,6 +1781,15 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.followupReplies.error.noInbox'
   | 'meetings.detail.followupReplies.error.autoDraftOff'
   | 'meetings.detail.followupReplies.error.busy'
+  | 'meetings.detail.next.error.noMinutes'
+  | 'meetings.detail.next.error.dateInvalid'
+  | 'meetings.detail.next.error.past'
+  | 'meetings.detail.next.error.slotBusy'
+  | 'meetings.detail.brief.error.off'
+  | 'meetings.detail.brief.error.busy'
+  | 'meetings.insights.trackers.error.taken'
+  | 'meetings.insights.trackers.error.max'
+  | 'meetings.insights.trackers.error.notFound'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -2026,6 +2044,24 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.followupReplies.error.autoDraftOff';
     case 'followup-reply-busy':
       return 'meetings.detail.followupReplies.error.busy';
+    case 'next-meeting-no-minutes':
+      return 'meetings.detail.next.error.noMinutes';
+    case 'next-meeting-date-invalid':
+      return 'meetings.detail.next.error.dateInvalid';
+    case 'next-meeting-past':
+      return 'meetings.detail.next.error.past';
+    case 'next-meeting-slot-busy':
+      return 'meetings.detail.next.error.slotBusy';
+    case 'brief-off':
+      return 'meetings.detail.brief.error.off';
+    case 'brief-busy':
+      return 'meetings.detail.brief.error.busy';
+    case 'tracker-term-taken':
+      return 'meetings.insights.trackers.error.taken';
+    case 'tracker-max':
+      return 'meetings.insights.trackers.error.max';
+    case 'tracker-term-not-found':
+      return 'meetings.insights.trackers.error.notFound';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2056,7 +2092,7 @@ export interface MeetingsListAccessState {
   showPrepCard: boolean;
 }
 
-export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions' | 'digest';
+export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions' | 'digest' | 'insights';
 
 /**
  * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
@@ -2130,6 +2166,9 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'digest-status',
   'context-history',
   'series-open-items',
+  'brief-facts',
+  'tracker-week',
+  'load-week',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -2155,6 +2194,10 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'followup-note-status',
   'followup-replies',
   'followup-reply-status',
+  'next-status',
+  'brief-facts',
+  'brief-status',
+  'tracker-hits',
   'redact-candidates',
 ]);
 
@@ -6377,6 +6420,22 @@ export async function invalidateMeetingQueriesAfterRedaction(
     exact: true,
   });
   qc.removeQueries({
+    queryKey: ['meetings', 'next-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'brief-facts', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'brief-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'tracker-hits', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
     queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
   });
   if (scope.removeCachedMeetingData) {
@@ -6476,6 +6535,9 @@ export async function invalidateMeetingQueriesAfterRedaction(
     }),
     qc.invalidateQueries({
       queryKey: ['meetings', 'context-history', scope.serverUrl, scope.orgSlug],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'brief-facts', scope.serverUrl, scope.orgSlug],
     }),
     qc.invalidateQueries({
       queryKey: ['meetings', 'highlights', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
@@ -7172,6 +7234,9 @@ export async function invalidateMeetingQueriesAfterSeriesSet(
   await Promise.all([
     qc.invalidateQueries({
       queryKey: ['meetings', 'series-open-items', scope.serverUrl, scope.orgSlug, userKey],
+    }),
+    qc.invalidateQueries({
+      queryKey: ['meetings', 'brief-facts', scope.serverUrl, scope.orgSlug, userKey],
     }),
     qc.invalidateQueries({
       queryKey: ['meetings', 'detail', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
@@ -9440,4 +9505,2424 @@ export function followupReplyRunErrorCodeKey(
     default:
       return 'meetings.detail.followupReplies.codes.default';
   }
+}
+
+// --- Slice 3u: Next-Meeting Calendar Block, Meeting-Level Pre-Meeting Brief & Keyword Tracker Hits (#9756) ---
+
+export const NEXT_MEETING_CANDIDATES_MAX = 5;
+export const NEXT_MEETING_FREE_DAYS_MAX = 3;
+export const NEXT_MEETING_AGENDA_MAX = 8;
+export const NEXT_MEETING_LENGTH_MIN = 15;
+export const NEXT_MEETING_LENGTH_MAX = 240;
+export const NEXT_MEETING_STEP = 5;
+export const NEXT_MEETING_TITLE_MAX = 200;
+export const NEXT_MEETING_LENGTH_PRESETS = [30, 45, 60, 90, 120] as const;
+
+export const BRIEF_DECISIONS_MAX = 8;
+export const BRIEF_ITEMS_MAX = 10;
+export const BRIEF_DEALS_MAX = 5;
+export const BRIEF_BILLS_MAX = 3;
+export const BRIEF_PAYABLE_CURRENCIES_MAX = 5;
+export const BRIEF_INVOICES_MAX = 3;
+export const BRIEF_CONTRACTS_MAX = 3;
+export const BRIEF_OBLIGATIONS_MAX = 3;
+export const BRIEF_SIGN_OBLIGATION_ITEMS_MAX = 3;
+export const BRIEF_LINES_MAX =
+  BRIEF_DECISIONS_MAX +
+  BRIEF_ITEMS_MAX +
+  BRIEF_DEALS_MAX +
+  (1 + BRIEF_BILLS_MAX) +
+  (1 + BRIEF_INVOICES_MAX) +
+  (BRIEF_CONTRACTS_MAX + BRIEF_OBLIGATIONS_MAX);
+export const BRIEF_SENTENCES_MAX = 3;
+export const BRIEF_SENTENCE_CHARS_MAX = 400;
+export const BRIEF_STATES = ['written', 'none', 'failed'] as const;
+
+export const TRACKER_TERMS_MAX = 20;
+export const TRACKER_SECONDS_MAX = 20;
+
+const SLICE3U_DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
+const SLICE3U_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+const SLICE3U_DECIMAL_RE = /^\d+(?:\.\d+)?$/u;
+const SLICE3U_FACTS_KEY_RE = /^[0-9a-f]{16}$/u;
+const BRIEF_SIGN_STATUSES_SET: ReadonlySet<string> = new Set(['sent', 'in_progress', 'completed']);
+const BRIEF_INVOICE_STATUSES_SET: ReadonlySet<string> = new Set(['paid', 'open', 'overdue']);
+const BRIEF_STATES_SET: ReadonlySet<string> = new Set(BRIEF_STATES);
+const BRIEF_STATUS_REASONS_SET: ReadonlySet<string> = new Set([
+  'off',
+  'forbidden',
+  'paused',
+  'budget',
+]);
+
+function isRealIsoCalendarDay(day: string): boolean {
+  if (!SLICE3U_DAY_RE.test(day)) return false;
+  const parsed = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === day;
+}
+
+function cleanSlice3uInline(value: string): string {
+  return value
+    .replace(CHAT_RECAP_UUID_RE, '')
+    .replaceAll('\u2014', '-')
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .trim();
+}
+
+function cleanSlice3uMultiline(value: string): string {
+  return value
+    .replace(CHAT_RECAP_UUID_RE, '')
+    .replaceAll('\u2014', '-')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\p{Zl}\p{Zp}]/gu, '\n')
+    .replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, '')
+    .trim()
+    .replaceAll('\n', '\n  ');
+}
+
+export function formatIsoDayForLocale(day: string, locale: 'vi' | 'en'): string {
+  const trimmed = day.trim();
+  if (isRealIsoCalendarDay(trimmed)) {
+    const [yyyy, mm, dd] = trimmed.split('-');
+    return locale === 'vi' ? `${dd}/${mm}/${yyyy}` : trimmed;
+  }
+  const vn = vnDateOfInstant(trimmed);
+  if (!isRealIsoCalendarDay(vn)) return '';
+  const [yyyy, mm, dd] = vn.split('-');
+  return locale === 'vi' ? `${dd}/${mm}/${yyyy}` : vn;
+}
+
+// --- Next Follow-up Meeting Calendar Block ---
+
+export interface NextMeetingCandidate {
+  day: string;
+  itemTitle: string;
+  added: boolean;
+}
+
+export interface NextMeetingSuggestion {
+  day: string;
+  startMinute: number;
+  added: boolean;
+}
+
+export interface NextMeetingStatus {
+  meetingId: string;
+  candidates: NextMeetingCandidate[];
+  suggestions: NextMeetingSuggestion[];
+  startMinute: number;
+  lengthMinutes: number;
+  title: string;
+  agenda: string[];
+}
+
+export interface NextMeetingConfirmInput {
+  meetingId: string;
+  day: string;
+  startMinute: number;
+  lengthMinutes: number;
+  confirmed: true;
+}
+
+export interface NextMeetingConfirmed {
+  eventId: string;
+  day: string;
+  startsAt: string;
+  endsAt: string;
+  alreadyAdded: boolean;
+}
+
+export interface NextMeetingDayOption {
+  day: string;
+  added: boolean;
+  itemTitle: string | null;
+  startMinute: number | null;
+}
+
+/**
+ * Strictly gates Next-Meeting Calendar Block card:
+ * recorder-only, non-viewer, published minutes present, and session/module healthy.
+ */
+export function canShowNextMeetingCard(input: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasPublishedMinutes: boolean;
+  resultsRestricted: boolean;
+  accessRevoked: boolean;
+  isModuleDisabled?: boolean;
+  isNotFound?: boolean;
+  isAuthError?: boolean;
+}): boolean {
+  if (!input.isRecorder) return false;
+  if (input.role === 'viewer') return false;
+  if (!input.hasPublishedMinutes) return false;
+  if (input.resultsRestricted) return false;
+  if (input.accessRevoked) return false;
+  if (input.isModuleDisabled || input.isNotFound || input.isAuthError) return false;
+  return true;
+}
+
+/** Formats minutes after midnight (`0..1435`) as zero-padded `HH:MM`. */
+export function formatNextMeetingClock(minute: number): string {
+  const safe = Number.isFinite(minute)
+    ? Math.max(0, Math.min(24 * 60 - NEXT_MEETING_STEP, Math.trunc(minute)))
+    : 9 * 60;
+  const hh = String(Math.floor(safe / 60)).padStart(2, '0');
+  const mm = String(safe % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Parses `HH:MM` (24-hour clock, `00:00`..`23:59`) into minutes after midnight snapped to
+ * `NEXT_MEETING_STEP` (5 minutes), clamped to `23:55`. Returns `null` on invalid input.
+ */
+export function parseNextMeetingClockToMinute(value: string): number | null {
+  const match = SLICE3U_TIME_RE.exec(value.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const mins = Number(match[2]);
+  const snapped = Math.round((hours * 60 + mins) / NEXT_MEETING_STEP) * NEXT_MEETING_STEP;
+  return Math.max(0, Math.min(24 * 60 - NEXT_MEETING_STEP, snapped));
+}
+
+/** Shifts a start minute by `deltaMinutes`, snapped to 5-minute steps and clamped to `[0, 1435]`. */
+export function shiftNextMeetingMinute(minute: number, deltaMinutes: number): number {
+  const base = Number.isFinite(minute) ? minute : 9 * 60;
+  const snapped = Math.round((base + deltaMinutes) / NEXT_MEETING_STEP) * NEXT_MEETING_STEP;
+  return Math.max(0, Math.min(24 * 60 - NEXT_MEETING_STEP, snapped));
+}
+
+/** Resolves the displayed day options: published-minutes candidates take precedence over calendar free-day suggestions. */
+export function resolveNextMeetingOptions(status: NextMeetingStatus): {
+  suggested: boolean;
+  options: NextMeetingDayOption[];
+} {
+  if (status.candidates.length > 0) {
+    return {
+      suggested: false,
+      options: status.candidates.map((c) => ({
+        day: c.day,
+        added: c.added,
+        itemTitle: c.itemTitle,
+        startMinute: null,
+      })),
+    };
+  }
+  return {
+    suggested: true,
+    options: status.suggestions.map((s) => ({
+      day: s.day,
+      added: s.added,
+      itemTitle: null,
+      startMinute: s.startMinute,
+    })),
+  };
+}
+
+/**
+ * Extracts clean, deduplicated open published action-item titles for the calendar-disconnected /
+ * offline plain-text agenda fallback (capped at `NEXT_MEETING_AGENDA_MAX`, zero raw UUIDs).
+ */
+export function extractPublishedOpenAgendaItems(
+  results: MeetingResults | null | undefined,
+): string[] {
+  if (!results || !Array.isArray(results.items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of results.items) {
+    if (out.length >= NEXT_MEETING_AGENDA_MAX) break;
+    if (item.stage !== 'published' || item.status === 'dismissed') continue;
+    const clean = cleanSlice3uInline(item.title);
+    if (clean === '' || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Validates and builds the strict `meetings.next.confirm` payload.
+ * Requires explicit human confirmation (`confirmed === true`), valid meeting UUID,
+ * real ISO day, and 5-minute aligned startMinute & lengthMinutes within contract bounds.
+ */
+export function buildNextMeetingConfirmPayload(input: {
+  meetingId: string;
+  day: string;
+  startMinute: number | null;
+  lengthMinutes: number;
+  confirmed: boolean;
+}): { ok: true; payload: NextMeetingConfirmInput } | { ok: false; reason: 'invalid-input' } {
+  if (!input.confirmed) return { ok: false, reason: 'invalid-input' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  const day = input.day.trim();
+  if (!isRealIsoCalendarDay(day)) return { ok: false, reason: 'invalid-input' };
+  if (
+    input.startMinute === null ||
+    !Number.isInteger(input.startMinute) ||
+    input.startMinute < 0 ||
+    input.startMinute > 24 * 60 - NEXT_MEETING_STEP ||
+    input.startMinute % NEXT_MEETING_STEP !== 0
+  ) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (
+    !Number.isInteger(input.lengthMinutes) ||
+    input.lengthMinutes < NEXT_MEETING_LENGTH_MIN ||
+    input.lengthMinutes > NEXT_MEETING_LENGTH_MAX ||
+    input.lengthMinutes % NEXT_MEETING_STEP !== 0
+  ) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId: input.meetingId,
+      day,
+      startMinute: input.startMinute,
+      lengthMinutes: input.lengthMinutes,
+      confirmed: true,
+    },
+  };
+}
+
+export function sanitizeNextMeetingStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): NextMeetingStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+
+  const candidates: NextMeetingCandidate[] = [];
+  if (Array.isArray(obj.candidates)) {
+    for (const entry of obj.candidates) {
+      if (candidates.length >= NEXT_MEETING_CANDIDATES_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const day = typeof rec.day === 'string' ? rec.day.trim() : '';
+      if (!isRealIsoCalendarDay(day)) continue;
+      const itemTitle = typeof rec.itemTitle === 'string' ? rec.itemTitle.trim() : '';
+      candidates.push({ day, itemTitle, added: rec.added === true });
+    }
+  }
+
+  const suggestions: NextMeetingSuggestion[] = [];
+  if (Array.isArray(obj.suggestions)) {
+    for (const entry of obj.suggestions) {
+      if (suggestions.length >= NEXT_MEETING_FREE_DAYS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const day = typeof rec.day === 'string' ? rec.day.trim() : '';
+      if (!isRealIsoCalendarDay(day)) continue;
+      const rawStart =
+        typeof rec.startMinute === 'number' && Number.isFinite(rec.startMinute)
+          ? Math.trunc(rec.startMinute)
+          : 9 * 60;
+      const startMinute = Math.max(0, Math.min(24 * 60 - NEXT_MEETING_STEP, rawStart));
+      suggestions.push({ day, startMinute, added: rec.added === true });
+    }
+  }
+
+  const rawStart =
+    typeof obj.startMinute === 'number' && Number.isFinite(obj.startMinute)
+      ? Math.trunc(obj.startMinute)
+      : 9 * 60;
+  const startMinute = Math.max(0, Math.min(24 * 60 - NEXT_MEETING_STEP, rawStart));
+
+  const rawLength =
+    typeof obj.lengthMinutes === 'number' && Number.isFinite(obj.lengthMinutes)
+      ? Math.trunc(obj.lengthMinutes)
+      : 60;
+  const lengthMinutes = Math.max(
+    NEXT_MEETING_LENGTH_MIN,
+    Math.min(NEXT_MEETING_LENGTH_MAX, rawLength),
+  );
+
+  const title =
+    typeof obj.title === 'string' ? obj.title.trim().slice(0, NEXT_MEETING_TITLE_MAX) : '';
+
+  const agenda: string[] = [];
+  if (Array.isArray(obj.agenda)) {
+    for (const entry of obj.agenda) {
+      if (agenda.length >= NEXT_MEETING_AGENDA_MAX) break;
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (trimmed !== '') agenda.push(trimmed);
+    }
+  }
+
+  return {
+    meetingId,
+    candidates,
+    suggestions,
+    startMinute,
+    lengthMinutes,
+    title,
+    agenda,
+  };
+}
+
+export function sanitizeNextMeetingConfirmed(raw: unknown): NextMeetingConfirmed | null {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  if (!obj) return null;
+  const eventId = typeof obj.eventId === 'string' && isValidUuid(obj.eventId) ? obj.eventId : null;
+  const day = typeof obj.day === 'string' && isRealIsoCalendarDay(obj.day.trim()) ? obj.day.trim() : null;
+  const startsAt = typeof obj.startsAt === 'string' && obj.startsAt.trim() !== '' ? obj.startsAt.trim() : null;
+  const endsAt = typeof obj.endsAt === 'string' && obj.endsAt.trim() !== '' ? obj.endsAt.trim() : null;
+  if (!eventId || !day || !startsAt || !endsAt) return null;
+  return {
+    eventId,
+    day,
+    startsAt,
+    endsAt,
+    alreadyAdded: obj.alreadyAdded === true,
+  };
+}
+
+/**
+ * Formats a plain-text next-meeting invite (title, day + time, and open items agenda) for manual
+ * copy/share. Strips raw UUIDs and em dashes.
+ */
+export function formatNextMeetingInviteText(input: {
+  title: string;
+  dayLabel: string;
+  minute: number;
+  agendaTitle: string;
+  agenda: readonly string[];
+}): string {
+  const cleanTitle = cleanSlice3uInline(input.title);
+  const cleanDay = cleanSlice3uInline(input.dayLabel);
+  const timeStr = formatNextMeetingClock(input.minute);
+  const bullets = input.agenda
+    .map((item) => cleanSlice3uInline(item))
+    .filter((item) => item !== '')
+    .slice(0, NEXT_MEETING_AGENDA_MAX)
+    .map((item) => `- ${item}`);
+  const header = [cleanTitle, cleanDay !== '' ? `${cleanDay} ${timeStr}` : timeStr]
+    .filter((line) => line !== '')
+    .join('\n');
+  if (bullets.length === 0) return header;
+  return [header, '', cleanSlice3uInline(input.agendaTitle), ...bullets].join('\n');
+}
+
+/**
+ * Plain-text open-items agenda fallback when calendar is disconnected or no slot is available.
+ * Strips raw UUIDs and em dashes.
+ */
+export function formatNextMeetingOpenItemsFallbackText(input: {
+  title: string;
+  agendaTitle: string;
+  agenda: readonly string[];
+}): string {
+  const cleanTitle = cleanSlice3uInline(input.title);
+  const bullets = input.agenda
+    .map((item) => cleanSlice3uInline(item))
+    .filter((item) => item !== '')
+    .slice(0, NEXT_MEETING_AGENDA_MAX)
+    .map((item) => `- ${item}`);
+  if (cleanTitle === '' && bullets.length === 0) return '';
+  if (cleanTitle === '') return [cleanSlice3uInline(input.agendaTitle), ...bullets].join('\n');
+  if (bullets.length === 0) return cleanTitle;
+  return [cleanTitle, '', cleanSlice3uInline(input.agendaTitle), ...bullets].join('\n');
+}
+
+// --- Meeting-Level Pre-Meeting Context Brief ---
+
+export interface MeetingBriefDeal {
+  id: string;
+  title: string;
+  stage: string;
+  amount: string | null;
+  expectedClose: string | null;
+}
+
+export interface MeetingBriefMoneyTotal {
+  currency: string;
+  amount: string;
+}
+
+export interface MeetingBriefSupplierBill {
+  id: string;
+  number: string;
+  date: string;
+  total: string;
+  currency: string;
+  paid: boolean;
+}
+
+export interface MeetingBriefSupplier {
+  partyId: string;
+  payableCount: number;
+  payableTotals: MeetingBriefMoneyTotal[];
+  omittedCurrencyCount: number;
+  oldestPayableDate: string | null;
+  recentBills: MeetingBriefSupplierBill[];
+}
+
+export interface MeetingBriefReceivableInvoice {
+  id: string;
+  number: string;
+  issuedOn: string;
+  dueOn: string;
+  total: string;
+  currency: string;
+  status: 'paid' | 'open' | 'overdue';
+}
+
+export interface MeetingBriefReceivable {
+  partyId: string;
+  openCount: number;
+  overdueCount: number;
+  openTotals: MeetingBriefMoneyTotal[];
+  overdueTotals: MeetingBriefMoneyTotal[];
+  omittedCurrencyCount: number;
+  oldestOverdueDate: string | null;
+  lastPaidDate: string | null;
+  recentInvoices: MeetingBriefReceivableInvoice[];
+}
+
+export interface MeetingBriefSignContract {
+  id: string;
+  title: string;
+  status: 'sent' | 'in_progress' | 'completed';
+  signedCount: number;
+  signerCount: number;
+  expiresAt: string | null;
+  completedAt: string | null;
+}
+
+export interface MeetingBriefSignObligationItem {
+  id: string;
+  title: string;
+  dueDate: string | null;
+  overdue: boolean;
+}
+
+export interface MeetingBriefSignObligation {
+  envelopeId: string;
+  title: string;
+  expiryDate: string | null;
+  renewalNoticeDate: string | null;
+  autoRenew: boolean;
+  contractValue: string | null;
+  currency: string;
+  pendingCount: number;
+  overdueCount: number;
+  pendingItems: MeetingBriefSignObligationItem[];
+}
+
+export interface MeetingBriefSign {
+  partyId: string;
+  contracts: MeetingBriefSignContract[];
+  obligations: MeetingBriefSignObligation[];
+}
+
+export interface MeetingBriefFacts {
+  previous: { meetingId: string; title: string; startedAt: string } | null;
+  decisions: string[];
+  items: SeriesOpenItem[];
+  customer: { partyId: string; name: string } | null;
+  deals: MeetingBriefDeal[];
+  supplier: MeetingBriefSupplier | null;
+  receivable: MeetingBriefReceivable | null;
+  sign: MeetingBriefSign | null;
+  empty: boolean;
+  omitted?: { decisions: number; items: number; moreDeals: boolean };
+}
+
+export type MeetingBriefStatus = MeetingAskStatus;
+
+export interface MeetingBriefSentence {
+  text: string;
+  facts: number[];
+}
+
+export interface MeetingBriefAnswer {
+  state: (typeof BRIEF_STATES)[number];
+  errorCode: string | null;
+  sentences: MeetingBriefSentence[];
+  dropped: number;
+  factsKey?: string;
+}
+
+export type MeetingBriefLineKind =
+  | 'decision'
+  | 'item'
+  | 'deal'
+  | 'supplier_payable'
+  | 'supplier_bill'
+  | 'customer_receivable'
+  | 'customer_invoice'
+  | 'sign_contract'
+  | 'sign_obligation';
+
+export interface MeetingBriefLine {
+  n: number;
+  kind: MeetingBriefLineKind;
+  text: string;
+  source:
+    | { type: 'meeting'; id: string }
+    | { type: 'deal'; id: string }
+    | { type: 'supplier'; id: string }
+    | { type: 'receivable'; id: string }
+    | { type: 'envelope'; id: string };
+}
+
+/** Pre-Meeting Context Brief requires a non-viewer member and healthy session/module access. */
+export function canViewMeetingBrief(input: {
+  role: OrgRole;
+  accessRevoked: boolean;
+  isModuleDisabled?: boolean;
+  isNotFound?: boolean;
+  isAuthError?: boolean;
+}): boolean {
+  if (input.role === 'viewer') return false;
+  if (input.accessRevoked) return false;
+  if (input.isModuleDisabled || input.isNotFound || input.isAuthError) return false;
+  return true;
+}
+
+/**
+ * Pure string-only decimal grouping matching server `groupedAmount` (zero JS float arithmetic):
+ * groups integer digits with `.`, strips all-zero fractional parts, and formats non-zero fractions with `,`.
+ */
+export function groupedMoneyAmount(amount: string): string {
+  const trimmed = amount.trim();
+  const [whole = '0', fraction = ''] = trimmed.split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return /^0*$/.test(fraction) ? grouped : `${grouped},${fraction}`;
+}
+
+/** Formats a decimal-string money amount and currency code safely with zero float arithmetic. */
+export function formatBriefMoneyDisplay(amount: string, currency = 'VND'): string {
+  const cleanCurrency = cleanSlice3uInline(currency).slice(0, 10) || 'VND';
+  return `${groupedMoneyAmount(amount)} ${cleanCurrency}`;
+}
+
+/**
+ * Builds the numbered fact lines of `MeetingBriefFacts` in the exact server order and wording
+ * so `meetingBriefPageFactsKey` matches server `factsKey` byte-for-byte.
+ */
+export function buildMeetingBriefLines(facts: MeetingBriefFacts | null | undefined): MeetingBriefLine[] {
+  if (!facts) return [];
+  const lines: Array<Omit<MeetingBriefLine, 'n'>> = [];
+
+  if (facts.previous) {
+    const source: MeetingBriefLine['source'] = { type: 'meeting', id: facts.previous.meetingId };
+    for (const decision of facts.decisions) {
+      lines.push({
+        kind: 'decision',
+        text: `Decision of the last meeting: ${flattenDigestText(decision, DIGEST_LINE_TEXT_MAX)}`,
+        source,
+      });
+    }
+    for (const item of facts.items) {
+      const owner = flattenDigestText(digestItemOwner(item), DIGEST_OWNER_MAX);
+      const due = digestItemDueDate(item);
+      const parts = [
+        item.assigned ? 'accepted as a task' : 'not given to anyone yet',
+        ...(owner !== '' ? [`owner: ${owner}`] : []),
+        ...(due !== null ? [`due: ${due}`] : []),
+        ...(item.taskStatus !== null
+          ? [`status: ${DIGEST_STATUS_TEXT[item.taskStatus] ?? item.taskStatus}`]
+          : []),
+      ];
+      lines.push({
+        kind: 'item',
+        text: `Open item: ${flattenDigestText(item.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+        source,
+      });
+    }
+  }
+
+  const customerSuffix = facts.customer
+    ? ` for ${flattenDigestText(facts.customer.name, DIGEST_OWNER_MAX)}`
+    : '';
+
+  for (const deal of facts.deals) {
+    const parts = [
+      `stage: ${flattenDigestText(deal.stage, DIGEST_OWNER_MAX)}`,
+      ...(deal.amount !== null ? [`amount: ${groupedMoneyAmount(deal.amount)} VND`] : []),
+      ...(deal.expectedClose !== null ? [`expected close: ${deal.expectedClose}`] : []),
+    ];
+    lines.push({
+      kind: 'deal',
+      text: `Open deal${customerSuffix}: ${flattenDigestText(deal.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+      source: { type: 'deal', id: deal.id },
+    });
+  }
+
+  if (facts.supplier !== null) {
+    const supplierSource: MeetingBriefLine['source'] = {
+      type: 'supplier',
+      id: facts.supplier.partyId,
+    };
+    if (facts.supplier.payableCount > 0 && facts.supplier.payableTotals.length > 0) {
+      const totals = facts.supplier.payableTotals
+        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+        .join(', ');
+      const omitted = facts.supplier.omittedCurrencyCount;
+      const parts = [
+        totals,
+        ...(omitted > 0
+          ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`]
+          : []),
+        `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`,
+        ...(facts.supplier.oldestPayableDate !== null
+          ? [`since ${facts.supplier.oldestPayableDate}`]
+          : []),
+      ];
+      lines.push({
+        kind: 'supplier_payable',
+        text: `Supplier payable${customerSuffix}: ${parts.join('; ')}`,
+        source: supplierSource,
+      });
+    }
+    for (const bill of facts.supplier.recentBills.slice(0, BRIEF_BILLS_MAX)) {
+      const num = flattenDigestText(bill.number, 60);
+      const parts = [
+        ...(num !== '' ? [`number: ${num}`] : []),
+        `date: ${bill.date}`,
+        `total: ${groupedMoneyAmount(bill.total)} ${flattenDigestText(bill.currency, 10)}`,
+        bill.paid ? 'paid' : 'unpaid',
+      ];
+      lines.push({
+        kind: 'supplier_bill',
+        text: `Recent supplier bill${customerSuffix}: ${parts.join('; ')}`,
+        source: supplierSource,
+      });
+    }
+  }
+
+  if (facts.receivable !== null) {
+    const receivableSource: MeetingBriefLine['source'] = {
+      type: 'receivable',
+      id: facts.receivable.partyId,
+    };
+    if (facts.receivable.openCount > 0 && facts.receivable.openTotals.length > 0) {
+      const totals = facts.receivable.openTotals
+        .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+        .join(', ');
+      const omitted = facts.receivable.omittedCurrencyCount;
+      const overdueTotals =
+        facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0
+          ? `overdue: ${facts.receivable.overdueTotals
+              .map((total) => `${groupedMoneyAmount(total.amount)} ${flattenDigestText(total.currency, 10)}`)
+              .join(', ')}`
+          : null;
+      const parts = [
+        totals,
+        ...(omitted > 0
+          ? [`+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`]
+          : []),
+        `${facts.receivable.openCount} open ${facts.receivable.openCount === 1 ? 'invoice' : 'invoices'}`,
+        ...(facts.receivable.overdueCount > 0 ? [`${facts.receivable.overdueCount} overdue`] : []),
+        ...(overdueTotals !== null ? [overdueTotals] : []),
+        ...(facts.receivable.oldestOverdueDate !== null
+          ? [`oldest overdue due: ${facts.receivable.oldestOverdueDate}`]
+          : []),
+        ...(facts.receivable.lastPaidDate !== null
+          ? [`last paid: ${facts.receivable.lastPaidDate}`]
+          : []),
+      ];
+      lines.push({
+        kind: 'customer_receivable',
+        text: `Customer receivable${customerSuffix}: ${parts.join('; ')}`,
+        source: receivableSource,
+      });
+    }
+    for (const inv of facts.receivable.recentInvoices.slice(0, BRIEF_INVOICES_MAX)) {
+      const num = flattenDigestText(inv.number, 60);
+      const parts = [
+        ...(num !== '' ? [`number: ${num}`] : []),
+        `issued: ${inv.issuedOn}`,
+        `due: ${inv.dueOn}`,
+        `total: ${groupedMoneyAmount(inv.total)} ${flattenDigestText(inv.currency, 10)}`,
+        inv.status,
+      ];
+      lines.push({
+        kind: 'customer_invoice',
+        text: `Recent sales invoice${customerSuffix}: ${parts.join('; ')}`,
+        source: receivableSource,
+      });
+    }
+  }
+
+  if (facts.sign !== null) {
+    for (const contract of facts.sign.contracts.slice(0, BRIEF_CONTRACTS_MAX)) {
+      const statusText = contract.status === 'in_progress' ? 'in progress' : contract.status;
+      const parts = [
+        statusText,
+        `signed: ${contract.signedCount} of ${contract.signerCount}`,
+        ...(contract.expiresAt !== null && contract.status !== 'completed'
+          ? [`expires: ${vnDateOfInstant(contract.expiresAt)}`]
+          : []),
+        ...(contract.completedAt !== null && contract.status === 'completed'
+          ? [`completed: ${vnDateOfInstant(contract.completedAt)}`]
+          : []),
+      ];
+      lines.push({
+        kind: 'sign_contract',
+        text: `eSign contract${customerSuffix}: ${flattenDigestText(contract.title, DIGEST_LINE_TEXT_MAX)} (${parts.join('; ')})`,
+        source: { type: 'envelope', id: contract.id },
+      });
+    }
+    for (const obl of facts.sign.obligations.slice(0, BRIEF_OBLIGATIONS_MAX)) {
+      const parts: string[] = [];
+      if (obl.contractValue !== null) {
+        parts.push(`value: ${groupedMoneyAmount(obl.contractValue)} ${flattenDigestText(obl.currency, 10)}`);
+      }
+      if (obl.expiryDate !== null) {
+        parts.push(`expires: ${obl.expiryDate}`);
+      }
+      if (obl.renewalNoticeDate !== null) {
+        parts.push(`renewal notice: ${obl.renewalNoticeDate}`);
+      }
+      if (obl.autoRenew) {
+        parts.push('auto-renew');
+      }
+      if (obl.pendingCount > 0) {
+        parts.push(
+          `${obl.pendingCount} pending ${obl.pendingCount === 1 ? 'obligation' : 'obligations'}${obl.overdueCount > 0 ? ` (${obl.overdueCount} overdue)` : ''}`,
+        );
+      }
+      for (const item of obl.pendingItems.slice(0, BRIEF_SIGN_OBLIGATION_ITEMS_MAX)) {
+        const due = item.dueDate !== null ? ` due ${item.dueDate}${item.overdue ? ' overdue' : ''}` : '';
+        parts.push(`${flattenDigestText(item.title, DIGEST_OWNER_MAX)}${due}`);
+      }
+      lines.push({
+        kind: 'sign_obligation',
+        text: `Confirmed obligation${customerSuffix}: ${flattenDigestText(obl.title, DIGEST_LINE_TEXT_MAX)} (${parts.length > 0 ? parts.join('; ') : 'confirmed'})`,
+        source: { type: 'envelope', id: obl.envelopeId },
+      });
+    }
+  }
+
+  return lines.slice(0, BRIEF_LINES_MAX).map((line, index) => ({ ...line, n: index + 1 }));
+}
+
+/** Computes the exact 16-hex `factsKey` for a loaded `MeetingBriefFacts` snapshot. */
+export function meetingBriefPageFactsKey(facts: MeetingBriefFacts | null | undefined): string {
+  const lines = buildMeetingBriefLines(facts);
+  return digestFactsKeyOf(lines.map((line) => line.text));
+}
+
+/**
+ * True ONLY when Vy's recap is `written`, has at least one sentence, carries a `factsKey`,
+ * and matches the currently displayed `pageKey` (strictly rejecting stale or unkeyed recaps).
+ */
+export function isMeetingBriefAnswerFresh(
+  answer: MeetingBriefAnswer | null | undefined,
+  pageKey: string,
+): answer is MeetingBriefAnswer {
+  return (
+    answer !== null &&
+    answer !== undefined &&
+    answer.state === 'written' &&
+    answer.sentences.length > 0 &&
+    typeof answer.factsKey === 'string' &&
+    answer.factsKey === pageKey
+  );
+}
+
+/** Resolves whether the optional Vy recap button is hidden (`off`), blocked, or ready (`null`). */
+export function meetingBriefBlockedReason(
+  status: MeetingBriefStatus | null | undefined,
+  aiEnabled: boolean,
+): 'off' | 'forbidden' | 'paused' | 'budget' | null {
+  if (!aiEnabled) return 'off';
+  if (!status) return 'off';
+  if (status.enabled) return null;
+  if (status.reason === 'off') return 'off';
+  if (status.reason === 'forbidden') return 'forbidden';
+  if (status.reason === 'paused') return 'paused';
+  if (status.reason === 'budget') return 'budget';
+  return 'off';
+}
+
+export function briefRunErrorCodeKey(
+  code: string | null | undefined,
+):
+  | 'meetings.detail.brief.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.brief.codes.AI_STOPPED'
+  | 'meetings.detail.brief.codes.BRIEF_TIMEOUT'
+  | 'meetings.detail.brief.codes.BRIEF_FAILED'
+  | 'meetings.detail.brief.codes.BRIEF_UNPARSABLE'
+  | 'meetings.detail.brief.codes.BRIEF_TOO_LONG'
+  | 'meetings.detail.brief.codes.BRIEF_NOTHING'
+  | 'meetings.detail.brief.codes.BRIEF_BUSY'
+  | 'meetings.detail.brief.codes.default' {
+  switch (code) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.brief.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.brief.codes.AI_STOPPED';
+    case 'BRIEF_TIMEOUT':
+      return 'meetings.detail.brief.codes.BRIEF_TIMEOUT';
+    case 'BRIEF_FAILED':
+      return 'meetings.detail.brief.codes.BRIEF_FAILED';
+    case 'BRIEF_UNPARSABLE':
+      return 'meetings.detail.brief.codes.BRIEF_UNPARSABLE';
+    case 'BRIEF_TOO_LONG':
+      return 'meetings.detail.brief.codes.BRIEF_TOO_LONG';
+    case 'BRIEF_NOTHING':
+      return 'meetings.detail.brief.codes.BRIEF_NOTHING';
+    case 'BRIEF_BUSY':
+      return 'meetings.detail.brief.codes.BRIEF_BUSY';
+    default:
+      return 'meetings.detail.brief.codes.default';
+  }
+}
+
+export function buildMeetingBriefTargetInput(
+  meetingId: string,
+): { ok: true; payload: { meetingId: string; agendaId: null } } | { ok: false; reason: 'invalid-input' } {
+  if (!isValidUuid(meetingId)) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { meetingId, agendaId: null } };
+}
+
+function sanitizeBriefMoneyTotals(raw: unknown): MeetingBriefMoneyTotal[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MeetingBriefMoneyTotal[] = [];
+  for (const entry of raw) {
+    if (out.length >= BRIEF_PAYABLE_CURRENCIES_MAX) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const currency = typeof rec.currency === 'string' ? rec.currency.trim().slice(0, 10) : '';
+    const amount = typeof rec.amount === 'string' ? rec.amount.trim() : '';
+    if (currency === '' || !SLICE3U_DECIMAL_RE.test(amount)) continue;
+    out.push({ currency, amount });
+  }
+  return out;
+}
+
+function sanitizeBriefSeriesItem(raw: unknown): SeriesOpenItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+  const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+  if (!id || title === '') return null;
+  const who = typeof rec.who === 'string' ? rec.who : '';
+  const whoUserId =
+    typeof rec.whoUserId === 'string' && isValidUuid(rec.whoUserId) ? rec.whoUserId : null;
+  const when = typeof rec.when === 'string' ? rec.when : '';
+  const whenDate =
+    typeof rec.whenDate === 'string' && isRealIsoCalendarDay(rec.whenDate.trim())
+      ? rec.whenDate.trim()
+      : null;
+  const taskStatus =
+    typeof rec.taskStatus === 'string' && rec.taskStatus in DIGEST_STATUS_TEXT
+      ? (rec.taskStatus as SeriesOpenItem['taskStatus'])
+      : null;
+  const due = typeof rec.due === 'string' && rec.due.trim() !== '' ? rec.due.trim() : null;
+  const assigneeSeat = typeof rec.assigneeSeat === 'string' ? rec.assigneeSeat : null;
+  return {
+    id,
+    title,
+    who,
+    whoUserId,
+    assigneeSeat,
+    when,
+    whenDate,
+    assigned: rec.assigned === true,
+    taskStatus,
+    due,
+    ...(rec.whoMoved === true ? { whoMoved: true } : {}),
+    ...(rec.taskHidden === true ? { taskHidden: true } : {}),
+  };
+}
+
+export function sanitizeMeetingBriefFacts(raw: unknown): MeetingBriefFacts {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+
+  let previous: MeetingBriefFacts['previous'] = null;
+  if (obj.previous && typeof obj.previous === 'object') {
+    const prev = obj.previous as Record<string, unknown>;
+    if (
+      typeof prev.meetingId === 'string' &&
+      isValidUuid(prev.meetingId) &&
+      typeof prev.title === 'string' &&
+      typeof prev.startedAt === 'string'
+    ) {
+      previous = {
+        meetingId: prev.meetingId,
+        title: prev.title.trim(),
+        startedAt: prev.startedAt.trim(),
+      };
+    }
+  }
+
+  const decisions: string[] = [];
+  if (Array.isArray(obj.decisions)) {
+    for (const d of obj.decisions) {
+      if (decisions.length >= BRIEF_DECISIONS_MAX) break;
+      if (typeof d === 'string' && d.trim() !== '') decisions.push(d.trim());
+    }
+  }
+
+  const items: SeriesOpenItem[] = [];
+  if (Array.isArray(obj.items)) {
+    for (const entry of obj.items) {
+      if (items.length >= BRIEF_ITEMS_MAX) break;
+      const sanitized = sanitizeBriefSeriesItem(entry);
+      if (sanitized) items.push(sanitized);
+    }
+  }
+
+  let customer: MeetingBriefFacts['customer'] = null;
+  if (obj.customer && typeof obj.customer === 'object') {
+    const cust = obj.customer as Record<string, unknown>;
+    if (
+      typeof cust.partyId === 'string' &&
+      isValidUuid(cust.partyId) &&
+      typeof cust.name === 'string'
+    ) {
+      customer = { partyId: cust.partyId, name: cust.name.trim() };
+    }
+  }
+
+  const deals: MeetingBriefDeal[] = [];
+  if (Array.isArray(obj.deals)) {
+    for (const entry of obj.deals) {
+      if (deals.length >= BRIEF_DEALS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!id || title === '') continue;
+      const stage = typeof rec.stage === 'string' ? rec.stage.trim() : '';
+      const amount =
+        typeof rec.amount === 'string' && SLICE3U_DECIMAL_RE.test(rec.amount.trim())
+          ? rec.amount.trim()
+          : null;
+      const expectedClose =
+        typeof rec.expectedClose === 'string' && rec.expectedClose.trim() !== ''
+          ? rec.expectedClose.trim()
+          : null;
+      deals.push({ id, title, stage, amount, expectedClose });
+    }
+  }
+
+  let supplier: MeetingBriefSupplier | null = null;
+  if (obj.supplier && typeof obj.supplier === 'object') {
+    const sup = obj.supplier as Record<string, unknown>;
+    if (typeof sup.partyId === 'string' && isValidUuid(sup.partyId)) {
+      const recentBills: MeetingBriefSupplierBill[] = [];
+      if (Array.isArray(sup.recentBills)) {
+        for (const entry of sup.recentBills) {
+          if (recentBills.length >= BRIEF_BILLS_MAX) break;
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+          const date = typeof rec.date === 'string' && isRealIsoCalendarDay(rec.date.trim()) ? rec.date.trim() : null;
+          const total =
+            typeof rec.total === 'string' && SLICE3U_DECIMAL_RE.test(rec.total.trim())
+              ? rec.total.trim()
+              : null;
+          const currency = typeof rec.currency === 'string' ? rec.currency.trim().slice(0, 10) : '';
+          if (!id || !date || !total || currency === '') continue;
+          recentBills.push({
+            id,
+            number: typeof rec.number === 'string' ? rec.number.trim().slice(0, 100) : '',
+            date,
+            total,
+            currency,
+            paid: rec.paid === true,
+          });
+        }
+      }
+      supplier = {
+        partyId: sup.partyId,
+        payableCount: asNonNegativeInt(sup.payableCount),
+        payableTotals: sanitizeBriefMoneyTotals(sup.payableTotals),
+        omittedCurrencyCount: asNonNegativeInt(sup.omittedCurrencyCount),
+        oldestPayableDate:
+          typeof sup.oldestPayableDate === 'string' && isRealIsoCalendarDay(sup.oldestPayableDate.trim())
+            ? sup.oldestPayableDate.trim()
+            : null,
+        recentBills,
+      };
+    }
+  }
+
+  let receivable: MeetingBriefReceivable | null = null;
+  if (obj.receivable && typeof obj.receivable === 'object') {
+    const recv = obj.receivable as Record<string, unknown>;
+    if (typeof recv.partyId === 'string' && isValidUuid(recv.partyId)) {
+      const recentInvoices: MeetingBriefReceivableInvoice[] = [];
+      if (Array.isArray(recv.recentInvoices)) {
+        for (const entry of recv.recentInvoices) {
+          if (recentInvoices.length >= BRIEF_INVOICES_MAX) break;
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+          const issuedOn =
+            typeof rec.issuedOn === 'string' && isRealIsoCalendarDay(rec.issuedOn.trim())
+              ? rec.issuedOn.trim()
+              : null;
+          const dueOn =
+            typeof rec.dueOn === 'string' && isRealIsoCalendarDay(rec.dueOn.trim())
+              ? rec.dueOn.trim()
+              : null;
+          const total =
+            typeof rec.total === 'string' && SLICE3U_DECIMAL_RE.test(rec.total.trim())
+              ? rec.total.trim()
+              : null;
+          const currency = typeof rec.currency === 'string' ? rec.currency.trim().slice(0, 10) : '';
+          const status =
+            typeof rec.status === 'string' && BRIEF_INVOICE_STATUSES_SET.has(rec.status)
+              ? (rec.status as MeetingBriefReceivableInvoice['status'])
+              : null;
+          if (!id || !issuedOn || !dueOn || !total || currency === '' || !status) continue;
+          recentInvoices.push({
+            id,
+            number: typeof rec.number === 'string' ? rec.number.trim().slice(0, 100) : '',
+            issuedOn,
+            dueOn,
+            total,
+            currency,
+            status,
+          });
+        }
+      }
+      receivable = {
+        partyId: recv.partyId,
+        openCount: asNonNegativeInt(recv.openCount),
+        overdueCount: asNonNegativeInt(recv.overdueCount),
+        openTotals: sanitizeBriefMoneyTotals(recv.openTotals),
+        overdueTotals: sanitizeBriefMoneyTotals(recv.overdueTotals),
+        omittedCurrencyCount: asNonNegativeInt(recv.omittedCurrencyCount),
+        oldestOverdueDate:
+          typeof recv.oldestOverdueDate === 'string' && isRealIsoCalendarDay(recv.oldestOverdueDate.trim())
+            ? recv.oldestOverdueDate.trim()
+            : null,
+        lastPaidDate:
+          typeof recv.lastPaidDate === 'string' && isRealIsoCalendarDay(recv.lastPaidDate.trim())
+            ? recv.lastPaidDate.trim()
+            : null,
+        recentInvoices,
+      };
+    }
+  }
+
+  let sign: MeetingBriefSign | null = null;
+  if (obj.sign && typeof obj.sign === 'object') {
+    const sgn = obj.sign as Record<string, unknown>;
+    if (typeof sgn.partyId === 'string' && isValidUuid(sgn.partyId)) {
+      const contracts: MeetingBriefSignContract[] = [];
+      if (Array.isArray(sgn.contracts)) {
+        for (const entry of sgn.contracts) {
+          if (contracts.length >= BRIEF_CONTRACTS_MAX) break;
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+          const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 300) : '';
+          const status =
+            typeof rec.status === 'string' && BRIEF_SIGN_STATUSES_SET.has(rec.status)
+              ? (rec.status as MeetingBriefSignContract['status'])
+              : null;
+          if (!id || title === '' || !status) continue;
+          contracts.push({
+            id,
+            title,
+            status,
+            signedCount: asNonNegativeInt(rec.signedCount),
+            signerCount: asNonNegativeInt(rec.signerCount),
+            expiresAt: typeof rec.expiresAt === 'string' && rec.expiresAt.trim() !== '' ? rec.expiresAt.trim() : null,
+            completedAt:
+              typeof rec.completedAt === 'string' && rec.completedAt.trim() !== ''
+                ? rec.completedAt.trim()
+                : null,
+          });
+        }
+      }
+
+      const obligations: MeetingBriefSignObligation[] = [];
+      if (Array.isArray(sgn.obligations)) {
+        for (const entry of sgn.obligations) {
+          if (obligations.length >= BRIEF_OBLIGATIONS_MAX) break;
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const envelopeId =
+            typeof rec.envelopeId === 'string' && isValidUuid(rec.envelopeId) ? rec.envelopeId : null;
+          const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 300) : '';
+          const currency = typeof rec.currency === 'string' ? rec.currency.trim().slice(0, 10) : '';
+          if (!envelopeId || title === '' || currency === '') continue;
+          const pendingItems: MeetingBriefSignObligationItem[] = [];
+          if (Array.isArray(rec.pendingItems)) {
+            for (const pEntry of rec.pendingItems) {
+              if (pendingItems.length >= BRIEF_SIGN_OBLIGATION_ITEMS_MAX) break;
+              if (!pEntry || typeof pEntry !== 'object') continue;
+              const pRec = pEntry as Record<string, unknown>;
+              const id = typeof pRec.id === 'string' ? pRec.id.trim().slice(0, 80) : '';
+              const pTitle = typeof pRec.title === 'string' ? pRec.title.trim().slice(0, 300) : '';
+              if (id === '' || pTitle === '') continue;
+              pendingItems.push({
+                id,
+                title: pTitle,
+                dueDate:
+                  typeof pRec.dueDate === 'string' && isRealIsoCalendarDay(pRec.dueDate.trim())
+                    ? pRec.dueDate.trim()
+                    : null,
+                overdue: pRec.overdue === true,
+              });
+            }
+          }
+          obligations.push({
+            envelopeId,
+            title,
+            expiryDate:
+              typeof rec.expiryDate === 'string' && isRealIsoCalendarDay(rec.expiryDate.trim())
+                ? rec.expiryDate.trim()
+                : null,
+            renewalNoticeDate:
+              typeof rec.renewalNoticeDate === 'string' &&
+              isRealIsoCalendarDay(rec.renewalNoticeDate.trim())
+                ? rec.renewalNoticeDate.trim()
+                : null,
+            autoRenew: rec.autoRenew === true,
+            contractValue:
+              typeof rec.contractValue === 'string' && SLICE3U_DECIMAL_RE.test(rec.contractValue.trim())
+                ? rec.contractValue.trim()
+                : null,
+            currency,
+            pendingCount: asNonNegativeInt(rec.pendingCount),
+            overdueCount: asNonNegativeInt(rec.overdueCount),
+            pendingItems,
+          });
+        }
+      }
+
+      sign = { partyId: sgn.partyId, contracts, obligations };
+    }
+  }
+
+  let omitted: MeetingBriefFacts['omitted'];
+  if (obj.omitted && typeof obj.omitted === 'object') {
+    const om = obj.omitted as Record<string, unknown>;
+    const omittedDecisions = asNonNegativeInt(om.decisions);
+    const omittedItems = asNonNegativeInt(om.items);
+    const moreDeals = om.moreDeals === true;
+    if (omittedDecisions > 0 || omittedItems > 0 || moreDeals) {
+      omitted = { decisions: omittedDecisions, items: omittedItems, moreDeals };
+    }
+  }
+
+  const computedEmpty =
+    decisions.length === 0 &&
+    items.length === 0 &&
+    deals.length === 0 &&
+    supplier === null &&
+    receivable === null &&
+    sign === null;
+
+  return {
+    previous,
+    decisions,
+    items,
+    customer,
+    deals,
+    supplier,
+    receivable,
+    sign,
+    empty: obj.empty === true || computedEmpty,
+    ...(omitted ? { omitted } : {}),
+  };
+}
+
+export function sanitizeMeetingBriefStatus(raw: unknown): MeetingBriefStatus {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawReason = typeof obj.reason === 'string' ? obj.reason : null;
+  const reason: MeetingBriefStatus['reason'] =
+    rawReason === 'no_model'
+      ? 'off'
+      : rawReason !== null && BRIEF_STATUS_REASONS_SET.has(rawReason)
+        ? (rawReason as MeetingBriefStatus['reason'])
+        : null;
+  const enabled = obj.enabled === true && reason === null;
+  const estimate = extractOptionalFollowupEstimate(obj);
+  return {
+    enabled,
+    reason: enabled ? null : reason,
+    estimate,
+  };
+}
+
+export function sanitizeMeetingBriefAnswer(raw: unknown): MeetingBriefAnswer {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const state =
+    typeof obj.state === 'string' && BRIEF_STATES_SET.has(obj.state)
+      ? (obj.state as MeetingBriefAnswer['state'])
+      : 'failed';
+  const errorCode =
+    typeof obj.errorCode === 'string' && obj.errorCode.trim() !== '' ? obj.errorCode.trim() : null;
+  const dropped = Math.min(100, asNonNegativeInt(obj.dropped));
+  const sentences: MeetingBriefSentence[] = [];
+  if (Array.isArray(obj.sentences)) {
+    for (const entry of obj.sentences) {
+      if (sentences.length >= BRIEF_SENTENCES_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const rawText = typeof rec.text === 'string' ? rec.text.trim() : '';
+      if (rawText === '') continue;
+      const text = Array.from(rawText).slice(0, BRIEF_SENTENCE_CHARS_MAX).join('');
+      const facts: number[] = [];
+      if (Array.isArray(rec.facts)) {
+        for (const n of rec.facts) {
+          if (facts.length >= 6) break;
+          if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= BRIEF_LINES_MAX) {
+            facts.push(n);
+          }
+        }
+      }
+      if (facts.length === 0) continue;
+      sentences.push({ text, facts });
+    }
+  }
+  const factsKey =
+    typeof obj.factsKey === 'string' && SLICE3U_FACTS_KEY_RE.test(obj.factsKey.trim())
+      ? obj.factsKey.trim()
+      : undefined;
+  return {
+    state,
+    errorCode,
+    sentences,
+    dropped,
+    ...(factsKey !== undefined ? { factsKey } : {}),
+  };
+}
+
+const BRIEF_TASK_LABELS: Record<'vi' | 'en', Record<string, string>> = {
+  vi: {
+    todo: 'Chưa làm',
+    in_progress: 'Đang làm',
+    waiting: 'Đang chờ',
+    in_review: 'Chờ duyệt',
+  },
+  en: {
+    todo: 'To do',
+    in_progress: 'In progress',
+    waiting: 'Waiting',
+    in_review: 'In review',
+  },
+};
+
+const BRIEF_INVOICE_LABELS: Record<'vi' | 'en', Record<string, string>> = {
+  vi: { paid: 'Đã thu', open: 'Chưa thu', overdue: 'Quá hạn' },
+  en: { paid: 'Paid', open: 'Open', overdue: 'Overdue' },
+};
+
+const BRIEF_SIGN_LABELS: Record<'vi' | 'en', Record<string, string>> = {
+  vi: { sent: 'Đã gửi', in_progress: 'Đang ký', completed: 'Đã hoàn tất' },
+  en: { sent: 'Sent', in_progress: 'In progress', completed: 'Completed' },
+};
+
+export function resolveMeetingBriefItemOwnerLabel(
+  item: SeriesOpenItem,
+  orgMembers: readonly OrgMemberSummary[] = [],
+): string {
+  if (item.whoMoved === true) return '';
+  if (item.whoUserId) {
+    const found = orgMembers.find((m) => m.userId === item.whoUserId);
+    if (found) {
+      const label = cleanSlice3uInline(found.displayName?.trim() || found.email.trim());
+      if (label !== '') return label;
+    }
+    return cleanSlice3uInline(item.who);
+  }
+  return cleanSlice3uInline(digestItemOwner(item));
+}
+
+/**
+ * Formats deterministic `MeetingBriefFacts` into clean plain text for 1-tap Copy/Share.
+ * Appends Vy's draft recap ONLY when fresh (`answer.factsKey === pageKey`), strips all raw UUIDs
+ * and em dashes, and formats money decimal strings with zero float arithmetic.
+ */
+export function formatMeetingBriefPrepPlainText(
+  facts: MeetingBriefFacts,
+  options: {
+    locale?: 'vi' | 'en';
+    orgMembers?: readonly OrgMemberSummary[];
+    vyAnswer?: MeetingBriefAnswer | null;
+    meetingTitle?: string;
+  } = {},
+): string {
+  if (facts.empty) return '';
+  const lines = buildMeetingBriefLines(facts);
+  if (lines.length === 0) return '';
+
+  const locale = options.locale ?? 'vi';
+  const orgMembers = options.orgMembers ?? [];
+  const pageKey = digestFactsKeyOf(lines.map((line) => line.text));
+  const ofKind = (kind: MeetingBriefLineKind) => lines.filter((line) => line.kind === kind);
+
+  const headingBase = locale === 'en' ? 'Prepare for the meeting' : 'Chuẩn bị cho buổi họp';
+  const cleanTitle = options.meetingTitle ? cleanSlice3uInline(options.meetingTitle) : '';
+  const headerLines = [cleanTitle !== '' ? `${headingBase}: ${cleanTitle}` : headingBase];
+
+  if (facts.previous) {
+    const prevTitle = cleanSlice3uInline(facts.previous.title);
+    const prevDate = formatIsoDayForLocale(facts.previous.startedAt, locale);
+    if (prevTitle !== '' && prevDate !== '') {
+      headerLines.push(
+        locale === 'en'
+          ? `From the previous meeting "${prevTitle}" on ${prevDate}`
+          : `Từ buổi họp trước "${prevTitle}" ngày ${prevDate}`,
+      );
+    } else if (prevTitle !== '') {
+      headerLines.push(prevTitle);
+    }
+  }
+
+  const sections: string[] = [headerLines.join('\n')];
+
+  if (isMeetingBriefAnswerFresh(options.vyAnswer, pageKey)) {
+    const vyHeading = locale === 'en' ? 'Vy summary (draft):' : 'Vy tóm tắt (bản nháp):';
+    const citePrefix = locale === 'en' ? 'Based on' : 'Căn cứ';
+    const vyLines = options.vyAnswer.sentences
+      .map((s) => {
+        const cleanText = cleanSlice3uMultiline(s.text);
+        return cleanText !== '' ? `- ${cleanText} (${citePrefix}: ${s.facts.join(', ')})` : '';
+      })
+      .filter((line) => line !== '');
+    if (vyLines.length > 0) sections.push([vyHeading, ...vyLines].join('\n'));
+  }
+
+  const decisionLines = ofKind('decision');
+  if (decisionLines.length > 0) {
+    const heading =
+      locale === 'en' ? 'Decided at the previous meeting:' : 'Đã chốt ở buổi trước:';
+    const formatted = decisionLines.flatMap((line, idx) => {
+      const rawText = facts.decisions[idx];
+      if (!rawText) return [];
+      const clean = cleanSlice3uMultiline(rawText);
+      return clean !== '' ? [`- [${line.n}] ${clean}`] : [];
+    });
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  const itemLines = ofKind('item');
+  if (itemLines.length > 0) {
+    const heading = locale === 'en' ? 'Still open:' : 'Việc còn dở:';
+    const unassignedLabel = locale === 'en' ? 'Unassigned' : 'Chưa giao';
+    const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
+    const formatted = itemLines.flatMap((line, idx) => {
+      const item = facts.items[idx];
+      if (!item) return [];
+      const title = cleanSlice3uMultiline(item.title);
+      if (title === '') return [];
+      const meta: string[] = [];
+      const owner = resolveMeetingBriefItemOwnerLabel(item, orgMembers);
+      if (owner !== '') meta.push(owner);
+      if (item.assigned) {
+        if (item.taskStatus !== null) {
+          meta.push(BRIEF_TASK_LABELS[locale][item.taskStatus] ?? item.taskStatus);
+        }
+      } else {
+        meta.push(unassignedLabel);
+      }
+      const due = digestItemDueDate(item);
+      if (due !== null) {
+        const formattedDue = formatIsoDayForLocale(due, locale);
+        if (formattedDue !== '') meta.push(`${duePrefix}: ${formattedDue}`);
+      }
+      return [meta.length > 0 ? `- [${line.n}] ${title} (${meta.join(' | ')})` : `- [${line.n}] ${title}`];
+    });
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  const customerName = facts.customer ? cleanSlice3uInline(facts.customer.name) : '';
+
+  const dealLines = ofKind('deal');
+  if (dealLines.length > 0) {
+    const heading =
+      locale === 'en'
+        ? customerName !== ''
+          ? `Open deals (${customerName}):`
+          : 'Open deals:'
+        : customerName !== ''
+          ? `Cơ hội đang mở (${customerName}):`
+          : 'Cơ hội đang mở:';
+    const closePrefix = locale === 'en' ? 'Expected close' : 'Dự kiến chốt';
+    const formatted = dealLines.flatMap((line, idx) => {
+      const deal = facts.deals[idx];
+      if (!deal) return [];
+      const title = cleanSlice3uInline(deal.title);
+      if (title === '') return [];
+      const meta: string[] = [];
+      const stage = cleanSlice3uInline(deal.stage);
+      if (stage !== '') meta.push(stage);
+      if (deal.amount !== null) meta.push(formatBriefMoneyDisplay(deal.amount, 'VND'));
+      if (deal.expectedClose !== null) {
+        const closeDate = formatIsoDayForLocale(deal.expectedClose, locale);
+        if (closeDate !== '') meta.push(`${closePrefix}: ${closeDate}`);
+      }
+      return [meta.length > 0 ? `- [${line.n}] ${title} (${meta.join(' | ')})` : `- [${line.n}] ${title}`];
+    });
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  const supplierPayable = ofKind('supplier_payable');
+  const supplierBills = ofKind('supplier_bill');
+  if (facts.supplier !== null && (supplierPayable.length > 0 || supplierBills.length > 0)) {
+    const heading =
+      locale === 'en'
+        ? customerName !== ''
+          ? `Payables and recent bills (${customerName}):`
+          : 'Payables and recent bills:'
+        : customerName !== ''
+          ? `Công nợ và hóa đơn gần nhất (${customerName}):`
+          : 'Công nợ và hóa đơn gần nhất:';
+    const formatted: string[] = [];
+    if (supplierPayable[0]) {
+      const totals = facts.supplier.payableTotals
+        .map((total) => formatBriefMoneyDisplay(total.amount, total.currency))
+        .join(', ');
+      const omitted = facts.supplier.omittedCurrencyCount;
+      const meta: string[] = [
+        ...(omitted > 0
+          ? [
+              locale === 'en'
+                ? `+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`
+                : `+${omitted} loại tiền khác`,
+            ]
+          : []),
+        locale === 'en'
+          ? `${facts.supplier.payableCount} unpaid ${facts.supplier.payableCount === 1 ? 'bill' : 'bills'}`
+          : `${facts.supplier.payableCount} hóa đơn chưa trả`,
+      ];
+      if (facts.supplier.oldestPayableDate !== null) {
+        const sinceDate = formatIsoDayForLocale(facts.supplier.oldestPayableDate, locale);
+        if (sinceDate !== '') meta.push(locale === 'en' ? `since ${sinceDate}` : `từ ${sinceDate}`);
+      }
+      const label = locale === 'en' ? 'Payable' : 'Cần trả';
+      formatted.push(`- [${supplierPayable[0].n}] ${label}: ${totals} (${meta.join(' | ')})`);
+    }
+    for (let idx = 0; idx < supplierBills.length; idx += 1) {
+      const line = supplierBills[idx];
+      const bill = facts.supplier.recentBills[idx];
+      if (!line || !bill) continue;
+      const num =
+        cleanSlice3uInline(bill.number) ||
+        (locale === 'en' ? 'Bill without number' : 'Hóa đơn không số');
+      const billDate = formatIsoDayForLocale(bill.date, locale);
+      const statusText = bill.paid
+        ? locale === 'en'
+          ? 'Paid'
+          : 'Đã trả'
+        : locale === 'en'
+          ? 'Unpaid'
+          : 'Chưa trả';
+      const meta = [
+        ...(billDate !== '' ? [billDate] : []),
+        formatBriefMoneyDisplay(bill.total, bill.currency),
+        statusText,
+      ];
+      formatted.push(`- [${line.n}] ${num} (${meta.join(' | ')})`);
+    }
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  const receivableOpen = ofKind('customer_receivable');
+  const receivableInvoices = ofKind('customer_invoice');
+  if (facts.receivable !== null && (receivableOpen.length > 0 || receivableInvoices.length > 0)) {
+    const heading =
+      locale === 'en'
+        ? customerName !== ''
+          ? `Receivables and recent invoices (${customerName}):`
+          : 'Receivables and recent invoices:'
+        : customerName !== ''
+          ? `Công nợ phải thu và hóa đơn gần nhất (${customerName}):`
+          : 'Công nợ phải thu và hóa đơn gần nhất:';
+    const formatted: string[] = [];
+    if (receivableOpen[0]) {
+      const totals = facts.receivable.openTotals
+        .map((total) => formatBriefMoneyDisplay(total.amount, total.currency))
+        .join(', ');
+      const omitted = facts.receivable.omittedCurrencyCount;
+      const meta: string[] = [
+        ...(omitted > 0
+          ? [
+              locale === 'en'
+                ? `+${omitted} other ${omitted === 1 ? 'currency' : 'currencies'}`
+                : `+${omitted} loại tiền khác`,
+            ]
+          : []),
+        locale === 'en'
+          ? `${facts.receivable.openCount} open ${facts.receivable.openCount === 1 ? 'invoice' : 'invoices'}`
+          : `${facts.receivable.openCount} hóa đơn chưa thu`,
+      ];
+      if (facts.receivable.overdueCount > 0 && facts.receivable.overdueTotals.length > 0) {
+        const overdueTotals = facts.receivable.overdueTotals
+          .map((total) => formatBriefMoneyDisplay(total.amount, total.currency))
+          .join(', ');
+        meta.push(
+          locale === 'en'
+            ? `${facts.receivable.overdueCount} overdue: ${overdueTotals}`
+            : `${facts.receivable.overdueCount} quá hạn: ${overdueTotals}`,
+        );
+      }
+      const label = locale === 'en' ? 'Receivable' : 'Phải thu';
+      formatted.push(`- [${receivableOpen[0].n}] ${label}: ${totals} (${meta.join(' | ')})`);
+    }
+    for (let idx = 0; idx < receivableInvoices.length; idx += 1) {
+      const line = receivableInvoices[idx];
+      const inv = facts.receivable.recentInvoices[idx];
+      if (!line || !inv) continue;
+      const num =
+        cleanSlice3uInline(inv.number) ||
+        (locale === 'en' ? 'Invoice without number' : 'Hóa đơn không số');
+      const dueDate = formatIsoDayForLocale(inv.dueOn, locale);
+      const duePrefix = locale === 'en' ? 'Due' : 'Hạn';
+      const statusText = BRIEF_INVOICE_LABELS[locale][inv.status] ?? inv.status;
+      const meta = [
+        formatBriefMoneyDisplay(inv.total, inv.currency),
+        ...(dueDate !== '' ? [`${duePrefix}: ${dueDate}`] : []),
+        statusText,
+      ];
+      formatted.push(`- [${line.n}] ${num} (${meta.join(' | ')})`);
+    }
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  const signContracts = ofKind('sign_contract');
+  const signObligations = ofKind('sign_obligation');
+  if (facts.sign !== null && (signContracts.length > 0 || signObligations.length > 0)) {
+    const heading =
+      locale === 'en'
+        ? customerName !== ''
+          ? `eSign contracts and obligations (${customerName}):`
+          : 'eSign contracts and obligations:'
+        : customerName !== ''
+          ? `Hợp đồng ký kết và nghĩa vụ (${customerName}):`
+          : 'Hợp đồng ký kết và nghĩa vụ:';
+    const formatted: string[] = [];
+    for (let idx = 0; idx < signContracts.length; idx += 1) {
+      const line = signContracts[idx];
+      const contract = facts.sign.contracts[idx];
+      if (!line || !contract) continue;
+      const statusText = BRIEF_SIGN_LABELS[locale][contract.status] ?? contract.status;
+      const progress =
+        locale === 'en'
+          ? `${contract.signedCount}/${contract.signerCount} signed`
+          : `Đã ký ${contract.signedCount}/${contract.signerCount}`;
+      formatted.push(
+        `- [${line.n}] ${cleanSlice3uInline(contract.title)} (${statusText} | ${progress})`,
+      );
+    }
+    for (let idx = 0; idx < signObligations.length; idx += 1) {
+      const line = signObligations[idx];
+      const obl = facts.sign.obligations[idx];
+      if (!line || !obl) continue;
+      const meta: string[] = [];
+      if (obl.contractValue !== null) {
+        meta.push(formatBriefMoneyDisplay(obl.contractValue, obl.currency));
+      }
+      if (obl.expiryDate !== null) {
+        const exp = formatIsoDayForLocale(obl.expiryDate, locale);
+        if (exp !== '') meta.push(locale === 'en' ? `Expires: ${exp}` : `Hết hạn: ${exp}`);
+      }
+      if (obl.pendingCount > 0) {
+        meta.push(
+          locale === 'en'
+            ? `${obl.pendingCount} pending`
+            : `${obl.pendingCount} nghĩa vụ chờ xử lý`,
+        );
+      }
+      const title = cleanSlice3uInline(obl.title);
+      formatted.push(
+        meta.length > 0 ? `- [${line.n}] ${title} (${meta.join(' | ')})` : `- [${line.n}] ${title}`,
+      );
+    }
+    if (formatted.length > 0) sections.push([heading, ...formatted].join('\n'));
+  }
+
+  return sections.length > 1 ? sections.join('\n\n') : '';
+}
+
+// --- Keyword Tracker Hits ---
+
+export interface MeetingTrackerHit {
+  id: string;
+  term: string;
+  count: number;
+  seconds: number[];
+  more: boolean;
+}
+
+export interface MeetingTrackerHits {
+  meetingId: string;
+  tracked: number;
+  hits: MeetingTrackerHit[];
+}
+
+/** Keyword Tracker Hits requires a non-viewer reader and healthy session/module access. */
+export function canViewMeetingTrackerHits(input: {
+  role: OrgRole;
+  accessRevoked: boolean;
+  isModuleDisabled?: boolean;
+  isNotFound?: boolean;
+  isAuthError?: boolean;
+}): boolean {
+  if (input.role === 'viewer') return false;
+  if (input.accessRevoked) return false;
+  if (input.isModuleDisabled || input.isNotFound || input.isAuthError) return false;
+  return true;
+}
+
+export function buildTrackerHitsInput(
+  meetingId: string,
+): { ok: true; payload: { meetingId: string } } | { ok: false; reason: 'invalid-input' } {
+  if (!isValidUuid(meetingId)) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { meetingId } };
+}
+
+export function sanitizeMeetingTrackerHits(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingTrackerHits {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const meetingId =
+    typeof obj.meetingId === 'string' && isValidUuid(obj.meetingId)
+      ? obj.meetingId
+      : fallbackMeetingId;
+  const tracked = Math.min(TRACKER_TERMS_MAX, asNonNegativeInt(obj.tracked));
+  const hits: MeetingTrackerHit[] = [];
+  if (Array.isArray(obj.hits)) {
+    for (const entry of obj.hits) {
+      if (hits.length >= TRACKER_TERMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const term = typeof rec.term === 'string' ? rec.term.trim() : '';
+      const count = asNonNegativeInt(rec.count);
+      if (!id || term === '' || count < 1) continue;
+      const seconds: number[] = [];
+      if (Array.isArray(rec.seconds)) {
+        for (const sec of rec.seconds) {
+          if (seconds.length >= TRACKER_SECONDS_MAX) break;
+          if (typeof sec === 'number' && Number.isFinite(sec) && sec >= 0) {
+            seconds.push(Math.floor(sec));
+          }
+        }
+      }
+      hits.push({
+        id,
+        term,
+        count,
+        seconds,
+        more: rec.more === true,
+      });
+    }
+  }
+  return { meetingId, tracked, hits };
+}
+
+/** Formats a keyword hit timestamp (whole seconds) safely as `mm:ss` or `h:mm:ss` for seek chips. */
+export function formatTrackerHitTimestamp(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds >= 0 ? Math.floor(seconds) : 0;
+  return formatTranscriptClock(safe) ?? '00:00';
+}
+
+// --- Slice 3v: Insights & Search Triage Hub (#9764) ---
+
+export const TRACKER_TERM_MAX_LENGTH = 40;
+export const TRACKER_TERM_DIGITS_MAX = 4;
+export const TRACKER_WEEK_MEETINGS_MAX = 60;
+export const TRACKER_WEEK_LISTED_MAX = 10;
+export const TRACKER_WEEKS_BACK_MAX = 12;
+
+export const LOAD_WEEKS_BACK_MAX = 12;
+export const LOAD_SERIES_WEEKS = 8;
+export const LOAD_SERIES_MIN_MEETINGS = 3;
+export const LOAD_SERIES_MAX = 20;
+export const LOAD_ITEMS_PILING = 3;
+export const LOAD_SIGNALS = ['few_people', 'no_minutes', 'items_piling'] as const;
+export type MeetingLoadSignal = (typeof LOAD_SIGNALS)[number];
+
+const LOAD_SIGNALS_SET: ReadonlySet<string> = new Set(LOAD_SIGNALS);
+
+export type MeetingTrackerTermItem = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['list']>
+>['terms'][number];
+export type MeetingTrackerTermsResult = Awaited<ReturnType<LudyClient['meetings']['tracker']['list']>>;
+export type MeetingTrackerDone = Awaited<ReturnType<LudyClient['meetings']['tracker']['add']>>;
+export type MeetingTrackerWeekMeeting = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['week']>
+>['terms'][number]['meetings'][number];
+export type MeetingTrackerWeekTerm = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['week']>
+>['terms'][number];
+export type MeetingTrackerWeek = Awaited<ReturnType<LudyClient['meetings']['tracker']['week']>>;
+export type MeetingTrackerAlertState = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['alertGet']>
+>;
+export type MeetingLoadMember = Awaited<
+  ReturnType<LudyClient['meetings']['load']['week']>
+>['members'][number];
+export type MeetingLoadSeries = Awaited<
+  ReturnType<LudyClient['meetings']['load']['week']>
+>['series'][number];
+export type MeetingLoadWeek = Awaited<ReturnType<LudyClient['meetings']['load']['week']>>;
+
+export type MeetingLoadSortBy = 'minutes' | 'meetings';
+
+export type TrackerTermValidationError =
+  | 'empty'
+  | 'too-long'
+  | 'no-letter'
+  | 'contact-or-url'
+  | 'too-many-digits'
+  | 'duplicate'
+  | 'limit-reached';
+
+/** Shows the Insights sub-tab view only when selected and tenant access is not blocked. */
+export function canShowInsightsSubTabView(input: {
+  subTab: MeetingsListSubTab;
+  isBlocked: boolean;
+}): boolean {
+  return input.subTab === 'insights' && !input.isBlocked;
+}
+
+/** Weekly Keyword Trackers, tracked terms list, and personal alert switch require non-viewer role. */
+export function canViewMeetingsInsights(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return input.role !== 'viewer' && !input.accessRevoked;
+}
+
+/** Adding or removing org tracked keywords is restricted strictly to owner/admin. */
+export function canManageMeetingTrackers(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return (input.role === 'owner' || input.role === 'admin') && !input.accessRevoked;
+}
+
+/** Weekly Meeting Load (`meetings.load.week`) is restricted strictly to owner/admin. */
+export function canViewMeetingLoad(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return (input.role === 'owner' || input.role === 'admin') && !input.accessRevoked;
+}
+
+/** Cleans a tracker keyword identically to server `cleanTemplateText` + NFC normalization. */
+export function cleanTrackerTermText(raw: string | null | undefined): string {
+  return cleanMeetingTitleText(raw).normalize('NFC');
+}
+
+/**
+ * Validates a candidate keyword tracker term matching server rules:
+ * non-empty, <= 40 code points, >= 1 letter, no email/URL after NFKC folding, <= 4 digits,
+ * case-insensitive duplicate check, and org cap of 20 terms.
+ */
+export function validateTrackerTermInput(
+  raw: string,
+  existingTerms?: readonly Pick<MeetingTrackerTermItem, 'term'>[],
+): { ok: true; term: string } | { ok: false; reason: TrackerTermValidationError } {
+  const term = cleanTrackerTermText(raw);
+  if (term === '') return { ok: false, reason: 'empty' };
+  if (Array.from(term).length > TRACKER_TERM_MAX_LENGTH) return { ok: false, reason: 'too-long' };
+  if (!/\p{L}/u.test(term)) return { ok: false, reason: 'no-letter' };
+  const folded = term.normalize('NFKC');
+  if (folded.includes('@') || /:\/\/|www\./i.test(folded)) {
+    return { ok: false, reason: 'contact-or-url' };
+  }
+  if ((term.match(/\p{Nd}/gu) ?? []).length > TRACKER_TERM_DIGITS_MAX) {
+    return { ok: false, reason: 'too-many-digits' };
+  }
+  if (existingTerms) {
+    const lower = term.toLowerCase();
+    if (existingTerms.some((existing) => cleanTrackerTermText(existing.term).toLowerCase() === lower)) {
+      return { ok: false, reason: 'duplicate' };
+    }
+    if (existingTerms.length >= TRACKER_TERMS_MAX) {
+      return { ok: false, reason: 'limit-reached' };
+    }
+  }
+  return { ok: true, term };
+}
+
+export function clampTrackerWeeksBack(weeksBack: number): number {
+  if (!Number.isFinite(weeksBack)) return 0;
+  return Math.min(Math.max(0, Math.trunc(weeksBack)), TRACKER_WEEKS_BACK_MAX);
+}
+
+export function buildTrackerWeekInput(weeksBack: number): { weeksBack: number } {
+  return { weeksBack: clampTrackerWeeksBack(weeksBack) };
+}
+
+export function buildTrackerAddInput(
+  rawTerm: string,
+): { ok: true; payload: { term: string } } | { ok: false; reason: 'invalid-input' } {
+  const checked = validateTrackerTermInput(rawTerm);
+  if (!checked.ok) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { term: checked.term } };
+}
+
+export function buildTrackerRemoveInput(
+  termId: string,
+): { ok: true; payload: { termId: string } } | { ok: false; reason: 'invalid-input' } {
+  if (!isValidUuid(termId)) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { termId } };
+}
+
+export function buildTrackerAlertSetInput(input: {
+  on: boolean;
+  language: Locale;
+}): { on: boolean; language: 'vi' | 'en' } {
+  return {
+    on: input.on === true,
+    language: input.language === 'en' ? 'en' : 'vi',
+  };
+}
+
+export function sanitizeMeetingTrackerTerms(raw: unknown): MeetingTrackerTermsResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const terms: MeetingTrackerTermItem[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(obj.terms)) {
+    for (const entry of obj.terms) {
+      if (terms.length >= TRACKER_TERMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const term = typeof rec.term === 'string' ? cleanTrackerTermText(rec.term) : '';
+      if (!id || term === '' || seenIds.has(id.toLowerCase())) continue;
+      seenIds.add(id.toLowerCase());
+      terms.push({ id, term });
+    }
+  }
+  return { terms };
+}
+
+export function sanitizeMeetingTrackerDone(raw: unknown): MeetingTrackerDone | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.termId !== 'string' || !isValidUuid(obj.termId)) return null;
+  return { termId: obj.termId };
+}
+
+export function sanitizeMeetingTrackerAlertState(raw: unknown): MeetingTrackerAlertState {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return { on: obj.on === true };
+}
+
+export function sanitizeMeetingTrackerWeek(raw: unknown): MeetingTrackerWeek {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const weekStart =
+    typeof obj.weekStart === 'string' && isRealIsoCalendarDay(obj.weekStart.trim())
+      ? obj.weekStart.trim()
+      : '';
+  const weekEnd =
+    typeof obj.weekEnd === 'string' && isRealIsoCalendarDay(obj.weekEnd.trim())
+      ? obj.weekEnd.trim()
+      : '';
+  const tracked = Math.min(TRACKER_TERMS_MAX, asNonNegativeInt(obj.tracked));
+  const meetings = asNonNegativeInt(obj.meetings);
+  const cut = obj.cut === true;
+  const terms: MeetingTrackerWeekTerm[] = [];
+  const seenTermIds = new Set<string>();
+  if (Array.isArray(obj.terms)) {
+    for (const entry of obj.terms) {
+      if (terms.length >= TRACKER_TERMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const term = typeof rec.term === 'string' ? cleanTrackerTermText(rec.term) : '';
+      const count = asNonNegativeInt(rec.count);
+      if (!id || term === '' || count < 1 || seenTermIds.has(id.toLowerCase())) continue;
+      const listedMeetings: MeetingTrackerWeekMeeting[] = [];
+      const seenMeetingIds = new Set<string>();
+      if (Array.isArray(rec.meetings)) {
+        for (const mEntry of rec.meetings) {
+          if (listedMeetings.length >= TRACKER_WEEK_LISTED_MAX) break;
+          if (!mEntry || typeof mEntry !== 'object') continue;
+          const mRec = mEntry as Record<string, unknown>;
+          const meetingId =
+            typeof mRec.meetingId === 'string' && isValidUuid(mRec.meetingId)
+              ? mRec.meetingId
+              : null;
+          const title =
+            typeof mRec.title === 'string' ? cleanMeetingTitleText(mRec.title) : '';
+          const mCount = asNonNegativeInt(mRec.count);
+          if (!meetingId || title === '' || mCount < 1 || seenMeetingIds.has(meetingId.toLowerCase())) {
+            continue;
+          }
+          seenMeetingIds.add(meetingId.toLowerCase());
+          listedMeetings.push({ meetingId, title, count: mCount });
+        }
+      }
+      seenTermIds.add(id.toLowerCase());
+      terms.push({
+        id,
+        term,
+        count,
+        meetings: listedMeetings,
+        moreMeetings: asNonNegativeInt(rec.moreMeetings),
+      });
+    }
+  }
+  return { weekStart, weekEnd, tracked, meetings, cut, terms };
+}
+
+/**
+ * Vietnamese diacritic-insensitive client-side quick-filter for weekly tracker terms.
+ * Matches when every folded token in `rawQuery` appears in the folded term string.
+ */
+export function filterWeeklyTrackerTerms(
+  terms: readonly MeetingTrackerWeekTerm[],
+  rawQuery: string,
+): MeetingTrackerWeekTerm[] {
+  const cleaned = cleanTrackerTermText(rawQuery);
+  if (cleaned === '') return [...terms];
+  const tokens = foldSearchWord(cleaned)
+    .split(/\s+/u)
+    .filter((tok) => tok.length > 0);
+  if (tokens.length === 0) return [...terms];
+  return terms.filter((item) => {
+    const foldedTerm = foldSearchWord(item.term);
+    return tokens.every((tok) => foldedTerm.includes(tok));
+  });
+}
+
+/**
+ * Formats weekly keyword tracker hits into sanitized plain text for 1-tap Copy/Share.
+ * Omits all raw UUIDs and replaces em dashes.
+ */
+export function formatWeeklyTrackerReportPlainText(
+  week: MeetingTrackerWeek,
+  options: {
+    locale?: Locale;
+    filteredTerms?: readonly MeetingTrackerWeekTerm[];
+    filterQuery?: string;
+  } = {},
+): string {
+  const locale = options.locale ?? 'vi';
+  const terms = options.filteredTerms ?? week.terms;
+  if (terms.length === 0) return '';
+
+  const heading = locale === 'en' ? 'Weekly keyword trackers' : 'Báo cáo từ khóa theo dõi tuần';
+  const from = formatIsoDayForLocale(week.weekStart, locale) || week.weekStart;
+  const to = formatIsoDayForLocale(week.weekEnd, locale) || week.weekEnd;
+  const rangeLine =
+    from && to
+      ? locale === 'en'
+        ? `${from} to ${to} (${week.meetings} meeting(s) counted)`
+        : `${from} đến ${to} (${week.meetings} cuộc họp được đếm)`
+      : locale === 'en'
+        ? `${week.meetings} meeting(s) counted`
+        : `${week.meetings} cuộc họp được đếm`;
+
+  const lines: string[] = [heading, rangeLine];
+  const filterNote = options.filterQuery ? cleanSlice3uInline(options.filterQuery) : '';
+  if (filterNote !== '') {
+    lines.push(locale === 'en' ? `Filter: ${filterNote}` : `Đang lọc: ${filterNote}`);
+  }
+  lines.push('');
+
+  for (const item of terms) {
+    const cleanTerm = cleanSlice3uInline(item.term);
+    if (cleanTerm === '') continue;
+    const countLabel =
+      locale === 'en' ? `${item.count} time(s)` : `${item.count} lần`;
+    lines.push(`- ${cleanTerm}: ${countLabel}`);
+    for (const m of item.meetings) {
+      const cleanTitle = cleanSlice3uInline(m.title);
+      if (cleanTitle === '') continue;
+      const mCountLabel =
+        locale === 'en' ? `${m.count} time(s)` : `${m.count} lần`;
+      lines.push(`  * ${cleanTitle} (${mCountLabel})`);
+    }
+    if (item.moreMeetings > 0) {
+      lines.push(
+        locale === 'en'
+          ? `  * +${item.moreMeetings} more meeting(s)`
+          : `  * và ${item.moreMeetings} cuộc họp nữa`,
+      );
+    }
+  }
+
+  return lines.join('\n').trim();
+}
+
+// --- Weekly Meeting Load & Series Trim Signals ---
+
+export function clampLoadWeeksBack(weeksBack: number): number {
+  if (!Number.isFinite(weeksBack)) return 0;
+  return Math.min(Math.max(0, Math.trunc(weeksBack)), LOAD_WEEKS_BACK_MAX);
+}
+
+export function buildLoadWeekInput(weeksBack: number): { weeksBack: number } {
+  return { weeksBack: clampLoadWeeksBack(weeksBack) };
+}
+
+export function sanitizeMeetingLoadWeek(
+  raw: unknown,
+  fallbackWeeksBack = 0,
+): MeetingLoadWeek {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const weeksBack =
+    typeof obj.weeksBack === 'number' && Number.isFinite(obj.weeksBack)
+      ? clampLoadWeeksBack(obj.weeksBack)
+      : clampLoadWeeksBack(fallbackWeeksBack);
+  const weekStart =
+    typeof obj.weekStart === 'string' && isRealIsoCalendarDay(obj.weekStart.trim())
+      ? obj.weekStart.trim()
+      : '';
+  const weekEnd =
+    typeof obj.weekEnd === 'string' && isRealIsoCalendarDay(obj.weekEnd.trim())
+      ? obj.weekEnd.trim()
+      : '';
+  const meetings = asNonNegativeInt(obj.meetings);
+  const personMinutes = asNonNegativeInt(obj.personMinutes);
+
+  const members: MeetingLoadMember[] = [];
+  const seenUsers = new Set<string>();
+  if (Array.isArray(obj.members)) {
+    for (const entry of obj.members) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const userId =
+        typeof rec.userId === 'string' && isValidUuid(rec.userId) ? rec.userId : null;
+      const mCount = asNonNegativeInt(rec.meetings);
+      const mins = asNonNegativeInt(rec.minutes);
+      if (!userId || mCount < 1 || seenUsers.has(userId.toLowerCase())) continue;
+      seenUsers.add(userId.toLowerCase());
+      members.push({ userId, meetings: mCount, minutes: mins });
+    }
+  }
+
+  const series: MeetingLoadSeries[] = [];
+  const seenSeries = new Set<string>();
+  if (Array.isArray(obj.series)) {
+    for (const entry of obj.series) {
+      if (series.length >= LOAD_SERIES_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const seriesId =
+        typeof rec.seriesId === 'string' && isValidUuid(rec.seriesId) ? rec.seriesId : null;
+      const latestMeetingId =
+        typeof rec.latestMeetingId === 'string' && isValidUuid(rec.latestMeetingId)
+          ? rec.latestMeetingId
+          : null;
+      const title =
+        typeof rec.title === 'string' ? cleanMeetingTitleText(rec.title) : '';
+      const sMeetings = asNonNegativeInt(rec.meetings);
+      if (
+        !seriesId ||
+        !latestMeetingId ||
+        title === '' ||
+        sMeetings < LOAD_SERIES_MIN_MEETINGS ||
+        seenSeries.has(seriesId.toLowerCase())
+      ) {
+        continue;
+      }
+      const signals: MeetingLoadSignal[] = [];
+      if (Array.isArray(rec.signals)) {
+        for (const sig of rec.signals) {
+          if (
+            typeof sig === 'string' &&
+            LOAD_SIGNALS_SET.has(sig) &&
+            !signals.includes(sig as MeetingLoadSignal)
+          ) {
+            signals.push(sig as MeetingLoadSignal);
+          }
+        }
+      }
+      if (signals.length === 0) continue;
+      const rawOpen = Array.isArray(rec.openItems) ? rec.openItems : [];
+      const openItems: number[] = [
+        asNonNegativeInt(rawOpen[0]),
+        asNonNegativeInt(rawOpen[1]),
+      ];
+      seenSeries.add(seriesId.toLowerCase());
+      series.push({
+        seriesId,
+        latestMeetingId,
+        title,
+        meetings: sMeetings,
+        averageMinutes: asNonNegativeInt(rec.averageMinutes),
+        soloMeetings: asNonNegativeInt(rec.soloMeetings),
+        withMinutes: asNonNegativeInt(rec.withMinutes),
+        openItems,
+        signals,
+      });
+    }
+  }
+
+  const seriesCut = obj.seriesCut === true;
+  const readCut = obj.readCut === true ? true : undefined;
+
+  return {
+    weeksBack,
+    weekStart,
+    weekEnd,
+    meetings,
+    personMinutes,
+    members,
+    series,
+    seriesCut,
+    ...(readCut ? { readCut } : {}),
+  };
+}
+
+/**
+ * Resolves a member's human-readable label for Meeting Load without ever leaking a raw UUID.
+ */
+export function resolveLoadMemberDisplayName(
+  userId: string,
+  orgMembers: readonly OrgMemberSummary[] = [],
+  fallbackLabel = 'Một thành viên',
+): string {
+  const target = userId.toLowerCase();
+  const found = orgMembers.find((m) => m.userId.toLowerCase() === target);
+  if (found) {
+    const cleanName = cleanSlice3uInline(found.displayName ?? '');
+    if (cleanName !== '') return cleanName;
+    const cleanEmail = cleanSlice3uInline(found.email ?? '');
+    if (cleanEmail !== '') return cleanEmail;
+  }
+  const cleanFallback = cleanSlice3uInline(fallbackLabel);
+  return cleanFallback !== '' ? cleanFallback : 'Một thành viên';
+}
+
+/**
+ * Pure deterministic comparator sorting weekly meeting load members by total minutes or
+ * meeting count descending, with stable name + userId tie-breaking.
+ */
+export function sortLoadMembers(
+  members: readonly MeetingLoadMember[],
+  sortBy: MeetingLoadSortBy,
+  orgMembers: readonly OrgMemberSummary[] = [],
+  fallbackLabel = 'Một thành viên',
+): MeetingLoadMember[] {
+  const nameCache = new Map<string, string>();
+  const labelOf = (userId: string): string => {
+    const cached = nameCache.get(userId);
+    if (cached !== undefined) return cached;
+    const resolved = resolveLoadMemberDisplayName(userId, orgMembers, fallbackLabel);
+    nameCache.set(userId, resolved);
+    return resolved;
+  };
+  return [...members].sort((a, b) => {
+    if (sortBy === 'meetings') {
+      if (b.meetings !== a.meetings) return b.meetings - a.meetings;
+      if (b.minutes !== a.minutes) return b.minutes - a.minutes;
+    } else {
+      if (b.minutes !== a.minutes) return b.minutes - a.minutes;
+      if (b.meetings !== a.meetings) return b.meetings - a.meetings;
+    }
+    const nameCmp = labelOf(a.userId).localeCompare(labelOf(b.userId), 'vi');
+    if (nameCmp !== 0) return nameCmp;
+    return a.userId.localeCompare(b.userId);
+  });
+}
+
+/** Formats minutes as natural duration ("45 phút", "2 giờ", "1 giờ 30 phút" / "45m", "2h", "1h 30m"). */
+export function formatLoadDuration(minutes: number, locale: Locale): string {
+  const safe = Number.isFinite(minutes) && minutes >= 0 ? Math.floor(minutes) : 0;
+  const hours = Math.floor(safe / 60);
+  const rest = safe % 60;
+  if (locale === 'en') {
+    if (hours === 0) return `${rest}m`;
+    return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+  }
+  if (hours === 0) return `${rest} phút`;
+  return rest === 0 ? `${hours} giờ` : `${hours} giờ ${rest} phút`;
+}
+
+/** Formats one recurring-series trim signal in plain Vietnamese or English. */
+export function formatLoadSeriesSignalText(
+  series: Pick<MeetingLoadSeries, 'meetings' | 'soloMeetings' | 'withMinutes' | 'openItems'>,
+  signal: MeetingLoadSignal,
+  locale: Locale,
+): string {
+  switch (signal) {
+    case 'few_people':
+      return locale === 'en'
+        ? `${series.soloMeetings} of ${series.meetings} private meetings had only the recorder with no readers added.`
+        : `${series.soloMeetings}/${series.meetings} cuộc họp riêng chỉ có người ghi, chưa thêm người đọc.`;
+    case 'no_minutes':
+      return locale === 'en'
+        ? `Only ${series.withMinutes} of ${series.meetings} meetings have published minutes.`
+        : `Mới có ${series.withMinutes}/${series.meetings} cuộc họp đã xuất bản biên bản.`;
+    case 'items_piling': {
+      const latest = series.openItems[0] ?? 0;
+      const previous = series.openItems[1] ?? 0;
+      return locale === 'en'
+        ? `Open items piling up: ${latest} in the latest meeting and ${previous} in the previous one.`
+        : `Việc mở tồn đọng: ${latest} ở buổi gần nhất và ${previous} ở buổi trước đó.`;
+    }
+  }
+}
+
+/**
+ * Formats Weekly Meeting Load & trim candidates into sanitized plain text for 1-tap Copy/Share.
+ * Resolves all member names cleanly with zero raw UUIDs and zero em dashes.
+ */
+export function formatWeeklyLoadSummaryPlainText(
+  load: MeetingLoadWeek,
+  options: {
+    locale?: Locale;
+    orgMembers?: readonly OrgMemberSummary[];
+    sortBy?: MeetingLoadSortBy;
+  } = {},
+): string {
+  const locale = options.locale ?? 'vi';
+  const orgMembers = options.orgMembers ?? [];
+  const sortBy = options.sortBy ?? 'minutes';
+  const fallbackName = locale === 'en' ? 'Team member' : 'Một thành viên';
+
+  if (load.meetings === 0 && load.members.length === 0 && load.series.length === 0) {
+    return '';
+  }
+
+  const heading = locale === 'en' ? 'Weekly meeting load' : 'Tóm tắt thời gian họp tuần';
+  const from = formatIsoDayForLocale(load.weekStart, locale) || load.weekStart;
+  const to = formatIsoDayForLocale(load.weekEnd, locale) || load.weekEnd;
+  const rangeLine =
+    from && to
+      ? locale === 'en'
+        ? `${from} to ${to}`
+        : `${from} đến ${to}`
+      : '';
+  const totalLine =
+    locale === 'en'
+      ? `Total: ${load.meetings} meeting(s) | ${formatLoadDuration(load.personMinutes, locale)}`
+      : `Tổng cộng: ${load.meetings} cuộc họp | ${formatLoadDuration(load.personMinutes, locale)}`;
+
+  const sections: string[] = [
+    [heading, ...(rangeLine !== '' ? [rangeLine] : []), totalLine].join('\n'),
+  ];
+
+  const sortedMembers = sortLoadMembers(load.members, sortBy, orgMembers, fallbackName);
+  if (sortedMembers.length > 0) {
+    const memberHeading = locale === 'en' ? 'By member:' : 'Theo thành viên:';
+    const memberLines = sortedMembers.map((m) => {
+      const name = resolveLoadMemberDisplayName(m.userId, orgMembers, fallbackName);
+      const countText = locale === 'en' ? `${m.meetings} meeting(s)` : `${m.meetings} cuộc họp`;
+      return `- ${name}: ${countText}, ${formatLoadDuration(m.minutes, locale)}`;
+    });
+    sections.push([memberHeading, ...memberLines].join('\n'));
+  }
+
+  if (load.series.length > 0) {
+    const trimHeading =
+      locale === 'en' ? 'Recurring series worth reviewing:' : 'Chuỗi họp lặp lại đáng xem lại:';
+    const trimLines: string[] = [];
+    for (const s of load.series) {
+      const cleanTitle = cleanSlice3uInline(s.title);
+      if (cleanTitle === '') continue;
+      const avg = formatLoadDuration(s.averageMinutes, locale);
+      trimLines.push(
+        locale === 'en'
+          ? `- ${cleanTitle} (${s.meetings} meetings, avg ${avg})`
+          : `- ${cleanTitle} (${s.meetings} buổi, TB ${avg})`,
+      );
+      for (const sig of s.signals) {
+        trimLines.push(`  * ${formatLoadSeriesSignalText(s, sig, locale)}`);
+      }
+    }
+    if (trimLines.length > 0) {
+      sections.push([trimHeading, ...trimLines].join('\n'));
+    }
+  }
+
+  return sections.join('\n\n').trim();
+}
+
+// --- Cross-Meeting Search Triage Helpers (0 extra RPCs over `meetings.search`) ---
+
+export type MeetingSearchStageFilter = 'all' | 'published' | 'draft';
+
+export interface MeetingSearchStageCounts {
+  all: number;
+  published: number;
+  draft: number;
+}
+
+export interface GroupedMeetingSearchHits {
+  meetingId: string;
+  meetingTitle: string;
+  heldAt: string;
+  hits: MeetingSearchHit[];
+}
+
+export function countSearchHitsByStage(
+  hits: readonly Pick<MeetingSearchHit, 'stage'>[],
+): MeetingSearchStageCounts {
+  let published = 0;
+  let draft = 0;
+  for (const hit of hits) {
+    if (hit.stage === 'draft') {
+      draft += 1;
+    } else {
+      published += 1;
+    }
+  }
+  return { all: hits.length, published, draft };
+}
+
+export function filterSearchHitsByStage<T extends Pick<MeetingSearchHit, 'stage'>>(
+  hits: readonly T[],
+  stage: MeetingSearchStageFilter,
+): T[] {
+  if (stage === 'all') return [...hits];
+  if (stage === 'draft') return hits.filter((hit) => hit.stage === 'draft');
+  return hits.filter((hit) => hit.stage !== 'draft');
+}
+
+export function countDistinctSearchMeetings(
+  hits: readonly Pick<MeetingSearchHit, 'meetingId'>[],
+): number {
+  const ids = new Set<string>();
+  for (const hit of hits) {
+    if (typeof hit.meetingId === 'string' && hit.meetingId.length > 0) {
+      ids.add(hit.meetingId.toLowerCase());
+    }
+  }
+  return ids.size;
+}
+
+/** Groups search hits by `meetingId` preserving first-appearance order and per-meeting hit order. */
+export function groupSearchHitsByMeeting(
+  hits: readonly MeetingSearchHit[],
+): GroupedMeetingSearchHits[] {
+  const groups = new Map<string, GroupedMeetingSearchHits>();
+  for (const hit of hits) {
+    const key = hit.meetingId.toLowerCase();
+    const existing = groups.get(key);
+    if (existing) {
+      existing.hits.push(hit);
+    } else {
+      groups.set(key, {
+        meetingId: hit.meetingId,
+        meetingTitle: hit.meetingTitle,
+        heldAt: hit.heldAt,
+        hits: [hit],
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Formats one cross-meeting transcript search hit as safe plain text:
+ * `<Title> [mm:ss] <Speaker>: <line>` with all raw UUIDs and em dashes stripped.
+ */
+export function formatSearchHitQuotePlainText(
+  hit: Pick<MeetingSearchHit, 'meetingTitle' | 'startSeconds' | 'speakerLabel' | 'text'>,
+): string {
+  const title = cleanSlice3uInline(hit.meetingTitle);
+  const time = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+  const speaker = cleanSlice3uInline(hit.speakerLabel);
+  const line = cleanSlice3uInline(hit.text);
+  if (line === '') return '';
+  const body = speaker !== '' ? `[${time}] ${speaker}: ${line}` : `[${time}] ${line}`;
+  return title !== '' ? `${title} ${body}` : body;
 }

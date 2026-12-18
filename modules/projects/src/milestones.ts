@@ -52,7 +52,7 @@ const projectTarget = (input: { projectId: string }) => ({ type: 'projects.proje
 
 const milestoneNotFound = () => new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc này trong dự án');
 
-const MILESTONE_SELECT_COLUMNS = [
+export const MILESTONE_SELECT_COLUMNS = [
   'id',
   'project_id',
   'name',
@@ -79,7 +79,7 @@ const MILESTONE_SELECT_COLUMNS = [
   'collected_at',
 ] as const;
 
-interface MilestoneRow {
+export interface MilestoneRow {
   id: string;
   project_id: string;
   name: string;
@@ -116,7 +116,7 @@ function isoOrNull(value: Date | string | null): string | null {
   return value === null ? null : new Date(value).toISOString();
 }
 
-function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow, includeBilling = false): ProjectMilestone {
+export function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow, includeBilling = false): ProjectMilestone {
   const base: ProjectMilestone = {
     id: row.id,
     projectId: row.project_id,

@@ -25,6 +25,7 @@ import {
   PROJECT_AUTOMATION_PORTAL_REPLY_MAX,
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
+  PROJECT_MILESTONE_INVOICE_REF_MAX,
   PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_SUB_ISSUES_MAX,
   auditValue,
@@ -58,6 +59,7 @@ import {
   zProjectAutomationVySuggestInput,
   zProjectAutomationWakeQueueInput,
   zProjectAutomationWebhookQueueInput,
+  zProjectMilestoneVatRate,
   zProjectTemplateTaskItem,
   zProjectTaskIssueType,
   zProjectTaskPriority,
@@ -87,11 +89,12 @@ import {
   type ProjectAutomationTriggerEvent,
   type ProjectAutomationVyActionType,
   type ProjectCustomField,
+  type ProjectMilestoneBillingStatus,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { applyBulkCustomFieldUpdates, loadProjectCustomFields, validateAndNormalizeCustomFieldWrite } from './custom-fields.ts';
@@ -99,7 +102,7 @@ import { loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
-import { validateProjectMilestone } from './milestones.ts';
+import { MILESTONE_SELECT_COLUMNS, validateProjectMilestone, type MilestoneRow } from './milestones.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
@@ -107,6 +110,7 @@ import {
   assertCanManage,
   assertNotArchived,
   canManageProject,
+  formatMilestoneMoneyOutput,
   loadProject,
   memberProfilesMap,
   taskNotFound,
@@ -146,7 +150,7 @@ function calendarDaysBetweenYmd(fromYmd: string, toYmd: string): number {
   return Math.round((Date.parse(`${toYmd}T00:00:00Z`) - Date.parse(`${fromYmd}T00:00:00Z`)) / DAY_MS);
 }
 
-function deriveDeterministicUuidV5(namespace: string, seed: string): string {
+export function deriveDeterministicUuidV5(namespace: string, seed: string): string {
   const hash = createHash('sha1')
     .update(Buffer.from(namespace.replace(/-/g, ''), 'hex'))
     .update(seed)
@@ -2004,6 +2008,9 @@ export const projectAutomationProposalsList = defineQuery({
     if (input.taskId) {
       q = q.where('task_id', '=', input.taskId);
     }
+    if (input.milestoneId) {
+      q = q.where('milestone_id', '=', input.milestoneId);
+    }
 
     const rows = (await q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(limit).execute()) as ProposalRow[];
     if (rows.length === 0) {
@@ -2253,6 +2260,15 @@ const zApproveDraftUpdatePayload = z.strictObject({
 const zApproveSummarizeThreadPayload = z.strictObject({
   taskId: z.string().uuid().optional(),
   summaryText: z.string().trim().min(1).max(10000),
+});
+
+const zApproveMilestoneInvoiceDraftPayload = z.object({
+  milestoneId: z.string().uuid().optional(),
+  vatRate: zProjectMilestoneVatRate.default('8%'),
+  createPaymentIntent: z.boolean().default(false),
+  clientPartyId: z.string().uuid().nullable().optional(),
+  acceptanceCertificateCode: z.string().trim().max(64).nullable().optional(),
+  invoiceRef: z.string().trim().max(PROJECT_MILESTONE_INVOICE_REF_MAX).nullable().optional(),
 });
 
 function validateDraftProposalPayload(
@@ -2534,6 +2550,7 @@ export const projectAutomationProposalApprove = defineCommand({
       throw invalidProposal('Đề xuất tự động chưa được @Vy soạn nội dung chi tiết nên chưa thể duyệt áp dụng');
     }
     let appliedCount = 0;
+    let updatedPayloadOverride: Record<string, unknown> | null = null;
 
     switch (existing.action_type as ProjectAutomationProposalActionType) {
       case 'send_portal_reply': {
@@ -2689,7 +2706,202 @@ export const projectAutomationProposalApprove = defineCommand({
         break;
       }
       case 'create_milestone_invoice_draft': {
-        throw invalidProposal('Luồng duyệt tạo hóa đơn nháp từ cột mốc sẽ được kích hoạt ở bước tích hợp Kế toán');
+        assertCanManage(ctx, project, userId);
+        const parsed = zApproveMilestoneInvoiceDraftPayload.safeParse(payload);
+        const targetMilestoneId = existing.milestone_id ?? (parsed.success ? parsed.data.milestoneId : undefined);
+        if (!parsed.success || !targetMilestoneId) {
+          throw invalidProposal('Thiếu thông tin cột mốc hợp lệ để tạo hóa đơn nháp');
+        }
+
+        const milestone = (await ctx.trx
+          .selectFrom('ludy_projects.project_milestone')
+          .select(MILESTONE_SELECT_COLUMNS)
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', targetMilestoneId)
+          .forUpdate()
+          .executeTakeFirst()) as MilestoneRow | undefined;
+        if (!milestone) {
+          throw new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc này trong dự án');
+        }
+        if (milestone.status === 'archived') {
+          throw new DomainError('MILESTONE_ARCHIVED', 409, 'Không thể tạo hóa đơn nháp cho cột mốc đã lưu trữ');
+        }
+        if (milestone.billable_amount === null || money(milestone.billable_amount).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_NOT_BILLABLE',
+            422,
+            'Cột mốc chưa có giá trị thanh toán hợp lệ để lập hóa đơn nháp',
+          );
+        }
+        if (
+          milestone.finance_draft_id !== null ||
+          milestone.billing_status === 'invoiced' ||
+          milestone.billing_status === 'partially_collected' ||
+          milestone.billing_status === 'collected'
+        ) {
+          throw new DomainError(
+            'MILESTONE_ALREADY_INVOICED',
+            409,
+            'Cột mốc này đã được lập hóa đơn hoặc đã gắn bản nháp hóa đơn',
+          );
+        }
+
+        const financeOn =
+          ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+        const useFinance = financeOn && milestone.billing_currency === 'VND';
+
+        const resolvedClientPartyId =
+          parsed.data.clientPartyId !== undefined ? parsed.data.clientPartyId : project.client_party_id;
+        const resolvedCertRaw =
+          parsed.data.acceptanceCertificateCode?.trim() || milestone.acceptance_certificate_code?.trim() || '';
+        const resolvedCertCode = SAFE_CERTIFICATE_CODE_RE.test(resolvedCertRaw) ? resolvedCertRaw : null;
+        const requestedInvoiceRef =
+          parsed.data.invoiceRef !== undefined && parsed.data.invoiceRef !== null && parsed.data.invoiceRef.trim() !== ''
+            ? parsed.data.invoiceRef.trim().slice(0, PROJECT_MILESTONE_INVOICE_REF_MAX)
+            : null;
+
+        let financeDraftId: string | null = null;
+        let paymentIntentId: string | null = null;
+        let billedAmount: string;
+        let invoiceRef: string;
+
+        if (useFinance) {
+          const party = resolvedClientPartyId
+            ? await ctx.trx
+                .selectFrom('ludy_kernel.party')
+                .select(['id', 'kind', 'name', 'tax_code', 'address', 'email'])
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', resolvedClientPartyId)
+                .executeTakeFirst()
+            : undefined;
+
+          const buyerKind: 'business' | 'individual' =
+            party?.kind === 'person' ? 'individual' : 'business';
+          const buyer = {
+            kind: buyerKind,
+            partyId: party?.id ?? null,
+            taxCode: party?.tax_code?.trim().slice(0, 20) || null,
+            name: party?.name?.trim().slice(0, 400) || null,
+            address: party?.address?.trim().slice(0, 500) || null,
+            email: party?.email?.trim().slice(0, 254) || null,
+            identity: null,
+          };
+
+          const unitPriceStr = money(milestone.billable_amount)
+            .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+            .toFixed(4);
+          const certSuffix = resolvedCertCode ? ` (${resolvedCertCode})` : '';
+          const lineDescription = `Nghiệm thu cột mốc: ${milestone.name} - ${project.name}${certSuffix}`.slice(0, 500);
+
+          const savedDraft = await ctx.run<{
+            id: string;
+            legalEntityId: string;
+            state: string;
+            total: string;
+          }>('finance.einvoice_draft.save', {
+            draftId: null,
+            legalEntityId: null,
+            date: vietnamCalendarDay(ctx.now),
+            saleDate: null,
+            lateReason: null,
+            seriesId: null,
+            buyer,
+            lines: [
+              {
+                description: lineDescription,
+                unit: 'Đợt',
+                quantity: '1',
+                unitPrice: unitPriceStr,
+                vatRate: parsed.data.vatRate,
+              },
+            ],
+          });
+
+          const draftTotalDec = money(savedDraft.total);
+          if (draftTotalDec.lessThanOrEqualTo(0)) {
+            throw new DomainError(
+              'MILESTONE_BILLING_INVALID_AMOUNT',
+              422,
+              'Tổng tiền hóa đơn nháp phải lớn hơn 0 đồng',
+            );
+          }
+
+          financeDraftId = savedDraft.id;
+          billedAmount = draftTotalDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+          invoiceRef =
+            requestedInvoiceRef ??
+            milestone.invoice_ref ??
+            `DRAFT-${savedDraft.id.slice(0, 8).toUpperCase()}`;
+
+          if (parsed.data.createPaymentIntent) {
+            const intentAmount = draftTotalDec
+              .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+              .toFixed(2)
+              .replace(/\.00$/, '');
+            const intentDesc = `Thu tiền cột mốc ${milestone.name} - ${project.name}`.slice(0, 500);
+            // Issue #9733 explicitly scopes synchronous human-approved intent creation to 'sandbox',
+            // strictly honoring finance's assertCollectionProviderAllowed trust boundary (live Tingee
+            // intents require async server-side Tingee API provisioning in a separate follow-up slice).
+            const createdIntent = await ctx.run<{ id: string }>(
+              'finance.payment_collection.create_intent',
+              {
+                legalEntityId: savedDraft.legalEntityId,
+                provider: 'sandbox',
+                referenceKind: 'invoice',
+                referenceId: savedDraft.id,
+                ...(party?.id ? { partyId: party.id } : {}),
+                amount: intentAmount,
+                currency: 'VND',
+                description: intentDesc,
+              },
+            );
+            paymentIntentId = createdIntent.id;
+          }
+        } else {
+          billedAmount = formatMilestoneMoneyOutput(milestone.billable_amount)!;
+          invoiceRef =
+            requestedInvoiceRef ??
+            milestone.invoice_ref ??
+            `MS-${milestone.id.slice(0, 8).toUpperCase()}`;
+        }
+
+        await ctx.trx
+          .updateTable('ludy_projects.project_milestone')
+          .set({
+            finance_draft_id: financeDraftId,
+            payment_intent_id: paymentIntentId,
+            invoice_ref: invoiceRef,
+            billed_amount: billedAmount,
+            billed_at: ctx.now,
+            billing_status: 'invoiced',
+            billing_proposal_id: existing.id,
+            accepted_at: milestone.accepted_at ? new Date(milestone.accepted_at) : ctx.now,
+            collected_amount: milestone.collected_amount ?? '0.0000',
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', milestone.id)
+          .execute();
+
+        await ctx.emit('projects.milestone.billing_updated', {
+          projectId: project.id,
+          milestoneId: milestone.id,
+          billingStatus: 'invoiced',
+          previousBillingStatus: milestone.billing_status,
+        });
+
+        updatedPayloadOverride = {
+          ...payload,
+          financeMode: useFinance ? 'finance_draft' : 'manual_fallback',
+          financeDraftId,
+          paymentIntentId,
+          invoiceRef,
+          billedAmount,
+        };
+        appliedCount = 1;
+        break;
       }
     }
 
@@ -2705,6 +2917,7 @@ export const projectAutomationProposalApprove = defineCommand({
         decided_by: userId,
         decided_at: ctx.now,
         decision_note: decisionNote,
+        ...(updatedPayloadOverride !== null ? { payload: JSON.stringify(updatedPayloadOverride) } : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2769,6 +2982,11 @@ export const projectAutomationProposalReject = defineCommand({
       'decision_note',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
+      'billing_status',
+      'billing_proposal_id',
+      'updated_at',
+    ]),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
@@ -2778,12 +2996,12 @@ export const projectAutomationProposalReject = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_proposal')
-      .select(['id', 'project_id', 'action_type', 'status'])
+      .select(['id', 'project_id', 'milestone_id', 'action_type', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.proposalId)
       .forUpdate()
-      .executeTakeFirst()) as { id: string; project_id: string; action_type: string; status: string } | undefined;
+      .executeTakeFirst()) as { id: string; project_id: string; milestone_id: string | null; action_type: string; status: string } | undefined;
 
     if (!existing) throw proposalNotFound();
     if (existing.action_type === 'create_milestone_invoice_draft') {
@@ -2797,6 +3015,37 @@ export const projectAutomationProposalReject = defineCommand({
       input.decisionNote !== undefined && input.decisionNote !== null && input.decisionNote.length > 0
         ? input.decisionNote
         : null;
+
+    if (existing.action_type === 'create_milestone_invoice_draft' && existing.milestone_id) {
+      const linkedMs = await ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select(['id', 'billing_status', 'billing_proposal_id', 'accepted_at', 'acceptance_envelope_id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', existing.milestone_id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (linkedMs && linkedMs.billing_proposal_id === existing.id && linkedMs.billing_status === 'invoice_proposed') {
+        const revertedStatus: ProjectMilestoneBillingStatus = linkedMs.accepted_at
+          ? 'accepted'
+          : linkedMs.acceptance_envelope_id
+            ? 'acceptance_sent'
+            : linkedMs.status === 'completed'
+              ? 'ready_for_acceptance'
+              : 'none';
+        await ctx.trx
+          .updateTable('ludy_projects.project_milestone')
+          .set({
+            billing_status: revertedStatus,
+            billing_proposal_id: null,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', linkedMs.id)
+          .execute();
+      }
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_automation_proposal')
@@ -3157,7 +3406,7 @@ async function dispatchMayPostCommsMessage(
   );
 }
 
-async function postSystemCommsMessage(
+export async function postSystemCommsMessage(
   ctx: CommandContext,
   params: {
     projectId: string;
@@ -4721,6 +4970,27 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       'detail',
       'created_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
+      'accepted_at',
+      'acceptance_certificate_code',
+      'billing_status',
+      'billing_proposal_id',
+      'updated_at',
+    ]),
+    tableWrite(TABLES, 'ludy_projects', 'project_automation_proposal', [
+      'org_id',
+      'project_id',
+      'milestone_id',
+      'action_type',
+      'title',
+      'reason',
+      'payload',
+      'status',
+      'tainted',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
   handler: async (ctx, input): Promise<ProjectAutomationRecordEsignCompletedResult> => {
@@ -4730,7 +5000,7 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
 
     const projectRow = await ctx.trx
       .selectFrom('ludy_projects.project')
-      .select(['id', 'owner_user_id', 'status', 'is_template'])
+      .select(['id', 'name', 'owner_user_id', 'client_party_id', 'status', 'is_template'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.projectId)
       .forShare()
@@ -4747,17 +5017,189 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       };
     }
 
+    const rawCertCode = input.certificateCode?.trim() ?? '';
+    const safeCertCode = SAFE_CERTIFICATE_CODE_RE.test(rawCertCode) ? rawCertCode : null;
+
+    // Atomically lock any milestone linked to this acceptance envelope, stamp accepted_at / cert code,
+    // and queue an idempotent human-approval proposal when billable_amount > 0 (ZERO automatic Finance writes as system).
+    const matchedMilestone = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'id',
+        'name',
+        'status',
+        'billable_amount',
+        'billing_currency',
+        'billing_status',
+        'billing_due_on',
+        'acceptance_envelope_id',
+        'acceptance_certificate_code',
+        'accepted_at',
+        'billing_proposal_id',
+        'finance_draft_id',
+        'invoice_ref',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', projectRow.id)
+      .where('acceptance_envelope_id', '=', input.envelopeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    let milestoneId: string | null = null;
+    let proposalId: string | null = null;
+    let proposalNewlyQueued = false;
+    let milestoneUpdated = false;
+
+    if (matchedMilestone && matchedMilestone.status !== 'archived') {
+      milestoneId = matchedMilestone.id;
+      const nextAcceptedAt = matchedMilestone.accepted_at ? new Date(matchedMilestone.accepted_at) : ctx.now;
+      const nextCertCode = safeCertCode ?? matchedMilestone.acceptance_certificate_code ?? null;
+      let nextBillingStatus = matchedMilestone.billing_status as ProjectMilestoneBillingStatus;
+      let nextBillingProposalId = matchedMilestone.billing_proposal_id;
+
+      if (
+        nextBillingStatus === 'none' ||
+        nextBillingStatus === 'ready_for_acceptance' ||
+        nextBillingStatus === 'acceptance_sent'
+      ) {
+        nextBillingStatus = 'accepted';
+      }
+
+      const isBillable =
+        matchedMilestone.billable_amount !== null && money(matchedMilestone.billable_amount).greaterThan(0);
+      const alreadyInvoiced =
+        matchedMilestone.finance_draft_id !== null ||
+        nextBillingStatus === 'invoiced' ||
+        nextBillingStatus === 'partially_collected' ||
+        nextBillingStatus === 'collected';
+
+      if (isBillable && !alreadyInvoiced) {
+        const priorProposals = await ctx.trx
+          .selectFrom('ludy_projects.project_automation_proposal')
+          .select(['id', 'status', 'expires_at', 'payload'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', projectRow.id)
+          .where('milestone_id', '=', matchedMilestone.id)
+          .where('action_type', '=', 'create_milestone_invoice_draft')
+          .orderBy('created_at', 'desc')
+          .limit(20)
+          .execute();
+
+        const activeProposal = priorProposals.find(
+          (p) => p.status === 'pending' || p.status === 'approved',
+        );
+        const alreadyHandledForEnvelope = priorProposals.find(
+          (p) => asRecord(p.payload).acceptanceEnvelopeId === input.envelopeId,
+        );
+
+        if (activeProposal) {
+          const isExpired =
+            activeProposal.status === 'pending' &&
+            activeProposal.expires_at !== null &&
+            new Date(activeProposal.expires_at).getTime() <= ctx.now.getTime();
+          if (isExpired) {
+            await ctx.trx
+              .updateTable('ludy_projects.project_automation_proposal')
+              .set({ status: 'expired', updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', activeProposal.id)
+              .execute();
+            if (nextBillingProposalId === activeProposal.id) {
+              nextBillingProposalId = null;
+              if (nextBillingStatus === 'invoice_proposed') {
+                nextBillingStatus = 'accepted';
+              }
+            }
+          } else {
+            proposalId = activeProposal.id;
+            if (activeProposal.status === 'pending') {
+              nextBillingStatus = 'invoice_proposed';
+              nextBillingProposalId = activeProposal.id;
+            }
+          }
+        } else if (alreadyHandledForEnvelope) {
+          // A manager already rejected or let expire a proposal for this acceptance envelope;
+          // recovery sweeps must never resurrect it or re-notify.
+          proposalId = alreadyHandledForEnvelope.id;
+        } else {
+          const proposalPayload = {
+            milestoneId: matchedMilestone.id,
+            milestoneName: matchedMilestone.name,
+            billableAmount: formatMilestoneMoneyOutput(matchedMilestone.billable_amount)!,
+            billingCurrency: matchedMilestone.billing_currency,
+            vatRate: '8%',
+            createPaymentIntent: false,
+            clientPartyId: projectRow.client_party_id ?? null,
+            acceptanceEnvelopeId: input.envelopeId,
+            acceptanceCertificateCode: nextCertCode,
+            invoiceRef: matchedMilestone.invoice_ref ?? null,
+            billingDueOn: matchedMilestone.billing_due_on ?? null,
+          };
+          const insertedProposal = await ctx.trx
+            .insertInto('ludy_projects.project_automation_proposal')
+            .values({
+              org_id: ctx.orgId,
+              project_id: projectRow.id,
+              milestone_id: matchedMilestone.id,
+              action_type: 'create_milestone_invoice_draft',
+              title: `Đề xuất tạo hóa đơn nháp: ${matchedMilestone.name}`.slice(0, 200),
+              reason: nextCertCode
+                ? `Nghiệm thu cột mốc đã ký hoàn tất qua Ludy eSign (${nextCertCode}). Chờ người phụ trách duyệt tạo hóa đơn nháp.`
+                : 'Nghiệm thu cột mốc đã ký hoàn tất qua Ludy eSign. Chờ người phụ trách duyệt tạo hóa đơn nháp.',
+              payload: JSON.stringify(proposalPayload),
+              status: 'pending',
+              tainted: true,
+              created_by: null,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+
+          proposalId = insertedProposal.id;
+          proposalNewlyQueued = true;
+          nextBillingStatus = 'invoice_proposed';
+          nextBillingProposalId = insertedProposal.id;
+        }
+      }
+
+      const needsUpdate =
+        matchedMilestone.accepted_at === null ||
+        matchedMilestone.acceptance_certificate_code !== nextCertCode ||
+        matchedMilestone.billing_status !== nextBillingStatus ||
+        matchedMilestone.billing_proposal_id !== nextBillingProposalId;
+
+      if (needsUpdate) {
+        await ctx.trx
+          .updateTable('ludy_projects.project_milestone')
+          .set({
+            accepted_at: nextAcceptedAt,
+            acceptance_certificate_code: nextCertCode,
+            billing_status: nextBillingStatus,
+            billing_proposal_id: nextBillingProposalId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', projectRow.id)
+          .where('id', '=', matchedMilestone.id)
+          .execute();
+        milestoneUpdated = true;
+      }
+    }
+
     // Deduplicate strictly per (org_id, project_id, envelope_id) so recovery sweeps after Projects
     // re-enablement never duplicate Comms notices or notifications even with a synthetic eventId (#8640).
     const deterministicMessageId = deriveDeterministicUuidV5(
       AUTOMATION_ESIGN_COMPLETED_NAMESPACE,
       `${ctx.orgId}:${projectRow.id}:${input.envelopeId}`,
     );
-    const rawCertCode = input.certificateCode?.trim() ?? '';
-    const safeCertCode = SAFE_CERTIFICATE_CODE_RE.test(rawCertCode) ? rawCertCode : null;
-    const body = safeCertCode
-      ? `Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign (Mã chứng thư: ${safeCertCode}).`
-      : 'Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign.';
+    const body = matchedMilestone
+      ? safeCertCode
+        ? `Biên bản nghiệm thu cột mốc "${matchedMilestone.name}" đã được ký hoàn tất qua Ludy eSign (Mã chứng thư: ${safeCertCode}).`
+        : `Biên bản nghiệm thu cột mốc "${matchedMilestone.name}" đã được ký hoàn tất qua Ludy eSign.`
+      : safeCertCode
+        ? `Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign (Mã chứng thư: ${safeCertCode}).`
+        : 'Biên bản nghiệm thu đã được ký hoàn tất qua Ludy eSign.';
 
     const posted = await postSystemCommsMessage(ctx, {
       projectId: projectRow.id,
@@ -4767,7 +5209,7 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       deterministicMessageId,
     });
 
-    if (posted.deduplicated) {
+    if (posted.deduplicated && !milestoneUpdated && !proposalNewlyQueued) {
       return {
         recorded: false,
         deduplicated: true,
@@ -4775,29 +5217,52 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
         channelId: posted.channelId,
         threadId: posted.threadId,
         messageId: posted.messageId,
+        ...(milestoneId !== null ? { milestoneId } : {}),
+        ...(proposalId !== null ? { proposalId } : {}),
       };
     }
 
     let notified = 0;
     if (projectRow.owner_user_id) {
-      notified = await notifyMembers(ctx, {
-        kind: 'projects.automation_alert',
-        users: [projectRow.owner_user_id],
-        key: `projects:esign_completed:${projectRow.id}:${input.envelopeId}`,
-        subject: { type: 'projects.project', id: projectRow.id },
-        detail: {
-          projectId: projectRow.id,
-          envelopeId: input.envelopeId,
-          triggerEvent: 'esign.acceptance_completed',
-        },
-        eventId: input.eventId,
-      });
+      if (!posted.deduplicated) {
+        notified += await notifyMembers(ctx, {
+          kind: 'projects.automation_alert',
+          users: [projectRow.owner_user_id],
+          key: `projects:esign_completed:${projectRow.id}:${input.envelopeId}`,
+          subject: { type: 'projects.project', id: projectRow.id },
+          detail: {
+            projectId: projectRow.id,
+            envelopeId: input.envelopeId,
+            ...(milestoneId ? { milestoneId } : {}),
+            ...(proposalId ? { proposalId } : {}),
+            triggerEvent: 'esign.acceptance_completed',
+          },
+          eventId: input.eventId,
+        });
+      } else if (proposalNewlyQueued && proposalId) {
+        notified += await notifyMembers(ctx, {
+          kind: 'projects.automation_alert',
+          users: [projectRow.owner_user_id],
+          key: `projects:milestone_invoice_proposal:${projectRow.id}:${proposalId}`,
+          subject: { type: 'projects.project', id: projectRow.id },
+          detail: {
+            projectId: projectRow.id,
+            envelopeId: input.envelopeId,
+            ...(milestoneId ? { milestoneId } : {}),
+            proposalId,
+            triggerEvent: 'esign.acceptance_completed',
+          },
+          eventId: input.eventId,
+        });
+      }
     }
 
     ctx.audit({
       projectId: projectRow.id,
       envelopeId: input.envelopeId,
       eventId: input.eventId,
+      ...(milestoneId ? { milestoneId } : {}),
+      ...(proposalId ? { proposalId } : {}),
       recorded: true,
       notified,
       threadId: posted.threadId,
@@ -4811,6 +5276,8 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       channelId: posted.channelId,
       threadId: posted.threadId,
       messageId: posted.messageId,
+      ...(milestoneId !== null ? { milestoneId } : {}),
+      ...(proposalId !== null ? { proposalId } : {}),
     };
   },
 });
