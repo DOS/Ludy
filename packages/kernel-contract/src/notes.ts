@@ -2935,3 +2935,115 @@ export const zMyWorkWeekCapacityResult: z.ZodType<MyWorkWeekCapacityResult, MyWo
   days: z.array(zMyWorkDayCapacity),
   totals: zMyWorkWeekCapacityTotals,
 });
+
+// Wave 29A Slice 3 (#9784, Refs #9780): Metered @Vy Weekly Focus Planner with 100% deterministic AI-off fallback.
+// Explicit ZodType annotations keep kernel-contract .d.ts declaration RSS lean.
+const WEEKLY_FOCUS_PLAN_AI_STATES = ['vy', 'off', 'budget', 'unavailable'] as const;
+export type WeeklyFocusPlanAiState = (typeof WEEKLY_FOCUS_PLAN_AI_STATES)[number];
+
+const WEEKLY_FOCUS_PLAN_BLOCK_KINDS = ['todo', 'task'] as const;
+export type WeeklyFocusPlanBlockKind = (typeof WEEKLY_FOCUS_PLAN_BLOCK_KINDS)[number];
+
+export interface WeeklyFocusPlanInput {
+  startDay?: string | undefined;
+  days?: number | undefined;
+  timeZone?: string | undefined;
+  language?: NoteAiLanguage | undefined;
+  skipVietnamHolidays?: boolean | undefined;
+}
+
+export interface WeeklyFocusPlanParsed {
+  startDay?: string | undefined;
+  days: number;
+  timeZone?: string | undefined;
+  language: NoteAiLanguage;
+  skipVietnamHolidays: boolean;
+}
+
+export const zWeeklyFocusPlanInput: z.ZodType<WeeklyFocusPlanParsed, WeeklyFocusPlanInput> = z.strictObject({
+  startDay: zDay.optional(),
+  days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+  timeZone: zTimeZone.optional(),
+  language: zNoteAiLanguage.default('vi'),
+  skipVietnamHolidays: z.boolean().default(true),
+});
+
+export interface WeeklyFocusPlanBlock {
+  kind: WeeklyFocusPlanBlockKind;
+  id: string;
+  title: string;
+  day: string;
+  startTime: string;
+  durationMinutes: number;
+  reason: string;
+  priority: TodoPriority | null;
+  dueOn: string | null;
+  overdue: boolean;
+  revision: number | null;
+  projectId: string | null;
+  projectName: string | null;
+}
+
+const zWeeklyFocusPlanBlock: z.ZodType<WeeklyFocusPlanBlock, WeeklyFocusPlanBlock> = z.strictObject({
+  kind: z.enum(WEEKLY_FOCUS_PLAN_BLOCK_KINDS),
+  id: zId,
+  title: z.string(),
+  day: zDay,
+  startTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  reason: z.string(),
+  priority: zTodoPriority.nullable(),
+  dueOn: zDay.nullable(),
+  overdue: z.boolean(),
+  revision: z.number().int().positive().nullable(),
+  projectId: zId.nullable(),
+  projectName: z.string().nullable(),
+});
+
+export interface WeeklyFocusPlanReschedule {
+  todoId: string;
+  title: string;
+  currentDueOn: string | null;
+  dueOn: string;
+  reason: string;
+  revision: number;
+}
+
+const zWeeklyFocusPlanReschedule: z.ZodType<WeeklyFocusPlanReschedule, WeeklyFocusPlanReschedule> = z.strictObject({
+  todoId: zId,
+  title: z.string(),
+  currentDueOn: zDay.nullable(),
+  dueOn: zDay,
+  reason: z.string(),
+  revision: z.number().int().positive(),
+});
+
+export interface WeeklyFocusPlanResult {
+  ai: WeeklyFocusPlanAiState;
+  tainted: boolean;
+  runId: string | null;
+  today: string;
+  startDay: string;
+  toDay: string;
+  timeZone: string;
+  days: MyWorkDayCapacity[];
+  summary: string;
+  blocks: WeeklyFocusPlanBlock[];
+  reschedules: WeeklyFocusPlanReschedule[];
+  dropped: number;
+}
+
+export const zWeeklyFocusPlanResult: z.ZodType<WeeklyFocusPlanResult, WeeklyFocusPlanResult> = z.strictObject({
+  ai: z.enum(WEEKLY_FOCUS_PLAN_AI_STATES),
+  tainted: z.boolean(),
+  runId: zId.nullable(),
+  today: zDay,
+  startDay: zDay,
+  toDay: zDay,
+  timeZone: zTimeZone,
+  days: z.array(zMyWorkDayCapacity),
+  summary: z.string(),
+  blocks: z.array(zWeeklyFocusPlanBlock),
+  reschedules: z.array(zWeeklyFocusPlanReschedule),
+  dropped: z.number().int().min(0),
+});

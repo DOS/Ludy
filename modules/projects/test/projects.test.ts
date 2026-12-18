@@ -323,6 +323,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.rollover_cycle',
       'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
@@ -540,6 +541,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
+        command.name === 'projects.retainer.rollover_cycle' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
