@@ -197,6 +197,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     mutationFn: ({ question, meetingId: targetMeetingId }: { question: string; meetingId: string }): Promise<AskAnswer> =>
       orpc.meetings.ask.ask.call({ question, meetingId: targetMeetingId }),
   });
+  const { reset: resetAsk } = ask;
 
   // Reset immediately during render when switching meetings so no frame leaks answers or seek timestamps across meetings.
   if (meetingId !== prevMeetingId) {
@@ -225,8 +226,8 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     setAnswerState(null);
     setAskError(null);
     setPendingState(null);
-    ask.reset();
-  }, [meetingId, ask]);
+    resetAsk();
+  }, [meetingId, resetAsk]);
 
   const lines = useQuery({
     ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '------', meetingId } }),
@@ -319,6 +320,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
       e.preventDefault();
+      e.stopPropagation();
       clear();
     }
   };

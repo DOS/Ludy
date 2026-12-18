@@ -31,11 +31,19 @@ export interface AskStarterSpec {
   readonly questionKey: `starters.${AskStarterId}.question`;
 }
 
-const STARTER_SPECS: readonly AskStarterSpec[] = ASK_STARTER_IDS.map((id) => ({
-  id,
-  labelKey: `starters.${id}.label` as const,
-  questionKey: `starters.${id}.question` as const,
-}));
+const STARTER_SPEC_MAP: Record<AskStarterId, AskStarterSpec> = {
+  commitments: { id: 'commitments', labelKey: 'starters.commitments.label', questionKey: 'starters.commitments.question' },
+  pricing: { id: 'pricing', labelKey: 'starters.pricing.label', questionKey: 'starters.pricing.question' },
+  blockers: { id: 'blockers', labelKey: 'starters.blockers.label', questionKey: 'starters.blockers.question' },
+  decisions: { id: 'decisions', labelKey: 'starters.decisions.label', questionKey: 'starters.decisions.question' },
+};
+
+const STARTERS_BY_SCOPE: Record<AskWorkbenchScope, readonly AskStarterSpec[]> = {
+  all: [STARTER_SPEC_MAP.commitments, STARTER_SPEC_MAP.pricing, STARTER_SPEC_MAP.blockers, STARTER_SPEC_MAP.decisions],
+  meeting: [STARTER_SPEC_MAP.commitments, STARTER_SPEC_MAP.pricing, STARTER_SPEC_MAP.blockers, STARTER_SPEC_MAP.decisions],
+  customer: [STARTER_SPEC_MAP.pricing, STARTER_SPEC_MAP.commitments, STARTER_SPEC_MAP.blockers, STARTER_SPEC_MAP.decisions],
+  decisions: [STARTER_SPEC_MAP.decisions, STARTER_SPEC_MAP.pricing, STARTER_SPEC_MAP.commitments, STARTER_SPEC_MAP.blockers],
+};
 
 const RAW_UUID_PATTERN = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
 
@@ -194,6 +202,7 @@ export interface AskCopyTextareaLike {
 }
 
 export interface AskCopyDocumentLike {
+  activeElement?: { focus?: (() => void) | undefined } | null | undefined;
   createElement(tag: 'textarea'): AskCopyTextareaLike;
   body?: {
     appendChild(node: unknown): unknown;
@@ -229,6 +238,7 @@ export async function copyText(text: string, env?: AskCopyEnvironment): Promise<
       : undefined;
   if (!doc?.body || typeof doc.execCommand !== 'function') return false;
   try {
+    const previousFocus = doc.activeElement;
     const area = doc.createElement('textarea');
     area.value = text;
     area.setAttribute('readonly', '');
@@ -242,6 +252,7 @@ export async function copyText(text: string, env?: AskCopyEnvironment): Promise<
       return doc.execCommand('copy') === true;
     } finally {
       doc.body.removeChild(area);
+      previousFocus?.focus?.();
     }
   } catch {
     return false;
@@ -249,8 +260,8 @@ export async function copyText(text: string, env?: AskCopyEnvironment): Promise<
 }
 
 /** Returns the deterministic quick-question starter chip specs for an Ask Workbench scope. */
-export function getAskStarters(_scope: AskWorkbenchScope): readonly AskStarterSpec[] {
-  return STARTER_SPECS;
+export function getAskStarters(scope: AskWorkbenchScope): readonly AskStarterSpec[] {
+  return STARTERS_BY_SCOPE[scope];
 }
 
 export interface AskKeyboardEventLike extends ImeKeyboardEventLike {
@@ -270,7 +281,7 @@ export function shouldSubmitAskShortcut(event: AskKeyboardEventLike): boolean {
 /** True when bare Escape is pressed outside IME composition while the box has text, errors, or results to clear. */
 export function shouldClearAskOnEscape(event: AskKeyboardEventLike, hasContentOrResult: boolean): boolean {
   if (!hasContentOrResult || isImeComposing(event)) return false;
-  return event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey;
+  return event.key === 'Escape' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 }
 
 export interface AskCharCountState {

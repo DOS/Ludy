@@ -34,6 +34,7 @@ import {
   sanitizeAskCopyText,
   shouldClearAskOnEscape,
   shouldSubmitAskShortcut,
+  type AskStarterId,
 } from '../src/lib/meeting-ask-workbench.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -377,9 +378,11 @@ describe('meeting-ask-workbench pure helpers (issue 9875)', () => {
     const focus = vi.fn();
     const select = vi.fn();
     const setAttribute = vi.fn();
+    const prevFocus = vi.fn();
     const createdArea = { value: '', setAttribute, style: { position: '', left: '', top: '' }, focus, select };
     const execCommand = vi.fn(() => true);
     const fallbackDoc = {
+      activeElement: { focus: prevFocus },
       createElement: vi.fn(() => createdArea),
       body: {
         appendChild: (node: unknown) => appended.push(node),
@@ -399,6 +402,7 @@ describe('meeting-ask-workbench pure helpers (issue 9875)', () => {
     expect(execCommand).toHaveBeenCalledWith('copy');
     expect(appended).toHaveLength(1);
     expect(removed).toHaveLength(1);
+    expect(prevFocus).toHaveBeenCalledTimes(1);
 
     expect(
       await copyText('No way', {
@@ -421,6 +425,7 @@ describe('meeting-ask-workbench pure helpers (issue 9875)', () => {
     expect(shouldClearAskOnEscape({ key: 'Escape' }, true)).toBe(true);
     expect(shouldClearAskOnEscape({ key: 'Escape' }, false)).toBe(false);
     expect(shouldClearAskOnEscape({ key: 'Escape', ctrlKey: true }, true)).toBe(false);
+    expect(shouldClearAskOnEscape({ key: 'Escape', shiftKey: true }, true)).toBe(false);
     expect(shouldClearAskOnEscape({ key: 'Escape', isComposing: true }, true)).toBe(false);
     expect(shouldClearAskOnEscape({ key: 'Escape', keyCode: 229 }, true)).toBe(false);
 
@@ -430,8 +435,10 @@ describe('meeting-ask-workbench pure helpers (issue 9875)', () => {
     expect(getAskCharCountState('a'.repeat(300), ASK_QUESTION_MAX)).toMatchObject({ visible: true, nearLimit: true, atLimit: true, remaining: 0 });
 
     for (const scope of ASK_WORKBENCH_SCOPES) {
-      expect(getAskStarters(scope).map((s) => s.id)).toEqual([...ASK_STARTER_IDS]);
+      expect(getAskStarters(scope).map((s) => s.id).sort()).toEqual([...ASK_STARTER_IDS].sort());
     }
+    expect(getAskStarters('customer')[0]?.id).toBe('pricing');
+    expect(getAskStarters('decisions')[0]?.id).toBe('decisions');
   });
 });
 
@@ -930,13 +937,14 @@ describe('Ask Workbench i18n parity & copy guardrails (issue 9875)', () => {
         expect(value, `${name}.${key} (vi)`).not.toMatch(forbidden);
       }
 
-      const enStarters = enObj.starters as Record<string, { label: string; question: string }>;
-      const viStarters = viObj.starters as Record<string, { label: string; question: string }>;
+      const enStarters = enObj.starters as Record<AskStarterId, { label: string; question: string }>;
+      const viStarters = viObj.starters as Record<AskStarterId, { label: string; question: string }>;
       for (const id of ASK_STARTER_IDS) {
         for (const [locale, starter] of [
           ['en', enStarters[id]],
           ['vi', viStarters[id]],
         ] as const) {
+          expect(starter.label.trim(), `${name}.${id} (${locale}) label`).not.toBe('');
           const q = starter.question.trim();
           expect(q.length, `${name}.${id} (${locale}) min`).toBeGreaterThanOrEqual(ASK_QUESTION_MIN);
           expect(q.length, `${name}.${id} (${locale}) max`).toBeLessThanOrEqual(ASK_QUESTION_MAX);

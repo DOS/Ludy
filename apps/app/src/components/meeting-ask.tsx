@@ -305,6 +305,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
       e.preventDefault();
+      e.stopPropagation();
       clear();
     }
   };

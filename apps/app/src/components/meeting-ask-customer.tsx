@@ -82,6 +82,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     mutationFn: ({ question, target: reqTarget, window }: { question: string; target: AskTarget; window: AskWindow }): Promise<AskAnswer> =>
       orpc.meetings.ask.ask.call({ question, target: reqTarget, ...(window === 'all' ? {} : { window }) }),
   });
+  const { reset: resetAsk } = ask;
 
   // Reset immediately during render when switching customer/deal/thread so no frame leaks answers or draft text across entities.
   if (targetKey !== prevTargetKey) {
@@ -111,8 +112,8 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     setAnswerState(null);
     setAskError(null);
     setPendingState(null);
-    ask.reset();
-  }, [targetKey, ask]);
+    resetAsk();
+  }, [targetKey, resetAsk]);
 
   const windowInput = askWindow === 'all' ? {} : { window: askWindow };
   const lines = useQuery({
@@ -206,6 +207,7 @@ export function MeetingAskCustomer({ kind, targetId }: AskTarget) {
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
       e.preventDefault();
+      e.stopPropagation();
       clear();
     }
   };

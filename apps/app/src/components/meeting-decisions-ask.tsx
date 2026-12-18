@@ -205,6 +205,7 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
     mutationFn: ({ question, scope: reqScope }: { question: string; scope: ReturnType<typeof decisionScope> }): Promise<DecisionAskAnswer> =>
       orpc.meetings.decisions.ask.call({ question, ...reqScope }),
   });
+  const { reset: resetAsk } = ask;
 
   // The answer is about the scope it was asked under (#7572): when a scope filter changes, it goes, with the question it answered, so it never stands beside another register.
   // The question goes while rendering, so no frame shows the old answer beside the new filters; the mutation is reset right after the render commits.
@@ -232,8 +233,8 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
     setAnswerState(null);
     setAskError(null);
     setPendingState(null);
-    ask.reset();
-  }, [scopeKey, ask]);
+    resetAsk();
+  }, [scopeKey, resetAsk]);
 
   const blocked = askBlocked(status.data, ai.status);
   if (!status.data || blocked === 'off' || blocked === 'noModel') return null;
@@ -314,6 +315,7 @@ export function MeetingDecisionsAsk({ slug, filters }: { slug: string; filters: 
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
       e.preventDefault();
+      e.stopPropagation();
       clear();
     }
   };
