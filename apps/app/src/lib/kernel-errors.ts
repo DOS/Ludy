@@ -1637,6 +1637,11 @@ export const KERNEL_ERROR_CODES = [
   'DOCUMENT_REQUEST_LINK_INVALID',
   'DOCUMENT_REQUEST_UPLOAD_LIMIT',
   'DOCUMENT_REQUEST_ITEM_INVALID',
+  'BALANCE_CONFIRMATION_LINK_INVALID',
+  'BALANCE_CONFIRMATION_NOT_ACTIVE',
+  'BALANCE_CONFIRMATION_NOT_DISPUTED',
+  'BALANCE_CONFIRMATION_ALREADY_RESPONDED',
+  'BALANCE_CONFIRMATION_DISPUTE_NOTE_REQUIRED',
   // The expense variance card compares only a month that has ended (#4392).
   'MONTH_NOT_ENDED',
   // Marking an entry as reviewed on the unusual entries card needs the entry to be a hit of that month (#5182).

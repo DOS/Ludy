@@ -180,8 +180,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #9888 (Wave 5B-1, Step 0): online balance confirmation request table. Lands before its table.
-  'ludy_finance.balance_confirmation_request',
+  // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.

@@ -7689,6 +7689,32 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.document_request.by_bank_lines', input, { actor, orgId })),
       ),
     },
+    financeBalanceConfirmations: {
+      create: os.financeBalanceConfirmations.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.create', input, { actor, orgId })),
+      ),
+      linkRotate: os.financeBalanceConfirmations.linkRotate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.link_rotate', input, { actor, orgId })),
+      ),
+      linkRevoke: os.financeBalanceConfirmations.linkRevoke.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.link_revoke', input, { actor, orgId })),
+      ),
+      cancel: os.financeBalanceConfirmations.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.cancel', input, { actor, orgId })),
+      ),
+      markSent: os.financeBalanceConfirmations.markSent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.mark_sent', input, { actor, orgId })),
+      ),
+      triageDispute: os.financeBalanceConfirmations.triageDispute.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.triage_dispute', input, { actor, orgId })),
+      ),
+      list: os.financeBalanceConfirmations.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.balance_confirmation.list', input, { actor, orgId })),
+      ),
+      get: os.financeBalanceConfirmations.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.balance_confirmation.get', input, { actor, orgId })),
+      ),
+    },
     journalVoucher: {
       prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.journal_voucher.prepare', input, { actor, orgId })),

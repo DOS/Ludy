@@ -403,6 +403,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_whatsapp_outbound_templates.sql',
       // #9861 (HR Stage 38A S38A-1): org_purge restates the full table list adding ludy_hr.shift_staffing_target and ludy_hr.work_location, preserving the meetings translation policy intact.
       'ludy_hr_stage38a_multibranch_shifts.sql',
+      // #9888 (Wave 5B-1): org_purge restates the full table list with ludy_finance.balance_confirmation_request added before ludy_kernel.party.
+      'ludy_finance_balance_confirmation_request.sql',
     ]);
   });
 });

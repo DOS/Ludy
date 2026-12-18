@@ -105,6 +105,7 @@ export interface LudyEmailSchema {
 export interface LudyFinanceSchema {
   'ludy_finance.account': FinanceAccountTable;
   'ludy_finance.ad_invoice_posting': FinanceAdInvoicePostingTable;
+  'ludy_finance.balance_confirmation_request': FinanceBalanceConfirmationRequestTable;
   'ludy_finance.bank_account_number': FinanceBankAccountNumberTable;
   'ludy_finance.bank_account_rule': FinanceBankAccountRuleTable;
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
@@ -2155,6 +2156,45 @@ export interface FinanceAdInvoicePostingTable {
   journal_voucher_id: ColumnType<string, string, NotGranted>;
   proposal_id: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.balance_confirmation_request */
+export interface FinanceBalanceConfirmationRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  party_id: string;
+  direction: string;
+  from_date: string;
+  as_of_date: string;
+  currency: Generated<string>;
+  entity_name: string;
+  entity_tax_code: string | null;
+  party_name: string;
+  party_tax_code: string | null;
+  opening_balance: Generated<string>;
+  period_debit: Generated<string>;
+  period_credit: Generated<string>;
+  closing_balance: Generated<string>;
+  unlinked_balance: Generated<string>;
+  open_invoices: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  link_token_hash: string | null;
+  link_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  link_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  link_issued_by: string | null;
+  viewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  responded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  responder_name: string | null;
+  dispute_note: string | null;
+  dispute_claimed_amount: string | null;
+  triage_status: Generated<string>;
+  triage_result: ColumnType<unknown, string | null | undefined, string | null>;
+  triaged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.bank_account_number */

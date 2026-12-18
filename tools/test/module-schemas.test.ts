@@ -263,6 +263,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['finance'],
     why: 'orgless public Finance document-request upload link routes (#9725, Wave 4B Step 2-1): calls ludy_finance.document_request_public_view, document_request_public_preflight, and document_request_public_record_upload behind publicPageAllowed, registered only when finance is installed (http.ts)',
   },
+  'apps/kernel/src/balance-confirm-link.ts': {
+    modules: ['finance'],
+    why: 'orgless public Finance online balance-confirmation link routes (#9888, Wave 5B-1): calls ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond behind publicPageAllowed, registered only when finance is installed (http.ts)',
+  },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
     modules: ['crm', 'email', 'finance', 'meetings', 'notes', 'projects', 'social'],
