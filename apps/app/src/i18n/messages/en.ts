@@ -27918,6 +27918,7 @@ export const en = {
       horizon1w: '1 week',
       horizon2w: '2 weeks',
       horizon4w: '4 weeks',
+      horizon6w: '6 weeks',
       prevPeriod: 'Previous week',
       today: 'Today',
       nextPeriod: 'Next week',
@@ -41888,6 +41889,7 @@ export const en = {
         export_csv: 'Export weekly team workload summary to CSV',
         rebalance: 'Reassign seat, reschedule due date, or update estimate on a project task',
         rebalance_assist_source: 'Read bounded workload metrics and seat allowlist for Vy rebalance assist',
+        rebalance_batch: 'Atomically rebalance up to 10 project tasks in a single transaction',
         summary: 'Read weekly team workload and member capacity summary',
       },
       github: {

@@ -156,6 +156,8 @@ import {
   zProjectWorkloadExportCsvResult,
   zProjectWorkloadRebalanceAssistInput,
   zProjectWorkloadRebalanceAssistResult,
+  zProjectWorkloadRebalanceBatchInput,
+  zProjectWorkloadRebalanceBatchResult,
   zProjectWorkloadRebalanceFields,
   zProjectWorkloadRebalanceResult,
   zProjectWorkloadSummary,
@@ -987,6 +989,9 @@ export const projectsContract = {
   rebalanceTask: oc
     .input(zProjectWorkloadRebalanceFields.extend({ idempotencyKey: zId }).refine(validWorkloadRebalanceInput, PROJECT_WORKLOAD_REBALANCE_ISSUE))
     .output(zProjectWorkloadRebalanceResult),
+  rebalanceBatch: oc
+    .input(zProjectWorkloadRebalanceBatchInput.extend({ idempotencyKey: zId }))
+    .output(zProjectWorkloadRebalanceBatchResult),
   workloadRebalanceAssist: oc.input(zProjectWorkloadRebalanceAssistInput).output(zProjectWorkloadRebalanceAssistResult),
   exportWorkloadCsv: oc.input(zProjectWorkloadExportCsvInput).output(zProjectWorkloadExportCsvResult),
   task: {

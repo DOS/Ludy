@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
   PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
+  PROJECT_WORKLOAD_REBALANCE_BATCH_MAX,
   zProjectCapacityUpsertInput,
   zProjectTaskSetEstimateInput,
   zProjectWorkloadExportCsvInput,
   zProjectWorkloadRebalanceAssistInput,
+  zProjectWorkloadRebalanceBatchInput,
   zProjectWorkloadRebalanceInput,
   zProjectWorkloadSummaryInput,
   type ProjectWorkloadSummary,
@@ -55,6 +57,12 @@ describe('projects workload pure helpers & contracts (#5461)', () => {
     expect(four).toHaveLength(4);
     expect(four[3]?.weekStart).toBe('2026-12-21');
     expect(four[3]?.weekEnd).toBe('2026-12-27');
+
+    const six = buildWorkloadWeekBuckets('2026-12-02', '6w');
+    expect(six).toHaveLength(6);
+    expect(six[0]?.weekStart).toBe('2026-11-30');
+    expect(six[5]?.weekStart).toBe('2027-01-04');
+    expect(six[5]?.weekEnd).toBe('2027-01-10');
   });
 
   it('evaluates deterministic overload flags with defaults and disabled task cap', () => {
@@ -168,6 +176,40 @@ describe('projects workload pure helpers & contracts (#5461)', () => {
       projectId: pid,
       timeZone: 'Asia/Ho_Chi_Minh',
     });
+    expect(zProjectWorkloadSummaryInput.parse({ horizon: '6w' })).toEqual({
+      horizon: '6w',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+
+    // Batch rebalance contract bounds (1..10 distinct tasks, each with >= 1 field).
+    expect(PROJECT_WORKLOAD_REBALANCE_BATCH_MAX).toBe(10);
+    expect(() => zProjectWorkloadRebalanceBatchInput.parse({ moves: [] })).toThrow();
+    expect(() =>
+      zProjectWorkloadRebalanceBatchInput.parse({
+        moves: [
+          { projectId: pid, taskId: tid, estimatedMinutes: 60 },
+          { projectId: pid, taskId: tid, estimatedMinutes: 120 },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      zProjectWorkloadRebalanceBatchInput.parse({
+        moves: [{ projectId: pid, taskId: tid }],
+      }),
+    ).toThrow();
+    const elevenMoves = Array.from({ length: 11 }, (_, idx) => ({
+      projectId: pid,
+      taskId: `30000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      estimatedMinutes: 60,
+    }));
+    expect(() => zProjectWorkloadRebalanceBatchInput.parse({ moves: elevenMoves })).toThrow();
+    expect(
+      zProjectWorkloadRebalanceBatchInput.parse({
+        moves: [{ projectId: pid, taskId: tid, estimatedMinutes: 120, expectedRevision: 2 }],
+      }),
+    ).toEqual({
+      moves: [{ projectId: pid, taskId: tid, estimatedMinutes: 120, expectedRevision: 2 }],
+    });
   });
 
   it('builds UTF-8 BOM + RFC 4180 CSV neutralizing formula-injection prefixes (#5462)', () => {
@@ -215,13 +257,17 @@ describe('projects workload pure helpers & contracts (#5461)', () => {
               loggedMinutes: 60,
               storyPoints: 5,
               effectiveWeeklyMinutes: 2400,
+              utilizationPct: 6,
+              heatBand: 'healthy',
               holidayDays: 0,
               leaveDays: 0,
               leaveDates: [],
               holidayDates: [],
               hasLeaveConflict: false,
+              hasHolidayConflict: false,
               overloaded: false,
               overloadReasons: [],
+              projectBreakdown: [{ projectId: pid, projectName: 'Pilot', openTasks: 2, estimatedMinutes: 150 }],
               tasks: [
                 {
                   id: '40000000-0000-4000-8000-000000000001',
@@ -322,6 +368,8 @@ describe('projects workload pure helpers & contracts (#5461)', () => {
         estimatedMinutesInWindow: 150,
         loggedMinutesInWindow: 60,
         hiddenByEntityCount: 0,
+        leaveConflictTasks: 0,
+        holidayConflictTasks: 0,
       },
       truncated: false,
     };
