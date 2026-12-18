@@ -7,7 +7,21 @@ import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddr
 import { MEETINGS_CORE_PERMISSIONS, originsToRemove, permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
 import { cleanExtractedRoomTitle, detectActiveMeetingTab, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
-import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, formatAgendaCountdown, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
+import {
+  AGENDA_SCOPE,
+  agendaLine,
+  agendaPrepUrl,
+  formatAgendaCountdown,
+  formatAgendaPrepCounts,
+  formatAgendaPrepForCopy,
+  formatPrepShortDate,
+  formatRecordingOptionsSummary,
+  isPrepActionOverdue,
+  vietnamTodayIso,
+  type AgendaNext,
+  type AgendaPrep,
+  type AgendaPrepItem,
+} from './agenda.ts';
 import {
   connectUrl,
   deviceName,
@@ -162,6 +176,10 @@ let copyNote = '';
 let agendaNote = '';
 let agendaRead: { token: string; promise: Promise<AgendaNext | null> } | null = null;
 let agendaPrepRead: { token: string; promise: Promise<AgendaPrep | null> } | null = null;
+let agendaRefreshing = false;
+let agendaRefreshSeq = 0;
+let prepCopyOpSeq = 0;
+let activeAgendaScopeKey = '';
 const collapsedPrepIds = new Set<string>();
 let linkTargetsRead: { key: string; promise: Promise<MeetingLinkTargets | null> } | null = null;
 let serverModules: { apiAddress: string; promise: Promise<readonly string[] | null> } | null = null;
@@ -175,6 +193,8 @@ const verifiedLegacyInFlight = new Set<string>();
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
 let recentRefreshSeq = 0;
+let recentCopyOpSeq = 0;
+let activeRecentAccountKey: string | null = null;
 let recentFilter: RecentMeetingFilterId = 'all';
 let liveNotesMeetingId: string | null = null;
 let liveNotesEntries: LiveNoteSessionEntry[] = [];
@@ -197,10 +217,22 @@ function resetLiveNoteState(): void {
   liveNotesCopyOpSeq += 1;
 }
 
+function resetAgendaState(): void {
+  agendaRead = null;
+  agendaPrepRead = null;
+  collapsedPrepIds.clear();
+  activeAgendaScopeKey = '';
+  prepCopyOpSeq += 1;
+  agendaRefreshing = false;
+  agendaRefreshSeq += 1;
+}
+
 function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
   recentRefreshingAccounts.clear();
   recentRefreshSeq += 1;
+  recentCopyOpSeq += 1;
+  activeRecentAccountKey = null;
   recentFilter = 'all';
 }
 
@@ -820,6 +852,7 @@ async function render(): Promise<void> {
       resetStartInFlight();
       confirmDiscardId = null;
       discardBusyId = null;
+      resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetLiveNoteState();
@@ -949,6 +982,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
         ...(done.tokenId ? { tokenId: done.tokenId } : {}),
       });
       captureDrafts.syncState(next);
+      resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
@@ -997,6 +1031,7 @@ async function signedInView(
         if (next.activeOrg !== current.activeOrg) {
           notice = '';
           resetStartInFlight();
+          resetAgendaState();
           resetRecentRefreshState();
           resetLinkTargetsState(true);
           resetDiscardState();
@@ -1030,6 +1065,7 @@ async function signedInView(
             void (async () => {
               const current = await loadState(area);
               resetStartInFlight();
+              resetAgendaState();
               resetRecentRefreshState();
               resetLinkTargetsState(true);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
@@ -1100,6 +1136,7 @@ async function signedInView(
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
       resetStartInFlight();
+      resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       captureDrafts.clearScope(state.apiAddress, account.orgId);
@@ -1113,6 +1150,7 @@ async function signedInView(
       await clearSessionLiveNotes(chrome.storage.session);
       const next = withoutAccount(await loadState(area), account.orgId);
       captureDrafts.syncState(next);
+      resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
@@ -1698,7 +1736,7 @@ async function meetingsView(
     );
   }
 
-  const agenda = await agendaView(state, me, token, detectedTab !== null);
+  const agenda = await agendaView(state, me, token, onMount, detectedTab !== null);
   out.push(...agenda.beforeCard);
 
   if (!consentMethodLoaded) {
@@ -1794,6 +1832,26 @@ async function meetingsView(
     },
     T.quickTitle,
   );
+  let resolvedLinkTargets: MeetingLinkTargets | null = null;
+  const optionsSummaryEl = h('span', { class: 'options-summary', id: 'recording-options-summary' });
+  const syncOptionsSummary = () => {
+    const projectName = draft.projectId
+      ? (resolvedLinkTargets?.projects.find((p) => p.id === draft.projectId)?.name ?? null)
+      : null;
+    const partyName = draft.partyId
+      ? (resolvedLinkTargets?.parties.find((p) => p.id === draft.partyId)?.name ?? null)
+      : null;
+    const summaryText = formatRecordingOptionsSummary({
+      templateLabel: T.summaryTemplates[draft.summaryTemplate],
+      languageLabel: T.meetingLanguages[draft.language],
+      visibilityLabel: T.meetingVisibilities[draft.visibility],
+      projectName,
+      partyName,
+    });
+    optionsSummaryEl.textContent = summaryText;
+    optionsSummaryEl.setAttribute('title', summaryText);
+  };
+
   const summaryTemplateSelect = h(
     'select',
     { id: 'summary-template' },
@@ -1804,6 +1862,7 @@ async function meetingsView(
   summaryTemplateSelect.addEventListener('change', () => {
     draft.summaryTemplate = normalizeSummaryTemplate(summaryTemplateSelect.value);
     summaryTemplatePicked = true;
+    syncOptionsSummary();
   });
   const languageSelect = h(
     'select',
@@ -1814,6 +1873,7 @@ async function meetingsView(
   );
   languageSelect.addEventListener('change', () => {
     draft.language = normalizeMeetingLanguage(languageSelect.value);
+    syncOptionsSummary();
   });
   const visibilitySelect = h(
     'select',
@@ -1824,6 +1884,7 @@ async function meetingsView(
   );
   visibilitySelect.addEventListener('change', () => {
     draft.visibility = normalizeMeetingVisibility(visibilitySelect.value);
+    syncOptionsSummary();
   });
   const method = h('select', { id: 'method' },
     h('option', { value: '' }, T.consentChoose),
@@ -1875,6 +1936,7 @@ async function meetingsView(
     }
     const targets = await linkTargetsRead.promise;
     if (targets && linkTargetsRead?.key === linkKey) {
+      resolvedLinkTargets = targets;
       if (draft.projectId && !targets.projects.some((p) => p.id === draft.projectId)) {
         draft.projectId = '';
       }
@@ -1888,7 +1950,10 @@ async function meetingsView(
           h('option', { value: '' }, T.linkNone),
           ...targets.projects.map((p) => h('option', { value: p.id, selected: draft.projectId === p.id }, p.name)),
         );
-        projectSelect.addEventListener('change', () => void (draft.projectId = projectSelect.value));
+        projectSelect.addEventListener('change', () => {
+          draft.projectId = projectSelect.value;
+          syncOptionsSummary();
+        });
         linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-project' }, T.linkProject), projectSelect));
       }
       if (targets.parties.length > 0) {
@@ -1898,16 +1963,30 @@ async function meetingsView(
           h('option', { value: '' }, T.linkNone),
           ...targets.parties.map((p) => h('option', { value: p.id, selected: draft.partyId === p.id }, p.name)),
         );
-        partySelect.addEventListener('change', () => void (draft.partyId = partySelect.value));
+        partySelect.addEventListener('change', () => {
+          draft.partyId = partySelect.value;
+          syncOptionsSummary();
+        });
         linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-party' }, T.linkParty), partySelect));
       }
     }
   }
 
+  syncOptionsSummary();
+
   const optionsDetails = h(
     'details',
-    { class: 'template-disclosure', id: 'recording-options', ...(optionsExpanded ? { open: true } : {}) },
-    h('summary', { class: 'disclosure-summary' }, T.recordingOptions),
+    { class: 'template-disclosure options-disclosure', id: 'recording-options', ...(optionsExpanded ? { open: true } : {}) },
+    h(
+      'summary',
+      { class: 'disclosure-summary options-disclosure-summary' },
+      h(
+        'span',
+        { class: 'options-summary-stack' },
+        h('span', { class: 'options-summary-title' }, T.recordingOptions),
+        optionsSummaryEl,
+      ),
+    ),
     h(
       'div',
       { class: 'disclosure-content stack-xs' },
@@ -2064,10 +2143,34 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   }
 
   onMount.push(() => {
+    activeRecentAccountKey = accountKey;
     void refreshRecentMeetings(state, me, token, items, false);
     setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
   });
   const refreshing = recentRefreshingAccounts.has(accountKey);
+
+  const copyStatusEl = h('p', {
+    class: 'note recent-copy-status',
+    id: 'recent-copy-status',
+    role: 'status',
+    'aria-live': 'polite',
+    hidden: true,
+  });
+
+  const copyRecentLink = async (url: string): Promise<void> => {
+    const opSeq = ++recentCopyOpSeq;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    if (opSeq !== recentCopyOpSeq || activeRecentAccountKey !== accountKey || !copyStatusEl.isConnected) return;
+    copyStatusEl.textContent = copied ? T.recentLinkCopied : T.recentLinkCopyFailed;
+    copyStatusEl.className = copied ? 'note recent-copy-status' : 'note recent-copy-status is-error';
+    copyStatusEl.hidden = false;
+  };
 
   const buildRecentItem = (item: RecentMeetingEntry): HTMLElement => {
     const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
@@ -2090,14 +2193,28 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
       ),
       openUrl
         ? h(
-            'button',
-            {
-              type: 'button',
-              class: 'btn-secondary btn-sm recent-open',
-              'aria-label': `${T.recentOpen}: ${item.title}`,
-              onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
-            },
-            T.recentOpen,
+            'div',
+            { class: 'recent-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-outline btn-xs recent-copy-link',
+                'aria-label': `${T.recentCopyLink}: ${item.title}`,
+                onclick: () => void copyRecentLink(openUrl),
+              },
+              T.recentCopyLink,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-secondary btn-sm recent-open',
+                'aria-label': `${T.recentOpen}: ${item.title}`,
+                onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+              },
+              T.recentOpen,
+            ),
           )
         : null,
     );
@@ -2126,6 +2243,9 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   const filterButtons = new Map<RecentMeetingFilterId, HTMLButtonElement>();
   const applyFilter = (nextFilter: RecentMeetingFilterId) => {
     recentFilter = nextFilter;
+    recentCopyOpSeq += 1;
+    copyStatusEl.textContent = '';
+    copyStatusEl.hidden = true;
     const visible = filterRecentMeetings(items, recentFilter);
     listEl.replaceChildren(...visible.map(buildRecentItem));
     listEl.hidden = visible.length === 0;
@@ -2180,7 +2300,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   const recentBody = h(
     'div',
     { class: 'disclosure-grid', id: 'recent-meetings-body' },
-    h('div', { class: 'disclosure-inner' }, filtersBar, listEl, emptyEl),
+    h('div', { class: 'disclosure-inner' }, filtersBar, copyStatusEl, listEl, emptyEl),
   );
   const recentCtrl = createPopupDisclosureController({
     toggle: recentToggle,
@@ -2229,29 +2349,76 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   ];
 }
 
-function formatPrepShortDate(raw: string): string {
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (ymd) return `${ymd[3]}/${ymd[2]}`;
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return raw.trim().slice(0, 16);
-  return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
-}
-
-function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Node {
+function renderAgendaPrepCard(
+  item: AgendaPrepItem,
+  openUrl: string | null,
+  todayIso: string,
+  agendaScopeKey: string,
+  initialOpen: boolean,
+): Node {
   const prevDate = formatPrepShortDate(item.previousMeetingDate);
   const fromLine = T.agendaPrepFrom.replace('{title}', () => (prevDate ? `${item.previousMeetingTitle} (${prevDate})` : item.previousMeetingTitle));
+  const countSummary = formatAgendaPrepCounts(item, {
+    actionOne: T.agendaPrepCountActionOne,
+    actionMany: T.agendaPrepCountActionMany,
+    decisionOne: T.agendaPrepCountDecisionOne,
+    decisionMany: T.agendaPrepCountDecisionMany,
+  });
+  const copyStatusEl = h('p', {
+    class: 'note agenda-prep-copy-status',
+    role: 'status',
+    'aria-live': 'polite',
+    hidden: true,
+  });
+  const copyPrepBrief = async (): Promise<void> => {
+    const payload = formatAgendaPrepForCopy(
+      item,
+      {
+        title: T.agendaPrepTitle,
+        from: T.agendaPrepFrom,
+        actionsHeading: T.agendaPrepActions,
+        decisionsHeading: T.agendaPrepDecisions,
+        due: T.agendaPrepDue,
+        overdue: T.agendaPrepOverdue,
+      },
+      { todayIso },
+    );
+    if (!payload) return;
+    const opSeq = ++prepCopyOpSeq;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(payload);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    if (opSeq !== prepCopyOpSeq || activeAgendaScopeKey !== agendaScopeKey || !copyStatusEl.isConnected) return;
+    copyStatusEl.textContent = copied ? T.agendaPrepCopied : T.agendaPrepCopyFailed;
+    copyStatusEl.className = copied ? 'note agenda-prep-copy-status' : 'note agenda-prep-copy-status is-error';
+    copyStatusEl.hidden = false;
+  };
+
   const details = h(
     'details',
     {
       class: 'agenda-prep',
       'data-agenda-id': item.agendaId,
-      open: !collapsedPrepIds.has(item.agendaId),
+      open: initialOpen,
     },
     h(
       'summary',
       { class: 'agenda-prep-summary' },
-      h('span', { class: 'agenda-prep-title' }, T.agendaPrepTitle),
-      h('span', { class: 'agenda-prep-source' }, fromLine),
+      h(
+        'span',
+        { class: 'agenda-prep-summary-main' },
+        h(
+          'span',
+          { class: 'agenda-prep-summary-head' },
+          h('span', { class: 'agenda-prep-title' }, T.agendaPrepTitle),
+          countSummary ? h('span', { class: 'agenda-prep-counts' }, countSummary) : null,
+        ),
+        h('span', { class: 'agenda-prep-source' }, fromLine),
+      ),
     ),
     h(
       'div',
@@ -2264,16 +2431,27 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
             h(
               'ul',
               { class: 'agenda-prep-list' },
-              ...item.openActions.slice(0, 3).map((action) =>
-                h(
+              ...item.openActions.slice(0, 3).map((action) => {
+                const dueDate = action.dueDate?.trim() || null;
+                const overdue = isPrepActionOverdue(dueDate, todayIso);
+                return h(
                   'li',
-                  { class: 'agenda-prep-row' },
+                  { class: overdue ? 'agenda-prep-row is-overdue' : 'agenda-prep-row' },
                   h('span', { class: 'agenda-prep-text' }, action.title),
-                  action.dueDate
-                    ? h('span', { class: 'agenda-prep-due' }, T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(action.dueDate!)))
+                  dueDate
+                    ? h(
+                        'span',
+                        { class: 'agenda-prep-due-group' },
+                        overdue ? h('span', { class: 'agenda-prep-overdue' }, T.agendaPrepOverdue) : null,
+                        h(
+                          'span',
+                          { class: overdue ? 'agenda-prep-due is-overdue' : 'agenda-prep-due' },
+                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(dueDate)),
+                        ),
+                      )
                     : null,
-                ),
-              ),
+                );
+              }),
             ),
           )
         : null,
@@ -2289,18 +2467,33 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
             ),
           )
         : null,
-      openUrl
-        ? h(
-            'button',
-            {
-              type: 'button',
-              class: 'btn-secondary btn-sm agenda-prep-open',
-              'aria-label': `${T.agendaPrepOpen}: ${item.previousMeetingTitle}`,
-              onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
-            },
-            T.agendaPrepOpen,
-          )
-        : null,
+      h(
+        'div',
+        { class: 'agenda-prep-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn-secondary btn-sm agenda-prep-copy',
+            'aria-label': `${T.agendaPrepCopy}: ${item.previousMeetingTitle}`,
+            onclick: () => void copyPrepBrief(),
+          },
+          T.agendaPrepCopy,
+        ),
+        openUrl
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-secondary btn-sm agenda-prep-open',
+                'aria-label': `${T.agendaPrepOpen}: ${item.previousMeetingTitle}`,
+                onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+              },
+              T.agendaPrepOpen,
+            )
+          : null,
+      ),
+      copyStatusEl,
     ),
   );
   details.addEventListener('toggle', () => {
@@ -2310,12 +2503,50 @@ function renderAgendaPrepCard(item: AgendaPrepItem, openUrl: string | null): Nod
   return details;
 }
 
+function setAgendaRefreshButtonState(refreshing: boolean): void {
+  const btn = document.getElementById('agenda-refresh') as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.disabled = refreshing;
+  btn.textContent = refreshing ? T.agendaRefreshing : T.agendaRefresh;
+  if (refreshing) btn.setAttribute('aria-busy', 'true');
+  else btn.removeAttribute?.('aria-busy');
+}
+
+async function refreshAgenda(expectedToken: string, expectedScopeKey: string): Promise<void> {
+  if (agendaRefreshing) return;
+  const seq = ++agendaRefreshSeq;
+  agendaRefreshing = true;
+  setAgendaRefreshButtonState(true);
+  agendaRead = null;
+  agendaPrepRead = null;
+  prepCopyOpSeq += 1;
+  try {
+    const current = await loadState(area).catch(() => null);
+    const currentAccount = current ? activeAccount(current) : null;
+    if (
+      seq !== agendaRefreshSeq ||
+      activeAgendaScopeKey !== expectedScopeKey ||
+      !currentAccount ||
+      currentAccount.token !== expectedToken
+    ) {
+      return;
+    }
+    await render();
+  } finally {
+    if (seq === agendaRefreshSeq) {
+      agendaRefreshing = false;
+      setAgendaRefreshButtonState(false);
+    }
+  }
+}
+
 // The "Sắp họp" cards (B2, #3166): the member's next meetings, when the token holds the agenda scope; one button to ask for it when it does not. A click on "Ghi cuộc họp này" only fills the
 // title below; the consent step, the confirmations and "Bắt đầu ghi" are the member's, as always. A failing read (an old server, a refused scope) draws nothing.
 async function agendaView(
   state: State,
   me: Me,
   token: string,
+  onMount: Array<() => void>,
   liveCallDetected = false,
 ): Promise<{ beforeCard: Node[]; afterCard: Node[] }> {
   if (!me.scopes.includes(AGENDA_SCOPE)) {
@@ -2332,11 +2563,12 @@ async function agendaView(
     };
   }
   if (me.features.agenda !== true) return { beforeCard: [], afterCard: [] };
+  const agendaScopeKey = `${state.apiAddress}\0${me.orgId}\0${token}`;
+  const sameScope = activeAgendaScopeKey === agendaScopeKey;
   // Read once for each token while this popup is open: a redraw (a language toggle, a copied notice, a filled title) does not ask the server again, and each read is an audit row there.
   if (agendaRead?.token !== token) {
     agendaRead = { token, promise: createClient(state.apiAddress, token).agendaNext().catch(() => null) };
     agendaPrepRead = null;
-    collapsedPrepIds.clear();
   }
   const next: AgendaNext | null = await agendaRead.promise;
   if (!next) return { beforeCard: [], afterCard: [] };
@@ -2362,6 +2594,14 @@ async function agendaView(
   const orgSlug = account && account.orgId === me.orgId ? account.orgSlug : undefined;
 
   const nowMs = Date.now();
+  const todayIso = vietnamTodayIso(nowMs);
+  onMount.push(() => {
+    if (activeAgendaScopeKey !== agendaScopeKey) {
+      collapsedPrepIds.clear();
+      activeAgendaScopeKey = agendaScopeKey;
+    }
+    setAgendaRefreshButtonState(agendaRefreshing);
+  });
   const agendaToggle = h('button', {
     type: 'button',
     class: 'btn-ghost btn-xs disclosure-toggle',
@@ -2398,7 +2638,7 @@ async function agendaView(
               ),
               h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
             ),
-            prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
+            prepItem ? renderAgendaPrepCard(prepItem, openUrl, todayIso, agendaScopeKey, !(sameScope && collapsedPrepIds.has(prepItem.agendaId))) : null,
           );
         }),
       ),
@@ -2424,7 +2664,28 @@ async function agendaView(
       h(
         'div',
         { class: 'agenda', id: 'agenda' },
-        h('div', { class: 'agenda-header' }, h('strong', {}, T.agendaTitle), agendaToggle),
+        h(
+          'div',
+          { class: 'agenda-header' },
+          h('strong', {}, T.agendaTitle),
+          h(
+            'div',
+            { class: 'row agenda-header-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-outline btn-sm',
+                id: 'agenda-refresh',
+                'aria-label': `${T.agendaRefresh}: ${T.agendaTitle}`,
+                ...(agendaRefreshing ? { disabled: true, 'aria-busy': 'true' } : {}),
+                onclick: () => void refreshAgenda(token, agendaScopeKey),
+              },
+              agendaRefreshing ? T.agendaRefreshing : T.agendaRefresh,
+            ),
+            agendaToggle,
+          ),
+        ),
         agendaBody,
         ...(agendaNote ? [h('p', { class: 'note', id: 'agenda-filled', role: 'status' }, agendaNote)] : []),
       ),

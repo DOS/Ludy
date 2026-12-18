@@ -76,6 +76,39 @@ describe('popup strings', () => {
     }
   });
 
+  it('includes pre-meeting prep copy, overdue, agenda refresh, and recent link share strings with placeholders (#9716)', () => {
+    const countKeys = [
+      'agendaPrepCountActionOne',
+      'agendaPrepCountActionMany',
+      'agendaPrepCountDecisionOne',
+      'agendaPrepCountDecisionMany',
+    ] as const;
+    const plainKeys = [
+      'agendaRefresh',
+      'agendaRefreshing',
+      'agendaPrepOverdue',
+      'agendaPrepCopy',
+      'agendaPrepCopied',
+      'agendaPrepCopyFailed',
+      'recentCopyLink',
+      'recentLinkCopied',
+      'recentLinkCopyFailed',
+    ] as const;
+    for (const key of [...countKeys, ...plainKeys]) {
+      expect(ENGLISH[key]).not.toBe(VIETNAMESE[key]);
+    }
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      for (const key of countKeys) {
+        expect(strings[key]).toContain('{count}');
+        expect(strings[key].length).toBeLessThanOrEqual(75);
+      }
+      for (const key of plainKeys) {
+        expect(strings[key].trim().length).toBeGreaterThan(0);
+        expect(strings[key].length).toBeLessThanOrEqual(75);
+      }
+    }
+  });
+
   it.each([
     ['en', ENGLISH],
     ['en-US', ENGLISH],

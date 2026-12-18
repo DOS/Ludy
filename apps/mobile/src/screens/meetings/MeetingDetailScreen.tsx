@@ -61,6 +61,7 @@ import type { CachedMeetingDetail } from './cache.ts';
 import { ActionItemForm, actionItemFormErrorText } from './ActionItemForm.tsx';
 import { AskVyMeetingCard, type AskVyCitationTarget } from './AskVyMeetingCard.tsx';
 import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
+import { ChatRecapModal } from './ChatRecapModal.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { DraftWordReplaceModal } from './DraftWordReplaceModal.tsx';
 import {
@@ -110,6 +111,7 @@ import {
   canDeleteActionItem,
   canEditActionItem,
   canExportMeetingTranscript,
+  canOpenMeetingChatRecap,
   canRenameMeeting,
   canRenameMeetingSpeaker,
   canReviewMeetingRedaction,
@@ -788,6 +790,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     text: string;
   } | null>(null);
   const [redactionModalOpen, setRedactionModalOpen] = useState(false);
+  const [chatRecapModalOpen, setChatRecapModalOpen] = useState(false);
   const [lastRedactedSummary, setLastRedactedSummary] =
     useState<MeetingTranscriptRedacted | null>(null);
   const lastUnavailableCitationRef = useRef<AskVyCitationTarget | null>(null);
@@ -909,6 +912,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setWordReplaceModalOpen(false);
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
+    setChatRecapModalOpen(false);
     setLastRedactedSummary(null);
     setRenameSuccessNotice(null);
     setActionSectionNotice(null);
@@ -2535,6 +2539,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setLastRedactedSummary(result);
     setEditingSegment(null);
     setWordReplaceModalOpen(false);
+    setChatRecapModalOpen(false);
     setRenameTargetLabel(null);
   }
 
@@ -2571,6 +2576,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceModalOpen(false);
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
+      setChatRecapModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2595,6 +2601,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceModalOpen(false);
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
+      setChatRecapModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2618,6 +2625,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceModalOpen(false);
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
+      setChatRecapModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2676,6 +2684,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceModalOpen(false);
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
+      setChatRecapModalOpen(false);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2689,8 +2698,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'redact-candidates', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    qc.removeQueries({
+      queryKey: ['meetings', 'chat-recap-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
     setEditingSegment(null);
     setRedactionModalOpen(false);
+    setChatRecapModalOpen(false);
     await detailQuery.refetch();
     if (shouldLoadTranscript) {
       void transcriptQuery.refetch();
@@ -3308,6 +3322,39 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     [isModuleDisabled, isNotFound, isAuthError, resultsRestricted, meeting, dateLabel, results, locale],
   );
 
+  const canShowChatRecap = useMemo(
+    () =>
+      Boolean(meeting) &&
+      canOpenMeetingChatRecap({
+        isModuleDisabled,
+        isNotFound,
+        isAuthError,
+        resultsRestricted,
+        accessRevoked,
+        results,
+        title: meeting?.title ?? '',
+        locale,
+        orgMembers,
+      }),
+    [
+      meeting,
+      isModuleDisabled,
+      isNotFound,
+      isAuthError,
+      resultsRestricted,
+      accessRevoked,
+      results,
+      locale,
+      orgMembers,
+    ],
+  );
+
+  useEffect(() => {
+    if (!canShowChatRecap) {
+      setChatRecapModalOpen(false);
+    }
+  }, [canShowChatRecap]);
+
   async function handleCopyPublishedMinutes() {
     if (!shareText) return;
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
@@ -3710,17 +3757,28 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 )}
 
-                {shareText !== null ? (
+                {shareText !== null || canShowChatRecap ? (
                   <View style={{ gap: 8, paddingTop: 4 }}>
                     <View style={styles.actionsRow}>
-                      <SecondaryButton
-                        label={t('meetings.detail.copyMinutesButton')}
-                        onPress={() => void handleCopyPublishedMinutes()}
-                      />
-                      <SecondaryButton
-                        label={t('meetings.detail.shareMinutesButton')}
-                        onPress={() => void handleSharePublishedMinutes()}
-                      />
+                      {canShowChatRecap ? (
+                        <SecondaryButton
+                          label={t('meetings.detail.chatRecap.openButton')}
+                          accessibilityLabel={t('meetings.detail.chatRecap.openButtonA11y')}
+                          onPress={() => setChatRecapModalOpen(true)}
+                        />
+                      ) : null}
+                      {shareText !== null ? (
+                        <>
+                          <SecondaryButton
+                            label={t('meetings.detail.copyMinutesButton')}
+                            onPress={() => void handleCopyPublishedMinutes()}
+                          />
+                          <SecondaryButton
+                            label={t('meetings.detail.shareMinutesButton')}
+                            onPress={() => void handleSharePublishedMinutes()}
+                          />
+                        </>
+                      ) : null}
                     </View>
                     <Body tone="muted">{t('meetings.detail.shareExternalNotice')}</Body>
                     {shareFeedback ? (
@@ -5023,6 +5081,29 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         onClose={() => setRedactionModalOpen(false)}
         onRedacted={handleMeetingRedacted}
         onReloadDraftSources={handleReloadDraftSourcesForRedaction}
+        onScopeRevoked={handleScopeRevokedFromDraft}
+        onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
+
+      <ChatRecapModal
+        key={`chat-recap:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+        visible={chatRecapModalOpen && canShowChatRecap && !accessRevoked}
+        meetingId={meetingId}
+        meetingTitle={meeting?.title ?? ''}
+        heldAtLabel={dateLabel || null}
+        results={results}
+        orgMembers={orgMembers}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={effectiveReadOnly}
+        accessRevoked={accessRevoked}
+        resultsRestricted={resultsRestricted}
+        sharePort={activeSharePort}
+        onClose={() => setChatRecapModalOpen(false)}
         onScopeRevoked={handleScopeRevokedFromDraft}
         onMeetingNotFound={handleMeetingNotFoundFromDraft}
       />

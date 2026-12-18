@@ -1421,6 +1421,7 @@ export interface CrmPipelineStageTable {
   position: number;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  win_probability: number | null;
 }
 
 /** ludy_crm.quote_line */

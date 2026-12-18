@@ -68,8 +68,18 @@ const day = (value: Date | string | null): string | null => (value === null ? nu
 // ---------------------------------------------------------------------------------------------------------------
 
 export async function loadStages(ctx: Reader): Promise<PipelineStage[]> {
-  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
-  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position }));
+  const rows = await ctx.trx.selectFrom('ludy_crm.pipeline_stage').select(['id', 'name', 'kind', 'position', 'win_probability']).where('org_id', '=', ctx.orgId).orderBy('position').execute();
+  return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as DealStageKind, position: r.position, winProbability: stageWinProbability(r.kind as DealStageKind, r.name, r.win_probability) }));
+}
+
+// What the weighted forecast counts of a stage (#9551): Won is always 100 and Lost 0, whatever the column holds; an open
+// stage the percent an owner or admin set, else (NULL: every stage is born unset, see the migration) the default of the
+// default stage of that name, else 0.
+export function stageWinProbability(kind: DealStageKind, name: string, stored: number | null): number {
+  if (kind === 'won') return 100;
+  if (kind === 'lost') return 0;
+  if (stored !== null) return Math.min(100, Math.max(0, Math.trunc(stored)));
+  return DEFAULT_PIPELINE_STAGES.find((s) => s.kind === 'open' && s.name === name)?.winProbability ?? 0;
 }
 
 // One lock per org for everything that places a deal or touches the pipeline (creating the defaults, creating a deal,

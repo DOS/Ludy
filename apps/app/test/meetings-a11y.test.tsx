@@ -108,8 +108,9 @@ describe('the recorder before it records', () => {
 
   it('links the disabled start button to the line that says what it waits for', () => {
     const html = render(<MeetingRecordPage />);
-    expect(tag(html, /<button[^>]*>[^<]*Start recording<\/button>/)).toContain('aria-describedby="record-hint"');
-    expect(html).toContain(`id="record-hint"`);
+    expect(tag(html, /<button[^>]*>[^<]*Start recording<\/button>/)).toContain('aria-describedby="record-readiness-hint record-hint"');
+    expect(html).toContain('id="record-readiness-hint"');
+    expect(html).toContain('id="record-hint"');
   });
 });
 

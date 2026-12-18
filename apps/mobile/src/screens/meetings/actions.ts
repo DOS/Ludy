@@ -20,6 +20,7 @@ import {
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
   buildChaptersSavePayload,
+  buildChatRecapWriteInput,
   buildDecisionRegisterInput,
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
@@ -72,6 +73,8 @@ import {
   resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeChatRecapAnswer,
+  sanitizeChatRecapStatus,
   sanitizeRedactedResult,
   sanitizeRedactionCandidatesResponse,
   sanitizeSeriesOpenItemsResponse,
@@ -109,6 +112,8 @@ import {
   type MeetingChaptersRunResult,
   type MeetingChaptersSaved,
   type MeetingChaptersStatus,
+  type MeetingChatRecapAnswer,
+  type MeetingChatRecapStatus,
   type MeetingContextHistory,
   type MeetingDealPickerItem,
   type MeetingDeleted,
@@ -508,6 +513,27 @@ function mapMeetingError<T>(
   }
   if (code === 'WORD_LOOKALIKES_FAILED') {
     return { ok: false, reason: 'word-lookalikes-failed', code };
+  }
+  if (code === 'CHAT_RECAP_NOT_PUBLISHED') {
+    return { ok: false, reason: 'chat-recap-not-published', code };
+  }
+  if (code === 'CHAT_RECAP_REDACTED') {
+    return { ok: false, reason: 'chat-recap-redacted', code };
+  }
+  if (code === 'CHAT_RECAP_EMPTY') {
+    return { ok: false, reason: 'chat-recap-empty', code };
+  }
+  if (code === 'CHAT_RECAP_OFF') {
+    return { ok: false, reason: 'chat-recap-off', code };
+  }
+  if (code === 'CHAT_RECAP_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'chat-recap-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -3773,6 +3799,90 @@ export async function fetchWordLookalikeSuggestions(
     return {
       ok: true,
       value: sanitizeTranscriptWordLookalikesAnswer(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily checks optional Vy group chat recap availability (`meetings.chatRecap.status`) when the
+ * recap modal opens. Skips the RPC completely and returns `available: false, reason: 'off'` when
+ * `aiEnabled === false`; enforces offline, revoked-session, viewer, and UUID guards.
+ */
+export async function loadMeetingChatRecapStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChatRecapStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: {
+        meetingId: input.meetingId,
+        ready: false,
+        notReadyReason: null,
+        lines: [],
+        shortLines: [],
+        total: 0,
+        available: false,
+        reason: 'off',
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.chatRecap.status({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeChatRecapStatus(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in Vy group chat recap writer (`meetings.chatRecap.write`). Never auto-sends; output is a
+ * tainted Vy suggestion for human review and editing before manual copy or native Share.
+ */
+export async function writeMeetingChatRecap(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    shorter?: boolean;
+    role: OrgRole;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingChatRecapAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.aiEnabled) return { ok: false, reason: 'chat-recap-off' };
+
+  const built = buildChatRecapWriteInput({
+    meetingId: input.meetingId,
+    shorter: input.shorter,
+  });
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.chatRecap.write(built.payload);
+    return {
+      ok: true,
+      value: sanitizeChatRecapAnswer(raw),
     };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);

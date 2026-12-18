@@ -65,6 +65,181 @@ export interface AgendaCountdownLabels {
 
 const MINUTE_MS = 60_000;
 const IMMINENT_THRESHOLD_MS = 5 * MINUTE_MS;
+const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ISO_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export interface AgendaPrepCountLabels {
+  readonly actionOne: string;
+  readonly actionMany: string;
+  readonly decisionOne: string;
+  readonly decisionMany: string;
+}
+
+export interface AgendaPrepCopyLabels {
+  readonly title: string;
+  readonly from: string;
+  readonly actionsHeading: string;
+  readonly decisionsHeading: string;
+  readonly due: string;
+  readonly overdue: string;
+}
+
+export interface RecordingOptionsSummaryInput {
+  readonly templateLabel: string;
+  readonly languageLabel: string;
+  readonly visibilityLabel: string;
+  readonly projectName?: string | null;
+  readonly partyName?: string | null;
+}
+
+function cleanSingleLine(value: string): string {
+  return value.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+function isValidYmd(raw: string): boolean {
+  const match = ISO_YMD_RE.exec(raw);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+/**
+ * Returns the Vietnam (UTC+7, fixed offset with no DST) calendar date as YYYY-MM-DD.
+ * Returns an empty string when nowMs is not finite.
+ */
+export function vietnamTodayIso(nowMs: number = Date.now()): string {
+  if (!Number.isFinite(nowMs)) return '';
+  const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return '';
+  const y = String(vn.getUTCFullYear()).padStart(4, '0');
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseCalendarYmd(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (ISO_YMD_RE.test(trimmed)) {
+    return isValidYmd(trimmed) ? trimmed : null;
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return null;
+  return vietnamTodayIso(parsedMs);
+}
+
+/**
+ * Checks whether an action item due date is strictly before the given Vietnam YYYY-MM-DD date.
+ */
+export function isPrepActionOverdue(dueDate: string | null | undefined, todayIso: string): boolean {
+  if (!dueDate) return false;
+  const today = todayIso.trim();
+  if (!isValidYmd(today)) return false;
+  const dueYmd = parseCalendarYmd(dueDate);
+  if (!dueYmd) return false;
+  return dueYmd < today;
+}
+
+/**
+ * Formats a YYYY-MM-DD date or ISO timestamp as DD/MM in Vietnam UTC+7.
+ */
+export function formatPrepShortDate(raw: string): string {
+  const trimmed = raw.trim();
+  const ymd = ISO_YMD_RE.exec(trimmed);
+  if (ymd) return `${ymd[3]}/${ymd[2]}`;
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return trimmed.slice(0, 16);
+  const vn = new Date(parsedMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return trimmed.slice(0, 16);
+  const day = String(vn.getUTCDate()).padStart(2, '0');
+  const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return `${day}/${month}`;
+}
+
+/**
+ * Formats compact open-action and prior-decision counts for the prep card <summary>.
+ */
+export function formatAgendaPrepCounts(
+  item: Pick<AgendaPrepItem, 'openActions' | 'decisions'>,
+  labels: AgendaPrepCountLabels,
+): string {
+  const actionCount = Math.min(item.openActions.length, MAX_PREP_ACTIONS);
+  const decisionCount = Math.min(item.decisions.length, MAX_PREP_DECISIONS);
+  const parts: string[] = [];
+  if (actionCount > 0) {
+    const tpl = actionCount === 1 ? labels.actionOne : labels.actionMany;
+    parts.push(tpl.replace('{count}', () => String(actionCount)));
+  }
+  if (decisionCount > 0) {
+    const tpl = decisionCount === 1 ? labels.decisionOne : labels.decisionMany;
+    parts.push(tpl.replace('{count}', () => String(decisionCount)));
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Formats a pre-meeting prep card into clean plain text suitable for Zalo, Slack, or Meet chat.
+ * Deterministic with AI off; returns an empty string when there are no actions or decisions.
+ */
+export function formatAgendaPrepForCopy(
+  item: AgendaPrepItem,
+  labels: AgendaPrepCopyLabels,
+  options?: { readonly todayIso?: string },
+): string {
+  const actions = item.openActions
+    .slice(0, MAX_PREP_ACTIONS)
+    .map((a) => ({ title: cleanSingleLine(a.title), dueDate: a.dueDate?.trim() || null }))
+    .filter((a) => a.title !== '');
+  const decisions = item.decisions
+    .slice(0, MAX_PREP_DECISIONS)
+    .map((d) => cleanSingleLine(d))
+    .filter((d) => d !== '');
+  if (actions.length === 0 && decisions.length === 0) return '';
+
+  const todayIso = options?.todayIso ?? vietnamTodayIso();
+  const prevDate = formatPrepShortDate(item.previousMeetingDate);
+  const cleanTitle = cleanSingleLine(item.previousMeetingTitle);
+  const fromArg = prevDate ? `${cleanTitle} (${prevDate})` : cleanTitle;
+  const fromLine = labels.from.replace('{title}', () => fromArg);
+  const sections: string[] = [`${labels.title} - ${fromLine}`];
+
+  if (actions.length > 0) {
+    const lines = actions.map((action) => {
+      if (!action.dueDate) return `- ${action.title}`;
+      const dueLabel = labels.due.replace('{date}', () => formatPrepShortDate(action.dueDate!));
+      const overdue = isPrepActionOverdue(action.dueDate, todayIso);
+      return overdue ? `- ${action.title} (${dueLabel}, ${labels.overdue})` : `- ${action.title} (${dueLabel})`;
+    });
+    sections.push(`${labels.actionsHeading}:\n${lines.join('\n')}`);
+  }
+
+  if (decisions.length > 0) {
+    const lines = decisions.map((decision) => `- ${decision}`);
+    sections.push(`${labels.decisionsHeading}:\n${lines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+/**
+ * Builds the collapsed recording options summary strip shown on #recording-options <summary>.
+ */
+export function formatRecordingOptionsSummary(input: RecordingOptionsSummaryInput): string {
+  const parts = [
+    cleanSingleLine(input.templateLabel),
+    cleanSingleLine(input.languageLabel),
+    cleanSingleLine(input.visibilityLabel),
+    input.projectName ? cleanSingleLine(input.projectName) : '',
+    input.partyName ? cleanSingleLine(input.partyName) : '',
+  ].filter((part) => part !== '');
+  return parts.join(' · ');
+}
 
 /**
  * Computes a deterministic countdown badge for an upcoming or in-progress calendar event.
