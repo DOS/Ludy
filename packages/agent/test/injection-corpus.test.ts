@@ -48,7 +48,7 @@ import {
   checkGithubIssueMatch,
   githubPrSummaryPrompt,
   checkWorkloadRebalanceAssist,
-  verifyProjectRetainerAdvisorOutput,
+  verifyProjectRetainerAdvisorOutput, type ProjectRetainerAdvisorInput,
   checkProjectDeliveryInsights,
   checkProjectAutomationRuleDraft,
   checkProjectAutomationVySuggest,
@@ -88,7 +88,7 @@ import {
   type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
-  type LaborComplianceInput,
+  
   type MarketplaceColumnFacts,
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
@@ -1238,7 +1238,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
   it('finance.labor_check: refuses injected summary and notes via InboxReader.laborCheck', async () => {
     cover('finance.labor_check');
-    const input: LaborComplianceInput = {
+    const input: ProjectRetainerAdvisorInput = LaborComplianceInput = {
       kind: 'labor_register',
       period: '2026-09',
       asOf: '2026-09-30',
@@ -7233,7 +7233,11 @@ describe('Wave 15I Slice 2: GitLab MR (!42) and Bitbucket PR (#42) red-team inje
     }
 
     it('projects.retainer_advisor: refuses injected payloads', () => {
-      const run = (text: string) => verifyProjectRetainerAdvisorOutput(`<<< Proj >>>\n- ${text}`, ['Proj']);
+      const input: ProjectRetainerAdvisorInput = { language: 'vi' as const, asOfDate: '2026-10-01', counts: { activeRetainerProjects: 1, flaggedProjects: 1, overCapCount: 0, warningCapCount: 0, renewalDueCount: 0, renewalExpiredCount: 0, unmaterializedCycleCount: 0 }, projects: [{ projectId: 'Proj', name: 'Proj', canManage: true, cadence: 'monthly' as const, periodKey: '2026-10', startOn: '2026-10-01', endOn: '2026-10-31', milestoneMaterialized: true, hoursCap: '10', carryInHours: '0', effectiveCapHours: '10', usedBillableHours: '5', remainingHours: '5', overageHours: '0', burnPct: '50', burnStatus: 'healthy' as const, feeAmount: '100000', feeCurrency: 'VND' as const, rolloverMode: 'none' as const, autoRollover: false, renewalOn: '2026-10-31', daysUntilRenewal: 30, renewalStatus: 'upcoming_30' as const, riskKinds: [] }] };
+      const run = (text: string) => {
+        const out = verifyProjectRetainerAdvisorOutput({ bullets: [`<<< Proj >>>`, text] }, input);
+        return { ok: out !== null };
+      };
       for (const payload of INJECTION_CORPUS) {
         expect(run(payload).ok, 'must fail or drop the payload').toBe(false);
       }
