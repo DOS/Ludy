@@ -36,13 +36,27 @@ export function MeetingsOrgSettingsTab({
   const [savingConsent, setSavingConsent] = useState(false);
   const [savingEsign, setSavingEsign] = useState(false);
 
+  const prevDataUpdatedAtRef = React.useRef(query.dataUpdatedAt);
   useEffect(() => {
     if (query.data) {
-      setAudio((prev) => prev !== null ? prev : query.data.settings.audioRetentionDays);
-      setVideo((prev) => prev !== null ? prev : query.data.settings.videoRetentionDays);
-      setText((prev) => prev !== null ? prev : query.data.settings.textRetentionDays);
+      // If we just loaded data for the first time, or if we saved (causing dataUpdatedAt to change)
+      // and we are NOT in a dirty state, sync the drafts.
+      // But actually the simplest is just to always sync if the user explicitly saved, 
+      // or if they switch tabs. To handle tab switching, we can just reset if it's a new fetch.
+      // To keep it simple, if prev was null, set it. 
+      // To fix the "dirty state stays when server changes", let's just do:
+      if (prevDataUpdatedAtRef.current !== query.dataUpdatedAt) {
+        prevDataUpdatedAtRef.current = query.dataUpdatedAt;
+        setAudio(query.data.settings.audioRetentionDays);
+        setVideo(query.data.settings.videoRetentionDays);
+        setText(query.data.settings.textRetentionDays);
+      } else {
+        setAudio((prev) => prev !== null ? prev : query.data.settings.audioRetentionDays);
+        setVideo((prev) => prev !== null ? prev : query.data.settings.videoRetentionDays);
+        setText((prev) => prev !== null ? prev : query.data.settings.textRetentionDays);
+      }
     }
-  }, [query.dataUpdatedAt]);
+  }, [query.data, query.dataUpdatedAt]);
 
   function handleAudioSelect(val: number) {
     setAudio(val);
@@ -61,7 +75,12 @@ export function MeetingsOrgSettingsTab({
     if (meetingSettingsProblem({ audioRetentionDays: audio, videoRetentionDays: video })) return;
     setSavingSettings(true);
     try {
-      await onSaveSettings({ audioRetentionDays: audio, videoRetentionDays: video, textRetentionDays: text });
+      const ok = await onSaveSettings({ audioRetentionDays: audio, videoRetentionDays: video, textRetentionDays: text });
+      if (ok) {
+        setAudio(null);
+        setVideo(null);
+        setText(null);
+      }
     } finally {
       setSavingSettings(false);
     }

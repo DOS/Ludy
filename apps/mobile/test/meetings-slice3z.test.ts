@@ -91,3 +91,50 @@ describe('Slice 3z additional logic checks', () => {
     expect((res as any).reason).toBe('meeting-settings-invalid');
   });
 });
+
+describe('Happy paths for all Slice 3z actions', () => {
+  it('creates, updates and archives template', async () => {
+    const { createOrgTemplate, updateOrgTemplate, archiveOrgTemplate } = await import('../src/screens/meetings/actions.ts');
+    
+    let called = 0;
+    const mockClient = {
+      meetings: {
+        template: {
+          create: async () => { called++; return { templateId: '123' }; },
+          update: async () => { called++; return {}; },
+          archive: async () => { called++; return {}; }
+        }
+      }
+    };
+    
+    const resCreate = await createOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', name: 'Test', sections: [] });
+    expect(resCreate.ok).toBe(true);
+    
+    const resUpdate = await updateOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId: '123', name: 'Test', sections: [] });
+    expect(resUpdate.ok).toBe(true);
+    
+    const resArchive = await archiveOrgTemplate({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', templateId: '123' });
+    expect(resArchive.ok).toBe(true);
+    
+    expect(called).toBe(3);
+  });
+  
+  it('updates consent and esign settings', async () => {
+    const { setOrgConsentPolicy, setOrgMinutesEsign } = await import('../src/screens/meetings/actions.ts');
+    
+    const mockClient = {
+      meetings: {
+        consentPolicy: { set: async () => ({ policy: 'strict' }) },
+        minutesEsign: { set: async () => ({ enabled: true }) }
+      }
+    };
+    
+    const resConsent = await setOrgConsentPolicy({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', policy: 'strict' });
+    expect(resConsent.ok).toBe(true);
+    expect((resConsent as any).value.policy).toBe('strict');
+    
+    const resEsign = await setOrgMinutesEsign({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', enabled: true });
+    expect(resEsign.ok).toBe(true);
+    expect((resEsign as any).value.enabled).toBe(true);
+  });
+});

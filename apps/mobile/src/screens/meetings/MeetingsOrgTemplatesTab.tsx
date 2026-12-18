@@ -115,7 +115,7 @@ const filtered = useMemo(() => {
       Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationEmpty'));
       return;
     }
-    const titles = new Set(cleanSections.map((s) => s.title.toLowerCase()));
+    const titles = new Set(cleanSections.map((s) => s.title));
     if (titles.size !== cleanSections.length) {
       Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationDuplicate'));
       return;
@@ -247,7 +247,7 @@ const filtered = useMemo(() => {
             {t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })}
           </Text>
           <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.border, overflow: 'hidden' }} accessibilityRole="progressbar" accessibilityLabel={t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })}> 
-            <View style={{ height: 8, width: (((activeCount / TEMPLATES_ACTIVE_MAX) * 100) + '%') as any, backgroundColor: activeCount >= TEMPLATES_ACTIVE_MAX ? palette.danger : palette.primary }} />
+            <View style={{ height: 8, width: `${(activeCount / TEMPLATES_ACTIVE_MAX) * 100}%`, backgroundColor: activeCount >= TEMPLATES_ACTIVE_MAX ? palette.danger : palette.primary }} />
           </View>
         </View>
       ) : null}
