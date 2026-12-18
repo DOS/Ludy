@@ -5,6 +5,7 @@ import { isMfaRequired, isStepUpRequired, type LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus, isAuthBlockingError } from '../approvals/model.ts';
 import { isRateLimitedError, isValidUuid, type OrgRole } from '../conversations/model.ts';
+import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState } from './slice3z-model.ts';
 import {
   buildHighlightAddPayload,
   buildHighlightRemovePayload,
@@ -487,6 +488,19 @@ function mapMeetingError<T>(
   if (code === 'MINUTES_TEMPLATE_ARCHIVED') {
     return { ok: false, reason: 'minutes-template-archived', code };
   }
+  if (code === 'MINUTES_TEMPLATE_NAME_TAKEN') {
+    return { ok: false, reason: 'minutes-template-name-taken', code };
+  }
+  if (code === 'MINUTES_TEMPLATE_SECTIONS_INVALID') {
+    return { ok: false, reason: 'minutes-template-sections-invalid', code };
+  }
+  if (code === 'MINUTES_TEMPLATES_MAX') {
+    return { ok: false, reason: 'minutes-templates-max', code };
+  }
+  if (code === 'MEETING_SETTINGS_INVALID') {
+    return { ok: false, reason: 'meeting-settings-invalid', code };
+  }
+
   if (code === 'MINUTES_PUBLISHED' || code === 'TEMPLATE_LOCKED') {
     return { ok: false, reason: 'template-locked', code };
   }
@@ -5923,6 +5937,109 @@ export async function setOrgMinutesLinkSwitch(
       return { ok: false, reason: 'refused' };
     }
     return { ok: true, value: { enabled: raw.enabled } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+
+
+
+
+
+export async function loadOrgSettingsGovernance(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole },
+): Promise<MeetingActionOutcome<{ settings: MeetingSettings; consentPolicy: MeetingConsentPolicyState; minutesEsign: MeetingMinutesEsignState }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const [settings, consentPolicy, minutesEsign] = await Promise.all([
+      deps.client.meetings.settings.get({}),
+      deps.client.meetings.consentPolicy.get({}),
+      deps.client.meetings.minutesEsign.get({}),
+    ]);
+    return { ok: true, value: { settings, consentPolicy, minutesEsign } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function loadOrgAdminTemplates(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole },
+): Promise<MeetingActionOutcome<{ templates: any[] }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const res = await deps.client.meetings.template.list({});
+    return { ok: true, value: { templates: res.templates } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function setOrgSettings(deps: MeetingActionDeps, input: { role: OrgRole; settings: MeetingSettings }): Promise<MeetingActionOutcome<MeetingSettings>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const settings = await deps.client.meetings.settings.set(input.settings);
+    return { ok: true, value: settings };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function setOrgConsentPolicy(deps: MeetingActionDeps, input: { role: OrgRole; policy: 'standard' | 'strict' | 'lax' }): Promise<MeetingActionOutcome<{ policy: string }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const res = await deps.client.meetings.consentPolicy.set({ policy: input.policy });
+    return { ok: true, value: { policy: res.policy } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function setOrgMinutesEsign(deps: MeetingActionDeps, input: { role: OrgRole; enabled: boolean }): Promise<MeetingActionOutcome<{ enabled: boolean }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const res = await deps.client.meetings.minutesEsign.set({ enabled: input.enabled });
+    return { ok: true, value: { enabled: res.enabled } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function createOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; name: string; sections: any[] }): Promise<MeetingActionOutcome<{ templateId: string }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    const res = await deps.client.meetings.template.create({ name: input.name, sections: input.sections });
+    return { ok: true, value: { templateId: res.templateId } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function updateOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string; name: string; sections: any[] }): Promise<MeetingActionOutcome<{ ok: true }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    await deps.client.meetings.template.update({ templateId: input.templateId, name: input.name, sections: input.sections });
+    return { ok: true, value: { ok: true } };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+export async function archiveOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string }): Promise<MeetingActionOutcome<{ ok: true }>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
+  try {
+    await deps.client.meetings.template.archive({ templateId: input.templateId });
+    return { ok: true, value: { ok: true } };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }

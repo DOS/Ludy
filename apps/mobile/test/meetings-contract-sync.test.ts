@@ -3287,3 +3287,34 @@ describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contrac
     expect(meetingsContractSource).toContain('orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList)');
   });
 });
+
+
+describe('Slice 3z: Org Settings & Templates Governance contract sync (#9822)', () => {
+  it('locks retention choices and settings constants', async () => {
+    const modelPath = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meetings.ts'));
+    const { MEETING_AUDIO_RETENTION_CHOICES, MEETING_VIDEO_RETENTION_CHOICES, MEETING_TEXT_RETENTION_CHOICES, } = await import(modelPath.href);
+    const m = await import('../src/screens/meetings/slice3z-model.ts');
+    
+    expect([...m.MEETING_AUDIO_RETENTION_CHOICES].sort()).toEqual([...MEETING_AUDIO_RETENTION_CHOICES].sort());
+    expect([...m.MEETING_VIDEO_RETENTION_CHOICES].sort()).toEqual([...MEETING_VIDEO_RETENTION_CHOICES].sort());
+    expect([...m.MEETING_TEXT_RETENTION_CHOICES].sort()).toEqual([...MEETING_TEXT_RETENTION_CHOICES].sort());
+    expect(m.meetingSettingsProblem({ audioRetentionDays: 30, videoRetentionDays: 7 })).toBeNull();
+    expect(m.meetingSettingsProblem({ audioRetentionDays: 0, videoRetentionDays: 30 })).toBe('video_longer_than_audio');
+  });
+
+  it('locks template limits', async () => {
+    const modelPath = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meeting-minutes-templates.ts'));
+    const { TEMPLATE_NAME_MAX, SECTION_TITLE_MAX, SECTION_HINT_MAX, TEMPLATES_ACTIVE_MAX } = await import(modelPath.href);
+    const modelPath2 = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meeting-templates.ts'));
+    const { SECTIONS_MAX } = await import(modelPath2.href);
+    const m = await import('../src/screens/meetings/slice3z-model.ts');
+    
+    expect(m.TEMPLATE_NAME_MAX).toBe(TEMPLATE_NAME_MAX);
+    expect(m.SECTION_TITLE_MAX).toBe(SECTION_TITLE_MAX);
+    expect(m.SECTION_HINT_MAX).toBe(SECTION_HINT_MAX);
+    expect(m.TEMPLATES_ACTIVE_MAX).toBe(TEMPLATES_ACTIVE_MAX);
+    expect(m.SECTIONS_MAX).toBe(SECTIONS_MAX);
+    
+    expect(m.cleanTemplateText(' a\n\r b ')).toBe('a b');
+  });
+});
