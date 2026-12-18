@@ -3480,15 +3480,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
-  // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
-  // row gets its own. Written and removed whole by owners' and admins' commands: tenant roles read, insert and delete.
-  'ludy_finance.bank_account_number': {
-    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), bank_account: '1121', account_number: String(100_000_000_000 + bankAccountNumber++) } }),
-  },
-  // #5427 (step 0): a learned bank-line account rule: the keyed hash and version of a statement line's words, the account it points at and
-  // the voucher whose approval taught it (one voucher with its entry, as the cash_voucher and bank_party_rule cases seed it). The entity is the
-  // org's default, by its trigger.
   // #9888 (Wave 5B-1): Online balance confirmation request (131/331) with frozen snapshot and optional public link.
   'ludy_finance.balance_confirmation_request': {
     update: { set: 'updated_at = updated_at' },
@@ -3516,6 +3507,15 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
+  // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
+  // row gets its own. Written and removed whole by owners' and admins' commands: tenant roles read, insert and delete.
+  'ludy_finance.bank_account_number': {
+    make: (o) => ({ row: { org_id: o.id, id: randomUUID(), bank_account: '1121', account_number: String(100_000_000_000 + bankAccountNumber++) } }),
+  },
+  // #5427 (step 0): a learned bank-line account rule: the keyed hash and version of a statement line's words, the account it points at and
+  // the voucher whose approval taught it (one voucher with its entry, as the cash_voucher and bank_party_rule cases seed it). The entity is the
+  // org's default, by its trigger.
   'ludy_finance.bank_account_rule': {
     make: (o) => {
       const voucher = randomUUID();
