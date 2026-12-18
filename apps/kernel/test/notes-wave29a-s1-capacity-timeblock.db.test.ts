@@ -246,18 +246,21 @@ suite('Wave 29A Slice 1 (#9782): multi-day capacity engine & atomic batch timebl
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Audit rows never leak PII text.
+    // Audit rows never leak PII text; successful batch rows record counts/ids only.
     const auditRows = await admin((c) =>
-      c.query<{ detail: Record<string, unknown> }>(
-        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.todo.timeblock_batch'",
+      c.query<{ outcome: string; detail: Record<string, unknown> }>(
+        "SELECT outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'notes.todo.timeblock_batch'",
         [o.orgId],
       ),
     );
-    expect(auditRows.rows.length).toBeGreaterThanOrEqual(2);
+    const okAuditRows = auditRows.rows.filter((r) => r.outcome === 'ok');
+    expect(okAuditRows.length).toBeGreaterThanOrEqual(2);
     for (const row of auditRows.rows) {
       const text = JSON.stringify(row.detail);
       expect(text).not.toContain('Bi mat Luong Q4');
       expect(text).not.toContain('Chot hop dong VIP');
+    }
+    for (const row of okAuditRows) {
       expect(row.detail).toHaveProperty('appliedCount');
       expect(row.detail).toHaveProperty('skippedCount');
     }

@@ -2762,6 +2762,8 @@ export const todoTimeblockBatch = defineCommand({
     const applied: TodoTimeblockBatchAppliedItem[] = [];
     const createdFocusTodos: TodoTimeblockBatchCreatedFocusTodo[] = [];
     const skipped: TodoTimeblockBatchSkippedItem[] = [];
+    const auditedTodoIds: string[] = [];
+    const auditedCalendarEventIds: string[] = [];
 
     // Verify caller RLS visibility on ludy_kernel.task before acquiring any locks (no existence oracle).
     const validTaskBlocks: typeof input.taskFocusBlocks = [];
@@ -2967,6 +2969,8 @@ export const todoTimeblockBatch = defineCommand({
           durationMinutes: item.durationMinutes,
           timeZone: item.timeZone,
         });
+        auditedTodoIds.push(row.id);
+        auditedCalendarEventIds.push(calendarEventId);
       }
     }
 
@@ -3033,6 +3037,8 @@ export const todoTimeblockBatch = defineCommand({
           durationMinutes: block.durationMinutes,
           timeZone: block.timeZone,
         });
+        auditedTodoIds.push(insertedTodo.id);
+        auditedCalendarEventIds.push(insertedEvent.id);
       } catch (error: unknown) {
         await sql`ROLLBACK TO SAVEPOINT task_focus_block`.execute(ctx.trx);
         await sql`RELEASE SAVEPOINT task_focus_block`.execute(ctx.trx);
@@ -3050,8 +3056,8 @@ export const todoTimeblockBatch = defineCommand({
       appliedCount: applied.length,
       createdFocusCount: createdFocusTodos.length,
       skippedCount: skipped.length,
-      todoIds: [...applied.map((a) => a.todoId), ...createdFocusTodos.map((c) => c.todoId)],
-      calendarEventIds: [...applied.map((a) => a.calendarEventId), ...createdFocusTodos.map((c) => c.calendarEventId)],
+      todoIds: auditedTodoIds,
+      calendarEventIds: auditedCalendarEventIds,
       ...(skipped.length > 0 ? { skippedCodes: skipped.map((s) => s.code) } : {}),
       ...(createdFocusTodos.length > 0 ? { target: 'private' as const } : {}),
     });
