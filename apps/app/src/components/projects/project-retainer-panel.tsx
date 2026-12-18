@@ -258,7 +258,11 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
                   aria-describedby={autoCadenceError ? `${idPrefix}-auto-cadence-error` : undefined}
                   onChange={(e) => {
                     const val = e.target.value as '' | ProjectRetainerCadence;
-                    setDraft((prev) => ({ ...prev, cadence: val }));
+                    setDraft((prev) => ({
+                      ...prev,
+                      cadence: val,
+                      nextCycleOn: val !== prev.cadence ? '' : prev.nextCycleOn,
+                    }));
                     if (autoCadenceError && val !== '') setAutoCadenceError(false);
                   }}
                   className="min-h-11 w-full"

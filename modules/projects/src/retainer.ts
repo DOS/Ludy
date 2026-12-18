@@ -263,7 +263,9 @@ async function buildProjectRetainerStatus(
     if (currentRow?.retainer_carry_in_hours !== null && currentRow?.retainer_carry_in_hours !== undefined) {
       carryInHours = formatRetainerHoursOutput(currentRow.retainer_carry_in_hours) ?? '0.00';
     } else if (project.retainer_rollover_mode === 'carry_unused') {
-      const priorCycle = cycles.find((c) => c.endOn !== null && c.endOn < currentWindow.startOn);
+      const priorCycle = cycles.find(
+        (c) => c.endOn !== null && addOneIsoDay(c.endOn) === currentWindow.startOn,
+      );
       if (priorCycle) {
         const priorBaseCap = priorCycle.hoursCapSnapshot ?? project.retainer_hours_cap;
         if (priorBaseCap !== null) {
@@ -404,10 +406,12 @@ export const projectRetainerUpdateConfig = defineCommand({
     }
 
     const cadenceChanged = input.cadence !== undefined && input.cadence !== project.retainer_cadence;
+    const nextCycleUnchangedOrUnset =
+      input.nextCycleOn === undefined || input.nextCycleOn === project.retainer_next_cycle_on;
     if (
       nextAutoRollover &&
       nextCadence !== null &&
-      (nextCycleOn === null || (cadenceChanged && input.nextCycleOn === undefined))
+      (nextCycleOn === null || (cadenceChanged && nextCycleUnchangedOrUnset))
     ) {
       const todayVn = await queryVnToday(ctx.trx);
       nextCycleOn = resolveRetainerPeriodWindow(todayVn, nextCadence).nextCycleOn;

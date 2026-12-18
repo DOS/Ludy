@@ -256,11 +256,12 @@ suite('Wave 29D Slice 1: retainer config schema, redaction, template validation 
     expect(updatedBlankDate.config.cadence).toBe('quarterly');
     expect(updatedBlankDate.config.nextCycleOn).toBe(quarterlyWindow.nextCycleOn);
 
-    // Switch back to monthly (with nextCycleOn omitted) -> nextCycleOn refreshes to monthly window
+    // Switch back to monthly (even when UI echoes prior quarterly nextCycleOn) -> recomputes to monthly window
     const backToMonthly = zProjectRetainerStatusResult.parse(
       await exec<ProjectRetainerStatusResult>(org.orgId, owner.userId, 'projects.retainer.update_config', {
         projectId,
         cadence: 'monthly',
+        nextCycleOn: quarterlyWindow.nextCycleOn,
       }),
     );
     expect(backToMonthly.config.nextCycleOn).toBe(currentWindow.nextCycleOn);
