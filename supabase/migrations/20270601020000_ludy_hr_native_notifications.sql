@@ -329,6 +329,13 @@ BEGIN
     UNION
     SELECT del.delegate_user_id AS user_id
     FROM ludy_hr.department d
+    JOIN ludy_kernel.tenant_member mgr
+      ON mgr.org_id = d.org_id
+     AND mgr.user_id = d.manager_user_id
+     AND mgr.role IN ('owner', 'admin', 'member')
+    JOIN ludy_kernel.user_account mgr_u
+      ON mgr_u.id = mgr.user_id
+     AND mgr_u.disabled_at IS NULL
     JOIN ludy_hr.approval_delegation del
       ON del.org_id = d.org_id
      AND del.legal_entity_id = d.legal_entity_id
@@ -338,6 +345,7 @@ BEGIN
      AND del.starts_on <= v_today_vn
      AND del.ends_on >= v_today_vn
     WHERE v_req_status IN ('pending', 'pending_l1')
+      AND p_request_kind <> 'salary_advance'
       AND v_department_id IS NOT NULL
       AND d.org_id = v_org
       AND d.id = v_department_id
@@ -368,7 +376,8 @@ BEGIN
           AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = v_le_id)
       )
     )
-  ORDER BY m.user_id ASC;
+  ORDER BY m.user_id ASC
+  LIMIT 2000;
 END $$;
 
 -- Resolves live eligible employee recipients for published timesheet, shift roster, or approved payroll run.
@@ -446,7 +455,8 @@ BEGIN
             AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = v_le_id)
         )
       )
-    ORDER BY e.user_id ASC;
+    ORDER BY e.user_id ASC
+    LIMIT 2000;
     RETURN;
   END IF;
 
@@ -491,7 +501,8 @@ BEGIN
             AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = p_legal_entity_id)
         )
       )
-    ORDER BY e.user_id ASC;
+    ORDER BY e.user_id ASC
+    LIMIT 2000;
     RETURN;
   END IF;
 
@@ -542,7 +553,8 @@ BEGIN
             AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = v_le_id)
         )
       )
-    ORDER BY e.user_id ASC;
+    ORDER BY e.user_id ASC
+    LIMIT 2000;
     RETURN;
   END IF;
 END $$;

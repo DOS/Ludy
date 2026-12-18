@@ -4,7 +4,6 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
-  HR_APPROVAL_WAITING_EVENT,
   auditValue,
   tableWrite,
   zHrAttendanceCorrectionDecide,
@@ -436,7 +435,7 @@ export const selfAttendanceCorrectionSubmit = defineCommand({
       .returning(['id', 'attendance_log_id'])
       .executeTakeFirstOrThrow();
 
-    await ctx.emit(HR_APPROVAL_WAITING_EVENT, {
+    await ctx.emit('hr.approval.waiting', {
       requestKind: 'correction',
       requestId: inserted.id,
       legalEntityId: lockedEmp.legal_entity_id,

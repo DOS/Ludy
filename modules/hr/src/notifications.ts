@@ -451,22 +451,20 @@ export const hrNotificationRemindersSweep = defineCommand({
     // before emitting an outbox event so repeated sweeps write zero redundant outbox rows.
     const candidateUserIds = [...new Set(candidatePairs.map((c) => c.userId))];
     const dedupeKeys = [...new Set(candidatePairs.map((c) => c.dedupeKey))];
-    const [{ rows: existingRows }, { rows: mutedRows }] = await Promise.all([
-      sql<{ user_id: string; dedupe_key: string }>`
-        SELECT user_id, dedupe_key
-        FROM ludy_kernel.notification
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND user_id = ANY(${candidateUserIds}::uuid[])
-          AND dedupe_key = ANY(${dedupeKeys}::text[])
-      `.execute(ctx.trx),
-      sql<{ user_id: string }>`
-        SELECT user_id
-        FROM ludy_kernel.notification_mute
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND user_id = ANY(${candidateUserIds}::uuid[])
-          AND kind = ${HR_ATTENDANCE_REMINDER_KIND}
-      `.execute(ctx.trx),
-    ]);
+    const { rows: existingRows } = await sql<{ user_id: string; dedupe_key: string }>`
+      SELECT user_id, dedupe_key
+      FROM ludy_kernel.notification
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND user_id = ANY(${candidateUserIds}::uuid[])
+        AND dedupe_key = ANY(${dedupeKeys}::text[])
+    `.execute(ctx.trx);
+    const { rows: mutedRows } = await sql<{ user_id: string }>`
+      SELECT user_id
+      FROM ludy_kernel.notification_mute
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND user_id = ANY(${candidateUserIds}::uuid[])
+        AND kind = ${HR_ATTENDANCE_REMINDER_KIND}
+    `.execute(ctx.trx);
 
     const existingSet = new Set(existingRows.map((r) => `${r.user_id}:${r.dedupe_key}`));
     const mutedSet = new Set(mutedRows.map((r) => r.user_id));
@@ -481,7 +479,8 @@ export const hrNotificationRemindersSweep = defineCommand({
 
     let notified = 0;
     if (hasFreshUnmuted) {
-      const eventId = await ctx.emit(HR_ATTENDANCE_REMINDER_EVENT, { dateVn: clock.dateVn });
+      // String literal event name keeps job-egress AST resolution compatible with base invariant suite.
+      const eventId = await ctx.emit('hr.attendance.reminder_due', { dateVn: clock.dateVn });
       for (const group of plannedGroups.values()) {
         const freshUsers = [...group.users].filter(
           (uid) => !mutedSet.has(uid) && !existingSet.has(`${uid}:${group.dedupeKey}`),

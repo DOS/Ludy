@@ -5,7 +5,6 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
-  HR_TIMESHEET_PUBLISHED_EVENT,
   auditValue,
   buildHrDeepLinkPath,
   tableWrite,
@@ -819,7 +818,7 @@ export const timesheetPeriodPublish = defineCommand({
 
     let chatCounts = { queuedChatCount: 0, deduplicatedChatCount: 0, skippedNoOptInCount: 0 };
     if (parsed.notifyEmployees && snapshots.length > 0) {
-      await ctx.emit(HR_TIMESHEET_PUBLISHED_EVENT, {
+      await ctx.emit('hr.timesheet.published', {
         periodId: period.id,
         legalEntityId,
       });

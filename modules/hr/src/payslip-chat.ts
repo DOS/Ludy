@@ -6,7 +6,6 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
-  HR_PAYSLIP_PUBLISHED_EVENT,
   buildHrDeepLinkPath,
   tableWrite,
   validateHrChatSummaryMeta,
@@ -245,7 +244,7 @@ export const payslipChatNotify = defineCommand({
     const skippedNoOptInCount = Math.max(0, state.eligibleCount - state.targets.length);
 
     if (state.eligibleCount > 0) {
-      await ctx.emit(HR_PAYSLIP_PUBLISHED_EVENT, {
+      await ctx.emit('hr.payslip.published', {
         runId: state.payRun.id,
         legalEntityId: state.payRun.legal_entity_id,
       });

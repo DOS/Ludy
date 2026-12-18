@@ -4,10 +4,12 @@
 -- (m.role <> 'viewer', LE scope, 24h freshness, mute check, session checks, worker-only ACLs).
 SET LOCAL lock_timeout = '2s';
 
--- Partial indexes keeping per-org and cross-org HR native push claims off full notification table scans.
-CREATE INDEX IF NOT EXISTS notification_native_push_hr_pending_idx
+-- Partial indexes matching the full 7-kind native_push_claim predicate so PostgreSQL uses index scans on every sweep.
+CREATE INDEX IF NOT EXISTS notification_native_push_all_pending_idx
   ON ludy_kernel.notification (org_id, created_at, id)
   WHERE read_at IS NULL AND kind IN (
+    'kernel.conversation_new',
+    'kernel.approval_waiting',
     'hr.approval_waiting',
     'hr.attendance_reminder',
     'hr.timesheet_published',
@@ -15,9 +17,11 @@ CREATE INDEX IF NOT EXISTS notification_native_push_hr_pending_idx
     'hr.payslip_published'
   );
 
-CREATE INDEX IF NOT EXISTS notification_native_push_hr_recent_idx
+CREATE INDEX IF NOT EXISTS notification_native_push_all_recent_idx
   ON ludy_kernel.notification (created_at, id)
   WHERE read_at IS NULL AND kind IN (
+    'kernel.conversation_new',
+    'kernel.approval_waiting',
     'hr.approval_waiting',
     'hr.attendance_reminder',
     'hr.timesheet_published',

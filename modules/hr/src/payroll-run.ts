@@ -16,7 +16,6 @@ import { money, ruleInForce, sum, toMoney, calculatePayroll, calculateThirteenth
 import type { MemberRole } from '@ludy/db';
 import {
   HR_DEFAULT_WORKING_DAYS,
-  HR_PAYSLIP_PUBLISHED_EVENT,
   HR_RECURRING_INPUTS,
   auditValue,
   leaveBaselineMeetsCategoryFloor,
@@ -2750,7 +2749,7 @@ export const runApprove = defineCommand({
       .where('payroll_run_id', '=', run.id)
       .where('status', '=', 'scheduled')
       .execute();
-    await ctx.emit(HR_PAYSLIP_PUBLISHED_EVENT, {
+    await ctx.emit('hr.payslip.published', {
       runId: run.id,
       legalEntityId: run.legal_entity_id,
     });

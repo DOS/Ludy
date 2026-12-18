@@ -5,7 +5,6 @@ import { sql } from 'kysely';
 import type { HrSalaryAdvanceInstallmentStatus, MemberRole } from '@ludy/db';
 import { kernelManifest } from '@ludy/kernel';
 import {
-  HR_APPROVAL_WAITING_EVENT,
   HR_ERASED_NAME,
   tableWrite,
   zHrAdvanceDecide,
@@ -942,7 +941,7 @@ export const selfSalaryAdvanceSubmit = defineCommand({
       )
       .execute();
 
-    await ctx.emit(HR_APPROVAL_WAITING_EVENT, {
+    await ctx.emit('hr.approval.waiting', {
       requestKind: 'salary_advance',
       requestId: inserted.id,
       legalEntityId: record.legal_entity_id,

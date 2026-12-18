@@ -4,7 +4,6 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { memberProfiles } from '@ludy/kernel';
 import {
-  HR_APPROVAL_WAITING_EVENT,
   tableWrite,
   auditValue,
   countEffectiveLeaveWorkdays,
@@ -521,7 +520,7 @@ export const selfLeaveRequestSubmit = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
-    await ctx.emit(HR_APPROVAL_WAITING_EVENT, {
+    await ctx.emit('hr.approval.waiting', {
       requestKind: 'leave',
       requestId: saved.id,
       legalEntityId: emp.legal_entity_id,
