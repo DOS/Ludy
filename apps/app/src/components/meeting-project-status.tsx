@@ -1,29 +1,60 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Tóm tắt tiến độ" on the project's meetings card (#9051): one button. A click has the member's own Vy write the status of the project from the published minutes of its meetings of the last 30 days that the member
+// "Tóm tắt tiến độ" on the project's meetings card (#9051, #9772): one button. A click has the member's own Vy write the status of the project from the published minutes of its meetings of the last 30 days that the member
 // reads: at most four points of what was decided and four of what may be at risk, every one checked by code against the facts it cites; the number of meetings behind a point is counted by code from those citations.
 // What is still open is code's, in every answer (the published action items still open of those meetings). With AI off, the budget spent, or no point that holds up, the same button shows the code-only timeline of the
 // published decisions of each meeting instead. Facts with a contact detail are not given to Vy and are not shown. The answer lives only in this component's state: nothing is stored.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { PROJECT_STATUS_FACTS_MAX, type ProjectStatusAnswer, type ProjectStatusPoint, type ProjectStatusRow } from '@ludy/kernel-contract';
+import {
+  PROJECT_STATUS_FACTS_MAX,
+  type ProjectStatusAnswer,
+  type ProjectStatusPoint,
+  type ProjectStatusRow,
+  type ProjectStatusStatus,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
+import {
+  PROJECT_STATUS_RULES_SECTIONS,
+  PROJECT_STATUS_VY_SECTIONS,
+  countProjectStatusRowItems,
+  filterProjectStatusPoints,
+  filterProjectStatusRows,
+  formatProjectStatusReport,
+  projectStatusSearchableCount,
+  type ProjectStatusSection,
+} from '../lib/meeting-rollups-workbench.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
-export function MeetingProjectStatus({ projectId, slug }: { projectId: string; slug: string }) {
+// Keyed by `projectId` so stale answers, filters, active section pills, and copy feedback reset cleanly when switching projects.
+function MeetingProjectStatusPanel({
+  projectId,
+  slug,
+  estimate,
+}: {
+  projectId: string;
+  slug: string;
+  estimate: ProjectStatusStatus['estimate'];
+}) {
   const t = useTranslations('meetings.projectStatus');
   const panelId = useId();
   const f = useFormat();
-  const run = useMutation({ mutationFn: (): Promise<ProjectStatusAnswer> => orpc.meetings.projectStatus.write.call({ projectId }) });
-  // What one run is expected to cost, when Vy may be asked now: the button works with AI off too (the code-only blocks), so this only adds the figure.
-  const status = useQuery({ ...orpc.meetings.projectStatus.status.queryOptions({ input: {} }), ...READ_ONCE });
-  const estimate = status.data?.enabled === true ? status.data.estimate : null;
+  const [runSeq, setRunSeq] = useState(0);
+  const run = useMutation({
+    mutationFn: (): Promise<ProjectStatusAnswer> => orpc.meetings.projectStatus.write.call({ projectId }),
+    onSuccess: () => setRunSeq((n) => n + 1),
+  });
   return (
     <div className="space-y-2 border-t pt-3" data-testid="project-status">
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -40,10 +71,17 @@ export function MeetingProjectStatus({ projectId, slug }: { projectId: string; s
       <div id={panelId} aria-live="polite" className="space-y-2" data-testid="project-status-live">
         {run.isPending && <p className="text-xs text-muted-foreground">{t('running')}</p>}
         {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-        {run.data && <ProjectStatusResult slug={slug} answer={run.data} />}
+        {run.data && <ProjectStatusResult key={runSeq} slug={slug} answer={run.data} />}
       </div>
     </div>
   );
+}
+
+export function MeetingProjectStatus({ projectId, slug }: { projectId: string; slug: string }) {
+  // What one run is expected to cost, when Vy may be asked now: the button works with AI off too (the code-only blocks), so this only adds the figure.
+  const status = useQuery({ ...orpc.meetings.projectStatus.status.queryOptions({ input: {} }), ...READ_ONCE });
+  const estimate = status.data?.enabled === true ? status.data.estimate : null;
+  return <MeetingProjectStatusPanel key={projectId} projectId={projectId} slug={slug} estimate={estimate} />;
 }
 
 function MeetingLink({ slug, id, title }: { slug: string; id: string; title: string }) {
@@ -124,11 +162,79 @@ function RowList({ slug, block, rows }: { slug: string; block: 'timeline' | 'ope
   );
 }
 
-// The answer from the server's answer alone: Vy's points (each with the meetings its citations name, counted by code), or the code-only timeline of decisions, the still-open items (code's in both cases), and what
-// the answer says about itself (who wrote it, why code did, what was left out).
-export function ProjectStatusResult({ slug, answer }: { slug: string; answer: ProjectStatusAnswer }) {
+function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: ProjectStatusAnswer }) {
   const t = useTranslations('meetings.projectStatus');
+  const f = useFormat();
+  const [activeSection, setActiveSection] = useState<ProjectStatusSection>('all');
+  const [filterQuery, setFilterQuery] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyInsightsText);
+
   const none = answer.meetings === 0;
+  const showFilter = !none && projectStatusSearchableCount(answer) >= 2;
+  const filteredDecided = answer.by === 'vy' ? filterProjectStatusPoints(answer.decided, filterQuery) : [];
+  const filteredRisks = answer.by === 'vy' ? filterProjectStatusPoints(answer.risks, filterQuery) : [];
+  const filteredTimeline = answer.by === 'rules' ? filterProjectStatusRows(answer.timeline, filterQuery) : [];
+  const filteredOpen = filterProjectStatusRows(answer.open, filterQuery);
+  const openItemCount = countProjectStatusRowItems(filteredOpen);
+
+  const sections: readonly ProjectStatusSection[] =
+    answer.by === 'vy' ? PROJECT_STATUS_VY_SECTIONS : PROJECT_STATUS_RULES_SECTIONS;
+
+  const showDecided = answer.by === 'vy' && (activeSection === 'all' || activeSection === 'decided');
+  const showRisk = answer.by === 'vy' && (activeSection === 'all' || activeSection === 'risk');
+  const showTimeline = answer.by === 'rules' && (activeSection === 'all' || activeSection === 'timeline');
+  const showOpen = activeSection === 'all' || activeSection === 'open';
+
+  const visibleDecided = showDecided ? filteredDecided : [];
+  const visibleRisks = showRisk ? filteredRisks : [];
+  const visibleTimeline = showTimeline ? filteredTimeline : [];
+  const visibleOpen = showOpen ? filteredOpen : [];
+  const visibleTotal = visibleDecided.length + visibleRisks.length + visibleTimeline.length + visibleOpen.length;
+  const hasActiveFilter = filterQuery.trim() !== '' || activeSection !== 'all';
+
+  const reportText = none
+    ? ''
+    : formatProjectStatusReport(answer, {
+        visibleDecided,
+        visibleRisks,
+        visibleTimeline,
+        visibleOpen,
+        formatDate: (iso) => f.date(iso),
+        labels: {
+          title: t('reportTitle'),
+          heading: answer.by === 'vy' ? t('byVy') : t('byRules'),
+          meetingsRead: t('countsMeetings', { count: answer.meetings }),
+          decidedHeading: t('blocks.decided'),
+          riskHeading: t('blocks.risk'),
+          timelineHeading: t('blocks.timeline'),
+          openHeading: t('blocks.open'),
+          meetingsCount: (count) => t('meetingsCount', { count }),
+          more: (count) => t('copyMore', { count }),
+          ...(answer.cut ? { cut: t('cut') } : {}),
+          ...(answer.dropped > 0 ? { dropped: t('dropped', { count: answer.dropped }) } : {}),
+        },
+      });
+
+  const sectionLabel = (section: ProjectStatusSection): string => {
+    if (section === 'all') {
+      const total =
+        answer.by === 'vy'
+          ? filteredDecided.length + filteredRisks.length + openItemCount
+          : filteredTimeline.length + openItemCount;
+      return t('sectionAll', { count: total });
+    }
+    if (section === 'decided') return t('sectionDecided', { count: filteredDecided.length });
+    if (section === 'risk') return t('sectionRisk', { count: filteredRisks.length });
+    if (section === 'timeline') return t('sectionTimeline', { count: filteredTimeline.length });
+    return t('sectionOpen', { count: openItemCount });
+  };
+
+  const resetFilters = () => {
+    setFilterQuery('');
+    setActiveSection('all');
+  };
+
   return (
     <div className="space-y-3 rounded-lg border border-border bg-background p-3" data-testid="project-status-panel" data-by={answer.by}>
       {none ? (
@@ -137,33 +243,137 @@ export function ProjectStatusResult({ slug, answer }: { slug: string; answer: Pr
         </p>
       ) : (
         <>
-          <p className="text-sm font-semibold" data-testid="project-status-by">
-            {answer.by === 'vy' ? t('byVy') : t('byRules')}
-          </p>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold" data-testid="project-status-by">
+              {answer.by === 'vy' ? t('byVy') : t('byRules')}
+            </p>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                disabled={reportText === ''}
+                onClick={() => copy.run(reportText)}
+                data-testid="project-status-copy"
+              >
+                {copy.state === 'copied' ? t('copiedReport') : t('copyReport')}
+              </Button>
+              <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="project-status-copy-status">
+                {copy.state === 'copied' ? t('copiedReportStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums" data-testid="project-status-counts">
+            <Badge variant="secondary">{t('countsMeetings', { count: answer.meetings })}</Badge>
+            {answer.by === 'vy' ? (
+              <>
+                <Badge variant="outline">{t('countsDecided', { count: filteredDecided.length })}</Badge>
+                <Badge variant="outline">{t('countsRisks', { count: filteredRisks.length })}</Badge>
+              </>
+            ) : (
+              <Badge variant="outline">{t('countsTimeline', { count: filteredTimeline.length })}</Badge>
+            )}
+            <Badge variant="outline">{t('countsOpen', { count: openItemCount })}</Badge>
+          </div>
+
           {answer.by === 'rules' && (
             <p className="text-xs text-muted-foreground" data-testid="project-status-rules">
               {t('rulesHint')}
               {answer.why !== null && ` ${t(`why.${answer.why}`)}`}
             </p>
           )}
-          {answer.by === 'vy' ? (
-            <>
-              <PointList slug={slug} block="decided" points={answer.decided} />
-              <PointList slug={slug} block="risk" points={answer.risks} />
-            </>
-          ) : answer.timeline.length === 0 ? (
-            <p className="text-sm text-muted-foreground" data-testid="project-status-no-decisions">
-              {t('noDecisions')}
-            </p>
-          ) : (
-            <RowList slug={slug} block="timeline" rows={answer.timeline} />
+
+          <div role="group" aria-label={t('sectionGroup')} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5" data-testid="project-status-sections">
+            {sections.map((sec) => (
+              <Button
+                key={sec}
+                type="button"
+                size="sm"
+                variant={activeSection === sec ? 'default' : 'outline'}
+                className={PHONE_TARGET}
+                aria-pressed={activeSection === sec}
+                onClick={() => setActiveSection(sec)}
+                data-testid={`project-status-section-${sec}`}
+              >
+                {sectionLabel(sec)}
+              </Button>
+            ))}
+          </div>
+
+          {showFilter && (
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <Input
+                type="search"
+                aria-label={t('filterLabel')}
+                placeholder={t('filterPlaceholder')}
+                value={filterQuery}
+                maxLength={200}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                }}
+                onBlur={() => {
+                  composingRef.current = false;
+                }}
+                onKeyDown={(e) => {
+                  const isComposing = composingRef.current || isImeComposing(e);
+                  if (e.key === 'Escape' && !isComposing && filterQuery !== '') {
+                    e.preventDefault();
+                    setFilterQuery('');
+                  }
+                }}
+                className="h-8 w-64 max-w-full max-md:min-h-11"
+                data-testid="project-status-filter"
+              />
+              {filterQuery !== '' && (
+                <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setFilterQuery('')} data-testid="project-status-filter-clear">
+                  {t('filterClear')}
+                </Button>
+              )}
+            </div>
           )}
-          {answer.open.length === 0 ? (
-            <p className="text-xs text-muted-foreground" data-testid="project-status-no-open">
-              {t('noOpen')}
-            </p>
+
+          {hasActiveFilter && visibleTotal === 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="project-status-filter-empty">
+              <span>{t('filterEmpty')}</span>
+              <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={resetFilters} data-testid="project-status-filter-reset">
+                {t('filterReset')}
+              </Button>
+            </div>
+          ) : !hasActiveFilter ? (
+            <>
+              {answer.by === 'vy' ? (
+                <>
+                  <PointList slug={slug} block="decided" points={answer.decided} />
+                  <PointList slug={slug} block="risk" points={answer.risks} />
+                </>
+              ) : answer.timeline.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="project-status-no-decisions">
+                  {t('noDecisions')}
+                </p>
+              ) : (
+                <RowList slug={slug} block="timeline" rows={answer.timeline} />
+              )}
+              {answer.open.length === 0 ? (
+                <p className="text-xs text-muted-foreground" data-testid="project-status-no-open">
+                  {t('noOpen')}
+                </p>
+              ) : (
+                <RowList slug={slug} block="open" rows={answer.open} />
+              )}
+            </>
           ) : (
-            <RowList slug={slug} block="open" rows={answer.open} />
+            <>
+              <PointList slug={slug} block="decided" points={visibleDecided} />
+              <PointList slug={slug} block="risk" points={visibleRisks} />
+              <RowList slug={slug} block="timeline" rows={visibleTimeline} />
+              <RowList slug={slug} block="open" rows={visibleOpen} />
+            </>
           )}
         </>
       )}
@@ -185,4 +395,14 @@ export function ProjectStatusResult({ slug, answer }: { slug: string; answer: Pr
       <p className="text-xs text-muted-foreground">{t('private')}</p>
     </div>
   );
+}
+
+// The answer from the server's answer alone: Vy's points (each with the meetings its citations name, counted by code), or the code-only timeline of decisions, the still-open items (code's in both cases), and what
+// the answer says about itself (who wrote it, why code did, what was left out). Remounts the inner body whenever a new answer object arrives so filter, active section, and copy feedback reset cleanly.
+export function ProjectStatusResult({ slug, answer }: { slug: string; answer: ProjectStatusAnswer }) {
+  const [tracked, setTracked] = useState<{ answer: ProjectStatusAnswer; gen: number }>({ answer, gen: 0 });
+  if (tracked.answer !== answer) {
+    setTracked({ answer, gen: tracked.gen + 1 });
+  }
+  return <ProjectStatusResultBody key={tracked.gen} slug={slug} answer={answer} />;
 }
