@@ -112,37 +112,40 @@
         </section>
 
         <section class="sub-card">
-          <div>
-            <label for="consent-method">Cách đã báo cho người tham gia</label>
-            <select id="consent-method" name="consentMethod">
-              <option value="told_at_start">Đã nói trực tiếp khi bắt đầu cuộc họp</option>
-              <option value="in_call_chat">Đã dán thông báo vào khung chat cuộc họp</option>
-              <option value="in_invite">Đã ghi trong thư mời cuộc họp</option>
-              <option value="in_writing">Đã thông báo trước bằng văn bản</option>
-            </select>
-          </div>
-
-          <div class="notice-box">
-            <div class="notice-header">
-              <span class="field-label">Thông báo mẫu để đọc hoặc dán vào khung chat</span>
-              <div class="notice-actions">
-                <button type="button" id="lang-toggle" class="home-inline-btn">English</button>
-                <button type="button" id="copy-notice" class="home-inline-btn">Sao chép</button>
-              </div>
+          <!-- Written-consent controls: hidden under the default standard org policy (1-click start, covered by the Terms of Service), shown only after the server enforces a strict policy (#9907). -->
+          <div id="consent-strict-wrap" class="consent-strict-wrap hidden">
+            <div>
+              <label for="consent-method">Cách đã báo cho người tham gia</label>
+              <select id="consent-method" name="consentMethod">
+                <option value="told_at_start">Đã nói trực tiếp khi bắt đầu cuộc họp</option>
+                <option value="in_call_chat">Đã dán thông báo vào khung chat cuộc họp</option>
+                <option value="in_invite">Đã ghi trong thư mời cuộc họp</option>
+                <option value="in_writing">Đã thông báo trước bằng văn bản</option>
+              </select>
             </div>
-            <details class="notice-disclosure" open>
-              <summary class="disclosure-summary">Nội dung thông báo mẫu</summary>
-              <div class="disclosure-content">
-                <p id="notice-text" class="notice-text"></p>
-              </div>
-            </details>
-            <span id="copy-status" class="hint" aria-live="polite"></span>
-          </div>
 
-          <label class="check-row" for="consent-agreed">
-            <input id="consent-agreed" type="checkbox" />
-            <span>Tôi xác nhận đã thông báo và người tham gia đồng ý ghi âm.</span>
-          </label>
+            <div class="notice-box">
+              <div class="notice-header">
+                <span class="field-label">Thông báo mẫu để đọc hoặc dán vào khung chat</span>
+                <div class="notice-actions">
+                  <button type="button" id="lang-toggle" class="home-inline-btn">English</button>
+                  <button type="button" id="copy-notice" class="home-inline-btn">Sao chép</button>
+                </div>
+              </div>
+              <details class="notice-disclosure" open>
+                <summary class="disclosure-summary">Nội dung thông báo mẫu</summary>
+                <div class="disclosure-content">
+                  <p id="notice-text" class="notice-text"></p>
+                </div>
+              </details>
+              <span id="copy-status" class="hint" aria-live="polite"></span>
+            </div>
+
+            <label class="check-row" for="consent-agreed">
+              <input id="consent-agreed" type="checkbox" />
+              <span>Tôi xác nhận đã thông báo và người tham gia đồng ý ghi âm.</span>
+            </label>
+          </div>
 
           <label class="check-row" for="live-notes">
             <input id="live-notes" type="checkbox" />
