@@ -1009,7 +1009,9 @@ function FollowupBodyForMeeting({ meetingId, onSent, idPrefix = '' }: FollowupBo
         onStyleChange={setStyle}
         onSent={onSent}
         onReload={() => {
-          void draft.refetch().then(() => setReloadEpoch((n) => n + 1));
+          void draft.refetch().then((r) => {
+            if (!r.isError) setReloadEpoch((n) => n + 1);
+          });
         }}
         idPrefix={idPrefix}
       />
