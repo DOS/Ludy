@@ -623,6 +623,21 @@ import {
   zDocumentRequestByBankLinesInput,
   zDocumentRequestByBankLineRow,
 } from './finance-document-request.ts';
+import {
+  zBalanceConfirmationCancelInput,
+  zBalanceConfirmationCreateInput,
+  zBalanceConfirmationCreateResult,
+  zBalanceConfirmationGetInput,
+  zBalanceConfirmationLinkRevokeInput,
+  zBalanceConfirmationLinkRevokeResult,
+  zBalanceConfirmationLinkRotateInput,
+  zBalanceConfirmationLinkRotateResult,
+  zBalanceConfirmationListInput,
+  zBalanceConfirmationMarkSentInput,
+  zBalanceConfirmationRow,
+  zBalanceConfirmationTriageDisputeInput,
+  zBalanceConfirmationTriageResult,
+} from './finance-balance-confirmation.ts';
 
 export const financeContractParts = {
   documentRequests: {
@@ -633,6 +648,16 @@ export const financeContractParts = {
     linkRevoke: oc.input(zDocumentRequestLinkRevokeInput).output(zDocumentRequestLinkRevokeResult),
     list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
     byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
+  },
+  balanceConfirmations: {
+    create: oc.input(zBalanceConfirmationCreateInput).output(zBalanceConfirmationCreateResult),
+    linkRotate: oc.input(zBalanceConfirmationLinkRotateInput).output(zBalanceConfirmationLinkRotateResult),
+    linkRevoke: oc.input(zBalanceConfirmationLinkRevokeInput).output(zBalanceConfirmationLinkRevokeResult),
+    cancel: oc.input(zBalanceConfirmationCancelInput).output(z.object({ success: z.boolean() })),
+    markSent: oc.input(zBalanceConfirmationMarkSentInput).output(z.object({ success: z.boolean() })),
+    triageDispute: oc.input(zBalanceConfirmationTriageDisputeInput).output(zBalanceConfirmationTriageResult),
+    list: oc.input(zBalanceConfirmationListInput).output(z.array(zBalanceConfirmationRow)),
+    get: oc.input(zBalanceConfirmationGetInput).output(zBalanceConfirmationRow),
   },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),

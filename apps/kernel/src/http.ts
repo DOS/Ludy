@@ -74,6 +74,7 @@ import {
   type VoucherType,
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
+  BALANCE_CONFIRMATION_TOKEN_PATTERN,
   DOCUMENT_REQUEST_TOKEN_PATTERN,
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
@@ -287,6 +288,17 @@ import {
   documentRequestPublicUpload,
   documentRequestPublicView,
 } from './document-request-link.ts';
+import {
+  BALANCE_CONFIRM_RESPOND_MAX_CONCURRENT,
+  BALANCE_CONFIRM_RESPOND_PER_IP_CONCURRENT,
+  BALANCE_CONFIRM_RESPONDS_PER_MINUTE,
+  BALANCE_CONFIRM_TOKEN_HEADER,
+  BALANCE_CONFIRM_TOKEN_RESPONDS_PER_MINUTE,
+  BALANCE_CONFIRM_TOKEN_VIEWS_PER_MINUTE,
+  BALANCE_CONFIRM_VIEWS_PER_MINUTE,
+  balanceConfirmationPublicRespond,
+  balanceConfirmationPublicView,
+} from './balance-confirm-link.ts';
 import {
   CAREERS_CV_MAX_BYTES,
   CAREERS_JSON_MAX_BYTES,
@@ -875,6 +887,14 @@ export interface HttpDeps {
     uploads: RateLimiter;
     tokenUploads: RateLimiter;
     uploadLimiter: ConcurrencyLimiter;
+  }>;
+  // Per-IP, per-token-hash, and respond concurrency limiters for Finance public balance-confirmation links (#9888).
+  balanceConfirmLinkLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    responds: RateLimiter;
+    tokenResponds: RateLimiter;
+    respondLimiter: ConcurrencyLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -3170,6 +3190,112 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'not_found') return docReqOpaqueInvalid(c);
           if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Orgless public Finance online balance-confirmation links (#9888, Wave 5B-1):
+    // 256-bit capability token in POST body (/view) or mandatory x-balance-confirm-token header (/respond),
+    // uniform opaque 404 on invalid/expired/revoked/cancelled/unentitled tokens, per-IP + per-token-hash
+    // rate limits, bounded respond concurrency, 2 KiB / 8 KiB caps, and no-store/no-referrer/nosniff/noindex headers.
+    const balConfirmViewLimit = deps.balanceConfirmLinkLimits?.views ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_VIEWS_PER_MINUTE });
+    const balConfirmTokenViewLimit = deps.balanceConfirmLinkLimits?.tokenViews ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_TOKEN_VIEWS_PER_MINUTE });
+    const balConfirmRespondLimit = deps.balanceConfirmLinkLimits?.responds ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_RESPONDS_PER_MINUTE });
+    const balConfirmTokenRespondLimit = deps.balanceConfirmLinkLimits?.tokenResponds ?? new RateLimiter({ perMinute: BALANCE_CONFIRM_TOKEN_RESPONDS_PER_MINUTE });
+    const balConfirmRespondLimiter =
+      deps.balanceConfirmLinkLimits?.respondLimiter ??
+      new ConcurrencyLimiter({
+        total: BALANCE_CONFIRM_RESPOND_MAX_CONCURRENT,
+        perKey: BALANCE_CONFIRM_RESPOND_PER_IP_CONCURRENT,
+      });
+
+    const balConfirmOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'BALANCE_CONFIRMATION_LINK_INVALID',
+          message: 'Liên kết đối chiếu công nợ không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const balConfirmEdgeGuard = (ipLimit: RateLimiter, preTokenLimit?: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return balConfirmOpaqueInvalid(c);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return docReqRateLimited(c, decision.retryAfterSeconds);
+      }
+      if (preTokenLimit) {
+        const headerToken = c.req.header(BALANCE_CONFIRM_TOKEN_HEADER)?.trim() ?? '';
+        if (!BALANCE_CONFIRMATION_TOKEN_PATTERN.test(headerToken)) {
+          return balConfirmOpaqueInvalid(c);
+        }
+        const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
+        if (!tokenDecision.allowed) {
+          return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
+        }
+      }
+      await next();
+    };
+
+    const balConfirmRespondConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      const release = balConfirmRespondLimiter.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'BUSY', message: 'Hệ thống đang bận xử lý phản hồi, vui lòng thử lại sau' }, 503);
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    app.post(
+      '/api/finance/balance-confirm/view',
+      balConfirmEdgeGuard(balConfirmViewLimit),
+      docReqBodyLimit(2048, 'Yêu cầu vượt quá dung lượng cho phép'),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await balanceConfirmationPublicView(runtime, rawBody, (hash) => balConfirmTokenViewLimit.take(hash));
+          if (res.status === 'not_found') return balConfirmOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/finance/balance-confirm/respond',
+      balConfirmEdgeGuard(balConfirmRespondLimit, balConfirmTokenRespondLimit),
+      balConfirmRespondConcurrencyGuard,
+      docReqBodyLimit(8192, 'Nội dung phản hồi vượt quá giới hạn 8 KB'),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(BALANCE_CONFIRM_TOKEN_HEADER)?.trim() ?? '';
+          if (!BALANCE_CONFIRMATION_TOKEN_PATTERN.test(headerToken)) {
+            return balConfirmOpaqueInvalid(c);
+          }
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await balanceConfirmationPublicRespond(
+            runtime,
+            headerToken,
+            rawBody,
+            // Token bucket was already charged in balConfirmEdgeGuard before concurrency/body parsing.
+            () => ({ allowed: true, retryAfterSeconds: 0 }),
+          );
+          if (res.status === 'not_found') return balConfirmOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.result);
         } catch (error) {
           return problem(c, error);
         }

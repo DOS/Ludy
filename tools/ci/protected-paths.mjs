@@ -78,7 +78,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/(http|[^/]*-webhook|misa-amis-callback)\.ts$/, 'HTTP edge (authentication, inbound secret)'],
   [/^apps\/kernel\/src\/oauth-(server|adapter)\.ts$/, 'OAuth 2.1 authorization server'],
   [/^apps\/kernel\/src\/mcp-(endpoint|protocol|engage-write|proposal-tools|wake[^/]*)\.ts$/, 'MCP edge, write/proposal tools and wake-up webhook'],
-  [/^apps\/kernel\/src\/(public-edge|public-page-gate|document-request-link|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|report-link|minutes-link|notes-share-link|booking-page|short-link|bio-page|email-signup|email-unsubscribe|email-unsubscribe-tokens|email-click|calendar-feed|booking-feed|projects-public-roadmap|projects-portal|projects-intake-link|projects-calendar-feed|notes-todo-feed|hr-preboarding-http|hr-interview-booking-http|hr-careers-http|email-open|sign-api-v1)\.ts$/, 'public-link capability resolver'],
+  [/^apps\/kernel\/src\/(public-edge|public-page-gate|document-request-link|balance-confirm-link|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|report-link|minutes-link|notes-share-link|booking-page|short-link|bio-page|email-signup|email-unsubscribe|email-unsubscribe-tokens|email-click|calendar-feed|booking-feed|projects-public-roadmap|projects-portal|projects-intake-link|projects-calendar-feed|notes-todo-feed|hr-preboarding-http|hr-interview-booking-http|hr-careers-http|email-open|sign-api-v1)\.ts$/, 'public-link capability resolver'],
   [/^apps\/kernel\/src\/(media-ticket|email-preview-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
   [/^apps\/kernel\/src\/credential-reseal\.ts$/, 'credential and key rotation resealer'],

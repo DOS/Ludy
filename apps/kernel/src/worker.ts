@@ -5520,6 +5520,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // Counterparty reported a balance confirmation discrepancy (#9888, Wave 5B-1): run autonomous deterministic Ly triage (zero auto-booking).
+              if (finance && row.type === 'finance.balance_confirmation.disputed') {
+                const requestId =
+                  typeof row.payload.requestId === 'string'
+                    ? row.payload.requestId
+                    : typeof row.payload.request_id === 'string'
+                      ? row.payload.request_id
+                      : null;
+                if (requestId) {
+                  await deps.runtime.execute(
+                    'finance.balance_confirmation.triage_dispute',
+                    { requestId },
+                    {
+                      actor: { type: 'system', component: 'finance.balance_confirmation' },
+                      orgId: row.org_id,
+                      idempotencyKey: `balance_confirm_triage:${row.event_id}`,
+                    },
+                  );
+                }
+              }
               // An ad account linked, or a refresh asked for (ADR-0040, #2217): its sync reads the platform.
               if (ads && deps.channels?.adPlatforms && Object.keys(deps.channels.adPlatforms).length > 0 && (row.type === 'ads.account.linked' || row.type === 'ads.sync.requested')) {
                 const connectionId = String(row.payload.connection_id);

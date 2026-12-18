@@ -1288,6 +1288,24 @@ export type DocumentRequestStatus = (typeof DOCUMENT_REQUEST_STATUSES)[number];
 export const DOCUMENT_REQUEST_ITEM_STATUSES = ['pending', 'received', 'matched', 'waived'] as const;
 export type DocumentRequestItemStatus = (typeof DOCUMENT_REQUEST_ITEM_STATUSES)[number];
 
+export const BALANCE_CONFIRMATION_DIRECTIONS = ['131', '331'] as const;
+export type BalanceConfirmationDirection = (typeof BALANCE_CONFIRMATION_DIRECTIONS)[number];
+export const BALANCE_CONFIRMATION_STATUSES = ['draft', 'sent', 'viewed', 'confirmed', 'disputed', 'cancelled'] as const;
+export type BalanceConfirmationStatus = (typeof BALANCE_CONFIRMATION_STATUSES)[number];
+export const BALANCE_CONFIRMATION_TRIAGE_STATUSES = ['none', 'pending', 'completed', 'failed'] as const;
+export type BalanceConfirmationTriageStatus = (typeof BALANCE_CONFIRMATION_TRIAGE_STATUSES)[number];
+
+export type BalanceConfirmationRequestTable = Refine<
+  G.FinanceBalanceConfirmationRequestTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    direction: BalanceConfirmationDirection;
+    status: Generated<BalanceConfirmationStatus>;
+    triage_status: Generated<BalanceConfirmationTriageStatus>;
+  },
+  'legal_entity_id'
+>;
+
 export type DocumentRequestTable = Refine<
   G.FinanceDocumentRequestTable,
   {
@@ -4415,6 +4433,7 @@ type Refined = Tables<{
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
+  'ludy_finance.balance_confirmation_request': BalanceConfirmationRequestTable;
   'ludy_finance.document_request': DocumentRequestTable;
   'ludy_finance.document_request_item': DocumentRequestItemTable;
   'ludy_finance.bank_line': BankLineTable;
