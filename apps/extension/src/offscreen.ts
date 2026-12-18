@@ -44,7 +44,9 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
     const startResponded = new Promise<void>((resolve) => {
       markStartResponded = resolve;
     });
+    let settledStart: Promise<void> | null = null;
     const respondStart = (reply: StartReply): void => {
+      if (startPromise === settledStart) startPromise = null;
       try {
         respond(reply);
       } finally {
@@ -116,7 +118,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
         ...(running.videoMissing ? { videoMissing: true } : {}),
       };
     })();
-    const settledStart = startTask
+    settledStart = startTask
       .then(respondStart, () => respondStart({ ok: false, reason: 'setup' } satisfies StartReply))
       .catch(() => undefined)
       .finally(() => {
