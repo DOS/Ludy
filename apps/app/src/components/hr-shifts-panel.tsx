@@ -283,6 +283,7 @@ export function HrShiftsPanel({
   const workLocations: readonly HrWorkLocationView[] = workLocationsQ.data?.locations ?? [];
   const hasBranches = workLocations.length > 0;
   const isOrgRosterManager = canManageOrgRoster || Boolean(roster?.canManageOrgRoster);
+  const manageableDeptIds = roster?.manageableDepartmentIds ?? [];
   const manageableLocationIds = roster?.manageableLocationIds ?? [];
   const canManageAnyBranch = isOrgRosterManager || manageableLocationIds.length > 0;
   const scopedWorkLocations: readonly HrWorkLocationView[] = isOrgRosterManager
@@ -290,26 +291,35 @@ export function HrShiftsPanel({
     : workLocations.filter((loc) => manageableLocationIds.includes(loc.id));
   const hasScopedBranches = scopedWorkLocations.length > 0;
   const isBranchOnlyManager =
-    !isOrgRosterManager && (roster?.manageableDepartmentIds.length ?? 0) === 0 && hasScopedBranches;
+    !isOrgRosterManager && manageableDeptIds.length === 0 && hasScopedBranches;
   const isWorkLocationInScope =
     !workLocationId || scopedWorkLocations.some((loc) => loc.id === workLocationId);
   const effectiveWorkLocationId = workLocationId && isWorkLocationInScope ? workLocationId : '';
   const selectedLocation = effectiveWorkLocationId
     ? scopedWorkLocations.find((loc) => loc.id === effectiveWorkLocationId)
     : undefined;
+  const isDepartmentInScope =
+    !departmentId || isOrgRosterManager || manageableDeptIds.includes(departmentId);
+  const effectiveDepartmentId = departmentId && isDepartmentInScope ? departmentId : '';
 
   useEffect(() => {
-    if (workLocationId && roster && !isWorkLocationInScope) {
+    if (workLocationId && roster && workLocationsQ.data && !isWorkLocationInScope) {
       setWorkLocationId('');
     }
-  }, [workLocationId, roster, isWorkLocationInScope]);
+  }, [workLocationId, roster, workLocationsQ.data, isWorkLocationInScope]);
+
+  useEffect(() => {
+    if (departmentId && roster && !isDepartmentInScope) {
+      setDepartmentId('');
+    }
+  }, [departmentId, roster, isDepartmentInScope]);
 
   const branchGapsQ = useQuery({
     ...orpc.hr.shifts.coverage.branchGaps.queryOptions({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
-        ...(departmentId ? { departmentId } : {}),
+        ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
         ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
         includeCandidates: true,
       },
@@ -322,7 +332,7 @@ export function HrShiftsPanel({
     ...orpc.hr.shifts.swaps.list.queryOptions({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
-        ...(departmentId ? { departmentId } : {}),
+        ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
       },
     }),
     staleTime: 15_000,
@@ -333,7 +343,7 @@ export function HrShiftsPanel({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
-        ...(departmentId ? { departmentId } : {}),
+        ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
         ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       },
     }),
@@ -345,7 +355,7 @@ export function HrShiftsPanel({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
-        ...(departmentId ? { departmentId } : {}),
+        ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
         ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       },
     }),
@@ -669,6 +679,10 @@ export function HrShiftsPanel({
           ).entries(),
         ).map(([id, name]) => ({ id, name }));
 
+  const scopedDeptOptions: Array<{ id: string; name: string }> = isOrgRosterManager
+    ? deptOptions
+    : deptOptions.filter((d) => manageableDeptIds.includes(d.id));
+
   const openCellEditor = (empId: string, empName: string, workDate: string) => {
     const existing = assignmentByCell.get(`${empId}:${workDate}`) ?? null;
     setEditingCell({ employeeId: empId, employeeName: empName, workDate, existing });
@@ -708,12 +722,16 @@ export function HrShiftsPanel({
   const handleCopyWeek = (e: FormEvent) => {
     e.preventDefault();
     if (!copySourceWeek || !copyTargetWeek) return;
+    const resolvedCopyDeptId =
+      copyDepartmentId && (isOrgRosterManager || manageableDeptIds.includes(copyDepartmentId))
+        ? copyDepartmentId
+        : '';
     copyWeekMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       sourceWeekStart: copySourceWeek,
       targetWeekStart: copyTargetWeek,
       repeatWeeks: Math.min(4, Math.max(1, Number(copyRepeatWeeks) || 1)),
-      ...(copyDepartmentId ? { departmentId: copyDepartmentId } : {}),
+      ...(resolvedCopyDeptId ? { departmentId: resolvedCopyDeptId } : {}),
       ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       publishStatus: copyStatus,
     });
@@ -724,7 +742,7 @@ export function HrShiftsPanel({
     publishWeekMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       weekStart,
-      ...(departmentId ? { departmentId } : {}),
+      ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
       ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       notifyChat: publishNotifyChat,
     });
@@ -733,7 +751,10 @@ export function HrShiftsPanel({
   const openNewOpenSlotForm = () => {
     setOpenSlotTemplateId(templates[0]?.id ?? '');
     setOpenSlotWorkDate(weekStart);
-    setOpenSlotDeptId(departmentId || (!isOrgRosterManager ? (deptOptions[0]?.id ?? '') : ''));
+    setOpenSlotDeptId(
+      effectiveDepartmentId ||
+        (!isOrgRosterManager && !hasScopedBranches ? (scopedDeptOptions[0]?.id ?? '') : ''),
+    );
     setOpenSlotWorkLocationId(
       effectiveWorkLocationId || (isBranchOnlyManager ? (scopedWorkLocations[0]?.id ?? '') : ''),
     );
@@ -747,8 +768,18 @@ export function HrShiftsPanel({
   const openCrossBranchGapSlot = (gap: HrShiftCoverageBranchGap) => {
     setOpenSlotTemplateId(gap.shiftTemplateId);
     setOpenSlotWorkDate(gap.workDate);
-    setOpenSlotDeptId(gap.departmentId ?? '');
-    setOpenSlotWorkLocationId(gap.workLocationId ?? '');
+    setOpenSlotDeptId(
+      gap.departmentId && (isOrgRosterManager || manageableDeptIds.includes(gap.departmentId))
+        ? gap.departmentId
+        : '',
+    );
+    setOpenSlotWorkLocationId(
+      gap.workLocationId && scopedWorkLocations.some((loc) => loc.id === gap.workLocationId)
+        ? gap.workLocationId
+        : isBranchOnlyManager
+          ? (scopedWorkLocations[0]?.id ?? '')
+          : '',
+    );
     setOpenSlotCount(String(Math.max(1, gap.shortfallMin || gap.shortfallTarget)));
     setOpenSlotCrossBranch(true);
     setOpenSlotBroadcastFloaters(true);
@@ -779,6 +810,10 @@ export function HrShiftsPanel({
     e.preventDefault();
     if (!openSlotTemplateId || !openSlotWorkDate) return;
     const count = Math.min(50, Math.max(1, Math.floor(Number(openSlotCount)) || 1));
+    const resolvedOpenSlotDeptId =
+      openSlotDeptId && (isOrgRosterManager || manageableDeptIds.includes(openSlotDeptId))
+        ? openSlotDeptId
+        : '';
     const resolvedOpenSlotLocationId = isBranchOnlyManager
       ? openSlotWorkLocationId || (scopedWorkLocations[0]?.id ?? '')
       : openSlotWorkLocationId;
@@ -786,7 +821,7 @@ export function HrShiftsPanel({
       ...(legalEntityId ? { legalEntityId } : {}),
       shiftTemplateId: openSlotTemplateId,
       workDate: openSlotWorkDate,
-      ...(openSlotDeptId ? { departmentId: openSlotDeptId } : {}),
+      ...(resolvedOpenSlotDeptId ? { departmentId: resolvedOpenSlotDeptId } : {}),
       ...(resolvedOpenSlotLocationId ? { workLocationId: resolvedOpenSlotLocationId } : {}),
       ...(hasScopedBranches || openSlotCrossBranch
         ? {
@@ -944,10 +979,10 @@ export function HrShiftsPanel({
             >
               {t('nextWeekBtn')}
             </Button>
-            {deptOptions.length > 0 && (
+            {scopedDeptOptions.length > 0 && (
               <div className={PHONE_SELECT}>
                 <NativeSelect
-                  value={departmentId}
+                  value={effectiveDepartmentId}
                   onChange={(e) => {
                     const next = e.target.value;
                     startTransition(() => setDepartmentId(next));
@@ -959,7 +994,7 @@ export function HrShiftsPanel({
                   data-testid="hr-shifts-dept-filter"
                 >
                   <NativeSelectOption value="">{t('allDepartments')}</NativeSelectOption>
-                  {deptOptions.map((d) => (
+                  {scopedDeptOptions.map((d) => (
                     <NativeSelectOption key={d.id} value={d.id}>
                       {d.name}
                     </NativeSelectOption>
@@ -1016,7 +1051,7 @@ export function HrShiftsPanel({
               onClick={() => {
                 setCopySourceWeek(weekStart);
                 setCopyTargetWeek(addDaysLocal(weekStart, 7));
-                setCopyDepartmentId(departmentId);
+                setCopyDepartmentId(effectiveDepartmentId);
                 setCopyResult(null);
                 setPublishOpen(false);
                 setCopyOpen((v) => !v);
@@ -1188,7 +1223,7 @@ export function HrShiftsPanel({
                   </NativeSelect>
                 </div>
               </div>
-              {deptOptions.length > 0 && (
+              {scopedDeptOptions.length > 0 && (
                 <div className="space-y-1">
                   <Label htmlFor="hr-copy-dept">{t('departmentFilterLabel')}</Label>
                   <div className={PHONE_SELECT}>
@@ -1199,7 +1234,7 @@ export function HrShiftsPanel({
                       data-testid="hr-shifts-copy-dept"
                     >
                       <NativeSelectOption value="">{t('allDepartments')}</NativeSelectOption>
-                      {deptOptions.map((d) => (
+                      {scopedDeptOptions.map((d) => (
                         <NativeSelectOption key={d.id} value={d.id}>
                           {d.name}
                         </NativeSelectOption>
@@ -1713,7 +1748,7 @@ export function HrShiftsPanel({
         <HrShiftScheduleAiPanel
           legalEntityId={legalEntityId}
           weekStart={weekStart}
-          departmentId={departmentId}
+          departmentId={effectiveDepartmentId}
           workLocationId={effectiveWorkLocationId || undefined}
           workLocationName={
             selectedLocation ? `${selectedLocation.code} - ${selectedLocation.name}` : undefined
@@ -1738,7 +1773,7 @@ export function HrShiftsPanel({
               coverageMut.mutate({
                 ...(legalEntityId ? { legalEntityId } : {}),
                 weekStart,
-                ...(departmentId ? { departmentId } : {}),
+                ...(effectiveDepartmentId ? { departmentId: effectiveDepartmentId } : {}),
                 lang,
               })
             }
@@ -1924,7 +1959,7 @@ export function HrShiftsPanel({
                   data-testid="hr-shifts-open-slot-count"
                 />
               </div>
-              {deptOptions.length > 0 && (
+              {scopedDeptOptions.length > 0 && (
                 <div className="space-y-1">
                   <Label htmlFor="hr-open-slot-dept">{t('departmentFilterLabel')}</Label>
                   <div className={PHONE_SELECT}>
@@ -1934,10 +1969,10 @@ export function HrShiftsPanel({
                       onChange={(e) => setOpenSlotDeptId(e.target.value)}
                       data-testid="hr-shifts-open-slot-dept"
                     >
-                      {isOrgRosterManager && (
+                      {(isOrgRosterManager || hasScopedBranches) && (
                         <NativeSelectOption value="">{t('allDepartments')}</NativeSelectOption>
                       )}
-                      {deptOptions.map((d) => (
+                      {scopedDeptOptions.map((d) => (
                         <NativeSelectOption key={d.id} value={d.id}>
                           {d.name}
                         </NativeSelectOption>

@@ -117,6 +117,7 @@ const SWAP_1_ID = '00000000-0000-7000-8000-000000000061';
 const SLOT_1_ID = '00000000-0000-7000-8000-000000000071';
 const OT_REQ_1_ID = '00000000-0000-7000-8000-000000000081';
 const GEO_1_ID = '00000000-0000-7000-8000-000000000091';
+const DEPT_BAR_ID = '00000000-0000-7000-8000-000000000095';
 
 const WEEK_START = mondayOfWeekLocal(vietnamToday(new Date()));
 const WEEK_END = addDaysLocal(WEEK_START, 6);
@@ -772,6 +773,140 @@ describe('HR Stage 38A S38A-3 Multi-Branch Shift Operations Web UI (#9863)', () 
       expect(openSlotBranch).not.toBeNull();
       expect(openSlotBranch?.value).toBe(LOC_Q1_ID);
       expect(openSlotBranch?.options.map((o) => o.value)).toEqual([LOC_Q1_ID]);
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('excludes unmanaged departments for branch-only managers whose employees have a non-null departmentId', async () => {
+    const baseRoster = buildRoster(true);
+    testState.queryClient.setQueryData(
+      ['hr', 'workLocations', 'list', { legalEntityId: LE_ID, includeArchived: false }],
+      { legalEntityId: LE_ID, locations: [...SAMPLE_LOCATIONS] },
+    );
+    testState.queryClient.setQueryData(
+      ['hr', 'shifts', 'roster', 'get', { legalEntityId: LE_ID, weekStart: WEEK_START }],
+      {
+        ...baseRoster,
+        canManageOrgRoster: false,
+        manageableDepartmentIds: [],
+        manageableLocationIds: [LOC_Q1_ID],
+        employees: [
+          {
+            id: EMP_1_ID,
+            displayName: 'Nguyễn An',
+            departmentId: DEPT_BAR_ID,
+            departmentName: 'Quầy bar',
+          },
+        ],
+      },
+    );
+    const branchGapsWithDept: HrShiftCoverageBranchGapsResult = {
+      legalEntityId: LE_ID,
+      weekStart: WEEK_START,
+      weekEnd: WEEK_END,
+      gaps: [
+        {
+          targetId: TARGET_1_ID,
+          workLocationId: LOC_Q1_ID,
+          workLocationCode: 'CN_Q1',
+          workLocationName: 'Cửa hàng Quận 1',
+          departmentId: DEPT_BAR_ID,
+          departmentName: 'Quầy bar',
+          shiftTemplateId: TPL_MORNING_ID,
+          shiftCode: 'CA_SANG',
+          shiftName: 'Ca sáng',
+          workDate: WEEK_START,
+          dayOfWeek: 1,
+          assignedCount: 1,
+          minHeadcount: 3,
+          targetHeadcount: 4,
+          shortfallMin: 2,
+          shortfallTarget: 3,
+          severity: 'critical',
+          candidates: [],
+        },
+      ],
+    };
+    testState.queryClient.setQueryData(
+      ['hr', 'shifts', 'coverage', 'branchGaps', { legalEntityId: LE_ID, weekStart: WEEK_START, includeCandidates: true }],
+      branchGapsWithDept,
+    );
+    testState.queryClient.setQueryData(
+      ['hr', 'workLocations', 'summary', { legalEntityId: LE_ID, dateFrom: WEEK_START, dateTo: WEEK_END }],
+      buildBranchSummary(false),
+    );
+
+    const html = wrap(<HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />, 'vi');
+    expect(html).not.toContain('data-testid="hr-shifts-dept-filter"');
+
+    testState.openSlotCreateSpy.mockResolvedValue({ id: SLOT_1_ID });
+    const dom = createScopedDomHarness();
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+    try {
+      setActiveLocale('vi');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      expect(container.querySelector('[data-testid="hr-shifts-dept-filter"]')).toBeNull();
+
+      // Open copy-week form: unmanaged department selector must remain hidden.
+      const copyOpenBtn = container.querySelector('[data-testid="hr-shifts-copy-open"]');
+      expect(copyOpenBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(copyOpenBtn!);
+      });
+      expect(container.querySelector('[data-testid="hr-shifts-copy-dept"]')).toBeNull();
+
+      // Open new open-slot form: no unmanaged department dropdown and submit omits departmentId.
+      const newOpenSlotBtn = container.querySelector('[data-testid="hr-shifts-open-slot-new"]');
+      expect(newOpenSlotBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(newOpenSlotBtn!);
+      });
+      expect(container.querySelector('[data-testid="hr-shifts-open-slot-dept"]')).toBeNull();
+      const openSlotBranch = container.querySelector('[data-testid="hr-shifts-open-slot-branch"]');
+      expect(openSlotBranch?.value).toBe(LOC_Q1_ID);
+
+      const openSlotForm = container.querySelector('[data-testid="hr-shifts-open-slot-form"]');
+      expect(openSlotForm).not.toBeNull();
+      await act(async () => {
+        openSlotForm!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+
+      expect(testState.openSlotCreateSpy).toHaveBeenCalledTimes(1);
+      const firstPayload = testState.openSlotCreateSpy.mock.calls[0]?.[0];
+      expect(firstPayload?.workLocationId).toBe(LOC_Q1_ID);
+      expect(firstPayload?.departmentId).toBeUndefined();
+
+      // Trigger 1-click cross-branch gap fill for a gap that carries an unmanaged departmentId.
+      const gapBtn = container.querySelector(`[data-testid="hr-branch-gap-open-slot-${TARGET_1_ID}-${WEEK_START}"]`);
+      expect(gapBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(gapBtn!);
+      });
+      const gapForm = container.querySelector('[data-testid="hr-shifts-open-slot-form"]');
+      expect(gapForm).not.toBeNull();
+      await act(async () => {
+        gapForm!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+
+      expect(testState.openSlotCreateSpy).toHaveBeenCalledTimes(2);
+      const secondPayload = testState.openSlotCreateSpy.mock.calls[1]?.[0];
+      expect(secondPayload?.workLocationId).toBe(LOC_Q1_ID);
+      expect(secondPayload?.crossBranchAllowed).toBe(true);
+      expect(secondPayload?.departmentId).toBeUndefined();
     } finally {
       await dom.teardownScopedDom();
     }
