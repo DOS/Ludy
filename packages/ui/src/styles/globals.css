@@ -469,7 +469,7 @@
   [data-slot='dialog-overlay'],
   [data-slot='sheet-overlay'] {
     opacity: 1;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -501,7 +501,7 @@
   [data-slot='dialog-content'] {
     opacity: 1;
     transform-origin: center;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-overlay);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -519,7 +519,7 @@
 
     @media (prefers-reduced-motion: no-preference) {
       scale: 1;
-      transition-property: opacity, scale;
+      transition-property: opacity, scale, display, overlay;
       transition-duration: var(--motion-duration-fast), var(--motion-duration-overlay);
       transition-timing-function: ease-out;
       transition-timing-function:
@@ -557,7 +557,7 @@
   /* Sheet / Drawer content (including mobile Vy drawer) */
   [data-slot='sheet-content'] {
     opacity: 1;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -575,7 +575,7 @@
 
     @media (prefers-reduced-motion: no-preference) {
       translate: 0 0;
-      transition-property: opacity, translate;
+      transition-property: opacity, translate, display, overlay;
       transition-duration: var(--motion-duration-fast), var(--motion-duration-sheet);
       transition-timing-function: ease-out;
       transition-timing-function:
@@ -629,13 +629,13 @@
   /* Docked desktop Vy drawer inner panel */
   [data-slot='vy-drawer-panel'] {
     opacity: 1;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-overlay);
     transition-timing-function: ease-out;
 
     @media (prefers-reduced-motion: no-preference) {
       translate: 0 0;
-      transition-property: opacity, translate;
+      transition-property: opacity, translate, display, overlay;
       transition-duration: var(--motion-duration-overlay);
       transition-timing-function: ease-out;
       transition-timing-function:
@@ -664,7 +664,7 @@
   [data-slot='dropdown-menu-content'],
   [data-slot='menu-content'] {
     opacity: 1;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -700,7 +700,7 @@
   /* Tooltip popups (trigger-aligned origin-(--transform-origin) spring scale) */
   [data-slot='tooltip-content'] {
     opacity: 1;
-    transition-property: opacity;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -718,7 +718,7 @@
 
     @media (prefers-reduced-motion: no-preference) {
       scale: 1;
-      transition-property: opacity, scale;
+      transition-property: opacity, scale, display, overlay;
       transition-duration: var(--motion-duration-fast);
       transition-timing-function: ease-out;
       transition-timing-function:
@@ -756,7 +756,7 @@
   /* Toast notifications */
   [data-toast] {
     opacity: 1;
-    transition-property: opacity, display;
+    transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-overlay);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -764,7 +764,7 @@
     @media (prefers-reduced-motion: no-preference) {
       translate: 0 0;
       scale: 1;
-      transition-property: opacity, translate, scale, display;
+      transition-property: opacity, translate, scale, display, overlay;
       transition-duration: var(--motion-duration-overlay);
       transition-timing-function: ease-out;
       transition-timing-function:
