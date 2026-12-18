@@ -8,7 +8,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DOCUMENT_REQUEST_TOKEN_PATTERN } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { autoCloseDocumentRequestsForBankLines, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -906,7 +906,14 @@ suite('finance document request public upload link (#9725)', () => {
         const c = await pool.connect();
         try {
           await c.query('BEGIN');
-          await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerId, orgId]);
+          const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+            userId: ownerId,
+            orgId,
+            sessionId: null,
+            aal: 'aal1',
+            mfaAt: null,
+          });
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ctxToken]);
           await c.query("SELECT pg_catalog.set_config('ludy.file_generation_refresh', '1', true)");
           await c.query(
             `UPDATE ludy_kernel.file
