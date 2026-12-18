@@ -397,6 +397,7 @@ describe('consent-ui agenda event selection without id', () => {
       byId.get('consent-method')!.value = 'told_at_start';
       byId.get('consent-agreed')!.checked = true;
       byId.get('consent-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(submitted[0]?.title).toBe('Adhoc Sync Without ID');
       expect('agendaId' in submitted[0]!).toBe(false);
 
@@ -406,6 +407,7 @@ describe('consent-ui agenda event selection without id', () => {
       agendaEl.dispatch('change');
       expect(byId.get('title-input')!.value).toBe('Weekly Review');
       byId.get('consent-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(submitted[1]?.agendaId).toBe('ag-1');
     } finally {
       g.window = prevWindow;
@@ -1133,8 +1135,12 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
       expect(startDrafts[1]).toMatchObject({ consentMethod: 'in_call_chat', consentAgreed: true });
 
       // Org switch or sign-out drops the strict flag: the block hides again and 1-click start is back.
+      // Previous successful submit cleared titleInput via resetPickers(), so entering a fresh title enables 1-click start immediately.
+      expect(titleInput.value).toBe('');
       pushState({ ...initialState, strictConsentPolicy: false });
       expect(strictWrap.classList.contains('hidden')).toBe(true);
+      titleInput.value = 'Cuộc họp mới';
+      titleInput.dispatch('input');
       expect(submitBtn.disabled).toBe(false);
     } finally {
       g.window = prevWindow;
@@ -1396,6 +1402,610 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
+    }
+  });
+});
+
+describe('Consent hardening: submit races, IME Escape, refresh isolation, and startup/error visibility (#10007)', () => {
+  interface HardeningOption {
+    value: string;
+    textContent: string;
+    hidden?: boolean;
+    disabled?: boolean;
+    dataset: Record<string, string>;
+    remove?: () => void;
+  }
+  interface HardeningEvent {
+    preventDefault(): void;
+    key?: string;
+    isComposing?: boolean;
+    keyCode?: number;
+  }
+  type HardeningListener = (ev: HardeningEvent) => void;
+
+  function makeHardeningHarness(options?: {
+    consentInit?: () => Promise<ConsentViewState>;
+    consentRefreshWindows?: () => Promise<ConsentViewState['windows']>;
+    consentRefreshAgenda?: () => Promise<{ events: ConsentViewState['agendaEvents']; suggestedId: string | null }>;
+    consentRefreshLinkTargets?: () => Promise<NonNullable<ConsentViewState['linkTargets']>>;
+    consentStart?: (
+      draft: Record<string, unknown>,
+    ) => Promise<{ ok: boolean; error?: string; systemFallbackRequired?: boolean; macAudioSettingsAvailable?: boolean }>;
+    consentCancel?: () => Promise<void>;
+  }) {
+    const makeEl = () => {
+      const listeners = new Map<string, HardeningListener[]>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const children: HardeningOption[] = [];
+      let curValue = '';
+      let focused = false;
+      return {
+        textContent: '',
+        checked: false,
+        disabled: false,
+        dataset: {} as Record<string, string>,
+        focused: () => focused,
+        resetFocus: () => {
+          focused = false;
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        set innerHTML(_v: string) {
+          children.length = 0;
+          curValue = '';
+        },
+        replaceChildren() {
+          children.length = 0;
+          curValue = '';
+        },
+        appendChild(opt: HardeningOption) {
+          children.push(opt);
+        },
+        insertBefore(opt: HardeningOption) {
+          children.unshift(opt);
+        },
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        get options() {
+          return children;
+        },
+        get selectedOptions() {
+          return children.filter((c) => c.value === curValue);
+        },
+        get value() {
+          return curValue;
+        },
+        set value(v: string) {
+          curValue = v;
+        },
+        focus() {
+          focused = true;
+        },
+        addEventListener(type: string, cb: HardeningListener) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, extra?: Partial<HardeningEvent>) {
+          let prevented = false;
+          for (const cb of listeners.get(type) ?? []) {
+            cb({
+              preventDefault() {
+                prevented = true;
+              },
+              ...extra,
+            });
+          }
+          return prevented;
+        },
+      };
+    };
+
+    const byId = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      'heading',
+      'consent-form',
+      'window-select',
+      'agenda-wrap',
+      'agenda-select',
+      'suggest-box',
+      'suggest-title',
+      'suggest-detail',
+      'suggest-yes',
+      'suggest-no',
+      'agenda-hint',
+      'title-input',
+      'window-title-fill-wrap',
+      'window-title-fill',
+      'window-title-preview',
+      'summary-template-select',
+      'consent-options-summary',
+      'meeting-lang-vi',
+      'meeting-lang-en',
+      'meeting-vis-attendees',
+      'meeting-vis-org',
+      'link-targets-wrap',
+      'project-wrap',
+      'project-select',
+      'party-wrap',
+      'party-select',
+      'join-url-input',
+      'consent-method',
+      'notice-text',
+      'lang-toggle',
+      'copy-notice',
+      'copy-status',
+      'consent-agreed',
+      'consent-strict-wrap',
+      'live-notes',
+      'fallback-box',
+      'fallback-text',
+      'fallback-confirm',
+      'error-box',
+      'start-readiness-hint',
+      'refresh-btn',
+      'cancel-btn',
+      'submit-btn',
+    ]) {
+      byId.set(id, makeEl());
+    }
+    byId.get('summary-template-select')!.value = 'general';
+    byId.get('meeting-lang-vi')!.checked = true;
+    byId.get('meeting-vis-attendees')!.checked = true;
+    const consentMethodEl = byId.get('consent-method')!;
+    consentMethodEl.appendChild({ value: 'told_at_start', textContent: 'told_at_start', dataset: {} });
+    consentMethodEl.appendChild({ value: 'in_call_chat', textContent: 'in_call_chat', dataset: {} });
+    consentMethodEl.value = 'told_at_start';
+
+    const winListeners = new Map<string, HardeningListener[]>();
+    let pushState: (s: ConsentViewState) => void = () => {};
+
+    const defaultState: ConsentViewState = {
+      busy: false,
+      error: null,
+      systemFallbackRequired: false,
+      windows: [{ hwnd: '1', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Họp sản phẩm - Zoom' }],
+      agendaEnabled: true,
+      agendaEvents: [
+        {
+          id: 'ev-1',
+          title: 'Họp giao ban đầu tuần',
+          startsAt: '2026-12-18T10:00:00.000Z',
+          endsAt: '2026-12-18T10:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+      ],
+      suggestedEventId: 'ev-1',
+      linkTargets: {
+        projects: [{ id: 'proj-1', name: 'Dự án Alpha' }],
+        parties: [{ id: 'party-1', name: 'Khách hàng Beta' }],
+      },
+      noticeVersion: RECORDING_NOTICE.version,
+      noticeText: RECORDING_NOTICE.text,
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    g.document = {
+      documentElement: { lang: 'vi' },
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: () => ({ value: '', textContent: '', dataset: {} }),
+    };
+    g.window = {
+      ludyDesktopBridge: {
+        consentInit: options?.consentInit ?? (async () => defaultState),
+        consentRefreshWindows: options?.consentRefreshWindows ?? (async () => [...defaultState.windows]),
+        consentRefreshAgenda:
+          options?.consentRefreshAgenda ??
+          (async () => ({ events: [...defaultState.agendaEvents], suggestedId: defaultState.suggestedEventId ?? null })),
+        ...(options?.consentRefreshLinkTargets ? { consentRefreshLinkTargets: options.consentRefreshLinkTargets } : {}),
+        consentCopyNotice: async () => undefined,
+        consentStart: options?.consentStart ?? (async () => ({ ok: true })),
+        consentCancel: options?.consentCancel ?? (async () => undefined),
+        onConsentState: (cb: (s: ConsentViewState) => void) => {
+          pushState = cb;
+          return () => undefined;
+        },
+      },
+      addEventListener: (type: string, cb: HardeningListener) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(cb);
+        winListeners.set(type, list);
+      },
+    };
+
+    const dispatchWindowKeydown = (ev: Partial<HardeningEvent>): boolean => {
+      let prevented = false;
+      for (const cb of winListeners.get('keydown') ?? []) {
+        cb({
+          preventDefault() {
+            prevented = true;
+          },
+          ...ev,
+        });
+      }
+      return prevented;
+    };
+
+    return {
+      byId,
+      defaultState,
+      pushState: (s: ConsentViewState) => pushState(s),
+      dispatchWindowKeydown,
+      cleanup: () => {
+        g.window = prevWindow;
+        g.document = prevDocument;
+      },
+    };
+  }
+
+  it('prevents duplicate consentStart submits while pending, locks controls, and enforces systemFallbackRequired parity', async () => {
+    let resolveStart: ((res: { ok: boolean; error?: string; systemFallbackRequired?: boolean }) => void) | null = null;
+    let startCalls = 0;
+    let shouldRejectStart = false;
+    const harness = makeHardeningHarness({
+      consentStart: () => {
+        startCalls += 1;
+        if (shouldRejectStart) {
+          return Promise.reject(new Error('IPC disconnected'));
+        }
+        return new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      },
+    });
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState } = harness;
+      const form = byId.get('consent-form')!;
+      const titleInput = byId.get('title-input')!;
+      const submitBtn = byId.get('submit-btn')!;
+      const cancelBtn = byId.get('cancel-btn')!;
+      const fallbackConfirm = byId.get('fallback-confirm')!;
+      const errorBox = byId.get('error-box')!;
+
+      // 1. systemFallbackRequired + non-mic window + unchecked fallbackConfirm blocks submit before IPC.
+      titleInput.value = 'Họp tuần';
+      pushState({ ...defaultState, systemFallbackRequired: true, error: 'Cần bật ghi toàn bộ âm thanh' });
+      fallbackConfirm.checked = false;
+      fallbackConfirm.resetFocus();
+      form.dispatch('submit');
+      expect(startCalls).toBe(0);
+      expect(fallbackConfirm.getAttribute('aria-invalid')).toBe('true');
+      expect(fallbackConfirm.focused()).toBe(true);
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+
+      // Checking fallbackConfirm clears aria-invalid and allows submit; rapid double-submit fires IPC once.
+      fallbackConfirm.checked = true;
+      fallbackConfirm.dispatch('change');
+      expect(fallbackConfirm.getAttribute('aria-invalid')).toBeNull();
+
+      form.dispatch('submit');
+      form.dispatch('submit');
+      expect(startCalls).toBe(1);
+      expect(submitBtn.disabled).toBe(true);
+      expect(cancelBtn.disabled).toBe(true);
+      expect(submitBtn.textContent).toBe('Đang chuẩn bị...');
+
+      // Resolving releases the lock in finally.
+      resolveStart!({ ok: true });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(cancelBtn.disabled).toBe(false);
+
+      // 2. Rejecting consentStart also releases lock in finally and shows error.
+      shouldRejectStart = true;
+      pushState({ ...defaultState, systemFallbackRequired: false });
+      titleInput.value = 'Họp thứ hai';
+      form.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(startCalls).toBe(2);
+      expect(cancelBtn.disabled).toBe(false);
+      expect(submitBtn.disabled).toBe(false);
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+
+      // 3. Submit while current.busy === true is ignored without IPC.
+      pushState({ ...defaultState, busy: true });
+      form.dispatch('submit');
+      expect(startCalls).toBe(2);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('ignores Escape during Vietnamese IME composition or submitting/busy, and resets all meeting fields on cancel and successful start', async () => {
+    let cancelCalls = 0;
+    let resolveStart: ((res: { ok: boolean }) => void) | null = null;
+    const harness = makeHardeningHarness({
+      consentCancel: async () => {
+        cancelCalls += 1;
+      },
+      consentStart: () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    });
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState, dispatchWindowKeydown } = harness;
+      const titleInput = byId.get('title-input')!;
+      const joinUrlInput = byId.get('join-url-input')!;
+      const agendaSelect = byId.get('agenda-select')!;
+      const projectSelect = byId.get('project-select')!;
+      const partySelect = byId.get('party-select')!;
+      const suggestBox = byId.get('suggest-box')!;
+
+      // Populate fields and dismiss suggestion + apply preselect.
+      pushState({ ...defaultState, preselectedEventId: 'ev-1' });
+      expect(titleInput.value).toBe('Họp giao ban đầu tuần');
+      expect(agendaSelect.value).toBe('0');
+      joinUrlInput.value = 'https://meet.google.com/abc-defg-hij';
+      projectSelect.value = 'proj-1';
+      partySelect.value = 'party-1';
+
+      // Vietnamese IME composing Escape (isComposing or keyCode 229) must NOT cancel or preventDefault.
+      expect(dispatchWindowKeydown({ key: 'Escape', isComposing: true })).toBe(false);
+      expect(dispatchWindowKeydown({ key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(cancelCalls).toBe(0);
+      expect(titleInput.value).toBe('Họp giao ban đầu tuần');
+
+      // Escape while busy must NOT cancel.
+      pushState({ ...defaultState, busy: true });
+      expect(dispatchWindowKeydown({ key: 'Escape', isComposing: false, keyCode: 27 })).toBe(false);
+      expect(cancelCalls).toBe(0);
+
+      // Escape while submitting must NOT cancel.
+      pushState({ ...defaultState, busy: false });
+      byId.get('consent-form')!.dispatch('submit');
+      expect(dispatchWindowKeydown({ key: 'Escape', isComposing: false, keyCode: 27 })).toBe(false);
+      expect(cancelCalls).toBe(0);
+
+      // Successful submit resets every input/picker/suggestion state so reused window never leaks.
+      resolveStart!({ ok: true });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(titleInput.value).toBe('');
+      expect(joinUrlInput.value).toBe('');
+      expect(agendaSelect.value).toBe('');
+      expect(projectSelect.value).toBe('');
+      expect(partySelect.value).toBe('');
+
+      // Re-pushing the same preselectedEventId works again because appliedPreselectId and lastAutoFilledTitle were cleared.
+      pushState({ ...defaultState, preselectedEventId: 'ev-1' });
+      expect(agendaSelect.value).toBe('0');
+      expect(titleInput.value).toBe('Họp giao ban đầu tuần');
+
+      // Re-pushing after cancel with suggestedEventId works again because answeredSuggestions cleared.
+      byId.get('cancel-btn')!.dispatch('click');
+      expect(cancelCalls).toBe(1);
+      pushState({ ...defaultState, preselectedEventId: null, suggestedEventId: 'ev-1' });
+      expect(suggestBox.classList.contains('hidden')).toBe(false);
+      byId.get('suggest-no')!.dispatch('click');
+      expect(suggestBox.classList.contains('hidden')).toBe(true);
+
+      // Fill fields again, then press non-composing Escape -> calls consentCancel and clears all fields & answeredSuggestions.
+      titleInput.value = 'Cuộc họp mật';
+      joinUrlInput.value = 'https://zoom.us/j/123456789';
+      projectSelect.value = 'proj-1';
+      partySelect.value = 'party-1';
+      agendaSelect.value = '0';
+
+      expect(dispatchWindowKeydown({ key: 'Escape', isComposing: false, keyCode: 27 })).toBe(true);
+      expect(cancelCalls).toBe(2);
+      expect(titleInput.value).toBe('');
+      expect(joinUrlInput.value).toBe('');
+      expect(agendaSelect.value).toBe('');
+      expect(projectSelect.value).toBe('');
+      expect(partySelect.value).toBe('');
+
+      // Reopening with the previously dismissed suggestion shows it again cleanly.
+      pushState({ ...defaultState, preselectedEventId: null, suggestedEventId: 'ev-1' });
+      expect(suggestBox.classList.contains('hidden')).toBe(false);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('isolates offline agenda/link-target refresh rejections with Promise.allSettled, manages aria-busy, and drops stale slow refreshes', async () => {
+    let refreshAttempt = 0;
+    let resolveSlowWins: ((wins: ConsentViewState['windows']) => void) | null = null;
+    let resolveSlowAgenda: ((res: { events: ConsentViewState['agendaEvents']; suggestedId: string | null }) => void) | null = null;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const harness = makeHardeningHarness({
+      consentRefreshWindows: () => {
+        refreshAttempt += 1;
+        if (refreshAttempt === 1) {
+          return Promise.resolve([{ hwnd: '2', pid: 202, client: 'teams', appName: 'Teams', title: 'Họp khách hàng' }]);
+        }
+        if (refreshAttempt === 2) {
+          return new Promise((resolve) => {
+            resolveSlowWins = resolve;
+          });
+        }
+        return Promise.resolve([{ hwnd: '3', pid: 303, client: 'slack', appName: 'Slack', title: 'Huddle mới nhất' }]);
+      },
+      consentRefreshAgenda: () => {
+        if (refreshAttempt === 1) {
+          return Promise.reject(new Error('offline agenda'));
+        }
+        if (refreshAttempt === 2) {
+          return new Promise((resolve) => {
+            resolveSlowAgenda = resolve;
+          });
+        }
+        return Promise.resolve({
+          events: [
+            {
+              id: 'ev-new',
+              title: 'Lịch mới nhất',
+              startsAt: '2026-12-18T11:00:00.000Z',
+              endsAt: '2026-12-18T11:30:00.000Z',
+              joinHost: null,
+            },
+          ],
+          suggestedId: 'ev-new',
+        });
+      },
+      consentRefreshLinkTargets: () => {
+        if (refreshAttempt === 1) {
+          return Promise.reject(new Error('offline link targets'));
+        }
+        return Promise.resolve({
+          projects: [{ id: 'proj-2', name: 'Dự án Mới' }],
+          parties: [],
+        });
+      },
+    });
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId } = harness;
+      const refreshBtn = byId.get('refresh-btn')!;
+      const windowSelect = byId.get('window-select')!;
+      const errorBox = byId.get('error-box')!;
+
+      // 1. Agenda & link-targets reject while windows resolve: no unhandled rejection, windows still update, inline notice appears.
+      refreshBtn.dispatch('click');
+      expect(refreshBtn.disabled).toBe(true);
+      expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toHaveLength(0);
+      expect(refreshBtn.disabled).toBe(false);
+      expect(refreshBtn.getAttribute('aria-busy')).toBeNull();
+      expect(windowSelect.options.map((o) => o.textContent)).toEqual(['Teams: Họp khách hàng', 'Ghi âm trực tiếp (Micro)']);
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+      expect(errorBox.textContent).toContain('Không thể làm mới toàn bộ danh sách');
+
+      // 2. Overlapping slow refresh (#2) followed by newer fast refresh (#3): fast #3 wins and clears partial error, slow #2 is ignored.
+      refreshBtn.dispatch('click'); // attempt 2 (slow)
+      expect(refreshBtn.disabled).toBe(true);
+      expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
+
+      refreshBtn.dispatch('click'); // attempt 3 (fast)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(refreshBtn.disabled).toBe(false);
+      expect(refreshBtn.getAttribute('aria-busy')).toBeNull();
+      expect(windowSelect.options.map((o) => o.textContent)).toEqual(['Slack: Huddle mới nhất', 'Ghi âm trực tiếp (Micro)']);
+      expect(errorBox.classList.contains('hidden')).toBe(true);
+
+      // Slow refresh #2 finally resolves with stale data -> must NOT overwrite #3.
+      resolveSlowWins!([{ hwnd: '9', pid: 909, client: 'zoom', appName: 'Zoom', title: 'Stale Zoom' }]);
+      resolveSlowAgenda!({ events: [], suggestedId: null });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(windowSelect.options.map((o) => o.textContent)).toEqual(['Slack: Huddle mới nhất', 'Ghi âm trực tiếp (Micro)']);
+      expect(byId.get('agenda-select')!.options.map((o) => o.dataset.title)).toContain('Lịch mới nhất');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      harness.cleanup();
+    }
+  });
+
+  it('preserves onConsentState push arriving before consentInit resolves, catches init rejection, and shows failed consentStart errors even after prior systemFallbackRequired', async () => {
+    // Part A: onConsentState arrives before delayed consentInit resolves.
+    let resolveInit: ((state: ConsentViewState) => void) | null = null;
+    const harnessA = makeHardeningHarness({
+      consentInit: () =>
+        new Promise((resolve) => {
+          resolveInit = resolve;
+        }),
+      consentStart: async () => ({ ok: false, error: 'NETWORK', systemFallbackRequired: false }),
+    });
+
+    try {
+      bootConsentUi();
+      const { byId, defaultState, pushState } = harnessA;
+
+      // Fresher push arrives first (with systemFallbackRequired: true and newer window list).
+      pushState({
+        ...defaultState,
+        windows: [{ hwnd: '8', pid: 808, client: 'zoom', appName: 'Zoom', title: 'Phiên mới nhất' }],
+        systemFallbackRequired: true,
+        error: 'Cần bật quyền ghi âm hệ thống',
+      });
+      expect(byId.get('window-select')!.options[0]?.textContent).toBe('Zoom: Phiên mới nhất');
+
+      // Delayed consentInit resolves with stale state -> must be ignored.
+      byId.get('heading')!.resetFocus();
+      resolveInit!({
+        ...defaultState,
+        windows: [{ hwnd: '1', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Phiên cũ' }],
+        systemFallbackRequired: false,
+        error: null,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(byId.get('window-select')!.options[0]?.textContent).toBe('Zoom: Phiên mới nhất');
+      expect(byId.get('heading')!.focused()).toBe(false);
+
+      // Prior current.systemFallbackRequired is still true; user switches to mic-only and consentStart returns { ok: false, error: 'NETWORK', systemFallbackRequired: false }.
+      byId.get('window-select')!.value = 'mic-only';
+      byId.get('window-select')!.dispatch('change');
+      byId.get('title-input')!.value = 'Họp trực tiếp';
+      byId.get('consent-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(byId.get('error-box')!.classList.contains('hidden')).toBe(false);
+      expect(byId.get('error-box')!.textContent).toBe('NETWORK');
+    } finally {
+      harnessA.cleanup();
+    }
+
+    // Part B: consentInit rejects -> no unhandled rejection, inline error notice appears, and clicking Refresh recovers.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    let initAttempts = 0;
+    const harnessB = makeHardeningHarness({
+      consentInit: () => {
+        initAttempts += 1;
+        if (initAttempts === 1) return Promise.reject(new Error('init failed'));
+        return Promise.resolve({
+          busy: false,
+          error: null,
+          systemFallbackRequired: false,
+          windows: [{ hwnd: '5', pid: 505, client: 'zoom', appName: 'Zoom', title: 'Phục hồi sau lỗi' }],
+          agendaEnabled: false,
+          agendaEvents: [],
+          noticeVersion: RECORDING_NOTICE.version,
+          noticeText: RECORDING_NOTICE.text,
+        });
+      },
+    });
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toHaveLength(0);
+      expect(harnessB.byId.get('error-box')!.classList.contains('hidden')).toBe(false);
+      expect(harnessB.byId.get('error-box')!.textContent).toContain('Không thể tải trạng thái');
+
+      harnessB.byId.get('refresh-btn')!.dispatch('click');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(harnessB.byId.get('error-box')!.classList.contains('hidden')).toBe(true);
+      expect(harnessB.byId.get('window-select')!.options[0]?.textContent).toBe('Zoom: Phục hồi sau lỗi');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      harnessB.cleanup();
     }
   });
 });
